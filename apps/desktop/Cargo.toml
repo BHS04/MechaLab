@@ -1,0 +1,15 @@
+[package]
+name = "mechalab-desktop"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Native desktop shell for MechaLab"
+
+[[bin]]
+name = "mechalab"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+mecha-domain = { path = "../../crates/domain" }
+mecha-project = { path = "../../crates/project" }
