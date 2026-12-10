@@ -2,7 +2,7 @@
 
 **A lightweight, modular desktop engineering environment for mechatronics design, integration, simulation, and validation.**
 
-> Status: Architecture and repository initialization. MechaLab is not yet a working CAD or simulation application. All implementation milestones are tracked in the project documentation and GitHub issues.
+> Status: Early desktop foundation implementation. MechaLab is not yet a working CAD or simulation application. All implementation milestones are tracked in the project documentation and GitHub issues.
 
 ## Vision
 
@@ -15,7 +15,7 @@ MechaLab is a sibling project to:
 
 ## Product goals
 
-1. Provide a native, Linux-first desktop workspace that remains usable on low-end computers.
+1. Provide a native, Ubuntu-first Linux desktop workspace that remains usable on low-end computers.
 2. Import, inspect, arrange, and eventually create editable mechanical geometry.
 3. Represent assemblies as bodies, joints, constraints, and typed engineering ports.
 4. Support kinematic analysis separately from physical dynamics.
@@ -63,7 +63,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Capability | Status |
 |---|---|
 | Repository and architecture baseline | Initialized |
-| Desktop shell and project lifecycle | Initial prototype committed; CI verification in progress |
+| Desktop shell and project lifecycle | Native project dialogs, persistence, and unsaved-change protection implemented; CI verification in progress |
 | 3D viewport and geometry import | Viewport placeholder only; geometry import not started |
 | Parametric CAD authoring | Research / later phase |
 | Assembly and kinematic solver | Not started |
