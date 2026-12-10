@@ -60,8 +60,8 @@ impl Default for MechaLabApp {
             project,
             current_file: None,
             selected_component: None,
-            status: "New project. Save it to choose a location.".to_owned(),
-            dirty: true,
+            status: "Ready. Create a project or open an existing project.".to_owned(),
+            dirty: false,
             busy: false,
             show_unsaved_dialog: false,
             pending_document_action: None,
@@ -617,8 +617,10 @@ impl eframe::App for MechaLabApp {
                     ui.colored_label(Color32::YELLOW, "● Working");
                 } else if self.dirty {
                     ui.colored_label(Color32::YELLOW, "● Unsaved changes");
-                } else {
+                } else if self.current_file.is_some() {
                     ui.colored_label(Color32::LIGHT_GREEN, "● Saved");
+                } else {
+                    ui.colored_label(Color32::GRAY, "● New project");
                 }
                 ui.separator();
                 ui.label(&self.status);
