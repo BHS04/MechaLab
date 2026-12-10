@@ -3,7 +3,7 @@
 **Branch:** `work/desktop-foundation`  
 **Primary owner:** Desktop / application-core maintainer (assign explicitly in GitHub)  
 **Priority:** P0 — foundational  
-**Status:** Initial application slice committed; GitHub Actions checks pass on the current implementation. Interactive launch and reference-machine measurements remain pending.
+**Status:** Desktop shell, project persistence, native file dialogs, and unsaved-change flow implemented. CI validation for the latest file-dialog changes is pending.
 
 ## Mission
 
@@ -18,16 +18,16 @@ The first implementation slice contains:
 - Project validation for format/schema, duplicate IDs, empty names, non-finite transforms, quaternion normalization, and positive scales.
 - JSON project save/load with a temporary sibling file and rename.
 - Project file reads/writes run on a background worker; results return to the UI through a message channel, and conflicting edits are disabled while the operation is active.
-- New/open/save UI actions, placeholder component insertion, component list, properties panel, and viewport placeholder.
+- New/open/save/save-as UI actions using native RFD file dialogs, unsaved-change protection, placeholder component insertion, component list, properties panel, and viewport placeholder.
 - Linux CI workflow for formatting, Clippy, tests, and desktop cargo check.
 
-This is a foundation only. It does not yet contain a CAD renderer, native file picker, assembly solver, plugin loader, or physics engine. The UI uses a background worker for project file I/O; larger-project streaming and cancellation remain future work.
+This is a foundation only. It does not yet contain a CAD renderer, assembly solver, plugin loader, or physics engine. Native file dialogs and project file I/O run on background workers. Larger-project streaming and cancellation remain future work.
 
 ## Remaining scope
 
 - [ ] wgpu viewport prototype beyond the current egui placeholder.
 - [ ] Basic document commands and transaction/undo strategy.
-- [ ] Larger-project loading behavior, cancellation, and progress reporting.
+- [ ] Larger-project streaming, cancellation, and progress reporting.
 - [ ] Reference-machine capture and baseline performance measurement.
 - [ ] CI result review and fixes from actual GitHub Actions runs.
 
@@ -48,6 +48,8 @@ This is a foundation only. It does not yet contain a CAD renderer, native file p
 - [x] `cargo test --workspace` passes in GitHub Actions.
 - [ ] App launches on the reference Linux machine.
 - [ ] Create/save/close/reopen flow passes an integration test.
+- [x] Native project Open/Save/Save As dialogs are integrated through the XDG Desktop Portal backend.
+- [x] New/Open requests protect dirty projects with Save/Discard/Cancel choices.
 - [ ] Stable IDs, units, and transform conventions are covered by tests.
 - [ ] A corrupt or future-schema project fails without overwriting the original.
 - [x] Project open/save file I/O runs off the UI thread.
