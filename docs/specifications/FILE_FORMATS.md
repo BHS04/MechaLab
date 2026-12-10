@@ -1,41 +1,47 @@
 # Project and Interchange File Formats
 
-## 1. Native project format
+## 1. Current native project format
 
-Working proposal: `.mechalab` project package.
+**Implemented in the desktop foundation:** a single UTF-8 JSON document with the `.json` extension.
 
-For the first version, prefer a directory with a clear manifest and external assets. A ZIP/container form may be added later after atomic save, recovery, and large-project behavior are designed.
+- Format identifier: `mechalab-project`.
+- Schema version: integer `1`.
+- Normative contract: [Native Project Document Schema v1](PROJECT_SCHEMA_V1.md).
+- Typed domain model: `crates/domain`.
+- Validation and persistence: `crates/project`.
+- Fixture: `examples/desktop-foundation/sample-project.json`.
 
-Illustrative layout:
+Schema v1 stores the project UUID, name, creation timestamp, and a flat array of component records with UUIDs, a small kind enum, and transforms. It has no geometry asset registry or references to external assets.
+
+Unknown JSON members and unsupported schema versions are rejected. No automatic migration is implemented.
+
+## 2. Future native project package
+
+A directory-based `.mechalab` package is a **future design candidate**, not a current file format. It should be reconsidered when MechaLab has real persistent external assets (for example, STEP sources, tessellated caches, PCB files, or simulation results) and has designed atomic multi-file transactions, recovery, and large-project behavior.
+
+An illustrative future layout, not an accepted contract:
 
 ```text
 robot-project.mechalab/
 ├── project.json
 ├── documents/
-│   ├── assembly.json
-│   ├── components.json
-│   ├── connections.json
-│   └── simulation.json
 ├── assets/
 │   ├── geometry/
 │   ├── meshes/
 │   ├── pcb/
 │   └── textures/
 ├── integrations/
-│   ├── mechasim.json
-│   └── agrrobot.json
 ├── results/
-│   └── run-index.json
 └── cache/                 # disposable; never required to reopen the project
 ```
 
-The directory names are proposals. Final names must be established by the schema implementation.
+Do not implement this layout or expose it in the UI until the package format, asset registry, save/recovery semantics, and migration strategy are reviewed together. A ZIP/container form may be considered later.
 
-## 2. Format responsibilities
+## 3. Format responsibilities
 
 | Format | Role |
 |---|---|
-| JSON | Versioned project and domain documents |
+| JSON | Current v1 project document; future versioned domain documents |
 | TOML | Plugin manifests and developer configuration |
 | STEP | Neutral CAD solid/surface exchange |
 | IGES | Legacy geometry exchange where needed |
@@ -51,11 +57,11 @@ The directory names are proposals. Final names must be established by the schema
 
 Do not assume one format contains all engineering information. For example, STEP carries geometry but not complete PCB electrical connectivity.
 
-## 3. Asset integrity
+## 4. Future asset integrity requirements
 
-Every asset should have:
+When external assets are introduced, every asset should have:
 - Stable asset ID.
-- Relative project path.
+- Project-relative path.
 - Media/format type.
 - Content hash.
 - Unit and coordinate metadata when applicable.
@@ -64,28 +70,23 @@ Every asset should have:
 
 Use content hashes to deduplicate immutable assets. Do not store absolute machine-specific paths in a portable project.
 
-## 4. Persistence and transactions
+## 5. Persistence and transactions
 
-Saving must be atomic where practical:
-1. Write updated documents and assets to temporary paths.
-2. Validate references and hashes.
-3. Flush and close files.
-4. Replace the manifest/index last.
-5. Retain a recovery or backup path if a save fails.
+The v1 single-file implementation writes a temporary sibling file, synchronizes the file, then renames it to the destination. On Linux, a same-filesystem rename atomically replaces the destination name.
 
-A project should reopen even when disposable caches are deleted.
+This is not a multi-file transaction or a complete crash-recovery protocol. The parent directory is not synchronized, no backup generation is maintained, and multi-process locking is not implemented. These limitations must be addressed before adopting a package format or allowing concurrent external writers.
 
-## 5. Database policy
+## 6. Database policy
 
 SQLite may be used for search indexes, component catalogs, run metadata, and telemetry indexes. Large CAD geometry assets should remain external files by default.
 
 The native project must not require a running database server.
 
-## 6. Schema compatibility
+## 7. Schema compatibility
 
-Every persistent document includes a schema version. Migrations are explicit and tested. Unknown future versions are rejected safely rather than silently rewritten.
+Schema v1 is strict: every required member is explicit, unknown members are rejected, and versions other than 1 are rejected. A schema change must include a versioning decision, migration behavior where appropriate, and fixtures/tests. Never silently drop unknown data or rewrite a future-version project.
 
-## 7. Coordinate and unit metadata
+## 8. Coordinate and unit metadata
 
 Canonical project convention:
 - SI units internally.
@@ -94,4 +95,4 @@ Canonical project convention:
 - Explicit transforms and quaternion order.
 - Explicit mesh scale and origin.
 
-Never infer unit scale solely from a model's bounding-box size if source metadata is absent.
+Schema v1 stores component translations in meters, quaternion rotation in `[x, y, z, w]` order, and dimensionless positive local-axis scale. Never infer unit scale solely from a model's bounding-box size if source metadata is absent.
