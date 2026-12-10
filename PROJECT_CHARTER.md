@@ -33,6 +33,7 @@ An existing robotics environment and intended eventual game. MechaLab should exp
 9. Co-simulation with external domain engines through explicit time, unit, and signal contracts.
 10. Traceable validation findings and repeatable simulation results.
 11. Export paths suitable for AgriRobot.
+12. Provide a documented MCP interface so the owner's custom AI agent and third-party clients can inspect and safely operate the active desktop project.
 
 ## 4. Explicit non-goals for the first release
 
@@ -43,6 +44,8 @@ An existing robotics environment and intended eventual game. MechaLab should exp
 - Running every solver and plugin in memory at all times.
 - Supporting arbitrary third-party native plugins as sandboxed code.
 - Guaranteeing physically accurate results without validated component data and solver verification.
+- Requiring an AI model, model-provider API key, or proprietary agent to use the core application.
+- Exposing a user's desktop session through an unauthenticated public network listener.
 
 ## 5. Operating constraints
 
@@ -53,7 +56,7 @@ The initial design target is a machine with approximately 4 GB RAM and integrate
 Ubuntu is the first development and validation distribution. Keep platform-specific behavior behind adapters so other Linux distributions and Windows can be supported later; Windows support is not a release gate for the first prototype.
 
 ### Architecture
-Use a modular Rust application with replaceable engineering backends. Begin as a modular monolith; introduce process boundaries only where they provide isolation, compatibility, or independent lifecycle value.
+Use a modular Rust application with replaceable engineering backends. Begin as a modular monolith; introduce process boundaries only where they provide isolation, compatibility, or independent lifecycle value. Keep MCP at the application boundary: the desktop owns the active document, while MCP clients use the same validated application services and command path as the UI. Keep AI providers outside the core.
 
 ## 6. Success criteria
 
@@ -80,6 +83,7 @@ The project is successful only when this workflow is reproducible from a saved p
 - **Replaceable engines:** isolate geometry, physics, electrical, and external simulation backends.
 - **Reproducibility:** record initial conditions, parameters, versions, solver settings, and seeds.
 - **Fail safely:** invalid data or a failed plugin must not silently corrupt a project.
+- **Open client ecosystem:** support custom and third-party AI clients through a documented, versioned MCP surface with explicit permissions.
 - **Evidence before claims:** distinguish prototype support, validated behavior, and planned capability.
 
 ## 8. Definition of a completed feature
