@@ -104,7 +104,19 @@ The external adapter protocol must negotiate:
 
 Use length-delimited messages over a local transport first. Protobuf is a candidate encoding; generated schemas and compatibility tests are required before freezing it.
 
-## 9. Security and reliability
+## 9. MCP integration boundary
+
+MCP is an external application interface, not a plugin loading or execution mechanism.
+
+- MCP clients invoke only the tools/resources exposed by the MechaLab MCP adapter.
+- Tool handlers call approved application services and capability APIs; they do not load shared libraries, spawn arbitrary processes, or gain direct access to the plugin host.
+- MCP permissions and desktop approvals remain separate from plugin manifest permissions.
+- A third-party MCP client cannot register a plugin or obtain a capability merely by requesting it.
+- The custom MechaLab agent uses the same public MCP/application contract as other clients.
+
+See [MCP Server and Agent Integration](MCP_SERVER.md) for the live-document, transport, permission, and client compatibility contract.
+
+## 10. Security and reliability
 
 A C ABI plugin is trusted native code, not a security sandbox. Use process isolation for untrusted or crash-prone engines. Apply timeouts, message size limits, cancellation, resource limits where supported, and explicit permission scopes.
 
