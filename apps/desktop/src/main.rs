@@ -1,6 +1,6 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_domain::{Component, ProjectDocument};
-use mecha_project::{load_project, save_project};
+use mecha_project::{load_project, normalize_project_path, save_project};
 use rfd::FileDialog;
 use std::{
     path::PathBuf,
@@ -472,19 +472,6 @@ impl MechaLabApp {
     }
 }
 
-fn normalize_project_path(mut path: PathBuf) -> Result<PathBuf, String> {
-    match path.extension().and_then(|extension| extension.to_str()) {
-        None => {
-            path.set_extension("json");
-        }
-        Some(extension) if extension.eq_ignore_ascii_case("json") => {}
-        Some(_) => {
-            return Err("MechaLab projects currently use the .json file extension.".to_owned());
-        }
-    }
-
-    Ok(path)
-}
 
 impl eframe::App for MechaLabApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -643,32 +630,6 @@ impl eframe::App for MechaLabApp {
         });
 
         self.draw_unsaved_changes_dialog(&ctx);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn project_extension_is_added_when_missing() {
-        let path =
-            normalize_project_path(PathBuf::from("/tmp/rover")).expect("extension should be added");
-        assert_eq!(path, PathBuf::from("/tmp/rover.json"));
-    }
-
-    #[test]
-    fn project_extension_is_case_insensitive() {
-        let path = normalize_project_path(PathBuf::from("/tmp/rover.JSON"))
-            .expect("JSON extension should be accepted");
-        assert_eq!(path, PathBuf::from("/tmp/rover.JSON"));
-    }
-
-    #[test]
-    fn unsupported_project_extension_is_rejected() {
-        let error = normalize_project_path(PathBuf::from("/tmp/rover.step"))
-            .expect_err("STEP is not a project document");
-        assert!(error.contains(".json"));
     }
 }
 
