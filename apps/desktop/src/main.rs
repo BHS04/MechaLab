@@ -1,8 +1,24 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_domain::{Component, ProjectDocument};
 use mecha_project::{load_project, save_project};
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    thread,
+    time::Duration,
+};
 use uuid::Uuid;
+
+enum ProjectTaskResult {
+    Saved {
+        path: PathBuf,
+        result: Result<(), String>,
+    },
+    Opened {
+        path: PathBuf,
+        result: Result<ProjectDocument, String>,
+    },
+}
 
 struct MechaLabApp {
     project: ProjectDocument,
@@ -11,11 +27,16 @@ struct MechaLabApp {
     selected_component: Option<Uuid>,
     status: String,
     dirty: bool,
+    busy: bool,
+    task_tx: Sender<ProjectTaskResult>,
+    task_rx: Receiver<ProjectTaskResult>,
 }
 
 impl Default for MechaLabApp {
     fn default() -> Self {
         let project = ProjectDocument::new("Untitled Project");
+        let (task_tx, task_rx) = mpsc::channel();
+
         Self {
             project_name_input: project.name.clone(),
             project,
@@ -23,6 +44,9 @@ impl Default for MechaLabApp {
             selected_component: None,
             status: "Ready. Create a project or open an existing project.json file.".to_owned(),
             dirty: false,
+            busy: false,
+            task_tx,
+            task_rx,
         }
     }
 }
@@ -50,30 +74,97 @@ impl MechaLabApp {
     }
 
     fn save_current_project(&mut self) {
-        let path = Path::new(self.project_path_input.trim());
-        match save_project(path, &self.project) {
-            Ok(()) => {
-                self.dirty = false;
-                self.status = format!("Saved project to {}", path.display());
+        if self.busy {
+            return;
+        }
+
+        let path = PathBuf::from(self.project_path_input.trim());
+        let display_path = path.display().to_string();
+        let project_snapshot = self.project.clone();
+        let task_tx = self.task_tx.clone();
+
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-project-save".to_owned())
+            .spawn(move || {
+                let result = save_project(&path, &project_snapshot)
+                    .map_err(|error| error.to_string());
+                let _ = task_tx.send(ProjectTaskResult::Saved { path, result });
+            });
+
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.status = format!("Saving project to {display_path}...");
             }
             Err(error) => {
-                self.status = format!("Save failed: {error}");
+                self.status = format!("Could not start project save worker: {error}");
             }
         }
     }
 
     fn open_project(&mut self) {
-        let path = Path::new(self.project_path_input.trim());
-        match load_project(path) {
-            Ok(project) => {
-                self.project_name_input = project.name.clone();
-                self.selected_component = None;
-                self.project = project;
-                self.dirty = false;
-                self.status = format!("Opened project from {}", path.display());
+        if self.busy {
+            return;
+        }
+
+        let path = PathBuf::from(self.project_path_input.trim());
+        let display_path = path.display().to_string();
+        let task_tx = self.task_tx.clone();
+
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-project-open".to_owned())
+            .spawn(move || {
+                let result = load_project(&path).map_err(|error| error.to_string());
+                let _ = task_tx.send(ProjectTaskResult::Opened { path, result });
+            });
+
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.status = format!("Opening project from {display_path}...");
             }
             Err(error) => {
-                self.status = format!("Open failed: {error}");
+                self.status = format!("Could not start project open worker: {error}");
+            }
+        }
+    }
+
+    fn collect_task_results(&mut self) {
+        loop {
+            match self.task_rx.try_recv() {
+                Ok(ProjectTaskResult::Saved { path, result }) => {
+                    self.busy = false;
+                    match result {
+                        Ok(()) => {
+                            self.dirty = false;
+                            self.status = format!("Saved project to {}", path.display());
+                        }
+                        Err(error) => {
+                            self.status = format!("Save failed: {error}");
+                        }
+                    }
+                }
+                Ok(ProjectTaskResult::Opened { path, result }) => {
+                    self.busy = false;
+                    match result {
+                        Ok(project) => {
+                            self.project_name_input = project.name.clone();
+                            self.selected_component = None;
+                            self.project = project;
+                            self.dirty = false;
+                            self.status = format!("Opened project from {}", path.display());
+                        }
+                        Err(error) => {
+                            self.status = format!("Open failed: {error}");
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.busy = false;
+                    self.status = "Project worker channel disconnected.".to_owned();
+                    break;
+                }
             }
         }
     }
@@ -149,34 +240,60 @@ impl MechaLabApp {
 
 impl eframe::App for MechaLabApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.collect_task_results();
+
+        if self.busy {
+            root.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+
         egui::Panel::top("main_toolbar").show(root, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("MechaLab");
                 ui.separator();
 
                 ui.label("Project");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.project_name_input).desired_width(150.0),
+                ui.add_enabled(
+                    !self.busy,
+                    egui::TextEdit::singleline(&mut self.project_name_input)
+                        .desired_width(150.0),
                 );
 
-                if ui.button("New").clicked() {
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("New"))
+                    .clicked()
+                {
                     self.new_project();
                 }
-                if ui.button("Add component").clicked() {
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Add component"))
+                    .clicked()
+                {
                     self.add_placeholder();
                 }
-                if ui.button("Save").clicked() {
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Save"))
+                    .clicked()
+                {
                     self.save_current_project();
                 }
-                if ui.button("Open").clicked() {
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Open"))
+                    .clicked()
+                {
                     self.open_project();
+                }
+
+                if self.busy {
+                    ui.spinner();
                 }
             });
 
             ui.horizontal(|ui| {
                 ui.label("Project file");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.project_path_input).desired_width(430.0),
+                ui.add_enabled(
+                    !self.busy,
+                    egui::TextEdit::singleline(&mut self.project_path_input)
+                        .desired_width(430.0),
                 );
                 ui.label("Path to project.json");
             });
@@ -253,7 +370,9 @@ impl eframe::App for MechaLabApp {
 
         egui::Panel::bottom("status_bar").show(root, |ui| {
             ui.horizontal(|ui| {
-                if self.dirty {
+                if self.busy {
+                    ui.colored_label(Color32::YELLOW, "● Working");
+                } else if self.dirty {
                     ui.colored_label(Color32::YELLOW, "● Unsaved changes");
                 } else {
                     ui.colored_label(Color32::LIGHT_GREEN, "● Saved");
