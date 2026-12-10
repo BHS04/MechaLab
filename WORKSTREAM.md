@@ -50,7 +50,7 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 
 ## Acceptance criteria
 
-- [x] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --exclude mechalab-desktop`, and `cargo check -p mechalab-desktop` passed with the command-session implementation in GitHub Actions ([PR run #48666031305](https://github.com/BHS04/MechaLab/actions/runs/48666031305)). The later documentation-only commits trigger a fresh run.
+- [x] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --exclude mechalab-desktop`, and `cargo check -p mechalab-desktop` passed with atomic command batches in GitHub Actions ([PR run #48666811266](https://github.com/BHS04/MechaLab/actions/runs/48666811266)). The latest documentation-only head is being rechecked.
 - [ ] App launches on the Ubuntu reference machine.
 - [ ] Create/save/close/reopen desktop flow passes an integration test.
 - [x] Native project Open/Save/Save As dialogs are integrated through the XDG Desktop Portal backend.
