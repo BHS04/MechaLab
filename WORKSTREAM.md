@@ -16,7 +16,7 @@ The first implementation slice contains:
 - A native egui/eframe 0.38 desktop shell using the current `App::ui` API.
 - A strict single-file JSON project schema v1 with project UUID identity, schema version, creation timestamp, and flat component records.
 - Project validation for format/schema, global duplicate IDs, blank names, unknown fields, non-finite transforms, quaternion normalization, and positive scales.
-- A protocol-neutral `mecha-application` crate with revision-checked project/component commands, candidate validation before commit, inverse-command undo/redo, and immutable document snapshots for background I/O.
+- A protocol-neutral `mecha-application` crate with revision-checked project/component commands, candidate validation before commit, atomic multi-command batches, inverse-command undo/redo, and immutable document snapshots for background I/O.
 - Savepoints tied to logical document states, so saving a snapshot cannot incorrectly clear dirty state after later edits.
 - Desktop component insertion and Undo/Redo controls routed through the application command session.
 - JSON project save/load with a temporary sibling file, file synchronization, and rename.
@@ -29,7 +29,7 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 ## Remaining scope
 
 - [ ] wgpu viewport prototype beyond the current egui placeholder.
-- [x] Initial document commands, revision checks, validated candidate/commit transactions, and bounded inverse-command undo/redo.
+- [x] Initial document commands, revision checks, atomic multi-command transactions, and bounded inverse-command undo/redo.
 - [x] Immutable document snapshots and exact logical-state savepoints for asynchronous save.
 - [ ] Broader document/application query services, change notifications, and command coverage for geometry, assembly, connections, and simulation domains.
 - [ ] Explicit transaction participants for future operations that span external assets, solver state, or integration processes.
@@ -76,7 +76,7 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 
 ## Test strategy
 
-Unit tests for IDs, transforms, schema validation, revision guards, atomic command failure, component rename/transform undo-redo, insertion-order restoration, savepoints, and history limits. Integration tests for project lifecycle; add migration tests only when a later schema version and explicit migration policy are introduced. Manual UI review with a screenshot. Run the empty-editor and simple-scene benchmark on the named reference machine.
+Unit tests for IDs, transforms, schema validation, revision guards, atomic single-command and batch failure, batch undo/redo as one step, component rename/transform undo-redo, insertion-order restoration, savepoints, and history limits. Integration tests for project lifecycle; add migration tests only when a later schema version and explicit migration policy are introduced. Manual UI review with a screenshot. Run the empty-editor and simple-scene benchmark on the named reference machine.
 
 ## Definition of done
 
