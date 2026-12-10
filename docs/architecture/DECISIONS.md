@@ -66,13 +66,13 @@ Use a versioned native project directory/package with a human-readable manifest 
 
 Design for approximately 4 GB RAM and integrated graphics. Lazy-load engines, use simplified collision geometry, bound caches and telemetry, and measure on a named reference machine. Do not claim support based on developer workstation tests alone.
 
-## ADR-0010 — MCP as a first-class, client-neutral interface
+## ADR-0010 — Optional MCP interface for external automation
 
-**Status:** Accepted architectural direction; transport and IPC details remain provisional.
+**Status:** Accepted product direction; implementation deferred until core APIs are stable.
 
-Expose a documented MCP interface for the active desktop document. The active document remains canonical; all writes pass through the same application-service and command/transaction path used by the desktop UI. A local IPC bridge separates protocol handling from domain and GUI internals. Support stdio and opt-in loopback Streamable HTTP. The custom AI agent uses the same client-neutral interface as third-party clients. Remote exposure is deferred pending a separate security review.
+MCP is an optional external integration adapter for independent automation clients, not a built-in AI feature. The desktop remains usable without MCP or AI software. MCP may expose stable application services over a live-document bridge; mutations must use the same validated, revision-aware transaction path as desktop operations. Protocol implementation must not block CAD, assembly, simulation, validation, or other core milestones.
 
-See [ADR-0010 — MCP server and live document control](ADR-0010-mcp-server-and-live-document-control.md) and [MCP Server Specification](../specifications/MCP_SERVER.md).
+See [ADR-0010 — optional MCP interface](ADR-0010-mcp-server-and-live-document-control.md) and [MCP Server Specification](../specifications/MCP_SERVER.md).
 
 ## Open decisions
 
