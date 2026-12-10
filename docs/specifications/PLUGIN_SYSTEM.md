@@ -112,9 +112,9 @@ MCP is an external application interface, not a plugin loading or execution mech
 - Tool handlers call approved application services and capability APIs; they do not load shared libraries, spawn arbitrary processes, or gain direct access to the plugin host.
 - MCP permissions and desktop approvals remain separate from plugin manifest permissions.
 - A third-party MCP client cannot register a plugin or obtain a capability merely by requesting it.
-- The custom MechaLab agent uses the same public MCP/application contract as other clients.
+- No first-party AI agent or provider integration is implied. Independently selected external clients use the same public MCP/application contract.
 
-See [MCP Server and Agent Integration](MCP_SERVER.md) for the live-document, transport, permission, and client compatibility contract.
+See [MCP Server and External Automation](MCP_SERVER.md) for the live-document, transport, permission, and client compatibility contract.
 
 ## 10. Security and reliability
 
