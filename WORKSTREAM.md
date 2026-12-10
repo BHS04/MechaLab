@@ -62,6 +62,10 @@ Do not select the production default solely from a README feature list. Use repr
 
 ## MCP integration boundary
 
+**Timing note:** This is a forward-compatibility contract only. It does not make MCP implementation part of this workstream's current milestone or block its engineering deliverables. Prioritize the validated engineering subsystem and stable standalone APIs; optional MCP exposure is owned by `work/mcp-integration` after those APIs mature.
+
+
+
 This workstream owns geometry services and asset contracts, not the MCP protocol server. MCP must call approved application services and geometry capabilities; it must never receive Truck/OCCT native handles or mutate a geometry backend directly.
 
 - Provide stable geometry asset IDs, immutable metadata/bounds summaries, import diagnostics, and capability/format support descriptions.
