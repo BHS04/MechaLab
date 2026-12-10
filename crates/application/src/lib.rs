@@ -155,10 +155,7 @@ impl DocumentSession {
         Self::new(document, Some(0))
     }
 
-    fn new(
-        document: ProjectDocument,
-        saved_state_id: Option<u64>,
-    ) -> Result<Self, SessionError> {
+    fn new(document: ProjectDocument, saved_state_id: Option<u64>) -> Result<Self, SessionError> {
         validate_project(&document)?;
 
         Ok(Self {
@@ -297,11 +294,7 @@ impl DocumentSession {
         self.revision = next_revision;
         self.current_state_id = entry.before_state_id;
 
-        Ok(self.receipt(
-            format!("Undo: {}", entry.label),
-            entry.affected_ids,
-            true,
-        ))
+        Ok(self.receipt(format!("Undo: {}", entry.label), entry.affected_ids, true))
     }
 
     /// Redo the latest undone command as a new revision.
@@ -333,11 +326,7 @@ impl DocumentSession {
         self.revision = next_revision;
         self.current_state_id = entry.after_state_id;
 
-        Ok(self.receipt(
-            format!("Redo: {}", entry.label),
-            entry.affected_ids,
-            true,
-        ))
+        Ok(self.receipt(format!("Redo: {}", entry.label), entry.affected_ids, true))
     }
 
     fn check_revision(&self, expected_revision: u64) -> Result<(), SessionError> {
@@ -375,10 +364,7 @@ impl DocumentSession {
 fn normalize_name(name: &str, entity: &str) -> Result<String, SessionError> {
     let normalized = name.trim();
     if normalized.is_empty() {
-        return Err(ProjectError::InvalidProject(format!(
-            "{entity} name cannot be empty"
-        ))
-        .into());
+        return Err(ProjectError::InvalidProject(format!("{entity} name cannot be empty")).into());
     }
     Ok(normalized.to_owned())
 }
@@ -409,9 +395,7 @@ fn apply_command(
             let component_id = component.id;
             document.components.insert(insertion_index, component);
             Ok(AppliedCommand {
-                inverse: DocumentCommand::RemoveComponent {
-                    component_id,
-                },
+                inverse: DocumentCommand::RemoveComponent { component_id },
                 affected_ids: vec![component_id],
             })
         }
