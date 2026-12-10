@@ -72,7 +72,7 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 
 ## Test strategy
 
-Unit tests for IDs, transforms, schema validation, and command application. Integration tests for project lifecycle and migration. Manual UI review with a screenshot. Run the empty-editor and simple-scene benchmark on the named reference machine.
+Unit tests for IDs, transforms, schema validation, and command application. Integration tests for project lifecycle; add migration tests only when a later schema version and explicit migration policy are introduced. Manual UI review with a screenshot. Run the empty-editor and simple-scene benchmark on the named reference machine.
 
 ## Definition of done
 
