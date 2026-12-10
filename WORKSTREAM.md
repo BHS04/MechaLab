@@ -59,7 +59,27 @@ Native in-process plugins are trusted code and are not sandboxed. Prefer process
 - [ ] CI executes formatting, linting, and tests on pull requests.
 - [ ] No plugin is described as sandboxed unless actual OS isolation is implemented and tested.
 
+## MCP and plugin boundary
+
+MCP is a client-facing application protocol, not a plugin execution or discovery mechanism. This branch owns plugin capability registration and external-engine IPC; it does not own the MCP protocol server.
+
+- MCP handlers call approved application services and registered capability interfaces. They do not load plugins, spawn arbitrary processes, or access plugin-host internals directly.
+- Plugins provide versioned capabilities; the host decides which capabilities are safe and supported to expose through curated MCP tools.
+- Plugin manifest permissions and MCP client permissions are separate authorization layers. An MCP client cannot grant a plugin new permissions or register new tools merely by requesting them.
+- Plugin operations exposed through MCP must use typed requests, scoped assets, validation, cancellation, timeouts, and structured diagnostics.
+- The custom MechaLab agent and third-party MCP clients use the same external contract. Do not create a privileged agent-only plugin API.
+- Keep plugin-worker IPC distinct from MCP transport and version its schemas independently.
+
+**MCP-related deliverables:** capability-to-application-service mapping; explicit exposure/permission policy; tests demonstrating that MCP requests cannot bypass plugin permissions or load untrusted code.
+
+**MCP-related acceptance criteria:**
+- [ ] MCP clients cannot register/load plugins or spawn processes through the plugin host.
+- [ ] Capability exposure is explicitly allowlisted and permission checked.
+- [ ] Plugin and MCP permissions are independently validated.
+- [ ] Plugin crashes or malformed messages cannot corrupt the active document or MCP session.
+
 ## Dependencies and contracts
+- Read [MCP Server and Agent Integration](docs/specifications/MCP_SERVER.md); this workstream supplies domain/capability operations while the MCP workstream owns protocol adapters and public tool schemas.
 
 - Coordinate with desktop foundation for host lifecycle and command submission.
 - Coordinate with engineering integrations for the MechaSim external-process protocol.
