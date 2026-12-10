@@ -33,7 +33,7 @@ An existing robotics environment and intended eventual game. MechaLab should exp
 9. Co-simulation with external domain engines through explicit time, unit, and signal contracts.
 10. Traceable validation findings and repeatable simulation results.
 11. Export paths suitable for AgriRobot.
-12. Provide a documented MCP interface so the custom AI agent and third-party clients can inspect and safely operate the active desktop project.
+12. Provide an optional, documented MCP interface for independent external automation tools and compatible clients to access supported MechaLab capabilities.
 
 ## 4. Explicit non-goals for the first release
 
@@ -44,7 +44,8 @@ An existing robotics environment and intended eventual game. MechaLab should exp
 - Running every solver and plugin in memory at all times.
 - Supporting arbitrary third-party native plugins as sandboxed code.
 - Guaranteeing physically accurate results without validated component data and solver verification.
-- Requiring an AI model, provider API key, or proprietary agent to use the core application.
+- Bundling a first-party AI assistant, agent runtime, model router, or model-provider integration.
+- Requiring AI software or an MCP client to use the core application.
 - Exposing a local desktop session through an unauthenticated public network listener.
 
 ## 5. Operating constraints
