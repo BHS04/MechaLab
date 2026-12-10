@@ -3,7 +3,7 @@
 **Branch:** `work/desktop-foundation`  
 **Primary owner:** Desktop / application-core maintainer (assign explicitly in GitHub)  
 **Priority:** P0 — foundational  
-**Status:** Desktop shell, strict native project schema v1, project persistence, native file dialogs, and unsaved-change flow implemented. Latest code changes require a fresh CI run before this status can be considered verified.
+**Status:** Desktop shell, strict native project schema v1, project persistence, native file dialogs, and unsaved-change flow implemented. The current branch head passes formatting, Clippy, library tests, and desktop compilation in GitHub Actions; native GUI/dialog behavior has not been manually exercised.
 
 ## Mission
 
@@ -45,10 +45,7 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 
 ## Acceptance criteria
 
-- [x] `cargo fmt --all -- --check` passes in the previous GitHub Actions run; rerun after current changes.
-- [x] `cargo clippy --workspace --all-targets -- -D warnings` passed in the previous GitHub Actions run; rerun after current changes.
-- [x] `cargo test --workspace --exclude mechalab-desktop` passed before the current strict-schema tests; rerun after current changes.
-- [x] `cargo check -p mechalab-desktop` passed before the current domain change; rerun after current changes.
+- [x] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --exclude mechalab-desktop`, and `cargo check -p mechalab-desktop` pass on the current branch head in GitHub Actions ([run #48637975491](https://github.com/BHS04/MechaLab/actions/runs/48637975491)).
 - [ ] App launches on the Ubuntu reference machine.
 - [ ] Create/save/close/reopen desktop flow passes an integration test.
 - [x] Native project Open/Save/Save As dialogs are integrated through the XDG Desktop Portal backend.
