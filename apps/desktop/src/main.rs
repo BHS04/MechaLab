@@ -1,4 +1,5 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
+use mecha_application::{DocumentCommand, DocumentSession, DocumentSnapshot};
 use mecha_domain::{Component, ProjectDocument};
 use mecha_project::{load_project, normalize_project_path, save_project};
 use rfd::FileDialog;
@@ -15,6 +16,7 @@ enum ProjectTaskResult {
     SavePathSelected(Option<PathBuf>),
     Saved {
         path: PathBuf,
+        snapshot: DocumentSnapshot,
         result: Result<(), String>,
     },
     Opened {
@@ -37,12 +39,11 @@ enum UnsavedDialogChoice {
 }
 
 struct MechaLabApp {
-    project: ProjectDocument,
+    session: DocumentSession,
     project_name_input: String,
     current_file: Option<PathBuf>,
     selected_component: Option<Uuid>,
     status: String,
-    dirty: bool,
     busy: bool,
     show_unsaved_dialog: bool,
     pending_document_action: Option<PendingDocumentAction>,
@@ -53,15 +54,16 @@ struct MechaLabApp {
 impl Default for MechaLabApp {
     fn default() -> Self {
         let project = ProjectDocument::new("Untitled Project");
+        let session = DocumentSession::new_clean(project.clone())
+            .expect("a new empty project must satisfy the project schema");
         let (task_tx, task_rx) = mpsc::channel();
 
         Self {
             project_name_input: project.name.clone(),
-            project,
+            session,
             current_file: None,
             selected_component: None,
             status: "Ready. Create a project or open an existing project.".to_owned(),
-            dirty: false,
             busy: false,
             show_unsaved_dialog: false,
             pending_document_action: None,
@@ -82,7 +84,7 @@ impl MechaLabApp {
             return;
         }
 
-        if self.dirty {
+        if self.session.is_dirty() {
             self.pending_document_action = Some(action);
             self.show_unsaved_dialog = true;
             return;
@@ -99,20 +101,90 @@ impl MechaLabApp {
     }
 
     fn create_new_project(&mut self) {
-        self.project = ProjectDocument::new(self.project_name_input.clone());
-        self.current_file = None;
-        self.selected_component = None;
-        self.dirty = true;
-        self.status = format!("Created new project: {}", self.project.name);
+        let project = ProjectDocument::new(self.session.document()_name_input.clone());
+        match DocumentSession::new_unsaved(project) {
+            Ok(session) => {
+                self.session = session;
+                self.current_file = None;
+                self.selected_component = None;
+                self.status = format!(
+                    "Created new project: {}",
+                    self.session.document().name
+                );
+            }
+            Err(error) => {
+                self.status = format!("Could not create project session: {error}");
+            }
+        }
     }
 
     fn add_placeholder(&mut self) {
-        let next_number = self.project.components.len() + 1;
+        let next_number = self.session.document().components.len() + 1;
         let component = Component::placeholder(format!("Component {next_number}"));
-        self.selected_component = Some(component.id);
-        self.project.components.push(component);
-        self.dirty = true;
-        self.status = "Added a placeholder component. No CAD geometry is attached yet.".to_owned();
+        let result = self.session.execute(
+            DocumentCommand::AddComponent {
+                component: component.clone(),
+                index: None,
+            },
+            self.session.revision(),
+        );
+
+        match result {
+            Ok(receipt) if receipt.changed => {
+                self.selected_component = Some(component.id);
+                self.status = format!(
+                    "{}. No CAD geometry is attached yet.",
+                    receipt.command
+                );
+            }
+            Ok(_) => {
+                self.status = "The component command made no document change.".to_owned();
+            }
+            Err(error) => {
+                self.status = format!("Could not add component: {error}");
+            }
+        }
+    }
+
+    fn undo_document_command(&mut self) {
+        if self.busy {
+            return;
+        }
+
+        match self.session.undo(self.session.revision()) {
+            Ok(receipt) => {
+                self.retain_valid_selection();
+                self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+            }
+            Err(error) => self.status = format!("Undo failed: {error}"),
+        }
+    }
+
+    fn redo_document_command(&mut self) {
+        if self.busy {
+            return;
+        }
+
+        match self.session.redo(self.session.revision()) {
+            Ok(receipt) => {
+                self.retain_valid_selection();
+                self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+            }
+            Err(error) => self.status = format!("Redo failed: {error}"),
+        }
+    }
+
+    fn retain_valid_selection(&mut self) {
+        if self.selected_component.is_some_and(|selected_id| {
+            !self
+                .session
+                .document()
+                .components
+                .iter()
+                .any(|component| component.id == selected_id)
+        }) {
+            self.selected_component = None;
+        }
     }
 
     fn save_current_project(&mut self) {
@@ -220,7 +292,8 @@ impl MechaLabApp {
         };
 
         let display_path = path.display().to_string();
-        let project_snapshot = self.project.clone();
+        let snapshot = self.session.snapshot();
+        let project_snapshot = snapshot.document().clone();
         let task_tx = self.task_tx.clone();
 
         let spawn_result = thread::Builder::new()
@@ -228,7 +301,11 @@ impl MechaLabApp {
             .spawn(move || {
                 let result =
                     save_project(&path, &project_snapshot).map_err(|error| error.to_string());
-                let _ = task_tx.send(ProjectTaskResult::Saved { path, result });
+                let _ = task_tx.send(ProjectTaskResult::Saved {
+                    path,
+                    snapshot,
+                    result,
+                });
             });
 
         match spawn_result {
@@ -282,8 +359,6 @@ impl MechaLabApp {
             UnsavedDialogChoice::Discard => {
                 let action = self.pending_document_action.take();
                 self.show_unsaved_dialog = false;
-                self.dirty = false;
-
                 if let Some(action) = action {
                     self.execute_document_action(action);
                 }
@@ -316,17 +391,29 @@ impl MechaLabApp {
                         }
                     }
                 }
-                Ok(ProjectTaskResult::Saved { path, result }) => {
+                Ok(ProjectTaskResult::Saved {
+                    path,
+                    snapshot,
+                    result,
+                }) => {
                     self.busy = false;
                     match result {
                         Ok(()) => {
-                            self.current_file = Some(path.clone());
-                            self.dirty = false;
-                            self.status = format!("Saved project to {}", path.display());
+                            match self.session.mark_saved(&snapshot) {
+                                Ok(()) => {
+                                    self.current_file = Some(path.clone());
+                                    self.status = format!("Saved project to {}", path.display());
 
-                            if let Some(action) = self.pending_document_action.take() {
-                                self.show_unsaved_dialog = false;
-                                self.execute_document_action(action);
+                                    if let Some(action) = self.pending_document_action.take() {
+                                        self.show_unsaved_dialog = false;
+                                        self.execute_document_action(action);
+                                    }
+                                }
+                                Err(error) => {
+                                    self.status =
+                                        format!("Saved file, but could not update savepoint: {error}");
+                                    self.restore_unsaved_prompt_if_needed();
+                                }
                             }
                         }
                         Err(error) => {
@@ -339,14 +426,22 @@ impl MechaLabApp {
                     self.busy = false;
                     match result {
                         Ok(project) => {
-                            self.project_name_input = project.name.clone();
-                            self.selected_component = None;
-                            self.project = project;
-                            self.current_file = Some(path.clone());
-                            self.dirty = false;
-                            self.pending_document_action = None;
-                            self.show_unsaved_dialog = false;
-                            self.status = format!("Opened project from {}", path.display());
+                            match DocumentSession::new_clean(project) {
+                                Ok(session) => {
+                                    self.session.document()_name_input = session.document().name.clone();
+                                    self.selected_component = None;
+                                    self.session = session;
+                                    self.current_file = Some(path.clone());
+                                    self.pending_document_action = None;
+                                    self.show_unsaved_dialog = false;
+                                    self.status =
+                                        format!("Opened project from {}", path.display());
+                                }
+                                Err(error) => {
+                                    self.status =
+                                        format!("Opened data could not become a session: {error}");
+                                }
+                            }
                         }
                         Err(error) => {
                             self.status = format!("Open failed: {error}");
@@ -493,7 +588,7 @@ impl eframe::App for MechaLabApp {
                 ui.label("New project name");
                 ui.add_enabled(
                     !self.busy,
-                    egui::TextEdit::singleline(&mut self.project_name_input).desired_width(150.0),
+                    egui::TextEdit::singleline(&mut self.session.document()_name_input).desired_width(150.0),
                 );
 
                 if ui
@@ -519,6 +614,18 @@ impl eframe::App for MechaLabApp {
                     .clicked()
                 {
                     self.choose_save_as_file();
+                }
+                if ui
+                    .add_enabled(!self.busy && self.session.can_undo(), egui::Button::new("Undo"))
+                    .clicked()
+                {
+                    self.undo_document_command();
+                }
+                if ui
+                    .add_enabled(!self.busy && self.session.can_redo(), egui::Button::new("Redo"))
+                    .clicked()
+                {
+                    self.redo_document_command();
                 }
                 if ui
                     .add_enabled(!self.busy, egui::Button::new("Add component"))
@@ -547,16 +654,16 @@ impl eframe::App for MechaLabApp {
             .resizable(true)
             .show(root, |ui| {
                 ui.heading("Project");
-                ui.label(self.project.name.as_str());
-                ui.small(format!("ID: {}", self.project.project_id));
+                ui.label(self.session.document().name.as_str());
+                ui.small(format!("ID: {}", self.session.document().project_id));
                 ui.separator();
                 ui.heading("Components");
 
-                if self.project.components.is_empty() {
+                if self.session.document().components.is_empty() {
                     ui.weak("No components yet.");
                 }
 
-                for component in &self.project.components {
+                for component in &self.session.document().components {
                     let selected = self.selected_component == Some(component.id);
                     if ui
                         .selectable_label(selected, component.name.as_str())
@@ -615,7 +722,7 @@ impl eframe::App for MechaLabApp {
             ui.horizontal(|ui| {
                 if self.busy {
                     ui.colored_label(Color32::YELLOW, "● Working");
-                } else if self.dirty {
+                } else if self.session.is_dirty() {
                     ui.colored_label(Color32::YELLOW, "● Unsaved changes");
                 } else if self.current_file.is_some() {
                     ui.colored_label(Color32::LIGHT_GREEN, "● Saved");
@@ -625,7 +732,7 @@ impl eframe::App for MechaLabApp {
                 ui.separator();
                 ui.label(&self.status);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.small(format!("{} component(s)", self.project.components.len()));
+                    ui.small(format!("{} component(s)", self.session.document().components.len()));
                 });
             });
         });
