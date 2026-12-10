@@ -18,7 +18,7 @@ impl Default for MechaLabApp {
         let project = ProjectDocument::new("Untitled Project");
         Self {
             project_name_input: project.name.clone(),
-            project: project,
+            project,
             project_path_input: "./projects/untitled/project.json".to_owned(),
             selected_component: None,
             status: "Ready. Create a project or open an existing project.json file.".to_owned(),
