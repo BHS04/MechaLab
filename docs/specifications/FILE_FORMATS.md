@@ -23,7 +23,7 @@ robot-project.mechalab/
 │   └── textures/
 ├── integrations/
 │   ├── mechasim.json
-│   └── agrrobot.json
+│   └── agribot.json
 ├── results/
 │   └── run-index.json
 └── cache/                 # disposable; never required to reopen the project
