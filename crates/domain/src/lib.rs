@@ -8,10 +8,18 @@ use uuid::Uuid;
 pub const PROJECT_FORMAT: &str = "mechalab-project";
 
 /// The newest project schema understood by this build.
+///
+/// This is an integer schema generation, independent of the application
+/// release version (for example, application 0.1.0 uses schema 1).
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// A persistent project document.
+///
+/// Schema v1 deliberately stores only the project identity, metadata, and a
+/// flat collection of component records. Definitions/instances, assets,
+/// documents, joints, ports, and simulation models are future schema work.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectDocument {
     pub format: String,
     pub schema_version: u32,
@@ -50,11 +58,12 @@ impl ProjectDocument {
     }
 }
 
-/// A component occurrence in a project.
+/// A component record stored directly in the project document.
 ///
-/// Geometry and simulation models are intentionally references to be added
-/// later; this first slice does not pretend that a placeholder is CAD geometry.
+/// In schema v1 this is not yet a reusable component definition/instance
+/// relationship, and it does not imply that geometry is present.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Component {
     pub id: Uuid,
     pub name: String,
@@ -75,7 +84,10 @@ impl Component {
     }
 }
 
-/// Current component categories. This enum is intentionally small in v0.1.
+/// Component categories supported by schema v1.
+///
+/// The serialized values are exactly: `placeholder`, `part`, `assembly`,
+/// and `reference`. `placeholder` is an editor placeholder, not CAD geometry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComponentKind {
@@ -85,11 +97,21 @@ pub enum ComponentKind {
     Reference,
 }
 
-/// Canonical transform for the first project schema.
+/// Canonical placement record for schema v1.
 ///
-/// Coordinates are meters in a right-handed, Z-up world. Quaternions are
-/// serialized in [x, y, z, w] order. Scale is dimensionless.
+/// - Position is in meters in the project world frame.
+/// - The project world is right-handed, with +Z up.
+/// - Rotation is a unit quaternion in [x, y, z, w] order. It represents the
+///   active rotation from component-local axes into the project world frame.
+/// - Scale is dimensionless, positive, and applied on component-local axes
+///   before rotation.
+///
+/// Point transformation semantics are: p_world = position + R(rotation) *
+/// (scale component-wise multiplied by p_local). Transform math and geometry
+/// operations must be covered by their own numerical tests before use by a
+/// geometry backend.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Transform {
     pub position_m: [f64; 3],
     pub rotation_xyzw: [f64; 4],
@@ -134,5 +156,25 @@ mod tests {
         assert_eq!(component.name, "Chassis");
         assert_eq!(component.kind, ComponentKind::Placeholder);
         assert_eq!(component.transform, Transform::identity());
+    }
+
+    #[test]
+    fn component_kinds_serialize_with_the_v1_wire_names() {
+        assert_eq!(
+            serde_json::to_string(&ComponentKind::Placeholder).unwrap(),
+            "\"placeholder\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ComponentKind::Part).unwrap(),
+            "\"part\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ComponentKind::Assembly).unwrap(),
+            "\"assembly\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ComponentKind::Reference).unwrap(),
+            "\"reference\""
+        );
     }
 }
