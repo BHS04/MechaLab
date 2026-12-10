@@ -101,7 +101,7 @@ impl MechaLabApp {
     }
 
     fn create_new_project(&mut self) {
-        let project = ProjectDocument::new(self.session.document()_name_input.clone());
+        let project = ProjectDocument::new(self.project_name_input.clone());
         match DocumentSession::new_unsaved(project) {
             Ok(session) => {
                 self.session = session;
@@ -428,7 +428,7 @@ impl MechaLabApp {
                         Ok(project) => {
                             match DocumentSession::new_clean(project) {
                                 Ok(session) => {
-                                    self.session.document()_name_input = session.document().name.clone();
+                                    self.project_name_input = session.document().name.clone();
                                     self.selected_component = None;
                                     self.session = session;
                                     self.current_file = Some(path.clone());
@@ -588,7 +588,7 @@ impl eframe::App for MechaLabApp {
                 ui.label("New project name");
                 ui.add_enabled(
                     !self.busy,
-                    egui::TextEdit::singleline(&mut self.session.document()_name_input).desired_width(150.0),
+                    egui::TextEdit::singleline(&mut self.project_name_input).desired_width(150.0),
                 );
 
                 if ui
