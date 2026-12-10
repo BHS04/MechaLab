@@ -19,14 +19,12 @@ Achievements:
 - [ ] Prototype a separate four-bar position-constraint solver; do not assume the physics engine is a CAD assembly solver.
 - [ ] Inventory MechaSim's real APIs, file formats, licensing, and execution model.
 - [ ] Decide the first native project schema and plugin boundary after prototypes.
-- [ ] Prototype the protocol-neutral application-service boundary and local IPC needed for MCP clients to reach the active document.
-- [ ] Evaluate the official Rust MCP SDK against at least two target MCP clients; document protocol/transport compatibility and memory cost.
 
 **Exit gate:** A short decision record contains results, limitations, build instructions, and measured resource use for each experiment.
 
 ## Phase 1 — Desktop and project foundation
 
-**Objective:** Deliver a usable application shell, durable engineering document model, and client-neutral application boundary.
+**Objective:** Deliver a usable application shell and durable engineering document model. Keep clean application-service boundaries for the desktop and future integrations.
 
 Achievements:
 - [ ] Rust workspace builds on the Linux reference machine.
@@ -34,11 +32,10 @@ Achievements:
 - [ ] Create, save, close, and reopen a project.
 - [ ] Stable IDs, SI units, coordinate conventions, and schema versioning exist.
 - [ ] Document commands support validation, serialized transactions, document revisions, and a basic undo/redo strategy.
-- [ ] The UI and future external clients share protocol-neutral application services; no client mutates document state directly.
-- [ ] A read-only MCP stdio prototype can inspect the live, unsaved document through a local desktop bridge.
+- [ ] UI actions use validated document/application operations rather than mutating engineering internals directly.
 - [ ] CI runs formatting, linting, and tests.
 
-**Exit gate:** A saved sample project can be reopened without losing component identity or transforms; a compatible MCP client can read the active unsaved document through the documented application boundary.
+**Exit gate:** A saved sample project can be reopened without losing component identity or transforms, with document integrity and lifecycle tests passing.
 
 ## Phase 2 — Geometry and assembly
 
@@ -106,8 +103,8 @@ Candidate work, not first-release commitments:
 - Hydraulic/pneumatic co-simulation via MechaSim.
 - Thermal and structural solver adapters.
 - Scripting and third-party plugin SDK.
-- Custom MechaLab AI agent and public MCP developer ecosystem, built on the same client-neutral tools/resources interface.
-- Authenticated remote MCP access only after a dedicated threat model, security review, and explicit opt-in design.
+- Optional MCP adapter for third-party automation clients, after the relevant application and engineering APIs are stable.
+- Any remote MCP access only after a dedicated threat model, security review, and explicit opt-in design.
 - Additional operating systems and GPU backends.
 - Component library and manufacturer-data management.
 
