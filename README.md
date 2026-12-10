@@ -63,7 +63,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Capability | Status |
 |---|---|
 | Repository and architecture baseline | Initialized |
-| Desktop shell and project lifecycle | Native project dialogs, persistence, and unsaved-change protection implemented; CI verification in progress |
+| Desktop shell and project lifecycle | Native project dialogs, persistence, and unsaved-change protection implemented; latest CI passes |
 | 3D viewport and geometry import | Viewport placeholder only; geometry import not started |
 | Parametric CAD authoring | Research / later phase |
 | Assembly and kinematic solver | Not started |
