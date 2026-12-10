@@ -110,6 +110,28 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
     Ok(())
 }
 
+
+/// Normalize a user-selected project path to the supported JSON project format.
+///
+/// A missing extension is filled in with `.json`. Other extensions are
+/// rejected so a project document is not accidentally written over an unrelated
+/// file type.
+pub fn normalize_project_path(mut path: PathBuf) -> Result<PathBuf, ProjectError> {
+    match path.extension().and_then(|extension| extension.to_str()) {
+        None => {
+            path.set_extension("json");
+        }
+        Some(extension) if extension.eq_ignore_ascii_case("json") => {}
+        Some(extension) => {
+            return Err(ProjectError::InvalidProject(format!(
+                "unsupported project extension .{extension}; MechaLab projects currently use .json"
+            )));
+        }
+    }
+
+    Ok(path)
+}
+
 /// Save a project JSON document using a temporary sibling file.
 ///
 /// This is an atomic rename on the Linux target filesystem when source and
@@ -217,6 +239,28 @@ mod tests {
         validate_project(&project).expect("starter project fixture should satisfy invariants");
         assert_eq!(project.name, "Starter Rover");
         assert_eq!(project.components.len(), 1);
+    }
+
+
+    #[test]
+    fn project_extension_is_added_when_missing() {
+        let path = normalize_project_path(PathBuf::from("/tmp/rover"))
+            .expect("extension should be added");
+        assert_eq!(path, PathBuf::from("/tmp/rover.json"));
+    }
+
+    #[test]
+    fn project_extension_is_case_insensitive() {
+        let path = normalize_project_path(PathBuf::from("/tmp/rover.JSON"))
+            .expect("JSON extension should be accepted");
+        assert_eq!(path, PathBuf::from("/tmp/rover.JSON"));
+    }
+
+    #[test]
+    fn unsupported_project_extension_is_rejected() {
+        let error = normalize_project_path(PathBuf::from("/tmp/rover.step"))
+            .expect_err("STEP is not a project document");
+        assert!(matches!(error, ProjectError::InvalidProject(_)));
     }
 
     #[test]
