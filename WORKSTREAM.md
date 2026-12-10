@@ -71,7 +71,7 @@ MCP is a client-facing application protocol, not a plugin execution or discovery
 - Plugins provide versioned capabilities; the host decides which capabilities are safe and supported to expose through curated MCP tools.
 - Plugin manifest permissions and MCP client permissions are separate authorization layers. An MCP client cannot grant a plugin new permissions or register new tools merely by requesting them.
 - Plugin operations exposed through MCP must use typed requests, scoped assets, validation, cancellation, timeouts, and structured diagnostics.
-- The custom MechaLab agent and third-party MCP clients use the same external contract. Do not create a privileged agent-only plugin API.
+- All independently selected external MCP clients use the same documented contract. Do not create a privileged client-specific plugin API.
 - Keep plugin-worker IPC distinct from MCP transport and version its schemas independently.
 
 **MCP-related deliverables:** capability-to-application-service mapping; explicit exposure/permission policy; tests demonstrating that MCP requests cannot bypass plugin permissions or load untrusted code.
