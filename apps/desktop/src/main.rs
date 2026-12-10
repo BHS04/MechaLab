@@ -144,10 +144,12 @@ impl MechaLabApp {
                     .set_title("Save MechaLab Project")
                     .add_filter("MechaLab project (*.json)", &["json"]);
 
-                if let Some(directory) = current_file.as_ref().and_then(|path| path.parent()) {
-                    if directory.is_dir() {
-                        dialog = dialog.set_directory(directory);
-                    }
+                if let Some(directory) = current_file
+                    .as_ref()
+                    .and_then(|path| path.parent())
+                    .filter(|directory| directory.is_dir())
+                {
+                    dialog = dialog.set_directory(directory);
                 }
 
                 let suggested_name = current_file
@@ -184,10 +186,12 @@ impl MechaLabApp {
                     .set_title("Open MechaLab Project")
                     .add_filter("MechaLab project (*.json)", &["json"]);
 
-                if let Some(directory) = current_file.as_ref().and_then(|path| path.parent()) {
-                    if directory.is_dir() {
-                        dialog = dialog.set_directory(directory);
-                    }
+                if let Some(directory) = current_file
+                    .as_ref()
+                    .and_then(|path| path.parent())
+                    .filter(|directory| directory.is_dir())
+                {
+                    dialog = dialog.set_directory(directory);
                 }
 
                 let selected = dialog.pick_file();
