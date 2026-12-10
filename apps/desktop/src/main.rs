@@ -209,7 +209,7 @@ impl MechaLabApp {
         let path = match normalize_project_path(path) {
             Ok(path) => path,
             Err(error) => {
-                self.status = error;
+                self.status = error.to_string();
                 self.restore_unsaved_prompt_if_needed();
                 return;
             }
