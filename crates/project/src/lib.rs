@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn invalid_project_file_is_not_modified_by_load() {
         let path = temporary_project_path();
-        let original = br#"{"format":"mechalab-project","schema_version":99,"future":"keep me"}"#;
+        let original = br#"{"format":"mechalab-project","schema_version":99,"project_id":"00000000-0000-4000-8000-000000000001","name":"Future Project","created_at_unix_ms":0,"components":[]}"#;
         fs::write(&path, original).expect("fixture should be written");
 
         let error = load_project(&path).expect_err("future project must fail to load");
