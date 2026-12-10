@@ -156,8 +156,7 @@ impl eframe::App for MechaLabApp {
 
                 ui.label("Project");
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.project_name_input)
-                        .desired_width(150.0),
+                    egui::TextEdit::singleline(&mut self.project_name_input).desired_width(150.0),
                 );
 
                 if ui.button("New").clicked() {
@@ -177,8 +176,7 @@ impl eframe::App for MechaLabApp {
             ui.horizontal(|ui| {
                 ui.label("Project file");
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.project_path_input)
-                        .desired_width(430.0),
+                    egui::TextEdit::singleline(&mut self.project_path_input).desired_width(430.0),
                 );
                 ui.label("Path to project.json");
             });
@@ -244,7 +242,9 @@ impl eframe::App for MechaLabApp {
                             component.transform.scale[2]
                         ));
                         ui.separator();
-                        ui.weak("Geometry and joint properties will be added in later workstreams.");
+                        ui.weak(
+                            "Geometry and joint properties will be added in later workstreams.",
+                        );
                     }
                 } else {
                     ui.weak("Select a component to inspect its properties.");
@@ -261,10 +261,7 @@ impl eframe::App for MechaLabApp {
                 ui.separator();
                 ui.label(&self.status);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.small(format!(
-                        "{} component(s)",
-                        self.project.components.len()
-                    ));
+                    ui.small(format!("{} component(s)", self.project.components.len()));
                 });
             });
         });
