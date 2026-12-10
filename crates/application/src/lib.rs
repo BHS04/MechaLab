@@ -114,9 +114,9 @@ pub enum SessionError {
 
 #[derive(Clone, Debug)]
 struct HistoryEntry {
-    forward: DocumentCommand,
-    inverse: DocumentCommand,
-    label: &'static str,
+    forward: Vec<DocumentCommand>,
+    inverse: Vec<DocumentCommand>,
+    label: String,
     affected_ids: Vec<Uuid>,
     before_state_id: u64,
     after_state_id: u64,
@@ -229,15 +229,45 @@ impl DocumentSession {
         command: DocumentCommand,
         expected_revision: u64,
     ) -> Result<CommandReceipt, SessionError> {
+        self.execute_batch(vec![command], expected_revision)
+    }
+
+    /// Execute several commands as one atomic transaction and one history step.
+    ///
+    /// All commands use the same observed revision. The candidate document is
+    /// validated after the full batch; if any command or final validation fails,
+    /// no command in the batch is committed.
+    pub fn execute_batch(
+        &mut self,
+        commands: Vec<DocumentCommand>,
+        expected_revision: u64,
+    ) -> Result<CommandReceipt, SessionError> {
         self.check_revision(expected_revision)?;
 
-        let label = command.label();
+        let label = match commands.as_slice() {
+            [] => "Empty transaction".to_owned(),
+            [command] => command.label().to_owned(),
+            _ => format!("Transaction ({} commands)", commands.len()),
+        };
+
         let mut candidate = self.document.clone();
-        let applied = apply_command(&mut candidate, &command)?;
+        let mut inverse_commands = Vec::with_capacity(commands.len());
+        let mut affected_ids = Vec::new();
+
+        for command in &commands {
+            let applied = apply_command(&mut candidate, command)?;
+            inverse_commands.push(applied.inverse);
+            for affected_id in applied.affected_ids {
+                if !affected_ids.contains(&affected_id) {
+                    affected_ids.push(affected_id);
+                }
+            }
+        }
+
         validate_project(&candidate)?;
 
         if candidate == self.document {
-            return Ok(self.receipt(label, applied.affected_ids, false));
+            return Ok(self.receipt(label, affected_ids, false));
         }
 
         let next_revision = self.next_revision()?;
@@ -245,12 +275,13 @@ impl DocumentSession {
         let following_state_id = after_state_id
             .checked_add(1)
             .ok_or(SessionError::StateIdExhausted)?;
+        inverse_commands.reverse();
 
         let entry = HistoryEntry {
-            forward: command,
-            inverse: applied.inverse,
-            label,
-            affected_ids: applied.affected_ids.clone(),
+            forward: commands,
+            inverse: inverse_commands,
+            label: label.clone(),
+            affected_ids: affected_ids.clone(),
             before_state_id: self.current_state_id,
             after_state_id,
         };
@@ -265,7 +296,7 @@ impl DocumentSession {
         }
         self.redo_stack.clear();
 
-        Ok(self.receipt(label, applied.affected_ids, true))
+        Ok(self.receipt(label, affected_ids, true))
     }
 
     /// Undo the latest committed command as a new revision.
@@ -278,7 +309,9 @@ impl DocumentSession {
             .ok_or(SessionError::NothingToUndo)?;
 
         let mut candidate = self.document.clone();
-        apply_command(&mut candidate, &entry.inverse)?;
+        for command in &entry.inverse {
+            apply_command(&mut candidate, command)?;
+        }
         validate_project(&candidate)?;
 
         if candidate == self.document {
@@ -307,7 +340,9 @@ impl DocumentSession {
             .ok_or(SessionError::NothingToRedo)?;
 
         let mut candidate = self.document.clone();
-        apply_command(&mut candidate, &entry.forward)?;
+        for command in &entry.forward {
+            apply_command(&mut candidate, command)?;
+        }
         validate_project(&candidate)?;
 
         if candidate == self.document {
