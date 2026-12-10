@@ -62,9 +62,9 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 
 | Capability | Status |
 |---|---|
-| Repository and architecture baseline | In progress |
-| Desktop shell and project lifecycle | Not started |
-| 3D viewport and geometry import | Not started |
+| Repository and architecture baseline | Initialized |
+| Desktop shell and project lifecycle | Initial prototype committed; CI verification in progress |
+| 3D viewport and geometry import | Viewport placeholder only; geometry import not started |
 | Parametric CAD authoring | Research / later phase |
 | Assembly and kinematic solver | Not started |
 | Rigid-body physics | Not started |
