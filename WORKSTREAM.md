@@ -68,7 +68,28 @@ Connect MechaLab's canonical engineering model to KiCad, MechaSim, and AgriRobot
 - [ ] Exported robot loads in the actual AgriRobot consumer.
 - [ ] Coordinate conversion and joint mapping are covered by fixtures.
 
+## MCP integration boundary
+
+This workstream owns verified integration adapters and their typed operations, not an independent MCP server. The MCP adapter may expose selected integration workflows only through the shared application-service/capability layer.
+
+- Candidate tools may inspect adapter availability and capabilities, validate imported PCB mappings, request supported imports/exports, inspect co-simulation status, and retrieve diagnostics.
+- Do not invent MechaSim endpoints, KiCad capabilities, or AgriRobot features. Only expose operations proven by each adapter's compatibility inventory.
+- Operations that start/stop external engines, overwrite exports, or create other external side effects require explicit permission and the desktop approval policy.
+- Use typed inputs/outputs with stable MechaLab IDs, explicit units, coordinate frames, protocol versions, and structured error states.
+- Long-running imports, exports, and co-simulation tasks return operation/job IDs and support progress, cancellation, timeout, and crash diagnostics.
+- Never expose arbitrary external process execution, raw shell commands, unrestricted paths, or credentials through MCP.
+- The MCP integration workstream owns protocol/tool schemas; this branch owns the verified integration operations.
+
+**MCP-related deliverables:** client-safe adapter capability descriptors; typed operation requests/results; asynchronous job and diagnostic contracts; approval requirements for external side effects.
+
+**MCP-related acceptance criteria:**
+- [ ] Every MCP-exposed integration operation maps to a verified adapter capability.
+- [ ] External side effects are permission-checked and approved according to policy.
+- [ ] Failures/timeouts preserve the project and return structured diagnostics.
+- [ ] No tool exposes arbitrary command execution, secrets, or unrestricted filesystem access.
+
 ## Dependencies and contracts
+- Read [MCP Server and Agent Integration](docs/specifications/MCP_SERVER.md); this workstream supplies domain/capability operations while the MCP workstream owns protocol adapters and public tool schemas.
 
 - Requires the project ID/asset model and typed ports.
 - Requires plugin-platform IPC and capability registration.
