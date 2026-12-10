@@ -2,7 +2,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_domain::{Component, ProjectDocument};
 use mecha_project::{load_project, save_project};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
     thread,
     time::Duration,
