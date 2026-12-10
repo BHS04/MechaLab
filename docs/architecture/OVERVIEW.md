@@ -111,7 +111,15 @@ The UI thread must not block on CAD import, IPC, or solver steps. Data crossing 
 - Incomplete or stale simulation outputs must be marked as such.
 - Failed project migrations must preserve the original file and provide a backup/recovery path.
 
-## 8. Related documents
+## 8. Agent and MCP access
+
+MCP is an application-boundary adapter, not a domain-layer dependency. The desktop process owns the active in-memory project and is the single writer for document changes. The UI and MCP clients use the same protocol-neutral application services, typed commands, validation, transaction manager, revision checks, and undo/redo path.
+
+The preferred topology is a separate MCP bridge connected to the desktop through authenticated local IPC. Standard stdio clients and an opt-in Streamable HTTP endpoint reach the same active document without exposing GUI internals or creating a second document copy. Local HTTP binds to loopback only by default; remote access requires a separate security design.
+
+The custom MechaLab agent is one client of this interface, not a privileged alternative API. The core remains usable with no AI provider configured. See [MCP Server and Agent Integration](../specifications/MCP_SERVER.md) and [ADR-0010](ADR-0010-mcp-server-and-live-document-control.md).
+
+## 9. Related documents
 
 - [Decision register](DECISIONS.md)
 - [Engineering data model](../specifications/ENGINEERING_MODEL.md)
