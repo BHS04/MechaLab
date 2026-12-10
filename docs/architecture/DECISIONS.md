@@ -1,0 +1,77 @@
+# Architecture Decision Register
+
+This file is the index of architecture decisions. Detailed changes should be recorded as numbered ADR files under this directory. A decision marked **Provisional** must not be treated as a proven implementation choice.
+
+## ADR-0001 — Rust core and modular monolith
+
+**Status:** Accepted for initial implementation.
+
+Use Rust for the core and begin as a modular monolith with strict crate boundaries. Avoid microservices until there is an observed need for process isolation or independent deployment.
+
+**Reason:** A single-process editor is easier to ship and more memory-efficient on a low-end machine. Internal interfaces preserve future modularity.
+
+## ADR-0002 — Hybrid CAD kernel
+
+**Status:** Provisional; proof-of-concept required.
+
+Evaluate Truck as the Rust-native geometry backend and OCCT as an optional mature backend. Keep both behind a geometry API. Do not load two kernels unnecessarily or exchange backend-native objects directly.
+
+**Required evidence:** Representative STEP import/export, primitive/boolean operations, shape validity, tessellation quality, memory, performance, and licensing review on the reference machine.
+
+References: [Truck](https://github.com/ricosjp/truck), [OCCT documentation and license](https://occt3d.com/dev/doc/overview/html/).
+
+## ADR-0003 — Plugin execution modes
+
+**Status:** Accepted direction; detailed ABI remains to be designed.
+
+Support built-in capabilities first, trusted native plugins through a versioned C-compatible ABI later, and independent external engines through IPC. Native plugins are not sandboxed. External processes are preferred for independent or untrusted engines.
+
+Rust's native ABI is not a stable cross-version plugin contract. Do not expose Rust trait objects, `String`, `Vec`, or references over an FFI boundary.
+
+## ADR-0004 — Units and coordinate conventions
+
+**Status:** Accepted.
+
+Use SI units internally: meters, kilograms, seconds, radians, kelvin, volts, amperes, pascals, and cubic meters per second as applicable. Use right-handed coordinates and Z-up in the canonical scene. Use explicit transforms at import/export boundaries. Quaternion component ordering must be documented in every serialized schema.
+
+## ADR-0005 — Kinematics and physics are separate
+
+**Status:** Accepted.
+
+A CAD assembly solver handles geometric constraints, mobility, and position closure. A physics engine handles dynamic state, forces, contacts, and time integration. Rapier is a candidate interactive physics backend, not the sole source of truth for all CAD assembly constraints.
+
+## ADR-0006 — Simulation coordination
+
+**Status:** Accepted direction; coupling method requires validation.
+
+Use one master simulation time and explicit model communication contracts. Support different model rates and internal substeps. A global clock does not imply that all models use one fixed numerical timestep. Model Exchange, Co-Simulation, and Scheduled Execution have different scheduling responsibilities.
+
+FMI 3.x is a candidate interoperability standard, not a first-milestone dependency. See [FMI 3.0.2](https://fmi-standard.org/docs/3.0.2/).
+
+## ADR-0007 — MechaSim and AgriRobot boundaries
+
+**Status:** Accepted.
+
+MechaSim remains a separate engineering environment and is integrated through verified APIs/formats and a versioned adapter. AgriRobot consumes exported artifacts and metadata; it must not depend on MechaLab's internal CAD kernel.
+
+## ADR-0008 — Project persistence
+
+**Status:** Provisional.
+
+Use a versioned native project directory/package with a human-readable manifest and external geometry assets. Use SQLite only for metadata, indexes, and telemetry where queries justify it. Do not put large CAD solids in a database by default.
+
+## ADR-0009 — Low-end performance
+
+**Status:** Accepted as a design constraint; numeric budgets provisional.
+
+Design for approximately 4 GB RAM and integrated graphics. Lazy-load engines, use simplified collision geometry, bound caches and telemetry, and measure on a named reference machine. Do not claim support based on developer workstation tests alone.
+
+## Open decisions
+
+- Which Truck operations and STEP cases are sufficiently robust for the first release?
+- Should OCCT run in-process through a C++ shim or as a worker process? Prototype both only if required.
+- Which exact renderer/backend combination performs acceptably on the reference GPU?
+- What constraint solver strategy handles closed-loop mechanisms?
+- Which MechaSim API/file format can be supported without duplicating its implementation?
+- What is the smallest validated electromechanical co-simulation example?
+- Which AgriRobot representation and coordinate conventions are actually accepted by that project?

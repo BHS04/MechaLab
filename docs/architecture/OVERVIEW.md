@@ -1,0 +1,120 @@
+# Architecture Overview
+
+## 1. Architectural shape
+
+MechaLab starts as a **modular monolith** with explicit internal interfaces. The desktop app, document model, engineering services, and built-in engines run in one application process initially. External engineering tools such as MechaSim communicate through adapters and IPC.
+
+This avoids premature microservices and keeps memory/process overhead under control on the low-end target.
+
+## 2. Logical layers
+
+```text
+Desktop UI (egui/eframe)
+        |
+Application services / command dispatch
+        |
+Project + document model + stable IDs + transactions
+        |
+Capability registry / plugin host
+        |
++--------------------- Engineering capabilities --------------------+
+| Geometry | Assembly/Kinematics | Dynamics/Physics | Validation       |
+| PCB I/O  | Control ports       | Co-simulation    | Robot export     |
++---------------------------------------------------------------------+
+        |
+Adapters: Truck / OCCT / Rapier / KiCad / MechaSim / FMI / AgriRobot
+```
+
+The UI is a client of application services. It must not own engineering rules or directly mutate solver internals.
+
+## 3. Ownership boundaries
+
+### Core owns
+- Project identity and lifecycle.
+- Persistent document state and schema migrations.
+- Stable component, body, joint, port, and asset IDs.
+- Unit and coordinate conventions.
+- Validated commands, transactions, and undo/redo.
+- Plugin registration and capability authorization.
+- Application-level diagnostics.
+
+### Geometry backends own
+- Backend-specific B-rep/topology objects.
+- Geometric operations.
+- Shape validation and tessellation.
+- Translation through supported neutral formats.
+
+Backend-native handles are opaque and transient. Persistent identity belongs to MechaLab assets, not kernel handles.
+
+### Assembly and kinematics own
+- Assembly graph.
+- Rigid bodies and reference frames.
+- Joint definitions and constraints.
+- Mobility/DOF analysis.
+- Position constraint solving and motion drivers.
+
+### Physics/dynamics own
+- Runtime body state.
+- Contact and force integration.
+- Actuator and transmission models.
+- Simulation stepping and telemetry.
+
+A CAD assembly constraint is not automatically a physical joint implementation. Mapping must be explicit.
+
+### Integrations own
+- Format-specific parsing and conversion.
+- External process lifecycle.
+- Protocol negotiation.
+- Mapping external identifiers to MechaLab stable IDs.
+- Compatibility diagnostics.
+
+## 4. Dependency direction
+
+Low-level domain crates must not depend on the desktop UI, MechaSim, AgriRobot, or a specific CAD/physics backend.
+
+```text
+desktop -> application-services -> domain/document APIs
+plugin-host -> capability APIs
+kernel adapters -> geometry API
+physics adapters -> physics API
+external adapters -> IPC/integration API
+```
+
+Avoid cyclic dependencies. If two domains need to communicate, define a small neutral contract crate.
+
+## 5. Runtime topology
+
+Default mode:
+- One desktop process.
+- Lazy-loaded built-in capabilities.
+- One simulation coordinator.
+- Background worker threads for import, tessellation, solving, and telemetry.
+- External process only for independent tools or isolation.
+
+The UI thread must not block on CAD import, IPC, or solver steps. Data crossing thread boundaries should be owned snapshots or messages, not shared mutable document access.
+
+## 6. Data flow
+
+1. A user action becomes an application command.
+2. The command is validated against the current document and capabilities.
+3. A transaction updates document state.
+4. Changed components invalidate only dependent caches.
+5. Engineering services receive immutable snapshots or explicit commands.
+6. Results return with project ID, model ID, simulation time, and version metadata.
+7. The UI displays state and diagnostics without becoming the source of truth.
+
+## 7. Failure boundaries
+
+- Geometry backend failure must not corrupt the project file.
+- Plugin initialization failure disables that capability and reports why.
+- External engine failure stops or marks the affected co-simulation, not the entire editor.
+- Incomplete or stale simulation outputs must be marked as such.
+- Failed project migrations must preserve the original file and provide a backup/recovery path.
+
+## 8. Related documents
+
+- [Decision register](DECISIONS.md)
+- [Engineering data model](../specifications/ENGINEERING_MODEL.md)
+- [Plugin system](../specifications/PLUGIN_SYSTEM.md)
+- [Simulation architecture](../specifications/SIMULATION.md)
+- [Performance requirements](../specifications/PERFORMANCE.md)
