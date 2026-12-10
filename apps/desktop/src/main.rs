@@ -652,8 +652,8 @@ mod tests {
 
     #[test]
     fn project_extension_is_added_when_missing() {
-        let path = normalize_project_path(PathBuf::from("/tmp/rover"))
-            .expect("extension should be added");
+        let path =
+            normalize_project_path(PathBuf::from("/tmp/rover")).expect("extension should be added");
         assert_eq!(path, PathBuf::from("/tmp/rover.json"));
     }
 
