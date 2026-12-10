@@ -3,7 +3,7 @@
 **Branch:** `work/desktop-foundation`  
 **Primary owner:** Desktop / application-core maintainer (assign explicitly in GitHub)  
 **Priority:** P0 — foundational  
-**Status:** Implementation started; first application slice committed, build verification pending.
+**Status:** Initial application slice committed; GitHub Actions checks pass on the current implementation. Interactive launch and reference-machine measurements remain pending.
 
 ## Mission
 
@@ -42,9 +42,9 @@ This is a foundation only. It does not yet contain a CAD renderer, native file p
 
 ## Acceptance criteria
 
-- [ ] `cargo fmt --all -- --check` passes.
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes.
-- [ ] `cargo test --workspace` passes.
+- [x] `cargo fmt --all -- --check` passes in GitHub Actions.
+- [x] `cargo clippy --workspace --all-targets -- -D warnings` passes in GitHub Actions.
+- [x] `cargo test --workspace` passes in GitHub Actions.
 - [ ] App launches on the reference Linux machine.
 - [ ] Create/save/close/reopen flow passes an integration test.
 - [ ] Stable IDs, units, and transform conventions are covered by tests.

@@ -199,6 +199,18 @@ mod tests {
     }
 
     #[test]
+    fn checked_in_starter_project_is_valid() {
+        let project: ProjectDocument = serde_json::from_str(include_str!(
+            "../../../examples/desktop-foundation/sample-project.json"
+        ))
+        .expect("starter project fixture should be valid JSON");
+
+        validate_project(&project).expect("starter project fixture should satisfy invariants");
+        assert_eq!(project.name, "Starter Rover");
+        assert_eq!(project.components.len(), 1);
+    }
+
+    #[test]
     fn non_normalized_quaternion_is_rejected() {
         let mut project = ProjectDocument::new("Invalid Transform");
         let mut component = Component::placeholder("Body");
