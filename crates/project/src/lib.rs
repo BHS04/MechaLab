@@ -1,8 +1,8 @@
 //! Project validation and persistence.
 //!
-//! Version 0.1 stores a project as a single JSON manifest. The directory
-//! package layout and external asset registry will be introduced when geometry
-//! assets are added.
+//! Schema v1 stores one strict JSON project document. The directory package
+//! layout and external asset registry are deliberately deferred until the
+//! project model owns persistent external assets.
 
 use mecha_domain::{CURRENT_SCHEMA_VERSION, PROJECT_FORMAT, ProjectDocument};
 use std::{
@@ -58,7 +58,10 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         ));
     }
 
-    let mut component_ids = HashSet::<Uuid>::with_capacity(project.components.len());
+    // IDs share one project-wide namespace. A component may not reuse the
+    // project's own ID or another component's ID.
+    let mut persistent_ids = HashSet::<Uuid>::with_capacity(1 + project.components.len());
+    persistent_ids.insert(project.project_id);
 
     for component in &project.components {
         if component.name.trim().is_empty() {
@@ -68,9 +71,9 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             )));
         }
 
-        if !component_ids.insert(component.id) {
+        if !persistent_ids.insert(component.id) {
             return Err(ProjectError::InvalidProject(format!(
-                "duplicate component ID {}",
+                "duplicate persistent ID {}",
                 component.id
             )));
         }
@@ -133,8 +136,9 @@ pub fn normalize_project_path(mut path: PathBuf) -> Result<PathBuf, ProjectError
 
 /// Save a project JSON document using a temporary sibling file.
 ///
-/// This is an atomic rename on the Linux target filesystem when source and
-/// destination are on the same filesystem.
+/// The temporary file is synchronized before rename. On Linux, rename within
+/// the same filesystem atomically replaces the destination name. This is not
+/// yet a multi-process locking or full power-loss recovery protocol.
 pub fn save_project(path: &Path, project: &ProjectDocument) -> Result<(), ProjectError> {
     validate_project(project)?;
 
@@ -169,6 +173,9 @@ pub fn save_project(path: &Path, project: &ProjectDocument) -> Result<(), Projec
 }
 
 /// Load and validate a project JSON document.
+///
+/// Loading is read-only. A malformed, unsupported, or invalid project is never
+/// rewritten as part of the load attempt.
 pub fn load_project(path: &Path) -> Result<ProjectDocument, ProjectError> {
     let contents = fs::read_to_string(path).map_err(|source| io_error(path, source))?;
     let project: ProjectDocument = serde_json::from_str(&contents)?;
@@ -226,6 +233,67 @@ mod tests {
 
         let error = validate_project(&project).expect_err("duplicate IDs must fail");
         assert!(matches!(error, ProjectError::InvalidProject(_)));
+    }
+
+    #[test]
+    fn component_id_may_not_reuse_project_id() {
+        let mut project = ProjectDocument::new("Duplicate Project ID");
+        let mut component = Component::placeholder("Same identity");
+        component.id = project.project_id;
+        project.components.push(component);
+
+        let error = validate_project(&project).expect_err("IDs share one namespace");
+        assert!(matches!(error, ProjectError::InvalidProject(_)));
+    }
+
+    #[test]
+    fn unknown_top_level_fields_are_rejected() {
+        let project = ProjectDocument::new("Strict Schema");
+        let mut value = serde_json::to_value(project).unwrap();
+        value["unrecognized_future_field"] = serde_json::json!(true);
+
+        let error = serde_json::from_value::<ProjectDocument>(value)
+            .expect_err("unknown fields must not be silently discarded");
+        assert!(error.to_string().contains("unknown field"));
+    }
+
+    #[test]
+    fn unknown_nested_fields_are_rejected() {
+        let project = ProjectDocument::new("Strict Nested Schema");
+        let mut value = serde_json::to_value(project).unwrap();
+        value["components"] = serde_json::json!([{
+            "id": Uuid::new_v4(),
+            "name": "Chassis",
+            "kind": "placeholder",
+            "transform": {
+                "position_m": [0.0, 0.0, 0.0],
+                "rotation_xyzw": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0],
+                "unexpected": "must be rejected"
+            }
+        }]);
+
+        let error = serde_json::from_value::<ProjectDocument>(value)
+            .expect_err("unknown transform fields must not be discarded");
+        assert!(error.to_string().contains("unknown field"));
+    }
+
+    #[test]
+    fn invalid_project_file_is_not_modified_by_load() {
+        let path = temporary_project_path();
+        let original = br#"{"format":"mechalab-project","schema_version":99,"future":"keep me"}"#;
+        fs::write(&path, original).expect("fixture should be written");
+
+        let error = load_project(&path).expect_err("future project must fail to load");
+        assert!(matches!(
+            error,
+            ProjectError::Json(_) | ProjectError::UnsupportedSchema { .. }
+        ));
+        assert_eq!(
+            fs::read(&path).expect("original file should remain"),
+            original
+        );
+        fs::remove_file(path).expect("fixture should be removed");
     }
 
     #[test]
