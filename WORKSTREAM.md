@@ -60,7 +60,27 @@ Do not select the production default solely from a README feature list. Use repr
 - [ ] OCCT license notice/obligations are documented before distributing an OCCT-enabled build.
 - [ ] Backend selection and unsupported operations are visible to callers.
 
+## MCP integration boundary
+
+This workstream owns geometry services and asset contracts, not the MCP protocol server. MCP must call approved application services and geometry capabilities; it must never receive Truck/OCCT native handles or mutate a geometry backend directly.
+
+- Provide stable geometry asset IDs, immutable metadata/bounds summaries, import diagnostics, and capability/format support descriptions.
+- Represent import, export, tessellation, and expensive geometry operations as cancellable jobs with bounded progress and structured diagnostics.
+- Use project-scoped asset APIs. Do not accept arbitrary client-supplied filesystem paths or return unrestricted local paths through MCP.
+- Return stable asset references and safe summaries rather than embedding large B-rep/mesh payloads in tool responses. A documented asset transfer mechanism can be designed separately.
+- Geometry edits and imports must be applied through validated document transactions and carry document-revision preconditions where they change the project.
+- The MCP integration workstream owns protocol/tool schemas; this branch owns geometry operations and serializable DTOs.
+
+**MCP-related deliverables:** geometry metadata/snapshot DTOs; job/cancellation API; project asset reference contract; capability descriptions for supported import/export operations.
+
+**MCP-related acceptance criteria:**
+- [ ] Tool-safe geometry metadata contains no backend pointers or native kernel handles.
+- [ ] MCP-triggered imports cannot escape project-scoped asset storage through arbitrary paths.
+- [ ] Long-running operations are cancellable and report progress/errors without blocking the UI.
+- [ ] Geometry-changing requests are validated, revision-aware, and undoable through application services.
+
 ## Dependencies and contracts
+- Read [MCP Server and Agent Integration](docs/specifications/MCP_SERVER.md); this workstream supplies domain/capability operations while the MCP workstream owns protocol adapters and public tool schemas.
 
 - Requires the project asset and stable-ID contract from desktop foundation.
 - Coordinate with viewport/rendering before freezing mesh buffers.
