@@ -1,8 +1,9 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_domain::{Component, ProjectDocument};
 use mecha_project::{load_project, save_project};
+use rfd::FileDialog;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
     thread,
     time::Duration,
@@ -10,6 +11,8 @@ use std::{
 use uuid::Uuid;
 
 enum ProjectTaskResult {
+    OpenPathSelected(Option<PathBuf>),
+    SavePathSelected(Option<PathBuf>),
     Saved {
         path: PathBuf,
         result: Result<(), String>,
@@ -20,14 +23,29 @@ enum ProjectTaskResult {
     },
 }
 
+#[derive(Clone, Copy)]
+enum PendingDocumentAction {
+    NewProject,
+    OpenProject,
+}
+
+#[derive(Clone, Copy)]
+enum UnsavedDialogChoice {
+    Save,
+    Discard,
+    Cancel,
+}
+
 struct MechaLabApp {
     project: ProjectDocument,
     project_name_input: String,
-    project_path_input: String,
+    current_file: Option<PathBuf>,
     selected_component: Option<Uuid>,
     status: String,
     dirty: bool,
     busy: bool,
+    show_unsaved_dialog: bool,
+    pending_document_action: Option<PendingDocumentAction>,
     task_tx: Sender<ProjectTaskResult>,
     task_rx: Receiver<ProjectTaskResult>,
 }
@@ -40,11 +58,13 @@ impl Default for MechaLabApp {
         Self {
             project_name_input: project.name.clone(),
             project,
-            project_path_input: "./projects/untitled/project.json".to_owned(),
+            current_file: None,
             selected_component: None,
-            status: "Ready. Create a project or open an existing project.json file.".to_owned(),
-            dirty: false,
+            status: "New project. Save it to choose a location.".to_owned(),
+            dirty: true,
             busy: false,
+            show_unsaved_dialog: false,
+            pending_document_action: None,
             task_tx,
             task_rx,
         }
@@ -57,8 +77,30 @@ impl MechaLabApp {
         Self::default()
     }
 
-    fn new_project(&mut self) {
+    fn request_document_action(&mut self, action: PendingDocumentAction) {
+        if self.busy {
+            return;
+        }
+
+        if self.dirty {
+            self.pending_document_action = Some(action);
+            self.show_unsaved_dialog = true;
+            return;
+        }
+
+        self.execute_document_action(action);
+    }
+
+    fn execute_document_action(&mut self, action: PendingDocumentAction) {
+        match action {
+            PendingDocumentAction::NewProject => self.create_new_project(),
+            PendingDocumentAction::OpenProject => self.choose_open_file(),
+        }
+    }
+
+    fn create_new_project(&mut self) {
         self.project = ProjectDocument::new(self.project_name_input.clone());
+        self.current_file = None;
         self.selected_component = None;
         self.dirty = true;
         self.status = format!("Created new project: {}", self.project.name);
@@ -78,7 +120,101 @@ impl MechaLabApp {
             return;
         }
 
-        let path = PathBuf::from(self.project_path_input.trim());
+        if let Some(path) = self.current_file.clone() {
+            self.start_save_worker(path);
+        } else {
+            self.choose_save_file();
+        }
+    }
+
+    fn choose_save_as_file(&mut self) {
+        if !self.busy {
+            self.choose_save_file();
+        }
+    }
+
+    fn choose_save_file(&mut self) {
+        let current_file = self.current_file.clone();
+        let task_tx = self.task_tx.clone();
+
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-save-dialog".to_owned())
+            .spawn(move || {
+                let mut dialog = FileDialog::new()
+                    .set_title("Save MechaLab Project")
+                    .add_filter("MechaLab project (*.json)", &["json"]);
+
+                if let Some(directory) = current_file.as_ref().and_then(|path| path.parent()) {
+                    if directory.is_dir() {
+                        dialog = dialog.set_directory(directory);
+                    }
+                }
+
+                let suggested_name = current_file
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "project.json".to_owned());
+
+                let selected = dialog.set_file_name(suggested_name).save_file();
+                let _ = task_tx.send(ProjectTaskResult::SavePathSelected(selected));
+            });
+
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.show_unsaved_dialog = false;
+                self.status = "Waiting for save location...".to_owned();
+            }
+            Err(error) => {
+                self.status = format!("Could not start save dialog: {error}");
+                self.restore_unsaved_prompt_if_needed();
+            }
+        }
+    }
+
+    fn choose_open_file(&mut self) {
+        let current_file = self.current_file.clone();
+        let task_tx = self.task_tx.clone();
+
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-open-dialog".to_owned())
+            .spawn(move || {
+                let mut dialog = FileDialog::new()
+                    .set_title("Open MechaLab Project")
+                    .add_filter("MechaLab project (*.json)", &["json"]);
+
+                if let Some(directory) = current_file.as_ref().and_then(|path| path.parent()) {
+                    if directory.is_dir() {
+                        dialog = dialog.set_directory(directory);
+                    }
+                }
+
+                let selected = dialog.pick_file();
+                let _ = task_tx.send(ProjectTaskResult::OpenPathSelected(selected));
+            });
+
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.status = "Waiting for project selection...".to_owned();
+            }
+            Err(error) => {
+                self.status = format!("Could not start open dialog: {error}");
+            }
+        }
+    }
+
+    fn start_save_worker(&mut self, path: PathBuf) {
+        let path = match normalize_project_path(path) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = error;
+                self.restore_unsaved_prompt_if_needed();
+                return;
+            }
+        };
+
         let display_path = path.display().to_string();
         let project_snapshot = self.project.clone();
         let task_tx = self.task_tx.clone();
@@ -94,20 +230,17 @@ impl MechaLabApp {
         match spawn_result {
             Ok(_worker) => {
                 self.busy = true;
+                self.show_unsaved_dialog = false;
                 self.status = format!("Saving project to {display_path}...");
             }
             Err(error) => {
                 self.status = format!("Could not start project save worker: {error}");
+                self.restore_unsaved_prompt_if_needed();
             }
         }
     }
 
-    fn open_project(&mut self) {
-        if self.busy {
-            return;
-        }
-
-        let path = PathBuf::from(self.project_path_input.trim());
+    fn start_open_worker(&mut self, path: PathBuf) {
         let display_path = path.display().to_string();
         let task_tx = self.task_tx.clone();
 
@@ -124,7 +257,37 @@ impl MechaLabApp {
                 self.status = format!("Opening project from {display_path}...");
             }
             Err(error) => {
+                self.busy = false;
                 self.status = format!("Could not start project open worker: {error}");
+            }
+        }
+    }
+
+    fn restore_unsaved_prompt_if_needed(&mut self) {
+        if self.pending_document_action.is_some() {
+            self.show_unsaved_dialog = true;
+        }
+    }
+
+    fn resolve_unsaved_dialog(&mut self, choice: UnsavedDialogChoice) {
+        match choice {
+            UnsavedDialogChoice::Save => {
+                // Keep the pending action until the save worker succeeds.
+                self.save_current_project();
+            }
+            UnsavedDialogChoice::Discard => {
+                let action = self.pending_document_action.take();
+                self.show_unsaved_dialog = false;
+                self.dirty = false;
+
+                if let Some(action) = action {
+                    self.execute_document_action(action);
+                }
+            }
+            UnsavedDialogChoice::Cancel => {
+                self.pending_document_action = None;
+                self.show_unsaved_dialog = false;
+                self.status = "Document action cancelled.".to_owned();
             }
         }
     }
@@ -132,15 +295,39 @@ impl MechaLabApp {
     fn collect_task_results(&mut self) {
         loop {
             match self.task_rx.try_recv() {
+                Ok(ProjectTaskResult::OpenPathSelected(selected)) => {
+                    self.busy = false;
+                    match selected {
+                        Some(path) => self.start_open_worker(path),
+                        None => self.status = "Open cancelled.".to_owned(),
+                    }
+                }
+                Ok(ProjectTaskResult::SavePathSelected(selected)) => {
+                    self.busy = false;
+                    match selected {
+                        Some(path) => self.start_save_worker(path),
+                        None => {
+                            self.status = "Save cancelled.".to_owned();
+                            self.restore_unsaved_prompt_if_needed();
+                        }
+                    }
+                }
                 Ok(ProjectTaskResult::Saved { path, result }) => {
                     self.busy = false;
                     match result {
                         Ok(()) => {
+                            self.current_file = Some(path.clone());
                             self.dirty = false;
                             self.status = format!("Saved project to {}", path.display());
+
+                            if let Some(action) = self.pending_document_action.take() {
+                                self.show_unsaved_dialog = false;
+                                self.execute_document_action(action);
+                            }
                         }
                         Err(error) => {
                             self.status = format!("Save failed: {error}");
+                            self.restore_unsaved_prompt_if_needed();
                         }
                     }
                 }
@@ -151,7 +338,10 @@ impl MechaLabApp {
                             self.project_name_input = project.name.clone();
                             self.selected_component = None;
                             self.project = project;
+                            self.current_file = Some(path.clone());
                             self.dirty = false;
+                            self.pending_document_action = None;
+                            self.show_unsaved_dialog = false;
                             self.status = format!("Opened project from {}", path.display());
                         }
                         Err(error) => {
@@ -163,9 +353,53 @@ impl MechaLabApp {
                 Err(TryRecvError::Disconnected) => {
                     self.busy = false;
                     self.status = "Project worker channel disconnected.".to_owned();
+                    self.restore_unsaved_prompt_if_needed();
                     break;
                 }
             }
+        }
+    }
+
+    fn draw_unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_unsaved_dialog {
+            return;
+        }
+
+        let mut choice = None;
+
+        egui::Window::new("Unsaved changes")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("The current project has unsaved changes.");
+                ui.label("Save before continuing?");
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!self.busy, egui::Button::new("Save"))
+                        .clicked()
+                    {
+                        choice = Some(UnsavedDialogChoice::Save);
+                    }
+                    if ui
+                        .add_enabled(!self.busy, egui::Button::new("Discard"))
+                        .clicked()
+                    {
+                        choice = Some(UnsavedDialogChoice::Discard);
+                    }
+                    if ui
+                        .add_enabled(!self.busy, egui::Button::new("Cancel"))
+                        .clicked()
+                    {
+                        choice = Some(UnsavedDialogChoice::Cancel);
+                    }
+                });
+            });
+
+        if let Some(choice) = choice {
+            self.resolve_unsaved_dialog(choice);
         }
     }
 
@@ -238,12 +472,25 @@ impl MechaLabApp {
     }
 }
 
+fn normalize_project_path(mut path: PathBuf) -> Result<PathBuf, String> {
+    match path.extension().and_then(|extension| extension.to_str()) {
+        None => path.set_extension("json"),
+        Some(extension) if extension.eq_ignore_ascii_case("json") => {}
+        Some(_) => {
+            return Err("MechaLab projects currently use the .json file extension.".to_owned());
+        }
+    }
+
+    Ok(path)
+}
+
 impl eframe::App for MechaLabApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.collect_task_results();
 
+        let ctx = root.ctx().clone();
         if self.busy {
-            root.ctx().request_repaint_after(Duration::from_millis(50));
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
 
         egui::Panel::top("main_toolbar").show(root, |ui| {
@@ -251,7 +498,7 @@ impl eframe::App for MechaLabApp {
                 ui.heading("MechaLab");
                 ui.separator();
 
-                ui.label("Project");
+                ui.label("New project name");
                 ui.add_enabled(
                     !self.busy,
                     egui::TextEdit::singleline(&mut self.project_name_input).desired_width(150.0),
@@ -261,13 +508,13 @@ impl eframe::App for MechaLabApp {
                     .add_enabled(!self.busy, egui::Button::new("New"))
                     .clicked()
                 {
-                    self.new_project();
+                    self.request_document_action(PendingDocumentAction::NewProject);
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Add component"))
+                    .add_enabled(!self.busy, egui::Button::new("Open"))
                     .clicked()
                 {
-                    self.add_placeholder();
+                    self.request_document_action(PendingDocumentAction::OpenProject);
                 }
                 if ui
                     .add_enabled(!self.busy, egui::Button::new("Save"))
@@ -276,10 +523,16 @@ impl eframe::App for MechaLabApp {
                     self.save_current_project();
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Open"))
+                    .add_enabled(!self.busy, egui::Button::new("Save As"))
                     .clicked()
                 {
-                    self.open_project();
+                    self.choose_save_as_file();
+                }
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Add component"))
+                    .clicked()
+                {
+                    self.add_placeholder();
                 }
 
                 if self.busy {
@@ -289,11 +542,11 @@ impl eframe::App for MechaLabApp {
 
             ui.horizontal(|ui| {
                 ui.label("Project file");
-                ui.add_enabled(
-                    !self.busy,
-                    egui::TextEdit::singleline(&mut self.project_path_input).desired_width(430.0),
-                );
-                ui.label("Path to project.json");
+                if let Some(path) = &self.current_file {
+                    ui.monospace(path.display().to_string());
+                } else {
+                    ui.weak("Not saved yet");
+                }
             });
         });
 
@@ -386,6 +639,34 @@ impl eframe::App for MechaLabApp {
         egui::CentralPanel::default().show(root, |ui| {
             self.draw_viewport(ui);
         });
+
+        self.draw_unsaved_changes_dialog(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_extension_is_added_when_missing() {
+        let path = normalize_project_path(PathBuf::from("/tmp/rover"))
+            .expect("extension should be added");
+        assert_eq!(path, PathBuf::from("/tmp/rover.json"));
+    }
+
+    #[test]
+    fn project_extension_is_case_insensitive() {
+        let path = normalize_project_path(PathBuf::from("/tmp/rover.JSON"))
+            .expect("JSON extension should be accepted");
+        assert_eq!(path, PathBuf::from("/tmp/rover.JSON"));
+    }
+
+    #[test]
+    fn unsupported_project_extension_is_rejected() {
+        let error = normalize_project_path(PathBuf::from("/tmp/rover.step"))
+            .expect_err("STEP is not a project document");
+        assert!(error.contains(".json"));
     }
 }
 
