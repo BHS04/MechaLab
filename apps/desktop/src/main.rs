@@ -472,7 +472,6 @@ impl MechaLabApp {
     }
 }
 
-
 impl eframe::App for MechaLabApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.collect_task_results();
