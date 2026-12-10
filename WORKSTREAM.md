@@ -3,7 +3,7 @@
 **Branch:** `work/desktop-foundation`  
 **Primary owner:** Desktop / application-core maintainer (assign explicitly in GitHub)  
 **Priority:** P0 — foundational  
-**Status:** Desktop shell, project persistence, native file dialogs, and unsaved-change flow implemented. CI validation for the latest file-dialog changes is pending.
+**Status:** Desktop shell, project persistence, native file dialogs, and unsaved-change flow implemented. Latest Ubuntu GitHub Actions run passes formatting, Clippy, library tests, and desktop compilation.
 
 ## Mission
 
@@ -19,7 +19,7 @@ The first implementation slice contains:
 - JSON project save/load with a temporary sibling file and rename.
 - Project file reads/writes run on a background worker; results return to the UI through a message channel, and conflicting edits are disabled while the operation is active.
 - New/open/save/save-as UI actions using native RFD file dialogs, unsaved-change protection, placeholder component insertion, component list, properties panel, and viewport placeholder.
-- Linux CI workflow for formatting, Clippy, tests, and desktop cargo check.
+- Ubuntu GitHub Actions workflow for formatting, Clippy, project-library tests, and desktop cargo check.
 
 This is a foundation only. It does not yet contain a CAD renderer, assembly solver, plugin loader, or physics engine. Native file dialogs and project file I/O run on background workers. Larger-project streaming and cancellation remain future work.
 
@@ -45,8 +45,9 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 
 - [x] `cargo fmt --all -- --check` passes in GitHub Actions.
 - [x] `cargo clippy --workspace --all-targets -- -D warnings` passes in GitHub Actions.
-- [x] `cargo test --workspace` passes in GitHub Actions.
-- [ ] App launches on the reference Linux machine.
+- [x] `cargo test --workspace --exclude mechalab-desktop` passes in GitHub Actions.
+- [x] `cargo check -p mechalab-desktop` passes in GitHub Actions.
+- [ ] App launches on the Ubuntu reference machine.
 - [ ] Create/save/close/reopen flow passes an integration test.
 - [x] Native project Open/Save/Save As dialogs are integrated through the XDG Desktop Portal backend.
 - [x] New/Open requests protect dirty projects with Save/Discard/Cancel choices.
