@@ -11,9 +11,9 @@ This avoids premature microservices and keeps memory/process overhead under cont
 ```text
 Desktop UI (egui/eframe)
         |
-Application services / command dispatch
+mecha-application (document commands / session)
         |
-Project + document model + stable IDs + transactions
+mecha-domain + mecha-project (model / validation / persistence)
         |
 Capability registry / plugin host
         |
@@ -95,13 +95,15 @@ The UI thread must not block on CAD import, IPC, or solver steps. Data crossing 
 
 ## 6. Data flow
 
-1. A user action becomes an application command.
-2. The command is validated against the current document and capabilities.
-3. A transaction updates document state.
-4. Changed components invalidate only dependent caches.
-5. Engineering services receive immutable snapshots or explicit commands.
-6. Results return with project ID, model ID, simulation time, and version metadata.
+1. A user action becomes a typed application command.
+2. The command supplies the document revision it observed; stale revisions are rejected.
+3. The application layer applies the command to a candidate document and validates the complete candidate.
+4. Only a valid candidate is committed; the revision advances and an inverse command enters bounded undo history.
+5. Undo/redo use the same validation-and-commit path.
+6. Background readers and writers receive immutable document snapshots; a successful save marks the exact snapshot as the savepoint.
 7. The UI displays state and diagnostics without becoming the source of truth.
+
+The first implementation supports project rename, component add/remove/rename, and component transform replacement. The command/session implementation is in the `mecha-application` crate; its exact semantics and limitations are documented in [Document Commands](../specifications/DOCUMENT_COMMANDS.md).
 
 ## 7. Failure boundaries
 
@@ -122,6 +124,7 @@ MechaLab does not bundle an AI assistant, agent runtime, or model-provider integ
 ## 9. Related documents
 
 - [Decision register](DECISIONS.md)
+- [Document commands and transaction contract](../specifications/DOCUMENT_COMMANDS.md)
 - [Engineering data model](../specifications/ENGINEERING_MODEL.md)
 - [Plugin system](../specifications/PLUGIN_SYSTEM.md)
 - [Simulation architecture](../specifications/SIMULATION.md)
