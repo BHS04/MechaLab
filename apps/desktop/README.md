@@ -1,33 +1,43 @@
 # MechaLab Desktop
 
-This crate is the first native application shell. It currently provides:
-- A dark desktop workspace using egui/eframe.
-- Project name and project-file path fields.
-- New, open, and save actions.
-- A project/component tree.
-- A placeholder viewport with a grid.
-- A basic component properties panel.
-- A status bar showing save state and diagnostics.
+This crate provides the first native desktop application shell.
 
-It does **not** yet render CAD geometry, import STEP files, create joints, or run physics simulations.
+## Current capabilities
 
-## Requirements
+- Dark egui/eframe desktop workspace.
+- Native Open, Save, and Save As file dialogs.
+- New/Open prompts that protect unsaved project changes.
+- Background file-dialog and project I/O workers so the editor UI remains responsive.
+- Project/component tree and basic properties inspector.
+- Placeholder viewport with a grid.
+- Project validation and JSON persistence through `mecha-project`.
+
+The viewport does **not** yet render CAD geometry. STEP import, parametric modeling, joints, physics, and engineering integrations are future work.
+
+## Ubuntu requirements
 
 - Rust stable with the 2024 edition.
-- Linux development packages for the native windowing and graphics stack.
-
-On Debian/Ubuntu, the eframe documentation lists these base packages:
+- Ubuntu desktop with a supported XDG Desktop Portal backend.
+- XDG Desktop Portal and `zenity` are recommended for native file-dialog availability and fallback.
+- Linux windowing/graphics development packages:
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y \
+sudo apt update
+sudo apt install -y \
+  build-essential pkg-config libssl-dev \
   libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-  libxkbcommon-dev libssl-dev pkg-config
+  libxkbcommon-dev
 ```
 
-Depending on the machine's graphics/windowing setup, additional Vulkan, Mesa, Wayland, or X11 development packages may be needed.
+On a standard Ubuntu GNOME desktop, the desktop portal backend is normally supplied by the desktop environment. For a minimal window manager/session, install a supported portal backend and fallback dialog utility:
 
-## Run
+```bash
+sudo apt install -y xdg-desktop-portal xdg-desktop-portal-gnome zenity
+```
+
+The RFD integration uses the XDG Desktop Portal backend by default. Its runtime dialog backend depends on the installed desktop portal. See the [RFD Linux backend documentation](https://docs.rs/rfd/latest/rfd/#linux--bsd-backends).
+
+## Build and run
 
 From the repository root:
 
@@ -35,29 +45,26 @@ From the repository root:
 cargo run -p mechalab-desktop
 ```
 
-Run tests:
+Quality checks:
 
 ```bash
-cargo test --workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo check -p mechalab-desktop
 ```
 
 ## First project workflow
 
-1. Enter a project name in the top bar.
-2. Enter a destination such as `./projects/rover/project.json` in the Project file field.
-3. Select **New**.
-4. Select **Add component** to add a placeholder component record.
-5. Select **Save**.
-6. To reopen, use the same file path and select **Open**.
+1. Enter a name in **New project name**.
+2. Select **New**.
+3. Select **Add component** to add a placeholder component.
+4. Select **Save** and choose a destination in the native save dialog.
+5. Use **Open** to select an existing MechaLab JSON project.
+6. Use **Save As** to write a copy to another location.
 
-This first slice uses a text path instead of a native file picker to avoid adding platform-specific dialog dependencies before the project lifecycle is stable.
+The app asks whether to save, discard, or cancel before replacing a project with unsaved changes. File dialogs and file reads/writes run on background workers. A selected file must use the `.json` extension; the save flow adds it when it is omitted.
 
-## Current persistence format
+## Current project format
 
-Version 1 is a single JSON project document. It stores project ID, name, schema version, creation time, and placeholder component records with transforms. The later asset/package format will be introduced when geometry assets are implemented.
-
-## Linux low-end testing
-
-Record the reference machine and performance measurements in `docs/performance/REFERENCE_MACHINE.md`. Do not claim the 4 GB target is met until it has been tested on an actual machine with that configuration.
+Version 1 is a single JSON project document. It stores project ID, name, schema version, creation time, and component records with transforms. A directory-based project package and external geometry assets will be introduced when CAD geometry is implemented.
