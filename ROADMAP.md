@@ -31,7 +31,7 @@ Achievements:
 - [ ] Desktop opens with a responsive viewport and project/document panels.
 - [ ] Create, save, close, and reopen a project.
 - [x] Strict v1 project schema defines stable UUID identity, the current component records, SI translation units, and coordinate/quaternion conventions.
-- [x] Initial document commands use revision checks, validate candidate state before commit, and support bounded undo/redo.
+- [x] Initial document commands use revision checks, validate candidate state before commit, support atomic multi-command batches, and provide bounded undo/redo.
 - [x] Desktop component insertion and Undo/Redo use the application command path rather than mutating document records directly.
 - [ ] Expand the application services with domain queries, change notifications, and transaction participants as geometry, assembly, and simulation operations arrive.
 - [ ] CI runs formatting, linting, and tests.
