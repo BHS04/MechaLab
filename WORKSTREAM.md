@@ -62,6 +62,10 @@ Rapier is not a full CAD constraint solver and is not a substitute for SPICE, FE
 
 ## MCP integration boundary
 
+**Timing note:** This is a forward-compatibility contract only. It does not make MCP implementation part of this workstream's current milestone or block its engineering deliverables. Prioritize the validated engineering subsystem and stable standalone APIs; optional MCP exposure is owned by `work/mcp-integration` after those APIs mature.
+
+
+
 This workstream owns simulation services and lifecycle controls, not the MCP protocol server. MCP clients must interact with simulation through the shared application-service and simulation coordinator APIs.
 
 - Provide read-only projections for simulation state, model/capability summaries, scenario metadata, bounded telemetry summaries, provenance, and diagnostics.
