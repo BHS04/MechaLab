@@ -705,17 +705,25 @@ mod tests {
         assert_eq!(current.name, "Main chassis");
         assert_eq!(current.transform, moved_transform);
 
-        session.undo(session.revision()).expect("transform should undo");
+        session
+            .undo(session.revision())
+            .expect("transform should undo");
         assert_eq!(
             session.document().components[0].transform,
             Transform::identity()
         );
 
-        session.undo(session.revision()).expect("rename should undo");
+        session
+            .undo(session.revision())
+            .expect("rename should undo");
         assert_eq!(session.document().components[0].name, "Chassis");
 
-        session.redo(session.revision()).expect("rename should redo");
-        session.redo(session.revision()).expect("transform should redo");
+        session
+            .redo(session.revision())
+            .expect("rename should redo");
+        session
+            .redo(session.revision())
+            .expect("transform should redo");
         let current = &session.document().components[0];
         assert_eq!(current.name, "Main chassis");
         assert_eq!(current.transform, moved_transform);
@@ -743,7 +751,9 @@ mod tests {
         assert_eq!(session.document(), &before);
         assert_eq!(session.revision(), 1);
 
-        session.undo(session.revision()).expect("only the add command is in history");
+        session
+            .undo(session.revision())
+            .expect("only the add command is in history");
         assert!(session.document().components.is_empty());
     }
 
