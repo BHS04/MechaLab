@@ -149,9 +149,7 @@ impl MechaLabApp {
 
 impl eframe::App for MechaLabApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = root.ctx().clone();
-
-        egui::TopBottomPanel::top("main_toolbar").show(&ctx, |ui| {
+        egui::Panel::top("main_toolbar").show(root, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("MechaLab");
                 ui.separator();
@@ -186,10 +184,10 @@ impl eframe::App for MechaLabApp {
             });
         });
 
-        egui::SidePanel::left("project_panel")
-            .default_width(230.0)
+        egui::Panel::left("project_panel")
+            .default_size(230.0)
             .resizable(true)
-            .show(&ctx, |ui| {
+            .show(root, |ui| {
                 ui.heading("Project");
                 ui.label(self.project.name.as_str());
                 ui.small(format!("ID: {}", self.project.project_id));
@@ -212,10 +210,10 @@ impl eframe::App for MechaLabApp {
                 }
             });
 
-        egui::SidePanel::right("properties_panel")
-            .default_width(245.0)
+        egui::Panel::right("properties_panel")
+            .default_size(245.0)
             .resizable(true)
-            .show(&ctx, |ui| {
+            .show(root, |ui| {
                 ui.heading("Properties");
                 ui.separator();
 
@@ -253,7 +251,7 @@ impl eframe::App for MechaLabApp {
                 }
             });
 
-        egui::TopBottomPanel::bottom("status_bar").show(&ctx, |ui| {
+        egui::Panel::bottom("status_bar").show(root, |ui| {
             ui.horizontal(|ui| {
                 if self.dirty {
                     ui.colored_label(Color32::YELLOW, "● Unsaved changes");
@@ -271,7 +269,7 @@ impl eframe::App for MechaLabApp {
             });
         });
 
-        egui::CentralPanel::default().show(&ctx, |ui| {
+        egui::CentralPanel::default().show(root, |ui| {
             self.draw_viewport(ui);
         });
     }
