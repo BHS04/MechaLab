@@ -111,13 +111,13 @@ The UI thread must not block on CAD import, IPC, or solver steps. Data crossing 
 - Incomplete or stale simulation outputs must be marked as such.
 - Failed project migrations must preserve the original file and provide a backup/recovery path.
 
-## 8. Agent and MCP access
+## 8. Optional MCP and external automation
 
-MCP is an application-boundary adapter, not a domain-layer dependency. The desktop process owns the active in-memory project and is the single writer for document changes. The UI and MCP clients use the same protocol-neutral application services, typed commands, validation, transaction manager, revision checks, and undo/redo path.
+MCP is an optional application-boundary adapter for external automation clients, not a domain-layer dependency or built-in AI feature. The desktop process owns the active in-memory project and is the single writer for document changes. The UI and any future MCP adapter use the same stable application services, typed commands, validation, transaction manager, revision checks, and undo/redo path.
 
-The preferred topology is a separate MCP bridge connected to the desktop through authenticated local IPC. Standard stdio clients and an opt-in Streamable HTTP endpoint reach the same active document without exposing GUI internals or creating a second document copy. Local HTTP binds to loopback only by default; remote access requires a separate security design.
+When implemented, the preferred topology is a separate optional MCP bridge connected to the desktop through authenticated local IPC. This can allow standard stdio clients and an opt-in Streamable HTTP endpoint to reach the same active document without exposing GUI internals or creating a second document copy. Local HTTP binds to loopback only by default; remote access requires a separate security design.
 
-The custom MechaLab agent is one client of this interface, not a privileged alternative API. The core remains usable with no AI provider configured. See [MCP Server and Agent Integration](../specifications/MCP_SERVER.md) and [ADR-0010](ADR-0010-mcp-server-and-live-document-control.md).
+MechaLab does not bundle an AI assistant, agent runtime, or model-provider integration. External clients are independently selected and operated by users. MCP implementation is deferred until the relevant application and engineering APIs are stable; it must not block core engineering work. See [MCP Server and External Automation](../specifications/MCP_SERVER.md) and [ADR-0010](ADR-0010-mcp-server-and-live-document-control.md).
 
 ## 9. Related documents
 
