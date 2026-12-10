@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 eframe.workspace = true
+mecha-application = { path = "../../crates/application" }
 mecha-domain = { path = "../../crates/domain" }
 mecha-project = { path = "../../crates/project" }
 rfd.workspace = true
