@@ -1,217 +1,222 @@
-# MCP Server and Agent Integration Specification
+# MCP Server and External Automation Integration Specification
 
-**Status:** Architectural direction; implementation is not yet present.  
-**Scope:** Local desktop control first. Remote access is opt-in and later.
+**Status:** Planned optional integration; implementation is not present.  
+**Product boundary:** MechaLab is professional engineering software. MCP is an open integration interface, not an AI product feature.  
+**Scope:** Local external-client access first; remote access requires a separate security design.
 
-## 1. Goals
+## 1. Purpose
 
-MechaLab exposes a stable, documented Model Context Protocol (MCP) interface so that compatible AI clients can inspect and operate the engineering project that is currently open in the desktop application.
+MechaLab may expose an optional, documented Model Context Protocol (MCP) interface so compatible external tools—including agentic clients—can inspect and operate supported parts of a MechaLab project.
 
-The interface must:
-- Work with the owner's custom AI agent and independent third-party MCP clients.
-- Read the live in-memory document, not only a previously saved project file.
-- Submit edits through the same application commands, validation, transactions, and undo history used by the desktop UI.
-- Support multiple local MCP clients without allowing them to mutate document state concurrently or bypass validation.
-- Remain useful when no AI provider is configured. The core application must not depend on a particular model vendor, API key, or agent framework.
-- Be versioned, discoverable, testable, and documented for external developers.
+MCP does not imply that MechaLab contains, embeds, recommends, or integrates a particular AI model or assistant. The desktop application and its engineering capabilities must remain fully usable without an MCP server or any AI software.
 
-## 2. Non-goals
+The interface should:
+- Support independent third-party MCP clients on equal terms.
+- Expose only stable, documented application capabilities.
+- Read the active in-memory project, including unsaved changes, when connected to a running desktop instance.
+- Route any supported edits through the same validation, transactions, concurrency rules, and undo history as normal desktop operations.
+- Remain optional and independently versioned from the project file format and engineering domain APIs.
 
-The MCP layer is not:
+## 2. Product boundaries and non-goals
+
+MCP is:
+- An optional adapter for external automation and integration clients.
+- A protocol boundary over supported MechaLab application services.
+- A way for external agents to use MechaLab without embedding those agents in the application.
+
+MCP is not:
+- A built-in AI assistant, agent runtime, model router, or provider integration.
+- A requirement for using MechaLab.
+- A replacement for the plugin system or engineering APIs.
 - A second project/document implementation.
-- A backdoor into Rust domain structs or mutable application state.
 - An unrestricted shell, scripting, filesystem, or network-access tool.
-- An AI model, model router, or provider-specific agent runtime.
-- Permission to expose a local desktop session to the public internet by default.
+- Permission to expose a desktop session to the public internet by default.
+
+No first-party AI agent or model-provider integration is part of this specification.
 
 ## 3. Source of truth and logical architecture
 
-The active desktop document is canonical. The UI and every MCP client are clients of the same application-service layer.
+The active desktop document is canonical. The UI and any external automation adapter use the same application-service layer.
 
 ```text
-Custom MechaLab AI agent       Third-party MCP clients
-          |                             |
-          +------------ MCP ------------+
-                         |
-              MCP protocol adapter
-          stdio / Streamable HTTP
-                         |
-              Local authenticated IPC
-                         |
-              Application command bus
-                         |
-       Active document session / transaction manager
-            |            |             |
-         Validator    Undo/redo    Revision/events
-            |            |             |
-              Canonical project document
-                         |
-              Domain and engineering APIs
+External MCP clients (optional)
+             |
+       MCP protocol adapter
+       stdio / Streamable HTTP
+             |
+   Authenticated local IPC bridge
+             |
+   Protocol-neutral application services
+             |
+    Active document / command bus
+      |          |           |
+  Validation  Transactions  Revisions
+      |          |           |
+    Canonical project document
+             |
+    Engineering domain services
 ```
 
-The MCP adapter maps protocol requests to typed application-service requests. It must not access egui state, mutate the document directly, or hold mutable references into the desktop process.
+The MCP adapter must not access GUI widgets, renderer state, geometry-kernel handles, solver internals, or mutable document objects directly. It maps protocol requests to typed application-service requests.
 
-The desktop application owns the live document session. Mutations are serialized through its command bus and applied as atomic, validated transactions. The UI is notified from the same resulting document events as other application services.
+The desktop process remains the single writer for its active project. Any supported mutation is serialized, validated, and committed as a transaction. The UI reflects the resulting canonical document state.
 
 ## 4. Process and transport topology
 
-### 4.1 Shared application session
+### 4.1 Live desktop session
 
-The preferred initial design is a small `mechalab-mcp` executable that communicates with a running desktop instance through a local IPC contract. This keeps protocol handling outside the domain crates and allows the desktop process to retain sole ownership of the live document.
+The preferred design is a separate optional `mechalab-mcp` process that connects to a running desktop instance through a documented local IPC contract. This lets an MCP client operate on the actual active document rather than modifying a stale saved copy.
 
-- On Linux, evaluate Unix domain sockets with a per-user runtime directory and restrictive permissions.
-- Define the equivalent named-pipe adapter for a future Windows implementation.
-- Authenticate local IPC peers with a per-launch capability/token or an OS-backed peer-identity mechanism. Do not put secrets in command-line arguments, logs, or MCP resources.
-- Include a desktop-instance identifier and active-project identifier in status responses. If more than one MechaLab instance is open, require explicit instance selection rather than guessing.
-- If no desktop instance is available, return a clear `desktop_not_connected` error. Do not silently switch to editing an arbitrary file.
+- On Linux, evaluate Unix domain sockets and a per-user runtime directory with restrictive permissions.
+- Keep platform-specific transport details behind an adapter; a Windows equivalent can be selected when Windows support becomes a release target.
+- Authenticate local IPC peers using OS-backed peer identity or a scoped per-launch credential.
+- Do not place secrets in command-line arguments, logs, or MCP resources.
+- Identify desktop instances and active projects explicitly. Multiple open instances must not be guessed or silently conflated.
+- If no desktop instance is available, return a clear `desktop_not_connected` response. Do not silently open or mutate arbitrary project files as a fallback.
 
-The exact IPC framing, peer authentication, discovery, reconnection, and multi-instance behavior require an ADR/prototype before implementation.
+The exact IPC protocol, authentication, discovery, reconnection, and multi-instance behavior require a separate design review and prototype before implementation.
 
 ### 4.2 MCP transports
 
-Implement standard MCP transports through a maintained SDK rather than hand-rolling JSON-RPC:
+Use a maintained MCP SDK rather than hand-rolling JSON-RPC.
 
-- **stdio:** best for MCP clients that launch a server subprocess. Each launched bridge connects to the same authenticated desktop IPC endpoint.
-- **Streamable HTTP:** supports independently running servers and multiple clients. For local desktop control, bind to loopback only by default and require an explicit user action to enable it.
+- **stdio:** for MCP clients that launch a server subprocess.
+- **Streamable HTTP:** optional local multi-client transport, explicitly enabled by the user and bound to loopback by default.
 
-Do not implement the obsolete HTTP+SSE transport for new work. Keep protocol-version compatibility in the SDK/adapter layer and test against more than one real MCP client.
+Do not implement legacy HTTP+SSE for new work. Verify supported MCP specification versions and transport behavior against the SDK and target clients before declaring compatibility.
 
-A future remote mode must be explicitly enabled and separately designed. It requires TLS, authentication, authorization, origin/host validation, rate limits, revocation, and a clear threat model. Local mode must never bind to `0.0.0.0` by default.
+Remote network access is not part of the initial scope. It requires explicit opt-in, TLS, authentication, authorization, origin/host validation, rate limits, revocation, and a threat model. Never bind a local service to `0.0.0.0` by default.
 
 References:
 - [MCP transports](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)
-- [Official Rust MCP SDK (rmcp)](https://github.com/modelcontextprotocol/rust-sdk)
+- [Rust MCP SDK (rmcp)](https://github.com/modelcontextprotocol/rust-sdk)
 
-## 5. Application-service contract
+## 5. Application-service dependency
 
-The application layer must expose a protocol-neutral interface usable by the desktop UI, MCP adapter, tests, and the custom agent:
+MCP must be implemented only after the relevant application-service contracts are stable enough to support as public integration surfaces.
 
-- Read immutable document/project snapshots.
-- Query entities by stable ID and supported filters.
-- Read selection and current application status where the desktop exposes them.
-- Submit typed commands through the document transaction manager.
-- Subscribe to or retrieve document revision/change summaries.
-- Receive structured validation and diagnostic results.
-- Cancel supported long-running operations.
+The application layer should expose typed, protocol-neutral services for:
+- Immutable active-project/document snapshots.
+- Entity queries using stable IDs.
+- Application status and supported selection state.
+- Validated command submission, when mutations are supported.
+- Document revision and structured conflict reporting.
+- Diagnostics and cancellable job status.
 
-The application contract must not expose GUI widgets, renderer handles, CAD-kernel pointers, or internal Rust object references. Cross-process messages use versioned DTOs with explicit units and coordinate conventions.
+These contracts are useful independently of MCP and must not be invented solely to satisfy a protocol adapter. Cross-process DTOs require explicit units, coordinate conventions, and versioning.
 
-## 6. MCP surface
+## 6. Initial MCP surface
 
-Expose small, task-oriented tools with explicit schemas. Tool names and arguments are public API and require versioning discipline.
-
-### Initial read-only surface
+Begin with a narrow, read-only surface after stable application services exist.
 
 Candidate tools:
-- `get_application_status` — connection, desktop instance, active project, and document revision.
-- `get_active_project` — project metadata and supported schema version.
-- `list_components` — stable IDs, names, types, and summary fields.
-- `get_component` — one component and its supported properties.
-- `get_current_selection` — current selected stable IDs, when selection is available.
-- `get_diagnostics` — validation and application diagnostics.
+- `get_application_status`
+- `get_active_project`
+- `list_components`
+- `get_component`
+- `get_current_selection`, if selection has a stable application contract
+- `get_diagnostics`
 
 Candidate resources:
 - `mechalab://project/active`
 - `mechalab://project/components`
 - `mechalab://project/diagnostics`
 
-Resources are read-only snapshots. Do not expose secrets, local absolute paths, or internal handles as resource content.
+Expose bounded summaries and stable references. Do not leak credentials, absolute local paths, native handles, or unbounded geometry/simulation payloads.
 
-### Mutation surface
+## 7. Controlled mutation surface
 
-After typed document commands and undo/redo are implemented, add narrowly scoped operations such as:
-- `create_component`
-- `rename_component`
-- `update_component_transform`
-- `delete_component`
-- `undo` and `redo`
+Add mutation tools only after the corresponding engineering operations, document transactions, undo/redo, and concurrency rules are already implemented and tested.
 
-Each mutation must:
-1. Validate the caller's permission and JSON schema.
-2. Include an expected document revision or equivalent concurrency precondition.
+Candidate operations may include create/rename/update/delete for supported entities, but only where MechaLab has a real, validated application command for that operation.
+
+Every mutation must:
+1. Validate client authorization and request schema.
+2. Carry an expected document revision or equivalent concurrency precondition.
 3. Submit a typed application command.
-4. Execute as one validated, atomic, undoable transaction.
-5. Return a structured result with operation ID, resulting revision, changed stable IDs, and diagnostics.
-6. Return a conflict when the document has changed since the caller's snapshot. Never silently overwrite a newer edit.
+4. Execute as an atomic, validated, undoable transaction.
+5. Return an operation ID, resulting revision, changed stable IDs, and diagnostics.
+6. Return a structured conflict if the document changed since the client's snapshot.
 
-Do not expose arbitrary expression evaluation, raw database writes, direct file paths, shell commands, or unbounded generic property mutation.
+Do not expose arbitrary expression evaluation, unrestricted property mutation, direct file paths, raw database writes, shell commands, or generic access to internal structs.
 
-## 7. Permissions, approvals, and safety
+## 8. Permissions, approvals, and audit
 
-MCP tool annotations are descriptive metadata, not an authorization system. The server and application must enforce permissions.
+Protocol metadata is not an authorization system. Enforce permissions in the adapter and application service.
 
-Initial permission profiles:
-- **Read-only:** inspect the active project and diagnostics.
-- **Editor:** submit allowed, validated document commands.
-- **Privileged:** destructive or externally consequential operations, only when explicitly granted.
+Initial profiles:
+- **Read-only:** inspect supported project data and diagnostics.
+- **Editor:** submit explicitly supported, validated document commands.
+- **Privileged:** perform destructive or externally consequential operations only when separately granted.
 
 Requirements:
-- Read-only access is the default for a newly connected client.
-- The user can see connected clients, their granted permissions, and revoke access.
-- Destructive changes, bulk operations, exports that overwrite data, and operations with external side effects require an explicit approval policy. The desktop UI should provide a visible approval path.
-- Safe edits may later be allowed under a user-configured trust policy, but must remain validated, auditable, and undoable.
-- Use scoped, revocable credentials for local HTTP access and future remote access.
-- Log client identity (as supplied and authenticated), tool name, target IDs, permission decision, operation ID, timestamp, and outcome. Never log secrets or full sensitive payloads by default.
-- Enforce request-size limits, timeouts, cancellation, and rate limits.
-- Do not grant arbitrary filesystem, shell, network, or code-execution access through the MCP API.
+- Read-only is the default for a newly connected client.
+- Users can inspect connected clients, granted permissions, and revoke access.
+- Destructive changes, bulk operations, overwriting exports, and external side effects use an explicit approval policy.
+- All edits remain validated, undoable, and auditable.
+- Credentials are scoped and revocable.
+- Audit logs record client identity as authenticated, tool name, target IDs, permission decision, operation ID, timestamp, and outcome. Do not log secrets or full sensitive payloads by default.
+- Enforce message-size limits, timeouts, cancellation, and reasonable rate limits.
+- Do not grant arbitrary filesystem, shell, network, or code-execution access.
 
-## 8. Concurrency and live updates
+## 9. Concurrency, notifications, and long-running work
 
-The desktop process is the single writer for its active document. All MCP writes and UI writes pass through one serialized command path.
+The desktop process is the single writer for an active document. All desktop and MCP writes use one serialized command path.
 
-Use optimistic concurrency with document revisions. A stale write returns a conflict and enough current revision metadata for the client to re-read and decide what to do. Do not automatically merge geometric or engineering edits.
+Use optimistic concurrency with document revisions. A stale mutation must return a conflict; do not silently merge geometry or engineering edits.
 
-Document-change notifications are a convenience, not a consistency guarantee. Clients must be able to fetch a fresh snapshot and revision after reconnecting or missing notifications.
+Notifications are best-effort. A client must be able to re-fetch a current snapshot and revision after disconnecting or missing an event.
 
-Long-running operations such as geometry import, solving, and simulation must use cancellable jobs with progress/status resources or notifications. They must not block the UI thread or MCP transport loop.
+Long-running engineering operations—geometry import, tessellation, constraint solving, simulation, and external integration—must use job IDs, bounded progress, cancellation, and structured diagnostics. They must not block the UI or MCP transport loop.
 
-## 9. Custom AI agent relationship
+## 10. Versioning and compatibility
 
-The custom MechaLab agent is a separate product-layer client of the same documented application/MCP contract. It must not receive a hidden privileged API unavailable to third-party clients.
+- Version application-service IPC DTOs independently from project schema and MCP protocol versions.
+- Treat exposed MCP tool names and JSON schemas as public integration contracts.
+- Prefer additive changes; do not silently change argument meaning.
+- Return stable machine-readable error codes and human-readable details.
+- Publish supported capabilities, tools, resources, transports, permissions, and compatible MechaLab versions.
+- Test against at least two independent MCP clients before calling the interface stable.
 
-The agent may provide planning, natural-language interaction, model selection, and engineering workflows. The MCP surface provides controlled access to MechaLab capabilities. Model-provider integration and API keys remain outside the core application and are optional.
+The Rust `rmcp` SDK is a candidate, not a frozen dependency decision. Evaluate maintenance, compatibility, transport support, and resource cost before pinning a version.
 
-This separation lets users bring their own model or agent while keeping MechaLab useful without AI.
+## 11. Implementation sequence and release gates
 
-## 10. Compatibility and versioning
+MCP is intentionally downstream of the core engineering application.
 
-- Version the application-service IPC DTOs independently from the project file schema and MCP protocol version.
-- Keep public MCP tool names and schemas backward compatible where practical.
-- Add a new tool or optional field rather than silently changing the meaning of an existing argument.
-- Return structured, machine-readable error codes with human-readable explanations.
-- Publish a capability/version resource and document supported tools, permissions, transports, and MechaLab versions.
-- Test protocol compatibility against multiple MCP clients and SDK versions before calling the surface stable.
+1. Stabilize project/document, application-service, and domain APIs independently of MCP.
+2. Define the supported external operations and serializable DTOs for mature capabilities.
+3. Prototype local IPC to the active desktop session.
+4. Implement read-only MCP tools over stdio.
+5. Test interoperability and consistency with multiple independent clients.
+6. Add narrowly scoped mutation tools only for operations backed by stable commands and transactions.
+7. Add opt-in loopback Streamable HTTP and client/permission management.
+8. Consider remote access only after a separate threat model and security review.
 
-The Rust `rmcp` SDK is the first candidate for implementation. Pin a version only after validating its protocol compatibility, transport support, maintenance status, and behavior with target clients.
-
-## 11. Implementation sequence and gates
-
-1. **Application contract:** establish document snapshots, typed commands, revisions, serialized mutation, transactions, and undo/redo without MCP.
-2. **Read-only MCP:** add the protocol adapter and stdio transport against a fake/in-memory application service; test schemas, errors, and client interoperability.
-3. **Live desktop bridge:** define and test local IPC, peer authentication, multi-instance selection, reconnect behavior, and active-document reads.
-4. **Controlled mutations:** expose a small command set with revision preconditions, UI approvals, audit events, and undo/redo integration.
-5. **Streamable HTTP:** add opt-in loopback service for multiple local clients, with origin/host validation and scoped authentication.
-6. **Public developer surface:** publish setup guides, tool reference, permission model, sample clients, compatibility policy, and integration tests.
-7. **Remote access (later):** only after a separate security review and explicit opt-in design.
+MCP must not become a blocker for core CAD, assembly, simulation, validation, or integration milestones. Engineering APIs should be designed cleanly for future clients, but protocol implementation waits until the relevant operations are real and stable.
 
 ## 12. Acceptance criteria
 
-- [ ] The desktop remains fully functional when no MCP client or AI provider is configured.
-- [ ] An MCP client can read the currently open unsaved project state.
-- [ ] Two clients can read the same active document without creating divergent copies.
-- [ ] All writes pass through the application command bus and are reflected in the visible desktop UI.
-- [ ] Stale revisions are rejected rather than silently overwriting newer edits.
-- [ ] Supported writes are atomic, validated, undoable, and auditable.
-- [ ] A disconnected desktop, revoked client, denied permission, or malformed request fails clearly and safely.
-- [ ] Local network listeners bind to loopback by default and are not reachable from arbitrary remote hosts.
+- [ ] The desktop works fully with MCP disabled and with no AI software installed.
+- [ ] MCP is an optional adapter, not a dependency of the engineering core.
+- [ ] A connected client can read the active unsaved project through supported application services.
+- [ ] Multiple clients see a consistent project identity and document revision.
+- [ ] Supported edits use the same validated, transactional command path as the desktop UI.
+- [ ] Stale writes are rejected with structured conflict information.
+- [ ] Read-only is the default permission for a new client.
+- [ ] Users can inspect and revoke connected-client permissions.
+- [ ] Destructive/external operations follow an explicit approval policy.
+- [ ] Local HTTP binds to loopback by default.
+- [ ] Malformed, oversized, unauthorized, timed-out, or disconnected requests fail safely.
 - [ ] At least two independent MCP clients pass documented interoperability tests.
-- [ ] The public tool/resource schemas and compatibility policy are documented.
+- [ ] Public tool schemas and compatibility guarantees are documented.
 
 ## 13. Open design questions
 
-- Exact local IPC protocol and authentication mechanism.
-- Whether the desktop supervises one shared HTTP MCP service or clients launch independent bridge processes.
-- How the UI presents and batches approval requests without interrupting ordinary editing.
-- Which document events are safe and useful to publish to MCP subscribers.
-- How project switching and multiple desktop instances are represented to clients.
-- Remote collaboration and hosted access are explicitly deferred until the local security and ownership model is proven.
+- Exact local IPC framing and peer-authentication mechanism.
+- Whether the desktop supervises a shared local service or clients launch independent bridges.
+- How multiple desktop instances are selected and represented.
+- How to present user approval requests without interrupting ordinary engineering work.
+- Which document/job notifications are stable and valuable to external clients.
+- How geometry/asset data is referenced without large payloads or arbitrary filesystem access.
+- Whether remote MCP access is worth supporting after local security and lifecycle behavior is proven.
