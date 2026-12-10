@@ -70,6 +70,10 @@ Connect MechaLab's canonical engineering model to KiCad, MechaSim, and AgriRobot
 
 ## MCP integration boundary
 
+**Timing note:** This is a forward-compatibility contract only. It does not make MCP implementation part of this workstream's current milestone or block its engineering deliverables. Prioritize the validated engineering subsystem and stable standalone APIs; optional MCP exposure is owned by `work/mcp-integration` after those APIs mature.
+
+
+
 This workstream owns verified integration adapters and their typed operations, not an independent MCP server. The MCP adapter may expose selected integration workflows only through the shared application-service/capability layer.
 
 - Candidate tools may inspect adapter availability and capabilities, validate imported PCB mappings, request supported imports/exports, inspect co-simulation status, and retrieve diagnostics.
