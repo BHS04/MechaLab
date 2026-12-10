@@ -168,7 +168,16 @@ mod tests {
     fn project_round_trip_preserves_ids_and_transforms() {
         let path = temporary_project_path();
         let mut project = ProjectDocument::new("Test Rover");
-        project.components.push(Component::placeholder("Chassis"));
+        let mut chassis = Component::placeholder("Chassis");
+        chassis.transform.position_m = [0.25, -0.4, 0.1];
+        chassis.transform.rotation_xyzw = [
+            0.0,
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ];
+        chassis.transform.scale = [1.0, 0.75, 1.25];
+        project.components.push(chassis);
 
         save_project(&path, &project).expect("project should save");
         let loaded = load_project(&path).expect("project should load");

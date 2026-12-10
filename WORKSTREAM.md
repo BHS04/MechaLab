@@ -17,16 +17,17 @@ The first implementation slice contains:
 - A project document with stable UUID identity, schema version, creation timestamp, and component records.
 - Project validation for format/schema, duplicate IDs, empty names, non-finite transforms, quaternion normalization, and positive scales.
 - JSON project save/load with a temporary sibling file and rename.
+- Project file reads/writes run on a background worker; results return to the UI through a message channel, and conflicting edits are disabled while the operation is active.
 - New/open/save UI actions, placeholder component insertion, component list, properties panel, and viewport placeholder.
 - Linux CI workflow for formatting, Clippy, tests, and desktop cargo check.
 
-This is a foundation only. It does not yet contain a CAD renderer, native file picker, assembly solver, plugin loader, or physics engine.
+This is a foundation only. It does not yet contain a CAD renderer, native file picker, assembly solver, plugin loader, or physics engine. The UI uses a background worker for project file I/O; larger-project streaming and cancellation remain future work.
 
 ## Remaining scope
 
 - [ ] wgpu viewport prototype beyond the current egui placeholder.
 - [ ] Basic document commands and transaction/undo strategy.
-- [ ] Background project I/O and larger-project loading behavior.
+- [ ] Larger-project loading behavior, cancellation, and progress reporting.
 - [ ] Reference-machine capture and baseline performance measurement.
 - [ ] CI result review and fixes from actual GitHub Actions runs.
 
@@ -49,7 +50,7 @@ This is a foundation only. It does not yet contain a CAD renderer, native file p
 - [ ] Create/save/close/reopen flow passes an integration test.
 - [ ] Stable IDs, units, and transform conventions are covered by tests.
 - [ ] A corrupt or future-schema project fails without overwriting the original.
-- [ ] No blocking file operation runs on the UI thread.
+- [x] Project open/save file I/O runs off the UI thread.
 - [ ] Baseline measurements are committed under `docs/performance/` or attached to the PR.
 
 ## Dependencies and contracts
