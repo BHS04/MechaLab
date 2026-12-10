@@ -7,6 +7,7 @@ All workstream branches are created from the initialized `main` baseline. They a
 | Branch | Area | Primary achievement | Depends on |
 |---|---|---|---|
 | `work/desktop-foundation` | Desktop and project core | A launchable desktop app that creates and reopens projects | Phase 0 decisions |
+| `work/mcp-integration` | MCP and agent integration | Third-party and custom AI clients can inspect and safely operate the active desktop document | Application services, document revisions, command/transaction system, local IPC |
 | `work/plugin-platform` | Plugin architecture and CI | A tested capability registry, manifest validation, and build/test gates | Desktop/core contracts |
 | `work/cad-geometry` | Geometry and CAD backends | STEP/mesh import, display mesh pipeline, and kernel proof-of-concept | Project asset model |
 | `work/assembly-kinematics` | Assembly and joints | A saved, constrained, driven four-bar mechanism | Stable body IDs, transforms, geometry references |
@@ -20,11 +21,12 @@ A branch is owned by the contributor explicitly assigned through GitHub. Until c
 ## Merge order
 
 1. `work/desktop-foundation`
-2. `work/plugin-platform` (can be prototyped in parallel, but agree on core interfaces)
-3. `work/cad-geometry`
-4. `work/assembly-kinematics`
-5. `work/simulation-runtime`
-6. `work/engineering-integrations`
+2. `work/mcp-integration` (begin read-only after application-service contracts exist; mutation tools wait for transactions and undo/redo)
+3. `work/plugin-platform` (can be prototyped in parallel, but agree on core interfaces)
+4. `work/cad-geometry`
+5. `work/assembly-kinematics`
+6. `work/simulation-runtime`
+7. `work/engineering-integrations`
 
 The merge order is a dependency guide, not a requirement to wait before doing isolated experiments. Interface-changing PRs require agreement from affected workstreams.
 
