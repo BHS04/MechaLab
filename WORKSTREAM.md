@@ -61,6 +61,10 @@ Native in-process plugins are trusted code and are not sandboxed. Prefer process
 
 ## MCP and plugin boundary
 
+**Timing note:** This is a forward-compatibility contract only. It does not make MCP implementation part of this workstream's current milestone or block its engineering deliverables. Prioritize the validated engineering subsystem and stable standalone APIs; optional MCP exposure is owned by `work/mcp-integration` after those APIs mature.
+
+
+
 MCP is a client-facing application protocol, not a plugin execution or discovery mechanism. This branch owns plugin capability registration and external-engine IPC; it does not own the MCP protocol server.
 
 - MCP handlers call approved application services and registered capability interfaces. They do not load plugins, spawn arbitrary processes, or access plugin-host internals directly.
