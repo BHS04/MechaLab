@@ -1,0 +1,720 @@
+//! Protocol-neutral application services for the active engineering document.
+//!
+//! The desktop and future external adapters must use this command path rather
+//! than mutating project records directly. A session is the single in-memory
+//! writer for one open project document.
+
+use mecha_domain::{Component, ProjectDocument, Transform};
+use mecha_project::{ProjectError, validate_project};
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Maximum number of in-memory document commands retained for undo/redo.
+pub const MAX_HISTORY_ENTRIES: usize = 256;
+
+/// A validated mutation that can be applied to a DocumentSession.
+///
+/// Component insertion/removal preserves array order. The optional insertion
+/// index is primarily used by inverse commands so undo restores the original
+/// presentation order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DocumentCommand {
+    RenameProject {
+        name: String,
+    },
+    AddComponent {
+        component: Component,
+        index: Option<usize>,
+    },
+    RemoveComponent {
+        component_id: Uuid,
+    },
+    RenameComponent {
+        component_id: Uuid,
+        name: String,
+    },
+    SetComponentTransform {
+        component_id: Uuid,
+        transform: Transform,
+    },
+}
+
+impl DocumentCommand {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::RenameProject { .. } => "Rename project",
+            Self::AddComponent { .. } => "Add component",
+            Self::RemoveComponent { .. } => "Remove component",
+            Self::RenameComponent { .. } => "Rename component",
+            Self::SetComponentTransform { .. } => "Set component transform",
+        }
+    }
+}
+
+/// A receipt for a committed document operation.
+///
+/// Revision is monotonically increasing within a session. Undo and redo also
+/// advance it, because they are new state transitions for readers holding an
+/// earlier snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandReceipt {
+    pub revision: u64,
+    pub command: String,
+    pub affected_ids: Vec<Uuid>,
+    pub changed: bool,
+    pub dirty: bool,
+}
+
+/// An immutable, owned snapshot suitable for background I/O or read-only
+/// consumers. Its session and logical state identifiers remain private so a
+/// caller cannot fabricate a valid save point.
+#[derive(Clone, Debug)]
+pub struct DocumentSnapshot {
+    document: ProjectDocument,
+    revision: u64,
+    session_id: Uuid,
+    state_id: u64,
+}
+
+impl DocumentSnapshot {
+    #[must_use]
+    pub const fn document(&self) -> &ProjectDocument {
+        &self.document
+    }
+
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum SessionError {
+    #[error("The document revision is stale: expected {expected}, current revision is {actual}")]
+    StaleRevision { expected: u64, actual: u64 },
+    #[error("There is no document command to undo")]
+    NothingToUndo,
+    #[error("There is no document command to redo")]
+    NothingToRedo,
+    #[error("Component {0} does not exist in the active document")]
+    ComponentNotFound(Uuid),
+    #[error("Insertion index {index} is outside the component list (length {length})")]
+    InvalidInsertionIndex { index: usize, length: usize },
+    #[error("The save snapshot belongs to a different document session")]
+    ForeignSnapshot,
+    #[error("The document revision counter is exhausted")]
+    RevisionExhausted,
+    #[error("The document state identifier counter is exhausted")]
+    StateIdExhausted,
+    #[error("Document history invariant failed: {0}")]
+    HistoryInvariant(&'static str),
+    #[error(transparent)]
+    Project(#[from] ProjectError),
+}
+
+#[derive(Clone, Debug)]
+struct HistoryEntry {
+    forward: DocumentCommand,
+    inverse: DocumentCommand,
+    label: &'static str,
+    affected_ids: Vec<Uuid>,
+    before_state_id: u64,
+    after_state_id: u64,
+}
+
+struct AppliedCommand {
+    inverse: DocumentCommand,
+    affected_ids: Vec<Uuid>,
+}
+
+/// Owns the active project document and its validated mutation history.
+///
+/// Create one session per opened document. The desktop is currently the sole
+/// owner of its session; future integrations should submit commands through
+/// the same API and supply the revision they observed.
+#[derive(Debug)]
+pub struct DocumentSession {
+    session_id: Uuid,
+    document: ProjectDocument,
+    revision: u64,
+    current_state_id: u64,
+    next_state_id: u64,
+    saved_state_id: Option<u64>,
+    undo_stack: Vec<HistoryEntry>,
+    redo_stack: Vec<HistoryEntry>,
+}
+
+impl DocumentSession {
+    /// Create a session for a document that has not yet been saved.
+    pub fn new_unsaved(document: ProjectDocument) -> Result<Self, SessionError> {
+        Self::new(document, None)
+    }
+
+    /// Create a session for a document that has already been loaded or saved.
+    pub fn new_clean(document: ProjectDocument) -> Result<Self, SessionError> {
+        Self::new(document, Some(0))
+    }
+
+    fn new(
+        document: ProjectDocument,
+        saved_state_id: Option<u64>,
+    ) -> Result<Self, SessionError> {
+        validate_project(&document)?;
+
+        Ok(Self {
+            session_id: Uuid::new_v4(),
+            document,
+            revision: 0,
+            current_state_id: 0,
+            next_state_id: 1,
+            saved_state_id,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        })
+    }
+
+    #[must_use]
+    pub const fn document(&self) -> &ProjectDocument {
+        &self.document
+    }
+
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.saved_state_id != Some(self.current_state_id)
+    }
+
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Return an owned immutable document snapshot.
+    #[must_use]
+    pub fn snapshot(&self) -> DocumentSnapshot {
+        DocumentSnapshot {
+            document: self.document.clone(),
+            revision: self.revision,
+            session_id: self.session_id,
+            state_id: self.current_state_id,
+        }
+    }
+
+    /// Mark exactly the snapshot written by a successful save operation.
+    ///
+    /// The snapshot may be older than the current revision if edits were
+    /// allowed while I/O was in progress. In that case the session remains
+    /// dirty, because its current logical state differs from the saved state.
+    pub fn mark_saved(&mut self, snapshot: &DocumentSnapshot) -> Result<(), SessionError> {
+        if snapshot.session_id != self.session_id {
+            return Err(SessionError::ForeignSnapshot);
+        }
+
+        self.saved_state_id = Some(snapshot.state_id);
+        Ok(())
+    }
+
+    /// Execute one validated document command as an atomic transaction.
+    ///
+    /// The caller must provide the revision it observed. A stale command is
+    /// rejected before the document or history is changed.
+    pub fn execute(
+        &mut self,
+        command: DocumentCommand,
+        expected_revision: u64,
+    ) -> Result<CommandReceipt, SessionError> {
+        self.check_revision(expected_revision)?;
+
+        let label = command.label();
+        let mut candidate = self.document.clone();
+        let applied = apply_command(&mut candidate, &command)?;
+        validate_project(&candidate)?;
+
+        if candidate == self.document {
+            return Ok(self.receipt(label, applied.affected_ids, false));
+        }
+
+        let next_revision = self.next_revision()?;
+        let after_state_id = self.next_state_id;
+        let following_state_id = after_state_id
+            .checked_add(1)
+            .ok_or(SessionError::StateIdExhausted)?;
+
+        let entry = HistoryEntry {
+            forward: command,
+            inverse: applied.inverse,
+            label,
+            affected_ids: applied.affected_ids.clone(),
+            before_state_id: self.current_state_id,
+            after_state_id,
+        };
+
+        self.document = candidate;
+        self.revision = next_revision;
+        self.current_state_id = after_state_id;
+        self.next_state_id = following_state_id;
+        self.undo_stack.push(entry);
+        if self.undo_stack.len() > MAX_HISTORY_ENTRIES {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+
+        Ok(self.receipt(label, applied.affected_ids, true))
+    }
+
+    /// Undo the latest committed command as a new revision.
+    pub fn undo(&mut self, expected_revision: u64) -> Result<CommandReceipt, SessionError> {
+        self.check_revision(expected_revision)?;
+        let entry = self
+            .undo_stack
+            .last()
+            .cloned()
+            .ok_or(SessionError::NothingToUndo)?;
+
+        let mut candidate = self.document.clone();
+        apply_command(&mut candidate, &entry.inverse)?;
+        validate_project(&candidate)?;
+
+        if candidate == self.document {
+            return Err(SessionError::HistoryInvariant(
+                "undo command produced no document change",
+            ));
+        }
+
+        let next_revision = self.next_revision()?;
+        self.undo_stack.pop();
+        self.redo_stack.push(entry.clone());
+        self.document = candidate;
+        self.revision = next_revision;
+        self.current_state_id = entry.before_state_id;
+
+        Ok(self.receipt(
+            format!("Undo: {}", entry.label),
+            entry.affected_ids,
+            true,
+        ))
+    }
+
+    /// Redo the latest undone command as a new revision.
+    pub fn redo(&mut self, expected_revision: u64) -> Result<CommandReceipt, SessionError> {
+        self.check_revision(expected_revision)?;
+        let entry = self
+            .redo_stack
+            .last()
+            .cloned()
+            .ok_or(SessionError::NothingToRedo)?;
+
+        let mut candidate = self.document.clone();
+        apply_command(&mut candidate, &entry.forward)?;
+        validate_project(&candidate)?;
+
+        if candidate == self.document {
+            return Err(SessionError::HistoryInvariant(
+                "redo command produced no document change",
+            ));
+        }
+
+        let next_revision = self.next_revision()?;
+        self.redo_stack.pop();
+        self.undo_stack.push(entry.clone());
+        if self.undo_stack.len() > MAX_HISTORY_ENTRIES {
+            self.undo_stack.remove(0);
+        }
+        self.document = candidate;
+        self.revision = next_revision;
+        self.current_state_id = entry.after_state_id;
+
+        Ok(self.receipt(
+            format!("Redo: {}", entry.label),
+            entry.affected_ids,
+            true,
+        ))
+    }
+
+    fn check_revision(&self, expected_revision: u64) -> Result<(), SessionError> {
+        if expected_revision != self.revision {
+            return Err(SessionError::StaleRevision {
+                expected: expected_revision,
+                actual: self.revision,
+            });
+        }
+        Ok(())
+    }
+
+    fn next_revision(&self) -> Result<u64, SessionError> {
+        self.revision
+            .checked_add(1)
+            .ok_or(SessionError::RevisionExhausted)
+    }
+
+    fn receipt(
+        &self,
+        command: impl Into<String>,
+        affected_ids: Vec<Uuid>,
+        changed: bool,
+    ) -> CommandReceipt {
+        CommandReceipt {
+            revision: self.revision,
+            command: command.into(),
+            affected_ids,
+            changed,
+            dirty: self.is_dirty(),
+        }
+    }
+}
+
+fn normalize_name(name: &str, entity: &str) -> Result<String, SessionError> {
+    let normalized = name.trim();
+    if normalized.is_empty() {
+        return Err(ProjectError::InvalidProject(format!(
+            "{entity} name cannot be empty"
+        ))
+        .into());
+    }
+    Ok(normalized.to_owned())
+}
+
+fn apply_command(
+    document: &mut ProjectDocument,
+    command: &DocumentCommand,
+) -> Result<AppliedCommand, SessionError> {
+    match command {
+        DocumentCommand::RenameProject { name } => {
+            let name = normalize_name(name, "project")?;
+            let old_name = std::mem::replace(&mut document.name, name);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RenameProject { name: old_name },
+                affected_ids: vec![document.project_id],
+            })
+        }
+        DocumentCommand::AddComponent { component, index } => {
+            let mut component = component.clone();
+            component.name = normalize_name(&component.name, "component")?;
+            let insertion_index = index.unwrap_or(document.components.len());
+            if insertion_index > document.components.len() {
+                return Err(SessionError::InvalidInsertionIndex {
+                    index: insertion_index,
+                    length: document.components.len(),
+                });
+            }
+            let component_id = component.id;
+            document.components.insert(insertion_index, component);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveComponent {
+                    component_id,
+                },
+                affected_ids: vec![component_id],
+            })
+        }
+        DocumentCommand::RemoveComponent { component_id } => {
+            let index = document
+                .components
+                .iter()
+                .position(|component| component.id == *component_id)
+                .ok_or(SessionError::ComponentNotFound(*component_id))?;
+            let component = document.components.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddComponent {
+                    component,
+                    index: Some(index),
+                },
+                affected_ids: vec![*component_id],
+            })
+        }
+        DocumentCommand::RenameComponent { component_id, name } => {
+            let name = normalize_name(name, "component")?;
+            let component = document
+                .components
+                .iter_mut()
+                .find(|component| component.id == *component_id)
+                .ok_or(SessionError::ComponentNotFound(*component_id))?;
+            let old_name = std::mem::replace(&mut component.name, name);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RenameComponent {
+                    component_id: *component_id,
+                    name: old_name,
+                },
+                affected_ids: vec![*component_id],
+            })
+        }
+        DocumentCommand::SetComponentTransform {
+            component_id,
+            transform,
+        } => {
+            let component = document
+                .components
+                .iter_mut()
+                .find(|component| component.id == *component_id)
+                .ok_or(SessionError::ComponentNotFound(*component_id))?;
+            let old_transform = std::mem::replace(&mut component.transform, transform.clone());
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::SetComponentTransform {
+                    component_id: *component_id,
+                    transform: old_transform,
+                },
+                affected_ids: vec![*component_id],
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new_session() -> DocumentSession {
+        DocumentSession::new_clean(ProjectDocument::new("Rover"))
+            .expect("fresh project should be valid")
+    }
+
+    fn add_component(session: &mut DocumentSession, name: &str) -> Component {
+        let component = Component::placeholder(name);
+        session
+            .execute(
+                DocumentCommand::AddComponent {
+                    component: component.clone(),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("component should be added");
+        component
+    }
+
+    #[test]
+    fn command_commits_one_validated_revision() {
+        let mut session = new_session();
+        let component = Component::placeholder("Chassis");
+
+        let receipt = session
+            .execute(
+                DocumentCommand::AddComponent {
+                    component: component.clone(),
+                    index: None,
+                },
+                0,
+            )
+            .expect("valid component should be added");
+
+        assert!(receipt.changed);
+        assert_eq!(receipt.revision, 1);
+        assert!(receipt.dirty);
+        assert_eq!(session.document().components, vec![component]);
+        assert!(session.can_undo());
+    }
+
+    #[test]
+    fn stale_revision_is_rejected_without_mutation() {
+        let mut session = new_session();
+        let error = session
+            .execute(
+                DocumentCommand::RenameProject {
+                    name: "Stale".to_owned(),
+                },
+                9,
+            )
+            .expect_err("stale commands must fail");
+
+        assert!(matches!(
+            error,
+            SessionError::StaleRevision {
+                expected: 9,
+                actual: 0
+            }
+        ));
+        assert_eq!(session.document().name, "Rover");
+        assert_eq!(session.revision(), 0);
+        assert!(!session.can_undo());
+    }
+
+    #[test]
+    fn invalid_command_is_atomic_and_does_not_enter_history() {
+        let mut session = new_session();
+        let component = add_component(&mut session, "Chassis");
+        let before = session.document().clone();
+
+        let error = session
+            .execute(
+                DocumentCommand::AddComponent {
+                    component,
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect_err("duplicate component ID must fail");
+
+        assert!(matches!(error, SessionError::Project(_)));
+        assert_eq!(session.document(), &before);
+        assert_eq!(session.revision(), 1);
+        assert!(!session.can_redo());
+    }
+
+    #[test]
+    fn undo_and_redo_preserve_savepoint_and_advance_revision() {
+        let mut session = new_session();
+        let component = Component::placeholder("Chassis");
+        session
+            .execute(
+                DocumentCommand::AddComponent {
+                    component: component.clone(),
+                    index: None,
+                },
+                0,
+            )
+            .expect("component should be added");
+        assert!(session.is_dirty());
+
+        let undo = session.undo(1).expect("add should be undoable");
+        assert_eq!(undo.revision, 2);
+        assert!(session.document().components.is_empty());
+        assert!(!session.is_dirty());
+
+        let redo = session.redo(2).expect("add should be redoable");
+        assert_eq!(redo.revision, 3);
+        assert_eq!(session.document().components, vec![component]);
+        assert!(session.is_dirty());
+    }
+
+    #[test]
+    fn saved_snapshot_remains_a_precise_savepoint_after_later_edits() {
+        let mut session = new_session();
+        let component = add_component(&mut session, "Chassis");
+        let saved_snapshot = session.snapshot();
+
+        session
+            .execute(
+                DocumentCommand::RenameProject {
+                    name: "Rover Mk II".to_owned(),
+                },
+                session.revision(),
+            )
+            .expect("rename should work");
+
+        session
+            .mark_saved(&saved_snapshot)
+            .expect("snapshot belongs to this session");
+        assert!(session.is_dirty());
+
+        session
+            .undo(session.revision())
+            .expect("rename should be undoable");
+        assert!(!session.is_dirty());
+        assert_eq!(session.document().components[0], component);
+    }
+
+    #[test]
+    fn removing_a_component_and_undoing_restores_its_original_order() {
+        let mut session = new_session();
+        let first = add_component(&mut session, "First");
+        let second = add_component(&mut session, "Second");
+        let third = add_component(&mut session, "Third");
+
+        session
+            .execute(
+                DocumentCommand::RemoveComponent {
+                    component_id: second.id,
+                },
+                session.revision(),
+            )
+            .expect("component should be removed");
+        assert_eq!(
+            session
+                .document()
+                .components
+                .iter()
+                .map(|component| component.id)
+                .collect::<Vec<_>>(),
+            vec![first.id, third.id]
+        );
+
+        session
+            .undo(session.revision())
+            .expect("removal should be undoable");
+        assert_eq!(
+            session
+                .document()
+                .components
+                .iter()
+                .map(|component| component.id)
+                .collect::<Vec<_>>(),
+            vec![first.id, second.id, third.id]
+        );
+    }
+
+    #[test]
+    fn a_new_command_after_undo_discards_the_redo_branch() {
+        let mut session = new_session();
+        add_component(&mut session, "Chassis");
+        session
+            .undo(session.revision())
+            .expect("component addition should be undoable");
+        assert!(session.can_redo());
+
+        session
+            .execute(
+                DocumentCommand::RenameProject {
+                    name: "Changed branch".to_owned(),
+                },
+                session.revision(),
+            )
+            .expect("new command should be accepted");
+
+        assert!(!session.can_redo());
+    }
+
+    #[test]
+    fn snapshots_cannot_be_used_to_mark_another_session_saved() {
+        let first = new_session();
+        let snapshot = first.snapshot();
+        let mut second = new_session();
+
+        assert!(matches!(
+            second.mark_saved(&snapshot),
+            Err(SessionError::ForeignSnapshot)
+        ));
+    }
+
+    #[test]
+    fn blank_names_are_rejected_without_changing_the_document() {
+        let mut session = new_session();
+
+        let error = session
+            .execute(
+                DocumentCommand::RenameProject {
+                    name: "  ".to_owned(),
+                },
+                0,
+            )
+            .expect_err("blank names must fail");
+
+        assert!(matches!(error, SessionError::Project(_)));
+        assert_eq!(session.document().name, "Rover");
+        assert_eq!(session.revision(), 0);
+    }
+
+    #[test]
+    fn no_op_commands_do_not_create_revisions_or_history() {
+        let mut session = new_session();
+        let receipt = session
+            .execute(
+                DocumentCommand::RenameProject {
+                    name: "Rover".to_owned(),
+                },
+                0,
+            )
+            .expect("same-name rename is a valid no-op");
+
+        assert!(!receipt.changed);
+        assert_eq!(receipt.revision, 0);
+        assert!(!session.can_undo());
+    }
+}
