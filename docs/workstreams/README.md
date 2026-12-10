@@ -1,13 +1,13 @@
 # Workstream Map
 
-All workstream branches are created from the initialized `main` baseline. They are parallel areas of responsibility, not separate product forks. Each branch contains a `WORKSTREAM.md` defining its exact deliverables and exit criteria.
+All workstream branches are separate areas of responsibility, not separate product forks. Each branch contains a `WORKSTREAM.md` defining its exact deliverables and exit criteria. Workstream branches may be rebased or synchronized as shared contracts evolve; do not assume they are always created from the latest `main`.
 
 ## Branch registry
 
 | Branch | Area | Primary achievement | Depends on |
 |---|---|---|---|
 | `work/desktop-foundation` | Desktop and project core | A launchable desktop app that creates and reopens projects | Phase 0 decisions |
-| `work/mcp-integration` | MCP and agent integration | Third-party and custom AI clients can inspect and safely operate the active desktop document | Application services, document revisions, command/transaction system, local IPC |
+| `work/mcp-integration` | Optional MCP integration | Independent external automation clients can access supported MechaLab capabilities | Stable application services and mature domain operations |
 | `work/plugin-platform` | Plugin architecture and CI | A tested capability registry, manifest validation, and build/test gates | Desktop/core contracts |
 | `work/cad-geometry` | Geometry and CAD backends | STEP/mesh import, display mesh pipeline, and kernel proof-of-concept | Project asset model |
 | `work/assembly-kinematics` | Assembly and joints | A saved, constrained, driven four-bar mechanism | Stable body IDs, transforms, geometry references |
