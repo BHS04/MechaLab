@@ -86,8 +86,8 @@ impl MechaLabApp {
         let spawn_result = thread::Builder::new()
             .name("mechalab-project-save".to_owned())
             .spawn(move || {
-                let result = save_project(&path, &project_snapshot)
-                    .map_err(|error| error.to_string());
+                let result =
+                    save_project(&path, &project_snapshot).map_err(|error| error.to_string());
                 let _ = task_tx.send(ProjectTaskResult::Saved { path, result });
             });
 
@@ -254,8 +254,7 @@ impl eframe::App for MechaLabApp {
                 ui.label("Project");
                 ui.add_enabled(
                     !self.busy,
-                    egui::TextEdit::singleline(&mut self.project_name_input)
-                        .desired_width(150.0),
+                    egui::TextEdit::singleline(&mut self.project_name_input).desired_width(150.0),
                 );
 
                 if ui
@@ -292,8 +291,7 @@ impl eframe::App for MechaLabApp {
                 ui.label("Project file");
                 ui.add_enabled(
                     !self.busy,
-                    egui::TextEdit::singleline(&mut self.project_path_input)
-                        .desired_width(430.0),
+                    egui::TextEdit::singleline(&mut self.project_path_input).desired_width(430.0),
                 );
                 ui.label("Path to project.json");
             });
