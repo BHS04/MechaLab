@@ -3,7 +3,7 @@ use mecha_domain::{Component, ProjectDocument};
 use mecha_project::{load_project, save_project};
 use rfd::FileDialog;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
     thread,
     time::Duration,
@@ -474,7 +474,9 @@ impl MechaLabApp {
 
 fn normalize_project_path(mut path: PathBuf) -> Result<PathBuf, String> {
     match path.extension().and_then(|extension| extension.to_str()) {
-        None => path.set_extension("json"),
+        None => {
+            path.set_extension("json");
+        }
         Some(extension) if extension.eq_ignore_ascii_case("json") => {}
         Some(_) => {
             return Err("MechaLab projects currently use the .json file extension.".to_owned());
