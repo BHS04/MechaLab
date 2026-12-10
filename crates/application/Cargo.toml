@@ -1,0 +1,12 @@
+[package]
+name = "mecha-application"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Protocol-neutral document commands and application services for MechaLab"
+
+[dependencies]
+mecha-domain = { path = "../domain" }
+mecha-project = { path = "../project" }
+thiserror.workspace = true
+uuid.workspace = true
