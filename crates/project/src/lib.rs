@@ -110,7 +110,6 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
     Ok(())
 }
 
-
 /// Normalize a user-selected project path to the supported JSON project format.
 ///
 /// A missing extension is filled in with `.json`. Other extensions are
@@ -241,11 +240,10 @@ mod tests {
         assert_eq!(project.components.len(), 1);
     }
 
-
     #[test]
     fn project_extension_is_added_when_missing() {
-        let path = normalize_project_path(PathBuf::from("/tmp/rover"))
-            .expect("extension should be added");
+        let path =
+            normalize_project_path(PathBuf::from("/tmp/rover")).expect("extension should be added");
         assert_eq!(path, PathBuf::from("/tmp/rover.json"));
     }
 
