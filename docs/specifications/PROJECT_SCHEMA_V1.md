@@ -26,7 +26,7 @@ All six members below are required. Unknown members are rejected.
 |---|---|---|
 | `format` | string | Exact value `mechalab-project`. |
 | `schema_version` | unsigned integer | Exact value `1`. |
-| `project_id` | string | UUID in standard hyphenated representation. |
+| `project_id` | string | UUID string. The serializer emits standard hyphenated representation. |
 | `name` | string | Must not be empty or whitespace-only. |
 | `created_at_unix_ms` | unsigned integer | Creation timestamp in milliseconds since the Unix epoch (UTC). Zero is accepted for deterministic fixtures/imported documents with unknown time. |
 | `components` | array | Zero or more component records, in presentation order. Array position is not identity. |
@@ -39,7 +39,7 @@ Every component record requires exactly these members:
 
 | Member | JSON type | Contract |
 |---|---|---|
-| `id` | string | UUID, unique across the entire document, including `project_id`. |
+| `id` | string | UUID string, unique across the entire document, including `project_id`. The serializer emits standard hyphenated representation. |
 | `name` | string | Must not be empty or whitespace-only. |
 | `kind` | string | One of `placeholder`, `part`, `assembly`, or `reference`. |
 | `transform` | object | Placement values defined in section 4. |
@@ -64,11 +64,11 @@ A transform requires exactly these members:
 
 The project world frame is right-handed and +Z-up. The component-local frame uses the same handedness. The quaternion represents an active rotation that maps component-local axes into the project world frame. Scale is applied along component-local axes before rotation.
 
-For a component-local point (p_l), the intended mapping is:
+For a component-local point `p_l`, the intended mapping is:
 
 `p_w = t + R(q)(s \odot p_l)`
 
-where (t) is `position_m`, (q) is `rotation_xyzw`, (s) is `scale`, and `R(q)` is the active quaternion rotation. This is a serialization convention; geometry backends must add numerical tests for point mapping, composition, and round trips before depending on transform operations.
+where `t` is `position_m`, `q` is `rotation_xyzw`, `s` is `scale`, and `R(q)` is the active quaternion rotation. This is a serialization convention; geometry backends must add numerical tests for point mapping, composition, and round trips before depending on transform operations.
 
 In v1 each component transform is interpreted directly in the project world frame. Parent-relative transforms and assembly-frame composition are not represented.
 
@@ -91,7 +91,7 @@ The current validator rejects:
 - Empty or whitespace-only project/component names.
 - Duplicate project/component UUIDs.
 - Non-finite transform values.
-- Non-normalized quaternions (tolerance (1.0e-3)).
+- Non-normalized quaternions (tolerance `1.0e-3`).
 - Zero or negative scale values.
 - Unknown JSON object fields at the project, component, or transform level.
 - Unknown component-kind strings and malformed/missing required fields (during JSON deserialization).
