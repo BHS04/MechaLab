@@ -56,7 +56,7 @@ The initial design target is a machine with approximately 4 GB RAM and integrate
 Linux is the first development and validation platform. Cross-platform design should avoid unnecessary OS-specific assumptions, but Windows support is not a release gate for the first prototype.
 
 ### Architecture
-Use a modular Rust application with replaceable engineering backends. Begin as a modular monolith; introduce process boundaries only where they provide isolation, compatibility, or independent lifecycle value. Keep MCP at the application boundary: the desktop owns the active document, while MCP clients use the same validated application services and command path as the UI. Keep AI providers outside the core.
+Use a modular Rust application with replaceable engineering backends. Begin as a modular monolith; introduce process boundaries only where they provide isolation, compatibility, or independent lifecycle value. Keep any future MCP adapter optional and at the application boundary: the desktop owns the active document, while external clients use supported application services. Keep protocol concerns and all AI software outside the engineering core.
 
 ## 6. Success criteria
 
@@ -83,7 +83,7 @@ The project is successful only when this workflow is reproducible from a saved p
 - **Replaceable engines:** isolate geometry, physics, electrical, and external simulation backends.
 - **Reproducibility:** record initial conditions, parameters, versions, solver settings, and seeds.
 - **Fail safely:** invalid data or a failed plugin must not silently corrupt a project.
-- **Open client ecosystem:** support custom and third-party AI clients through a documented, versioned MCP surface with explicit permissions.
+- **Open integration ecosystem:** support independent third-party automation clients through documented, versioned interfaces with explicit permissions. No first-party AI is implied.
 - **Evidence before claims:** distinguish prototype support, validated behavior, and planned capability.
 
 ## 8. Definition of a completed feature
