@@ -18,7 +18,7 @@ Achievements:
 - [ ] Run Rapier body, contact, and joint examples on the reference machine.
 - [ ] Prototype a separate four-bar position-constraint solver; do not assume the physics engine is a CAD assembly solver.
 - [ ] Inventory MechaSim's real APIs, file formats, licensing, and execution model.
-- [ ] Decide the first native project schema and plugin boundary after prototypes.
+- [x] Define the implemented first native project document contract (schema v1); defer the directory package and asset registry until external persistent assets are required.
 
 **Exit gate:** A short decision record contains results, limitations, build instructions, and measured resource use for each experiment.
 
@@ -30,7 +30,7 @@ Achievements:
 - [ ] Rust workspace builds on the Linux reference machine.
 - [ ] Desktop opens with a responsive viewport and project/document panels.
 - [ ] Create, save, close, and reopen a project.
-- [ ] Stable IDs, SI units, coordinate conventions, and schema versioning exist.
+- [x] Strict v1 project schema defines stable UUID identity, the current component records, SI translation units, and coordinate/quaternion conventions.
 - [ ] Document commands support validation, serialized transactions, document revisions, and a basic undo/redo strategy.
 - [ ] UI actions use validated document/application operations rather than mutating engineering internals directly.
 - [ ] CI runs formatting, linting, and tests.
