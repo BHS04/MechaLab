@@ -13,4 +13,5 @@ path = "src/main.rs"
 eframe.workspace = true
 mecha-domain = { path = "../../crates/domain" }
 mecha-project = { path = "../../crates/project" }
+rfd.workspace = true
 uuid.workspace = true
