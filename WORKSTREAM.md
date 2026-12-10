@@ -3,7 +3,7 @@
 **Branch:** `work/desktop-foundation`  
 **Primary owner:** Desktop / application-core maintainer (assign explicitly in GitHub)  
 **Priority:** P0 — foundational  
-**Status:** Desktop shell, strict native project schema v1, project persistence, native file dialogs, and unsaved-change flow implemented. The current branch head passes formatting, Clippy, library tests, and desktop compilation in GitHub Actions; native GUI/dialog behavior has not been manually exercised.
+**Status:** Desktop shell, strict native project schema v1, and the initial revisioned document command/session layer are implemented. The new command layer's full CI run is pending; native GUI/dialog behavior has not been manually exercised.
 
 ## Mission
 
@@ -16,6 +16,9 @@ The first implementation slice contains:
 - A native egui/eframe 0.38 desktop shell using the current `App::ui` API.
 - A strict single-file JSON project schema v1 with project UUID identity, schema version, creation timestamp, and flat component records.
 - Project validation for format/schema, global duplicate IDs, blank names, unknown fields, non-finite transforms, quaternion normalization, and positive scales.
+- A protocol-neutral `mecha-application` crate with revision-checked project/component commands, candidate validation before commit, inverse-command undo/redo, and immutable document snapshots for background I/O.
+- Savepoints tied to logical document states, so saving a snapshot cannot incorrectly clear dirty state after later edits.
+- Desktop component insertion and Undo/Redo controls routed through the application command session.
 - JSON project save/load with a temporary sibling file, file synchronization, and rename.
 - Project file reads/writes run on a background worker; results return to the UI through a message channel, and conflicting edits are disabled while the operation is active.
 - New/open/save/save-as UI actions using native RFD file dialogs, unsaved-change protection, placeholder component insertion, component list, properties panel, and viewport placeholder.
@@ -26,8 +29,10 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 ## Remaining scope
 
 - [ ] wgpu viewport prototype beyond the current egui placeholder.
-- [ ] Basic document commands, serialized mutation, transactions, document revisions, and undo/redo strategy.
-- [ ] Document and application-service APIs for snapshots, queries, validated operations, diagnostics, and change summaries.
+- [x] Initial document commands, revision checks, validated candidate/commit transactions, and bounded inverse-command undo/redo.
+- [x] Immutable document snapshots and exact logical-state savepoints for asynchronous save.
+- [ ] Broader document/application query services, change notifications, and command coverage for geometry, assembly, connections, and simulation domains.
+- [ ] Explicit transaction participants for future operations that span external assets, solver state, or integration processes.
 - [ ] Larger-project streaming, cancellation, and progress reporting.
 - [ ] Reference-machine capture and baseline performance measurement.
 - [ ] Manual Ubuntu app launch and native-dialog exercise.
@@ -54,8 +59,10 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 - [x] Schema v1 round-trip and structural validation tests preserve IDs/transform values and reject invalid transforms.
 - [x] Unknown fields are rejected; future schema versions are rejected without rewriting the source file.
 - [ ] Numerical tests verify quaternion point mapping and transform composition before geometry use.
-- [ ] Desktop UI edits use one serialized, validated command path.
-- [ ] Active-document snapshots and document revisions have tested application-service contracts for future integrations.
+- [x] Desktop component insertion and Undo/Redo use the revision-checked, validated application command path.
+- [x] Active-document snapshots, revision checks, and savepoint semantics have application-service tests.
+- [ ] All future mutating UI controls use this same command path; no direct document mutations are permitted.
+- [ ] Broader query/change-summary contracts are established before other workstreams consume them.
 - [ ] Baseline measurements are committed under `docs/performance/` or attached to the PR.
 
 ## Dependencies and contracts
@@ -63,13 +70,13 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 - Read [Engineering Model](docs/specifications/ENGINEERING_MODEL.md).
 - Read [Native Project Document Schema v1](docs/specifications/PROJECT_SCHEMA_V1.md) for the exact implemented persistence contract.
 - Read [File Formats](docs/specifications/FILE_FORMATS.md) for current versus future format boundaries.
-- Keep application-service and domain contracts independent from transport protocols; see the optional [MCP integration specification](docs/specifications/MCP_SERVER.md) for future external access.
+- Keep application-service and domain contracts independent from transport protocols; see the [Document Commands contract](docs/specifications/DOCUMENT_COMMANDS.md) and optional [MCP integration specification](docs/specifications/MCP_SERVER.md).
 - Establish the public document and application-service contracts before other workstreams depend on them.
 - Keep geometry backend and solver types out of the persistent core schema.
 
 ## Test strategy
 
-Unit tests for IDs, transforms, schema validation, and command application. Integration tests for project lifecycle; add migration tests only when a later schema version and explicit migration policy are introduced. Manual UI review with a screenshot. Run the empty-editor and simple-scene benchmark on the named reference machine.
+Unit tests for IDs, transforms, schema validation, revision guards, atomic command failure, undo/redo ordering, savepoints, and history limits. Integration tests for project lifecycle; add migration tests only when a later schema version and explicit migration policy are introduced. Manual UI review with a screenshot. Run the empty-editor and simple-scene benchmark on the named reference machine.
 
 ## Definition of done
 
