@@ -25,7 +25,7 @@ MechaLab is a sibling project to:
 8. Validate cross-domain compatibility and produce traceable engineering reports.
 9. Export suitable robot assets and descriptions for AgriRobot.
 10. Keep the core modular and extensible through versioned plugin contracts.
-11. Expose the active project through a documented MCP interface for the custom MechaLab agent and third-party AI clients, without requiring AI to use the desktop application.
+11. Provide an optional, documented MCP interface for independent external automation tools and compatible clients, without making AI a built-in product dependency.
 
 ## Architecture decisions at a glance
 
@@ -40,7 +40,7 @@ MechaLab is a sibling project to:
 | Project persistence | Versioned documents + asset files; SQLite only where indexing/query needs justify it |
 | Plugin model | Built-in capabilities first; versioned C ABI for trusted native plugins; IPC for external engines |
 | External integration | MechaSim adapter; AgriRobot export adapter |
-| AI / automation interface | MCP adapter over application services; live-document IPC; stdio and opt-in loopback Streamable HTTP (planned) |
+| External automation interface | Optional MCP adapter over stable application services (planned; no bundled AI) |
 | Minimum target | 4 GB RAM and integrated graphics as a design target, not a verified performance claim |
 
 Technology selections are hypotheses until validated by the proof-of-concept gates in [the roadmap](ROADMAP.md) and [architecture decisions](docs/architecture/DECISIONS.md).
@@ -53,7 +53,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Decision register](docs/architecture/DECISIONS.md) — accepted decisions and open questions.
 - [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — components, ports, units, and identity.
 - [Plugin system](docs/specifications/PLUGIN_SYSTEM.md) — plugin modes, lifecycle, and API boundaries.
-- [MCP server](docs/specifications/MCP_SERVER.md) — live-document access, transports, tools, permissions, and third-party client compatibility.
+- [MCP integration](docs/specifications/MCP_SERVER.md) — optional external-client access, supported operations, transports, permissions, and compatibility.
 - [Simulation architecture](docs/specifications/SIMULATION.md) — time, scheduling, co-simulation, and fidelity.
 - [File formats](docs/specifications/FILE_FORMATS.md) — native project and interchange formats.
 - [Performance requirements](docs/specifications/PERFORMANCE.md) — low-end hardware budget and measurement rules.
@@ -73,7 +73,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Rigid-body physics | Not started |
 | Motor and actuator models | Not started |
 | KiCad / PCB integration | Not started |
-| MCP / live AI access | Architecture specified; implementation not started |
+| MCP / external automation | Optional future integration; deferred until application and domain APIs are stable |
 | MechaSim co-simulation | Interface discovery required |
 | AgriRobot export | Not started |
 | Automated engineering validation | Not started |
