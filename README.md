@@ -53,6 +53,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Decision register](docs/architecture/DECISIONS.md) — accepted decisions and open questions.
 - [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — long-term components, ports, units, and identity.
 - [Native project schema v1](docs/specifications/PROJECT_SCHEMA_V1.md) — exact implemented JSON persistence contract.
+- [Document commands](docs/specifications/DOCUMENT_COMMANDS.md) — revision checks, atomic mutation, undo/redo, and savepoints.
 - [Plugin system](docs/specifications/PLUGIN_SYSTEM.md) — plugin modes, lifecycle, and API boundaries.
 - [MCP integration](docs/specifications/MCP_SERVER.md) — optional external-client access, supported operations, transports, permissions, and compatibility.
 - [Simulation architecture](docs/specifications/SIMULATION.md) — time, scheduling, co-simulation, and fidelity.
@@ -67,7 +68,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Capability | Status |
 |---|---|
 | Repository and architecture baseline | Initialized |
-| Desktop shell and project lifecycle | Native project dialogs, persistence, and unsaved-change protection implemented; latest CI passes |
+| Desktop shell and project lifecycle | Native dialogs, strict JSON persistence, revisioned command session, bounded undo/redo, and snapshot savepoints implemented; latest CI verification pending |
 | 3D viewport and geometry import | Viewport placeholder only; geometry import not started |
 | Parametric CAD authoring | Research / later phase |
 | Assembly and kinematic solver | Not started |
