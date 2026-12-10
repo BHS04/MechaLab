@@ -58,7 +58,26 @@ A kinematic solver answers whether the assembly geometry and constraints are mut
 - [ ] Save/reopen preserves the assembly and joint definitions.
 - [ ] Performance is measured on the reference machine.
 
+## MCP integration boundary
+
+This workstream owns assembly and kinematics domain capabilities, not the MCP protocol server. Expose stable, protocol-neutral application-service projections for assembly summaries, body IDs, reference frames, joint definitions, mobility results, and solver diagnostics.
+
+- Read-only MCP queries may use immutable assembly snapshots with explicit SI units, right-handed Z-up frames, stable IDs, and solver/version metadata.
+- Mutations such as adding or changing joints, grounding bodies, or changing motion drivers must enter through typed document commands and validated transactions with document-revision preconditions.
+- Never expose mutable solver objects, backend handles, or raw Rust references to MCP handlers.
+- Long-running solves or motion analyses must use cancellable jobs with bounded progress and structured convergence diagnostics.
+- The MCP integration workstream owns protocol/tool schemas; this branch owns stable domain operations and DTOs that it can safely call.
+
+**MCP-related deliverables:** immutable assembly query DTOs; typed assembly command contracts; solver job status/cancellation contract; fixtures proving stable IDs and diagnostics.
+
+**MCP-related acceptance criteria:**
+- [ ] Assembly snapshots are safe to serialize and include units/frame conventions.
+- [ ] Stale document revisions are rejected for assembly mutations.
+- [ ] A solver failure returns structured diagnostics rather than a partial silent mutation.
+- [ ] MCP-facing operations do not expose solver-native state or bypass command validation.
+
 ## Dependencies and contracts
+- Read [MCP Server and Agent Integration](docs/specifications/MCP_SERVER.md); this workstream supplies domain/capability operations while the MCP workstream owns protocol adapters and public tool schemas.
 
 - Requires stable component/body IDs and transform conventions from desktop foundation.
 - Requires geometry references from CAD geometry, but must not depend on Truck or OCCT native types.
