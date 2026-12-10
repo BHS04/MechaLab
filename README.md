@@ -1,0 +1,81 @@
+# MechaLab
+
+**A lightweight, modular desktop engineering environment for mechatronics design, integration, simulation, and validation.**
+
+> Status: Architecture and repository initialization. MechaLab is not yet a working CAD or simulation application. All implementation milestones are tracked in the project documentation and GitHub issues.
+
+## Vision
+
+MechaLab connects mechanical design, assemblies and kinematics, electrical/PCB representations, actuators, controls, and simulation into one coherent engineering project. It is intended to complement specialist tools rather than replace every one of them.
+
+MechaLab is a sibling project to:
+
+- **MechaSim** — the existing engineering environment for electrical validation, PCB and PLC design, and hydraulic/pneumatic design. Its actual interfaces and capabilities must be inventoried before integration work begins.
+- **AgriRobot** — the robotics environment and eventual interactive/game experience that can consume validated robot assets and behavior models from MechaLab.
+
+## Product goals
+
+1. Provide a native, Linux-first desktop workspace that remains usable on low-end computers.
+2. Import, inspect, arrange, and eventually create editable mechanical geometry.
+3. Represent assemblies as bodies, joints, constraints, and typed engineering ports.
+4. Support kinematic analysis separately from physical dynamics.
+5. Simulate rigid-body interactions and actuator models at configurable update rates.
+6. Import PCB geometry and connectivity, and associate electrical models with physical components.
+7. Coordinate external domain solvers through versioned adapters and a master simulation clock.
+8. Validate cross-domain compatibility and produce traceable engineering reports.
+9. Export suitable robot assets and descriptions for AgriRobot.
+10. Keep the core modular and extensible through versioned plugin contracts.
+
+## Architecture decisions at a glance
+
+| Area | Current direction |
+|---|---|
+| Primary language | Rust |
+| Desktop UI | egui / eframe prototype |
+| Rendering | wgpu prototype |
+| CAD geometry | Hybrid strategy: evaluate Truck as the Rust-native backend and OCCT as an optional mature backend |
+| Interactive rigid-body physics | Rapier adapter candidate |
+| Kinematics / assembly constraints | Independent domain layer and solver |
+| Project persistence | Versioned documents + asset files; SQLite only where indexing/query needs justify it |
+| Plugin model | Built-in capabilities first; versioned C ABI for trusted native plugins; IPC for external engines |
+| External integration | MechaSim adapter; AgriRobot export adapter |
+| Minimum target | 4 GB RAM and integrated graphics as a design target, not a verified performance claim |
+
+Technology selections are hypotheses until validated by the proof-of-concept gates in [the roadmap](ROADMAP.md) and [architecture decisions](docs/architecture/DECISIONS.md).
+
+## Start here
+
+- [Project charter](PROJECT_CHARTER.md) — scope, goals, non-goals, principles, and success criteria.
+- [Roadmap](ROADMAP.md) — phases, gates, and expected achievements.
+- [Architecture overview](docs/architecture/OVERVIEW.md) — system boundaries and dependencies.
+- [Decision register](docs/architecture/DECISIONS.md) — accepted decisions and open questions.
+- [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — components, ports, units, and identity.
+- [Plugin system](docs/specifications/PLUGIN_SYSTEM.md) — plugin modes, lifecycle, and API boundaries.
+- [Simulation architecture](docs/specifications/SIMULATION.md) — time, scheduling, co-simulation, and fidelity.
+- [File formats](docs/specifications/FILE_FORMATS.md) — native project and interchange formats.
+- [Performance requirements](docs/specifications/PERFORMANCE.md) — low-end hardware budget and measurement rules.
+- [Validation strategy](docs/specifications/VALIDATION.md) — engineering checks and test requirements.
+- [Workstream map](docs/workstreams/README.md) — branch ownership, dependencies, and exit criteria.
+- [Contributing guide](CONTRIBUTING.md) — branch, commit, review, and definition-of-done rules.
+
+## Development status
+
+| Capability | Status |
+|---|---|
+| Repository and architecture baseline | In progress |
+| Desktop shell and project lifecycle | Not started |
+| 3D viewport and geometry import | Not started |
+| Parametric CAD authoring | Research / later phase |
+| Assembly and kinematic solver | Not started |
+| Rigid-body physics | Not started |
+| Motor and actuator models | Not started |
+| KiCad / PCB integration | Not started |
+| MechaSim co-simulation | Interface discovery required |
+| AgriRobot export | Not started |
+| Automated engineering validation | Not started |
+
+## Development approach
+
+MechaLab will be delivered as small, testable vertical slices. Do not create empty modules merely to match the long-term architecture. Establish a working baseline, benchmark it on the target machine, and add each subsystem only when its interface and acceptance criteria are clear.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a workstream branch or pull request.
