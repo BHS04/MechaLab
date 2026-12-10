@@ -668,6 +668,111 @@ mod tests {
     }
 
     #[test]
+    fn component_rename_and_transform_commands_support_undo_and_redo() {
+        let mut session = new_session();
+        let component = add_component(&mut session, "Chassis");
+        let component_id = component.id;
+
+        session
+            .execute(
+                DocumentCommand::RenameComponent {
+                    component_id,
+                    name: "Main chassis".to_owned(),
+                },
+                session.revision(),
+            )
+            .expect("component should be renamed");
+
+        let mut moved_transform = Transform::identity();
+        moved_transform.position_m = [0.1, 0.2, 0.3];
+        moved_transform.rotation_xyzw = [
+            0.0,
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ];
+        session
+            .execute(
+                DocumentCommand::SetComponentTransform {
+                    component_id,
+                    transform: moved_transform.clone(),
+                },
+                session.revision(),
+            )
+            .expect("valid transform should be applied");
+
+        let current = &session.document().components[0];
+        assert_eq!(current.name, "Main chassis");
+        assert_eq!(current.transform, moved_transform);
+
+        session.undo(session.revision()).expect("transform should undo");
+        assert_eq!(
+            session.document().components[0].transform,
+            Transform::identity()
+        );
+
+        session.undo(session.revision()).expect("rename should undo");
+        assert_eq!(session.document().components[0].name, "Chassis");
+
+        session.redo(session.revision()).expect("rename should redo");
+        session.redo(session.revision()).expect("transform should redo");
+        let current = &session.document().components[0];
+        assert_eq!(current.name, "Main chassis");
+        assert_eq!(current.transform, moved_transform);
+    }
+
+    #[test]
+    fn invalid_transform_is_rejected_without_partial_commit() {
+        let mut session = new_session();
+        let component = add_component(&mut session, "Chassis");
+        let before = session.document().clone();
+        let mut invalid_transform = Transform::identity();
+        invalid_transform.scale = [1.0, -1.0, 1.0];
+
+        let error = session
+            .execute(
+                DocumentCommand::SetComponentTransform {
+                    component_id: component.id,
+                    transform: invalid_transform,
+                },
+                session.revision(),
+            )
+            .expect_err("negative scale must fail validation");
+
+        assert!(matches!(error, SessionError::Project(_)));
+        assert_eq!(session.document(), &before);
+        assert_eq!(session.revision(), 1);
+
+        session.undo(session.revision()).expect("only the add command is in history");
+        assert!(session.document().components.is_empty());
+    }
+
+    #[test]
+    fn undo_history_is_bounded_and_oldest_entries_are_dropped() {
+        let mut session = new_session();
+
+        for index in 0..=MAX_HISTORY_ENTRIES {
+            session
+                .execute(
+                    DocumentCommand::RenameProject {
+                        name: format!("Revision {index}"),
+                    },
+                    session.revision(),
+                )
+                .expect("unique project name should be accepted");
+        }
+
+        for _ in 0..MAX_HISTORY_ENTRIES {
+            session
+                .undo(session.revision())
+                .expect("each retained history entry should be undoable");
+        }
+
+        assert!(!session.can_undo());
+        assert_eq!(session.document().name, "Revision 0");
+    }
+
+    #[test]
     fn blank_names_are_rejected_without_changing_the_document() {
         let mut session = new_session();
 
