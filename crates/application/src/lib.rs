@@ -578,6 +578,72 @@ mod tests {
     }
 
     #[test]
+    fn batch_commits_as_one_revision_and_one_undo_step() {
+        let mut session = new_session();
+        let component = Component::placeholder("Chassis");
+
+        let receipt = session
+            .execute_batch(
+                vec![
+                    DocumentCommand::RenameProject {
+                        name: "Rover Mk II".to_owned(),
+                    },
+                    DocumentCommand::AddComponent {
+                        component: component.clone(),
+                        index: None,
+                    },
+                ],
+                0,
+            )
+            .expect("valid batch should commit");
+
+        assert!(receipt.changed);
+        assert_eq!(receipt.revision, 1);
+        assert_eq!(receipt.affected_ids.len(), 2);
+        assert_eq!(session.document().name, "Rover Mk II");
+        assert_eq!(session.document().components, vec![component]);
+
+        session.undo(1).expect("batch should undo as one step");
+        assert_eq!(session.document().name, "Rover");
+        assert!(session.document().components.is_empty());
+
+        session.redo(2).expect("batch should redo as one step");
+        assert_eq!(session.document().name, "Rover Mk II");
+        assert_eq!(session.document().components.len(), 1);
+    }
+
+    #[test]
+    fn failed_batch_rolls_back_earlier_valid_commands() {
+        let mut session = new_session();
+        let component = Component::placeholder("Chassis");
+        let mut invalid_transform = Transform::identity();
+        invalid_transform.rotation_xyzw = [0.0, 0.0, 0.0, 2.0];
+
+        let error = session
+            .execute_batch(
+                vec![
+                    DocumentCommand::AddComponent {
+                        component: component.clone(),
+                        index: None,
+                    },
+                    DocumentCommand::SetComponentTransform {
+                        component_id: component.id,
+                        transform: invalid_transform,
+                    },
+                ],
+                0,
+            )
+            .expect_err("the final invalid transform must abort the whole batch");
+
+        assert!(matches!(error, SessionError::Project(_)));
+        assert!(session.document().components.is_empty());
+        assert_eq!(session.document().name, "Rover");
+        assert_eq!(session.revision(), 0);
+        assert!(!session.can_undo());
+        assert!(!session.can_redo());
+    }
+
+    #[test]
     fn undo_and_redo_preserve_savepoint_and_advance_revision() {
         let mut session = new_session();
         let component = Component::placeholder("Chassis");
