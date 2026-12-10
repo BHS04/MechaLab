@@ -1,53 +1,57 @@
-# ADR-0010 — MCP as a first-class, client-neutral interface
+# ADR-0010 — Optional MCP interface for external automation
 
-**Status:** Accepted architectural direction; transport and IPC details remain provisional.  
-**Date:** 2026-12-10
+**Status:** Accepted product direction; implementation deferred until core APIs are stable.  
+**Date:** 2026-12-11
 
 ## Context
 
-MechaLab is expected to support both a custom AI agent and independent third-party MCP-compatible clients. These clients must be able to inspect and, with permission, modify the project currently open in the desktop application.
+MechaLab is professional engineering software. It must remain useful as a standalone desktop application, without an AI model, assistant, provider account, or MCP client.
 
-A server that only edits saved project files cannot control unsaved in-memory state. Direct access to GUI objects or domain internals would also couple the protocol to implementation details and bypass the editor's validation and transaction rules.
+The project owner wants compatible third-party MCP clients and external automation tools to be able to interact with MechaLab. Where live desktop interaction is supported, clients should operate on the active in-memory document rather than a stale saved file.
 
 ## Decision
 
-1. MCP is a first-class adapter at the application boundary, not a dependency of domain or project crates.
-2. The active desktop document remains the single source of truth.
-3. The UI, custom agent, and third-party MCP clients use the same protocol-neutral application services and typed command path.
-4. MCP writes are serialized by the desktop application, validated, revision-checked, transactional, undoable, and auditable.
-5. A local IPC boundary connects protocol processes to the desktop-owned document session. Unix domain sockets are the first Linux candidate; Windows will use a platform-specific equivalent.
-6. Support standard MCP stdio for subprocess-based clients and Streamable HTTP for opt-in multi-client local access. New work will not implement legacy HTTP+SSE.
-7. Local Streamable HTTP binds to loopback only by default and requires scoped authorization. Remote exposure is a separate future decision, never an implicit default.
-8. The custom AI agent is a client of the same documented surface and must not have hidden privileged operations.
+1. MCP is an optional external integration adapter, not a product-level AI feature.
+2. MechaLab will not bundle a first-party AI assistant, agent runtime, model router, or model-provider integration as part of this architecture.
+3. Third-party clients use documented MCP tools backed by stable application services. No client receives a hidden privileged API.
+4. The desktop process remains the single source of truth and single writer for the active project.
+5. Any future MCP mutation uses the same typed, validated, revision-aware, transactional command path as desktop operations.
+6. MCP protocol handling is kept outside domain crates and GUI internals, with a local IPC bridge considered for access to the active desktop session.
+7. stdio is the first transport candidate; Streamable HTTP may be added as opt-in local access bound to loopback by default.
+8. Remote access is deferred pending a separate security review.
+9. MCP implementation is downstream of core application and engineering API stability. It must not block CAD, assembly, simulation, validation, or other core milestones.
 
 ## Consequences
 
-- Typed application services, document revisions, and command transactions must be designed before useful mutation tools.
-- The MCP process can be restarted without losing the active document; the desktop application owns that state.
-- MCP clients may disconnect and reconnect, so snapshots and revision checks are required even when change notifications exist.
-- Public tool schemas, permissions, and compatibility become supported product interfaces.
-- Additional IPC and security work is required, but the protocol adapter stays replaceable and does not force AI-provider dependencies into MechaLab.
+- Application and domain APIs should be clean, typed, serializable where needed, and not coupled to MCP.
+- Core development can proceed with MCP disabled or absent.
+- The MCP adapter can be implemented and versioned independently once there are real supported operations to expose.
+- The custom or third-party agents remain external products/clients; MechaLab does not own their model behavior or provider choices.
+- A live-document bridge, permissions, concurrency handling, and public compatibility tests will be required before exposing editing tools.
 
 ## Rejected alternatives
 
+### Built-in or provider-specific AI assistant
+
+Rejected because it is outside the scope of the engineering application and would introduce model/provider dependencies into the product.
+
+### Saved-file-only MCP server as the full integration model
+
+Rejected as insufficient for live desktop operation because it cannot observe unsaved in-memory changes. A file-oriented utility may exist separately, but it is not a substitute for the live application interface.
+
 ### Direct mutation from MCP handlers
 
-Rejected because it would bypass the single-writer document model, complicate undo/redo, and create races with UI edits.
+Rejected because it would bypass validation, transactions, undo/redo, and the desktop's single-writer model.
 
-### Saved-file-only MCP server
+### MCP as a prerequisite for core engineering work
 
-Rejected because it cannot see or edit unsaved changes in the currently open desktop project.
-
-### AI-provider-specific integration in the core
-
-Rejected because it would tie MechaLab to a particular model vendor and make external agent support inconsistent.
+Rejected because the CAD, assembly, simulation, validation, and integration capabilities must be designed and tested on their own merits. MCP should expose stable capabilities, not drive or distort their design.
 
 ### Public unauthenticated network listener
 
-Rejected because it could expose a local user's engineering files and editing capabilities to arbitrary network clients.
+Rejected because it could expose a user's engineering project and editing functions to arbitrary network clients.
 
 ## References
 
 - [MCP transports](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)
-- [Official Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk)
-- [MCP server security guidance](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)
+- [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk)
