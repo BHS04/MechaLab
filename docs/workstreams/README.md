@@ -21,12 +21,13 @@ A branch is owned by the contributor explicitly assigned through GitHub. Until c
 ## Merge order
 
 1. `work/desktop-foundation`
-2. `work/mcp-integration` (begin read-only after application-service contracts exist; mutation tools wait for transactions and undo/redo)
-3. `work/plugin-platform` (can be prototyped in parallel, but agree on core interfaces)
-4. `work/cad-geometry`
-5. `work/assembly-kinematics`
-6. `work/simulation-runtime`
-7. `work/engineering-integrations`
+2. `work/plugin-platform` (can be prototyped in parallel, but agree on core interfaces)
+3. `work/cad-geometry`
+4. `work/assembly-kinematics`
+5. `work/simulation-runtime`
+6. `work/engineering-integrations`
+
+The optional `work/mcp-integration` branch has no required position in the core engineering merge order. It may be considered only after the relevant application services and engineering-domain operations are stable. MCP implementation is downstream optional integration, not a read-only phase that gates or precedes CAD, assembly, simulation, or integrations.
 
 The merge order is a dependency guide, not a requirement to wait before doing isolated experiments. Interface-changing PRs require agreement from affected workstreams.
 
