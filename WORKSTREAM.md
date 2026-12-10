@@ -60,6 +60,10 @@ A kinematic solver answers whether the assembly geometry and constraints are mut
 
 ## MCP integration boundary
 
+**Timing note:** This is a forward-compatibility contract only. It does not make MCP implementation part of this workstream's current milestone or block its engineering deliverables. Prioritize the validated engineering subsystem and stable standalone APIs; optional MCP exposure is owned by `work/mcp-integration` after those APIs mature.
+
+
+
 This workstream owns assembly and kinematics domain capabilities, not the MCP protocol server. Expose stable, protocol-neutral application-service projections for assembly summaries, body IDs, reference frames, joint definitions, mobility results, and solver diagnostics.
 
 - Read-only MCP queries may use immutable assembly snapshots with explicit SI units, right-handed Z-up frames, stable IDs, and solver/version metadata.
