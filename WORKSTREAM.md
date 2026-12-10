@@ -3,7 +3,7 @@
 **Branch:** `work/desktop-foundation`  
 **Primary owner:** Desktop / application-core maintainer (assign explicitly in GitHub)  
 **Priority:** P0 — foundational  
-**Status:** Desktop shell, strict native project schema v1, and the initial revisioned document command/session layer are implemented. The new command layer's full CI run is pending; native GUI/dialog behavior has not been manually exercised.
+**Status:** Desktop shell, strict native project schema v1, and the initial revisioned document command/session layer are implemented. The command-layer code passed formatting, Clippy, library tests, and desktop compilation in GitHub Actions; the latest documentation-only head is being rechecked. Native GUI/dialog behavior has not been manually exercised.
 
 ## Mission
 
@@ -50,7 +50,7 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 
 ## Acceptance criteria
 
-- [x] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --exclude mechalab-desktop`, and `cargo check -p mechalab-desktop` pass on the current branch head in GitHub Actions ([run #48637975491](https://github.com/BHS04/MechaLab/actions/runs/48637975491)).
+- [x] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --exclude mechalab-desktop`, and `cargo check -p mechalab-desktop` passed with the command-session implementation in GitHub Actions ([PR run #48666031305](https://github.com/BHS04/MechaLab/actions/runs/48666031305)). The later documentation-only commits trigger a fresh run.
 - [ ] App launches on the Ubuntu reference machine.
 - [ ] Create/save/close/reopen desktop flow passes an integration test.
 - [x] Native project Open/Save/Save As dialogs are integrated through the XDG Desktop Portal backend.
@@ -76,7 +76,7 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 
 ## Test strategy
 
-Unit tests for IDs, transforms, schema validation, revision guards, atomic command failure, undo/redo ordering, savepoints, and history limits. Integration tests for project lifecycle; add migration tests only when a later schema version and explicit migration policy are introduced. Manual UI review with a screenshot. Run the empty-editor and simple-scene benchmark on the named reference machine.
+Unit tests for IDs, transforms, schema validation, revision guards, atomic command failure, component rename/transform undo-redo, insertion-order restoration, savepoints, and history limits. Integration tests for project lifecycle; add migration tests only when a later schema version and explicit migration policy are introduced. Manual UI review with a screenshot. Run the empty-editor and simple-scene benchmark on the named reference machine.
 
 ## Definition of done
 
