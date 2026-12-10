@@ -168,9 +168,7 @@ mod tests {
     fn project_round_trip_preserves_ids_and_transforms() {
         let path = temporary_project_path();
         let mut project = ProjectDocument::new("Test Rover");
-        project
-            .components
-            .push(Component::placeholder("Chassis"));
+        project.components.push(Component::placeholder("Chassis"));
 
         save_project(&path, &project).expect("project should save");
         let loaded = load_project(&path).expect("project should load");
