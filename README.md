@@ -51,7 +51,8 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Roadmap](ROADMAP.md) — phases, gates, and expected achievements.
 - [Architecture overview](docs/architecture/OVERVIEW.md) — system boundaries and dependencies.
 - [Decision register](docs/architecture/DECISIONS.md) — accepted decisions and open questions.
-- [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — components, ports, units, and identity.
+- [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — long-term components, ports, units, and identity.
+- [Native project schema v1](docs/specifications/PROJECT_SCHEMA_V1.md) — exact implemented JSON persistence contract.
 - [Plugin system](docs/specifications/PLUGIN_SYSTEM.md) — plugin modes, lifecycle, and API boundaries.
 - [MCP integration](docs/specifications/MCP_SERVER.md) — optional external-client access, supported operations, transports, permissions, and compatibility.
 - [Simulation architecture](docs/specifications/SIMULATION.md) — time, scheduling, co-simulation, and fidelity.
