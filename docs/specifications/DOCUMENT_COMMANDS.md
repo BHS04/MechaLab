@@ -41,7 +41,12 @@ Every mutating operation supplies the revision observed by its caller:
 ```rust
 let expected_revision = session.revision();
 let receipt = session.execute(command, expected_revision)?;
+
+// Related edits may be grouped into one transaction:
+let receipt = session.execute_batch(commands, expected_revision)?;
 ```
+
+A single-command `execute` is implemented as a one-command batch. A non-empty batch commits as one revision and one undo step. All commands use the same observed revision.
 
 If the expected revision differs from the active revision, the operation returns `StaleRevision` before modifying the document or history. This is an optimistic concurrency guard; it prevents commands prepared against an older snapshot from silently overwriting newer state.
 
@@ -49,17 +54,18 @@ The session currently has one serialized owner in the desktop process. Revision 
 
 ## 4. Atomic validated mutation
 
-A command follows this sequence:
+A transaction follows this sequence:
 
-1. Check the expected revision.
+1. Check the expected revision once.
 2. Clone the current document into a candidate.
-3. Apply the command to the candidate and derive its inverse operation.
-4. Validate the entire candidate with the project validator.
-5. Detect a no-op; no-op commands do not create history or increment revision.
-6. Check revision/state counter capacity.
-7. Commit the candidate, advance revision/state identity, append history, and clear the redo branch.
+3. Apply each command in order to the candidate and collect its inverse operation.
+4. Reverse the inverse-command order so the batch can be undone safely.
+5. Validate the complete final candidate with the project validator.
+6. Detect a no-op; no-op transactions do not create history or increment revision.
+7. Check revision/state counter capacity.
+8. Commit the candidate, advance revision/state identity once, append one history entry, and clear the redo branch.
 
-The live document is replaced only after all validation and counter checks succeed. A failed command leaves the active document, revision, undo history, and redo history unchanged.
+The live document is replaced only after all commands, final validation, and counter checks succeed. A failed command or failed final validation leaves the active document, revision, undo history, and redo history unchanged. Intermediate candidate states inside a batch are not published to readers.
 
 A `CommandReceipt` reports the new revision, operation label, affected stable IDs, whether state changed, and the session's current dirty state.
 
@@ -74,7 +80,7 @@ These are intentionally not the same counter. For example, executing a command, 
 
 ## 6. Undo and redo
 
-Each committed command stores a forward command, its inverse, affected IDs, and the before/after logical state identities.
+Each committed transaction stores its forward command list, reverse-ordered inverse command list, affected IDs, and before/after logical state identities. A batch therefore behaves as one undo/redo unit.
 
 - Undo applies the inverse to a candidate, validates it, then commits it as a new revision.
 - Redo applies the forward command and validates it before commit.
