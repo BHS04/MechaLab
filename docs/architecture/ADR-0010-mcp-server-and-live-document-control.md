@@ -26,7 +26,7 @@ The project owner wants compatible third-party MCP clients and external automati
 - Application and domain APIs should be clean, typed, serializable where needed, and not coupled to MCP.
 - Core development can proceed with MCP disabled or absent.
 - The MCP adapter can be implemented and versioned independently once there are real supported operations to expose.
-- The custom or third-party agents remain external products/clients; MechaLab does not own their model behavior or provider choices.
+- External MCP clients are independently selected and operated by users; MechaLab does not own their agent behavior, model behavior, or provider choices.
 - A live-document bridge, permissions, concurrency handling, and public compatibility tests will be required before exposing editing tools.
 
 ## Rejected alternatives
