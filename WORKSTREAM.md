@@ -7,7 +7,7 @@
 
 ## Mission
 
-Create the smallest reliable native desktop shell and project lifecycle that all other workstreams can build against. This branch owns application bootstrap, project/document boundary, command dispatch, and low-end baseline instrumentation.
+Create the smallest reliable native desktop shell and project lifecycle that all other workstreams can build against. This branch owns application bootstrap, project/document boundary, command dispatch, the live-document application-service boundary, and low-end baseline instrumentation. It must leave a stable seam for MCP clients without coupling the core to an AI provider.
 
 ## Current implementation
 
@@ -26,7 +26,10 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 ## Remaining scope
 
 - [ ] wgpu viewport prototype beyond the current egui placeholder.
-- [ ] Basic document commands and transaction/undo strategy.
+- [ ] Basic document commands, serialized mutation, transactions, document revisions, and undo/redo strategy.
+- [ ] Protocol-neutral application-service API for document snapshots, queries, commands, diagnostics, and change summaries.
+- [ ] Local IPC contract and security prototype for connecting MCP processes to the active desktop document.
+- [ ] Read-only MCP stdio proof of concept against the live, unsaved document; mutation tools remain gated on the command/transaction system.
 - [ ] Larger-project streaming, cancellation, and progress reporting.
 - [ ] Reference-machine capture and baseline performance measurement.
 - [ ] CI result review and fixes from actual GitHub Actions runs.
@@ -52,6 +55,8 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 - [x] Native project Open/Save/Save As dialogs are integrated through the XDG Desktop Portal backend.
 - [x] New/Open requests protect dirty projects with Save/Discard/Cancel choices.
 - [ ] Stable IDs, units, and transform conventions are covered by tests.
+- [ ] Desktop UI edits and future MCP edits share one serialized, validated command path.
+- [ ] Active-document snapshots and document revisions have tested application-service contracts.
 - [ ] A corrupt or future-schema project fails without overwriting the original.
 - [x] Project open/save file I/O runs off the UI thread.
 - [ ] Baseline measurements are committed under `docs/performance/` or attached to the PR.
@@ -60,6 +65,7 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 
 - Read [Engineering Model](docs/specifications/ENGINEERING_MODEL.md).
 - Read [File Formats](docs/specifications/FILE_FORMATS.md).
+- Read [MCP Server and Agent Integration](docs/specifications/MCP_SERVER.md) before adding AI/client-facing APIs.
 - Establish the public document and application-service contracts before other workstreams depend on them.
 - Keep geometry backend and solver types out of the persistent core schema.
 
