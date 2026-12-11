@@ -47,6 +47,15 @@ pub enum DocumentCommand {
         component_id: Uuid,
         transform: Transform,
     },
+    /// Replace a component's geometry and placement as one undoable operation.
+    ///
+    /// When `asset` is `Some`, the asset record is added by this command.
+    /// When it is `None`, `component.geometry_asset_id` must already resolve
+    /// in the candidate document (for sharing one staged asset across parts).
+    SetComponentGeometry {
+        component: Box<Component>,
+        asset: Option<Box<GeometryAsset>>,
+    },
     ImportGeometry {
         component: Box<Component>,
         asset: Option<Box<GeometryAsset>>,
@@ -89,6 +98,7 @@ impl DocumentCommand {
             Self::RemoveComponent { .. } => "Remove component",
             Self::RenameComponent { .. } => "Rename component",
             Self::SetComponentTransform { .. } => "Set component transform",
+            Self::SetComponentGeometry { .. } => "Replace component geometry",
             Self::ImportGeometry { .. } => "Import geometry",
             Self::RemoveImportedGeometry { .. } => "Remove imported geometry",
             Self::AddAssemblyBody { .. } => "Add assembly body",
@@ -532,6 +542,83 @@ fn apply_command(
                     transform: old_transform,
                 },
                 affected_ids: vec![*component_id],
+            })
+        }
+        DocumentCommand::SetComponentGeometry { component, asset } => {
+            let mut component = (**component).clone();
+            component.name = normalize_name(&component.name, "component")?;
+            let new_asset_id = component.geometry_asset_id.ok_or_else(|| {
+                ProjectError::InvalidProject(
+                    "replacement component must reference a geometry asset".to_owned(),
+                )
+            })?;
+            let component_index = document
+                .components
+                .iter()
+                .position(|existing| existing.id == component.id)
+                .ok_or(SessionError::ComponentNotFound(component.id))?;
+
+            if let Some(asset) = asset {
+                if asset.id != new_asset_id {
+                    return Err(ProjectError::InvalidProject(
+                        "replacement asset ID does not match the component geometry reference"
+                            .to_owned(),
+                    )
+                    .into());
+                }
+                if document.geometry_assets.iter().any(|existing| existing.id == asset.id) {
+                    return Err(ProjectError::InvalidProject(format!(
+                        "geometry asset {} is already registered",
+                        asset.id
+                    ))
+                    .into());
+                }
+                document.geometry_assets.push((**asset).clone());
+            } else if !document
+                .geometry_assets
+                .iter()
+                .any(|existing| existing.id == new_asset_id)
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "replacement component references missing geometry asset {new_asset_id}"
+                ))
+                .into());
+            }
+
+            let previous_component =
+                std::mem::replace(&mut document.components[component_index], component);
+            let previous_asset_id = previous_component.geometry_asset_id;
+            let removed_asset = if let Some(previous_asset_id) = previous_asset_id
+                && previous_asset_id != new_asset_id
+                && !document
+                    .components
+                    .iter()
+                    .any(|existing| existing.geometry_asset_id == Some(previous_asset_id))
+            {
+                let asset_index = document
+                    .geometry_assets
+                    .iter()
+                    .position(|existing| existing.id == previous_asset_id)
+                    .ok_or_else(|| {
+                        ProjectError::InvalidProject(format!(
+                            "previous geometry asset {previous_asset_id} is missing"
+                        ))
+                    })?;
+                Some(document.geometry_assets.remove(asset_index))
+            } else {
+                None
+            };
+
+            let mut affected_ids = vec![previous_component.id, new_asset_id];
+            if let Some(removed_asset) = &removed_asset {
+                affected_ids.push(removed_asset.id);
+            }
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::SetComponentGeometry {
+                    component: Box::new(previous_component),
+                    asset: removed_asset.map(Box::new),
+                },
+                affected_ids,
             })
         }
         DocumentCommand::ImportGeometry {
