@@ -55,3 +55,8 @@ schema. See the repository's
 
 This directory is derived from `rccnroll/tridi` version 3.2.0 and retains the
 upstream MIT OR Apache-2.0 license files.
+
+
+The test fixtures under `tests/data` are also copied from the upstream
+`rccnroll/tridi` version 3.2.0 test corpus. They retain the same MIT OR
+Apache-2.0 licensing and are used by the upstream geometry-only helper tests.
