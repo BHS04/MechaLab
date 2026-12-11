@@ -2023,7 +2023,7 @@ mod tests {
             .expect("persist repeated nested subassemblies");
         assert_eq!(
             mecha_project::load_project(&path).expect("reopen repeated nested subassemblies"),
-            *document
+            document
         );
         session.undo(1).expect("undo full repeated import");
         assert!(session.document().components.is_empty());
