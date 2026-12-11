@@ -6,7 +6,7 @@
 
 pub mod assembly;
 
-#[cfg(feature = "step-xcaf-protocol-poc")]
+#[cfg(any(feature = "step-import", feature = "step-xcaf-protocol-poc"))]
 pub mod step_xcaf_protocol;
 
 pub use assembly::{
@@ -69,6 +69,8 @@ pub struct ImportResult {
     pub importer_version: String,
     pub warnings: Vec<String>,
     pub parts: Vec<ImportedPart>,
+    /// Source definition/occurrence structure when the adapter can prove it.
+    pub assembly: Option<ImportedAssembly>,
 }
 
 #[derive(Debug, Error)]
@@ -450,51 +452,339 @@ fn load_gltf(path: &Path) -> Result<(Vec<ImportedPart>, Vec<String>), ImportErro
     Ok((parts, warnings))
 }
 
+
+#[cfg(feature = "step-import")]
+fn map_length_unit(meters_per_unit: f64) -> LengthUnit {
+    [
+        (LengthUnit::Meter, 1.0_f64),
+        (LengthUnit::Millimeter, 0.001_f64),
+        (LengthUnit::Centimeter, 0.01_f64),
+        (LengthUnit::Inch, 0.0254_f64),
+        (LengthUnit::Foot, 0.3048_f64),
+    ]
+    .into_iter()
+    .find(|(_, scale)| (meters_per_unit - scale).abs() <= 1.0e-9)
+    .map_or(LengthUnit::Unknown, |(unit, _)| unit)
+}
+
+#[cfg(feature = "step-import")]
+fn source_to_mecha_basis(up: UpAxis) -> [[f64; 3]; 3] {
+    match up {
+        UpAxis::Z => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        UpAxis::Y => [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+        UpAxis::X => [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+    }
+}
+
+#[cfg(feature = "step-import")]
+fn multiply_rotation(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut result = [[0.0; 3]; 3];
+    for row in 0..3 {
+        for column in 0..3 {
+            result[row][column] = (0..3).map(|k| a[row][k] * b[k][column]).sum();
+        }
+    }
+    result
+}
+
+#[cfg(feature = "step-import")]
+fn quaternion_from_rotation(rotation: [[f64; 3]; 3]) -> [f64; 4] {
+    let trace = rotation[0][0] + rotation[1][1] + rotation[2][2];
+    let quaternion = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [
+            (rotation[2][1] - rotation[1][2]) / s,
+            (rotation[0][2] - rotation[2][0]) / s,
+            (rotation[1][0] - rotation[0][1]) / s,
+            0.25 * s,
+        ]
+    } else if rotation[0][0] > rotation[1][1] && rotation[0][0] > rotation[2][2] {
+        let s = (1.0 + rotation[0][0] - rotation[1][1] - rotation[2][2]).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (rotation[0][1] + rotation[1][0]) / s,
+            (rotation[0][2] + rotation[2][0]) / s,
+            (rotation[2][1] - rotation[1][2]) / s,
+        ]
+    } else if rotation[1][1] > rotation[2][2] {
+        let s = (1.0 + rotation[1][1] - rotation[0][0] - rotation[2][2]).sqrt() * 2.0;
+        [
+            (rotation[0][1] + rotation[1][0]) / s,
+            0.25 * s,
+            (rotation[1][2] + rotation[2][1]) / s,
+            (rotation[0][2] - rotation[2][0]) / s,
+        ]
+    } else {
+        let s = (1.0 + rotation[2][2] - rotation[0][0] - rotation[1][1]).sqrt() * 2.0;
+        [
+            (rotation[0][2] + rotation[2][0]) / s,
+            (rotation[1][2] + rotation[2][1]) / s,
+            0.25 * s,
+            (rotation[1][0] - rotation[0][1]) / s,
+        ]
+    };
+    let norm = quaternion.iter().map(|value| value * value).sum::<f64>().sqrt();
+    quaternion.map(|value| value / norm)
+}
+
+#[cfg(feature = "step-import")]
+fn occurrence_transform(
+    matrix: [[f64; 4]; 4],
+    meters_per_unit: f64,
+    up: UpAxis,
+) -> Result<Transform, ImportError> {
+    let basis = source_to_mecha_basis(up);
+    let basis_inverse = [
+        [basis[0][0], basis[1][0], basis[2][0]],
+        [basis[0][1], basis[1][1], basis[2][1]],
+        [basis[0][2], basis[1][2], basis[2][2]],
+    ];
+    let source_rotation = [
+        [matrix[0][0], matrix[0][1], matrix[0][2]],
+        [matrix[1][0], matrix[1][1], matrix[1][2]],
+        [matrix[2][0], matrix[2][1], matrix[2][2]],
+    ];
+    let rotation = multiply_rotation(
+        multiply_rotation(basis, source_rotation),
+        basis_inverse,
+    );
+    let raw_position = [
+        (matrix[0][3] * meters_per_unit) as f32,
+        (matrix[1][3] * meters_per_unit) as f32,
+        (matrix[2][3] * meters_per_unit) as f32,
+    ];
+    let position = convert_point(raw_position, 1.0, up).map(f64::from);
+    let rotation_xyzw = quaternion_from_rotation(rotation);
+    if position.iter().any(|value| !value.is_finite())
+        || rotation_xyzw.iter().any(|value| !value.is_finite())
+    {
+        return Err(ImportError::InvalidModel(
+            "STEP occurrence transform contains non-finite values".to_owned(),
+        ));
+    }
+    Ok(Transform {
+        position_m: position,
+        rotation_xyzw,
+        scale: [1.0, 1.0, 1.0],
+    })
+}
+
+#[cfg(feature = "step-import")]
+fn normalize_step_mesh(
+    source: &[u8],
+    meters_per_unit: f32,
+    up: UpAxis,
+) -> Result<(Vec<u8>, u64, u64), ImportError> {
+    if source.len() < 24 || source.get(..8) != Some(b"MLMESH01") {
+        return Err(ImportError::InvalidModel(
+            "STEP helper returned an invalid canonical mesh header".to_owned(),
+        ));
+    }
+    let vertex_count = u64::from_le_bytes(
+        source[8..16]
+            .try_into()
+            .map_err(|_| ImportError::InvalidModel("invalid STEP vertex count".to_owned()))?,
+    );
+    let index_count = u64::from_le_bytes(
+        source[16..24]
+            .try_into()
+            .map_err(|_| ImportError::InvalidModel("invalid STEP index count".to_owned()))?,
+    );
+    let vertex_bytes = vertex_count
+        .checked_mul(12)
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or(ImportError::MeshTooLarge)?;
+    let index_bytes = index_count
+        .checked_mul(4)
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or(ImportError::MeshTooLarge)?;
+    let vertex_end = 24_usize
+        .checked_add(vertex_bytes)
+        .ok_or(ImportError::MeshTooLarge)?;
+    let expected_length = vertex_end
+        .checked_add(index_bytes)
+        .ok_or(ImportError::MeshTooLarge)?;
+    if vertex_count == 0
+        || index_count == 0
+        || !index_count.is_multiple_of(3)
+        || vertex_count > MAX_MESH_VERTICES as u64
+        || index_count > MAX_MESH_INDICES as u64
+        || source.len() != expected_length
+    {
+        return Err(ImportError::MeshTooLarge);
+    }
+    let mut output = Vec::with_capacity(source.len());
+    output.extend_from_slice(&source[..24]);
+    for chunk in source[24..vertex_end].chunks_exact(12) {
+        let point = [
+            f32::from_le_bytes(chunk[0..4].try_into().map_err(|_| ImportError::MeshTooLarge)?),
+            f32::from_le_bytes(chunk[4..8].try_into().map_err(|_| ImportError::MeshTooLarge)?),
+            f32::from_le_bytes(chunk[8..12].try_into().map_err(|_| ImportError::MeshTooLarge)?),
+        ];
+        if point.iter().any(|value| !value.is_finite()) {
+            return Err(ImportError::InvalidModel(
+                "STEP helper returned a non-finite mesh vertex".to_owned(),
+            ));
+        }
+        let converted = convert_point(point, meters_per_unit, up);
+        if converted.iter().any(|value| !value.is_finite()) {
+            return Err(ImportError::InvalidModel(
+                "STEP unit conversion produced a non-finite vertex".to_owned(),
+            ));
+        }
+        for value in converted {
+            output.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    output.extend_from_slice(&source[vertex_end..]);
+    Ok((output, vertex_count, index_count))
+}
+
 #[cfg(feature = "step-import")]
 fn load_step(
     path: &Path,
     options: ImportOptions,
-) -> Result<(Vec<ImportedPart>, Vec<String>), ImportError> {
-    let scale = unit_scale(options.source_unit).map_err(|_| ImportError::UnitRequired("STEP"))?;
-    let mut parts = Vec::new();
-    let skipped = tridi_step::load(
-        path,
-        [0.6; 3],
-        tridi_step::Purpose::View,
-        &|| false,
-        |mesh| {
-            let positions = mesh.positions;
-            let indices: Vec<u32> = (0..positions.len() as u32).collect();
-            if let Ok(part) = make_part(
-                format!("STEP part {}", parts.len() + 1),
-                positions,
-                indices,
-                scale,
-                options.source_up_axis,
-                Vec::new(),
-            ) {
-                parts.push(part);
-            }
-        },
+    source_sha256: &str,
+) -> Result<(Vec<ImportedPart>, Vec<String>, ImportedAssembly, LengthUnit), ImportError> {
+    let frame = tridi_step::load_xcaf_bundle(path, source_sha256, &|| false)
+        .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+    let bundle = step_xcaf_protocol::decode_step_xcaf_bundle(
+        &frame,
+        source_sha256,
+        step_xcaf_protocol::StepXcafProtocolLimits::default(),
     )
     .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+
+    let document_unit = bundle
+        .manifest
+        .file_length_units
+        .iter()
+        .find(|unit| unit.name == bundle.manifest.document_length_unit);
+    let (meters_per_unit, source_unit) = if let Some(unit) = document_unit {
+        (unit.meters_per_unit as f32, map_length_unit(unit.meters_per_unit))
+    } else {
+        (
+            unit_scale(options.source_unit).map_err(|_| ImportError::UnitRequired("STEP"))?,
+            options.source_unit,
+        )
+    };
+    if !meters_per_unit.is_finite() || meters_per_unit <= 0.0 {
+        return Err(ImportError::InvalidModel(
+            "STEP document reports an invalid length unit scale".to_owned(),
+        ));
+    }
+
+    let mut parts = Vec::with_capacity(bundle.geometry.len());
+    let mut geometry_index = std::collections::HashMap::new();
+    for geometry in &bundle.geometry {
+        let record = bundle
+            .manifest
+            .geometry_records
+            .iter()
+            .find(|record| record.record_id == geometry.record_id)
+            .ok_or_else(|| ImportError::InvalidModel(
+                "STEP helper geometry payload has no manifest record".to_owned(),
+            ))?;
+        let definition = bundle
+            .manifest
+            .definitions
+            .iter()
+            .find(|definition| definition.source_id == record.definition_id)
+            .ok_or_else(|| ImportError::InvalidModel(
+                "STEP geometry record references an unknown definition".to_owned(),
+            ))?;
+        let (mesh_bytes, vertex_count, index_count) =
+            normalize_step_mesh(&geometry.mesh_bytes, meters_per_unit, options.source_up_axis)?;
+        let index = parts.len();
+        if geometry_index.insert(geometry.record_id.clone(), index).is_some() {
+            return Err(ImportError::InvalidModel(
+                "STEP helper returned duplicate geometry record IDs".to_owned(),
+            ));
+        }
+        parts.push(ImportedPart {
+            name: definition.name.clone(),
+            transform: Transform::identity(),
+            mesh_bytes,
+            vertex_count,
+            index_count,
+            warnings: vec![
+                "STEP source face/instance appearance is not represented by the current MechaLab mesh asset."
+                    .to_owned(),
+            ],
+        });
+    }
     if parts.is_empty() {
         return Err(ImportError::NoGeometry);
     }
-    let mut warnings = vec![
-        "STEP fidelity limitation: the current tridi-step API returns one mesh per unique XCAF part-shape record, but bakes every occurrence placement of that definition into the returned vertices. A part shape may contain multiple solids. The API does not expose the definition ID, occurrence IDs, parent links, or local instance transforms to MechaLab, so the importer cannot reconstruct source assembly hierarchy or reuse local geometry safely. Source mates and colors are also not retained. Do not interpret the resulting bodies as a reconstructed editable assembly.".to_owned(),
-    ];
-    if skipped > 0 {
-        warnings.push(format!("{skipped} STEP solid(s) could not be tessellated."));
+
+    let definitions = bundle
+        .manifest
+        .definitions
+        .iter()
+        .map(|definition| ImportedDefinition {
+            source_id: definition.source_id.clone(),
+            name: definition.name.clone(),
+            geometry_part_index: definition
+                .geometry_record_id
+                .as_ref()
+                .and_then(|record_id| geometry_index.get(record_id).copied()),
+        })
+        .collect();
+    let mut occurrences = Vec::with_capacity(bundle.manifest.occurrences.len());
+    for occurrence in &bundle.manifest.occurrences {
+        occurrences.push(ImportedOccurrence {
+            source_id: occurrence.source_id.clone(),
+            definition_id: occurrence.definition_id.clone(),
+            parent_occurrence_id: occurrence.parent_occurrence_id.clone(),
+            transform: occurrence_transform(
+                occurrence.transform_local_to_parent,
+                f64::from(meters_per_unit),
+                options.source_up_axis,
+            )?,
+        });
     }
-    Ok((parts, warnings))
+    let assembly = ImportedAssembly {
+        source_document_id: Some(format!("sha256:{source_sha256}")),
+        definitions,
+        occurrences,
+    };
+    assembly
+        .validate(parts.len())
+        .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+
+    let mut warnings = Vec::new();
+    if document_unit.is_none() {
+        warnings.push(
+            "The STEP document did not expose a length unit; the explicit import unit selection was used."
+                .to_owned(),
+        );
+    } else if source_unit == LengthUnit::Unknown {
+        warnings.push(format!(
+            "STEP unit scale {meters_per_unit} m/unit is applied exactly, but it has no direct MechaLab LengthUnit enum."
+        ));
+    }
+    if options.source_unit != LengthUnit::Unknown
+        && source_unit != LengthUnit::Unknown
+        && options.source_unit != source_unit
+    {
+        warnings.push(format!(
+            "The STEP document unit ({source_unit:?}) overrides the selected import unit ({:?}).",
+            options.source_unit
+        ));
+    }
+    for diagnostic in &bundle.manifest.diagnostics {
+        warnings.push(format!("STEP {}: {}", diagnostic.code, diagnostic.message));
+    }
+
+    Ok((parts, warnings, assembly, source_unit))
 }
 
 #[cfg(not(feature = "step-import"))]
 fn load_step(
     _path: &Path,
     _options: ImportOptions,
-) -> Result<(Vec<ImportedPart>, Vec<String>), ImportError> {
+    _source_sha256: &str,
+) -> Result<(Vec<ImportedPart>, Vec<String>, ImportedAssembly, LengthUnit), ImportError> {
     Err(ImportError::StepBackendUnavailable)
 }
 
@@ -515,13 +805,14 @@ pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, 
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let (format, source_unit, source_up_axis, parts, warnings) = match extension.as_str() {
+    let (format, source_unit, source_up_axis, parts, warnings, assembly) = match extension.as_str() {
         "obj" => (
             GeometryFormat::Obj,
             options.source_unit,
             options.source_up_axis,
             load_obj(path, &source_bytes, options)?,
             vec![],
+            None,
         ),
         "stl" => (
             GeometryFormat::Stl,
@@ -529,6 +820,7 @@ pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, 
             options.source_up_axis,
             load_stl(&source_bytes, options)?,
             vec![],
+            None,
         ),
         "gltf" | "glb" => {
             let (parts, warnings) = load_gltf(path)?;
@@ -542,16 +834,19 @@ pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, 
                 UpAxis::Y,
                 parts,
                 warnings,
+                None,
             )
         }
         "step" | "stp" => {
-            let (parts, warnings) = load_step(path, options)?;
+            let (parts, warnings, assembly, source_unit) =
+                load_step(path, options, &source_sha256)?;
             (
                 GeometryFormat::Step,
-                options.source_unit,
+                source_unit,
                 options.source_up_axis,
                 parts,
                 warnings,
+                Some(assembly),
             )
         }
         _ => return Err(ImportError::UnsupportedFormat(extension)),
@@ -567,6 +862,7 @@ pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, 
         importer_version: IMPORTER_VERSION.to_owned(),
         warnings,
         parts,
+        assembly,
     })
 }
 
