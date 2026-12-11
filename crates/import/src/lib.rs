@@ -477,8 +477,17 @@ fn step_file_unit_scale(name: &str) -> Option<f64> {
     match normalized.as_str() {
         "mm" | "millimetre" | "millimeter" => Some(0.001),
         "cm" | "centimetre" | "centimeter" => Some(0.01),
+        "dm" | "decimetre" | "decimeter" => Some(0.1),
         "m" | "metre" | "meter" => Some(1.0),
+        "dam" | "decametre" | "decameter" => Some(10.0),
+        "hm" | "hectometre" | "hectometer" => Some(100.0),
         "km" | "kilometre" | "kilometer" => Some(1000.0),
+        "megametre" | "megameter" => Some(1.0e6),
+        "gigametre" | "gigameter" => Some(1.0e9),
+        "nanometre" | "nanometer" => Some(1.0e-9),
+        "picometre" | "picometer" => Some(1.0e-12),
+        "femtometre" | "femtometer" => Some(1.0e-15),
+        "attometre" | "attometer" => Some(1.0e-18),
         "micron" | "micrometre" | "micrometer" => Some(1.0e-6),
         "inch" | "in" => Some(0.0254),
         "foot" | "feet" | "ft" => Some(0.3048),
@@ -531,10 +540,10 @@ fn resolve_source_length_unit(
     let Some(first) = scales.first().copied() else {
         return (LengthUnit::Unknown, None, vec![reported_names]);
     };
-    if scales
-        .iter()
-        .any(|scale| (scale - first).abs() > first.abs().max(1.0) * 1.0e-9)
-    {
+    if scales.iter().any(|scale| {
+        let tolerance = first.abs().max(scale.abs()).max(1.0e-15) * 1.0e-9;
+        (scale - first).abs() > tolerance
+    }) {
         return (
             LengthUnit::Unknown,
             None,
