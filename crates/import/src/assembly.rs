@@ -53,10 +53,14 @@ pub enum AssemblyValidationError {
     NoOccurrences,
     #[error("definition source ID is empty")]
     EmptyDefinitionId,
+    #[error("definition {0} has an empty display name")]
+    EmptyDefinitionName(String),
     #[error("duplicate definition source ID: {0}")]
     DuplicateDefinitionId(String),
     #[error("occurrence source ID is empty")]
     EmptyOccurrenceId,
+    #[error("occurrence {0} has an empty display name")]
+    EmptyOccurrenceName(String),
     #[error("duplicate occurrence source ID: {0}")]
     DuplicateOccurrenceId(String),
     #[error("occurrence {occurrence_id} references missing definition {definition_id}")]
@@ -107,6 +111,11 @@ impl ImportedAssembly {
             if definition.source_id.trim().is_empty() {
                 return Err(AssemblyValidationError::EmptyDefinitionId);
             }
+            if definition.name.trim().is_empty() {
+                return Err(AssemblyValidationError::EmptyDefinitionName(
+                    definition.source_id.clone(),
+                ));
+            }
             if !definitions.insert(definition.source_id.as_str()) {
                 return Err(AssemblyValidationError::DuplicateDefinitionId(
                     definition.source_id.clone(),
@@ -133,6 +142,11 @@ impl ImportedAssembly {
         for occurrence in &self.occurrences {
             if occurrence.source_id.trim().is_empty() {
                 return Err(AssemblyValidationError::EmptyOccurrenceId);
+            }
+            if occurrence.name.trim().is_empty() {
+                return Err(AssemblyValidationError::EmptyOccurrenceName(
+                    occurrence.source_id.clone(),
+                ));
             }
             if occurrences
                 .insert(occurrence.source_id.as_str(), occurrence)
@@ -374,6 +388,23 @@ mod tests {
         assert!(matches!(
             assembly.validate(1),
             Err(AssemblyValidationError::InvalidRotation(_))
+        ));
+    }
+
+    #[test]
+    fn empty_definition_and_occurrence_names_are_rejected() {
+        let mut assembly = valid_assembly();
+        assembly.definitions[0].name.clear();
+        assert!(matches!(
+            assembly.validate(1),
+            Err(AssemblyValidationError::EmptyDefinitionName(_))
+        ));
+
+        let mut assembly = valid_assembly();
+        assembly.occurrences[0].name = "   ".to_owned();
+        assert!(matches!(
+            assembly.validate(1),
+            Err(AssemblyValidationError::EmptyOccurrenceName(_))
         ));
     }
 
