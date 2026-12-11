@@ -6,9 +6,13 @@
 //! so this module never auto-matches, never removes components, and refuses to
 //! plan edits to nested occurrences that cannot be represented losslessly.
 
-use mecha_domain::{Component, GeometryAsset, ProjectDocument, Transform};
+use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
+use mecha_domain::{
+    AssemblyBody, Component, ComponentKind, GeometryAsset, ProjectDocument, ReferenceFrame,
+    Transform,
+};
 use mecha_import::{AssemblyValidationError, ImportResult, ImportedAssembly, sha256_hex};
-use mecha_project::{ProjectError, validate_project};
+use mecha_project::{AssetObject, ProjectError, validate_project};
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use uuid::Uuid;
@@ -114,6 +118,8 @@ pub struct ReconciliationEntry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReconciliationPreview {
+    /// Canonical fingerprint of the entire project snapshot used to create this preview.
+    pub base_project_sha256: String,
     pub source_sha256: String,
     pub source_document_id: Option<String>,
     pub entries: Vec<ReconciliationEntry>,
@@ -136,6 +142,24 @@ pub enum ReconciliationError {
     Assembly(#[from] AssemblyValidationError),
     #[error("reconciliation tolerances must be finite and non-negative")]
     InvalidTolerance,
+    #[error("the imported source bytes do not match the supplied source SHA-256")]
+    SourceDigestMismatch,
+    #[error("the imported source or importer metadata is incomplete")]
+    InvalidImportMetadata,
+    #[error("imported mesh part {0} is not a valid canonical triangle mesh")]
+    InvalidMeshPayload(usize),
+    #[error("source filename must be a non-empty basename without path separators")]
+    InvalidSourceFileName,
+    #[error("reconciliation preview was created from a different project snapshot")]
+    PreviewProjectMismatch,
+    #[error("reconciliation preview does not match the supplied import assembly: {0}")]
+    PreviewMismatch(String),
+    #[error("reconciliation preview contains unresolved occurrences: {0}")]
+    UnresolvedPreview(String),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Session(#[from] SessionError),
     #[error("duplicate decision for source occurrence {0}")]
     DuplicateDecision(String),
     #[error("decision references unknown source occurrence {0}")]
@@ -150,7 +174,11 @@ pub enum ReconciliationError {
     ComponentSelectedMoreThanOnce(Uuid),
 }
 
-fn transforms_close(a: &Transform, b: &Transform, tolerance: ReconciliationTolerance) -> bool {
+pub(super) fn transforms_close(
+    a: &Transform,
+    b: &Transform,
+    tolerance: ReconciliationTolerance,
+) -> bool {
     let position_distance = (0..3)
         .map(|index| {
             let delta = a.position_m[index] - b.position_m[index];
@@ -190,6 +218,7 @@ pub fn build_reconciliation_preview(
     tolerance: ReconciliationTolerance,
 ) -> Result<ReconciliationPreview, ReconciliationError> {
     validate_project(project)?;
+    validate_import_result(import)?;
     tolerance.validate()?;
     assembly.validate(import.parts.len())?;
 
@@ -342,6 +371,7 @@ pub fn build_reconciliation_preview(
     }
 
     Ok(ReconciliationPreview {
+        base_project_sha256: project_fingerprint(project)?,
         source_sha256: import.source_sha256.clone(),
         source_document_id: assembly.source_document_id.clone(),
         entries,
