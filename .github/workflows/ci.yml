@@ -49,5 +49,8 @@ jobs:
       - name: Check STEP assembly metadata proof of concept
         run: cargo test -p mecha-import --features step-assembly-poc --test step_assembly_poc
 
+      - name: Check STEP XCAF helper protocol decoder
+        run: cargo test -p mecha-import --features step-xcaf-protocol-poc
+
       - name: Check desktop binary
         run: cargo check -p mechalab-desktop
