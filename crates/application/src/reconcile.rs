@@ -949,6 +949,7 @@ mod tests {
                 index_count: 3,
                 warnings: Vec::new(),
             }],
+            assembly: None,
         };
         let assembly = ImportedAssembly {
             source_document_id: Some("source-doc-1".to_owned()),
