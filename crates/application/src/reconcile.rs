@@ -1359,7 +1359,12 @@ mod tests {
             parent_occurrence_id: None,
             transform: Transform {
                 position_m: [1.0, 0.0, 0.0],
-                rotation_xyzw: [0.0, 0.0, std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2],
+                rotation_xyzw: [
+                    0.0,
+                    0.0,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                ],
                 ..Transform::identity()
             },
         });
@@ -1374,9 +1379,7 @@ mod tests {
         );
         assert_eq!(
             result.entries[1].disposition,
-            ReconciliationDisposition::Unresolved(
-                UnresolvedReason::ConfirmUniqueGeometryCandidate
-            )
+            ReconciliationDisposition::Unresolved(UnresolvedReason::ConfirmUniqueGeometryCandidate)
         );
         assert!((result.entries[1].source_local_transform.position_m[0] - 2.0).abs() < 1.0e-12);
         assert!((result.entries[1].incoming_transform.position_m[0] - 1.0).abs() < 1.0e-12);
@@ -1767,10 +1770,10 @@ mod tests {
         let component = &document.components[0];
         assert!((component.transform.position_m[0] - 1.0).abs() < 1.0e-12);
         assert!((component.transform.position_m[1] - 2.0).abs() < 1.0e-12);
-        assert!((component.transform.rotation_xyzw[2].abs()
-            - std::f64::consts::FRAC_1_SQRT_2)
-            .abs()
-            < 1.0e-12);
+        assert!(
+            (component.transform.rotation_xyzw[2].abs() - std::f64::consts::FRAC_1_SQRT_2).abs()
+                < 1.0e-12
+        );
         assert_eq!(
             component.source_occurrence,
             Some(ComponentSourceOccurrence {
@@ -1787,14 +1790,10 @@ mod tests {
             Some("gearbox-root")
         );
 
-        let path = std::env::temp_dir()
-            .join(format!("mechalab-nested-cad-{}.json", Uuid::new_v4()));
-        mecha_project::save_project_with_assets(
-            &path,
-            document,
-            &applied.staged_asset_objects,
-        )
-        .expect("persist CAD hierarchy and sidecar objects");
+        let path =
+            std::env::temp_dir().join(format!("mechalab-nested-cad-{}.json", Uuid::new_v4()));
+        mecha_project::save_project_with_assets(&path, document, &applied.staged_asset_objects)
+            .expect("persist CAD hierarchy and sidecar objects");
         assert_eq!(
             mecha_project::load_project(&path).expect("reopen nested CAD document"),
             *document
