@@ -5,7 +5,7 @@
 
 #![cfg(feature = "step-import")]
 
-use mecha_domain::{LengthUnit, UpAxis};
+use mecha_domain::{CadDefinitionKind, LengthUnit, UpAxis};
 use mecha_import::{ImportOptions, import_file};
 use std::path::Path;
 
