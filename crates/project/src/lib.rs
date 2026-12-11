@@ -1264,5 +1264,32 @@ mod tests {
             validate_project(&project),
             Err(ProjectError::InvalidProject(message)) if message.contains("missing CAD occurrence")
         ));
+
+        cad_import.definitions = vec![CadDefinition {
+            source_id: "part-def".to_owned(),
+            name: "Part".to_owned(),
+            kind: CadDefinitionKind::Part,
+            geometry_sha256: Some(mesh.sha256.clone()),
+        }];
+        cad_import.occurrences = vec![CadOccurrence {
+            source_id: "part-1".to_owned(),
+            definition_id: "part-def".to_owned(),
+            parent_occurrence_id: None,
+            name: "Part 1".to_owned(),
+            transform_local_to_parent: Transform {
+                scale: [2.0, 1.0, 1.0],
+                ..Transform::identity()
+            },
+        }];
+        project.components[0]
+            .source_occurrence
+            .as_mut()
+            .unwrap()
+            .occurrence_source_id = "part-1".to_owned();
+        project.cad_imports[0] = cad_import;
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message)) if message.contains("non-rigid scale")
+        ));
     }
 }
