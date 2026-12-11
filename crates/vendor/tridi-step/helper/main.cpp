@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <csignal>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -23,7 +24,7 @@ extern "C" int tridi_step_tessellate(
     void *ctx, IdsFn ids, PartFn part);
 extern "C" int tridi_step_xcaf_bundle(
     const char *path, const char *source_sha256, void *ctx, ByteWriter writer);
-extern "C" int tridi_step_write_xcaf_test_fixture(const char *path);
+extern "C" int tridi_step_write_xcaf_test_fixture(const char *path, double meters_per_unit);
 
 namespace {
 
@@ -89,9 +90,20 @@ bool valid_sha256(const char *value) {
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc == 3 && std::strcmp(argv[1], "--write-xcaf-test-fixture") == 0) {
+    if ((argc == 3 || argc == 4)
+        && std::strcmp(argv[1], "--write-xcaf-test-fixture") == 0) {
+        double meters_per_unit = 0.001;
+        if (argc == 4) {
+            char *end = nullptr;
+            meters_per_unit = std::strtod(argv[3], &end);
+            if (end == argv[3] || *end != '\\0' || !std::isfinite(meters_per_unit)
+                || meters_per_unit <= 0.0) {
+                std::fputs("tridi-step-helper: invalid fixture unit scale\\n", stderr);
+                return USAGE;
+            }
+        }
         prctl(PR_SET_PDEATHSIG, SIGKILL);
-        return tridi_step_write_xcaf_test_fixture(argv[2]);
+        return tridi_step_write_xcaf_test_fixture(argv[2], meters_per_unit);
     }
     if (argc < 2) {
         std::fputs(
