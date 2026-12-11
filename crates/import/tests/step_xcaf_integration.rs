@@ -36,8 +36,7 @@ fn mesh_bounds(mesh: &[u8]) -> ([f32; 3], [f32; 3]) {
         let offset = 24 + vertex * 12;
         for axis in 0..3 {
             let start = offset + axis * 4;
-            let value =
-                f32::from_le_bytes(mesh[start..start + 4].try_into().expect("mesh vertex"));
+            let value = f32::from_le_bytes(mesh[start..start + 4].try_into().expect("mesh vertex"));
             minimum[axis] = minimum[axis].min(value);
             maximum[axis] = maximum[axis].max(value);
         }
