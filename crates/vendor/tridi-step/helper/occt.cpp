@@ -372,6 +372,8 @@ extern "C" int tridi_step_tessellate(const char *path, int coarse, const uint64_
 
 #include <XCAFDoc_LengthUnit.hxx>
 #include <sstream>
+#include <NCollection_Sequence.hxx>
+#include <cctype>
 #include <iomanip>
 #include <string>
 #include <set>
@@ -407,6 +409,44 @@ struct XcafGeometryRecord {
     uint64_t index_count = 0;
     std::vector<uint8_t> bytes;
 };
+
+struct XcafFileUnit {
+    std::string name;
+    bool has_meters_per_unit = false;
+    double meters_per_unit = 0.0;
+};
+
+bool step_length_unit_scale(const std::string &source_name, double &meters_per_unit) {
+    std::string normalized;
+    normalized.reserve(source_name.size());
+    for (unsigned char character : source_name) {
+        if (std::isalnum(character)) {
+            normalized.push_back(static_cast<char>(std::tolower(character)));
+        }
+    }
+    if (normalized == "mm" || normalized == "millimetre" || normalized == "millimeter") {
+        meters_per_unit = 0.001;
+    } else if (normalized == "cm" || normalized == "centimetre" || normalized == "centimeter") {
+        meters_per_unit = 0.01;
+    } else if (normalized == "m" || normalized == "metre" || normalized == "meter") {
+        meters_per_unit = 1.0;
+    } else if (normalized == "km" || normalized == "kilometre" || normalized == "kilometer") {
+        meters_per_unit = 1000.0;
+    } else if (normalized == "micron" || normalized == "micrometre" || normalized == "micrometer") {
+        meters_per_unit = 1.0e-6;
+    } else if (normalized == "inch" || normalized == "in") {
+        meters_per_unit = 0.0254;
+    } else if (normalized == "foot" || normalized == "feet" || normalized == "ft") {
+        meters_per_unit = 0.3048;
+    } else if (normalized == "mile" || normalized == "statmile") {
+        meters_per_unit = 1609.344;
+    } else if (normalized == "mil") {
+        meters_per_unit = 2.54e-5;
+    } else {
+        return false;
+    }
+    return true;
+}
 
 struct XcafBuild {
     Handle(TDocStd_Document) document;
@@ -663,8 +703,9 @@ std::array<double, 16> matrix_values(const gp_Trsf &transform) {
 std::string build_manifest(
     const XcafBuild &build,
     const std::string &source_sha256,
-    bool has_length_unit,
-    double meters_per_unit) {
+    bool has_document_length_unit,
+    double document_meters_per_unit,
+    const std::vector<XcafFileUnit> &file_length_units) {
     std::ostringstream json;
     json << std::setprecision(17);
     json << "{";
@@ -675,11 +716,20 @@ std::string build_manifest(
          << "\",\"helper_version\":\"mechalab-xcaf-1\"},";
     json << "\"step_schema\":null,";
     json << "\"file_length_units\":[";
-    if (has_length_unit) {
-        json << "{\"name\":\"occt_document_unit\",\"meters_per_unit\":" << meters_per_unit << "}";
+    for (size_t i = 0; i < file_length_units.size(); ++i) {
+        if (i) json << ",";
+        const auto &unit = file_length_units[i];
+        json << "{\"name\":\"" << json_escape(unit.name) << "\",\"meters_per_unit\":";
+        if (unit.has_meters_per_unit) json << unit.meters_per_unit;
+        else json << "null";
+        json << "}";
     }
     json << "],";
-    json << "\"document_length_unit\":\"" << (has_length_unit ? "occt_document_unit" : "unknown") << "\",";
+    json << "\"document_length_unit\":\""
+         << (has_document_length_unit ? "occt_document_unit" : "unknown") << "\",";
+    json << "\"document_meters_per_unit\":";
+    if (has_document_length_unit) json << document_meters_per_unit;
+    else json << "null";
     json << "\"coordinate_convention\":\"occt_right_handed_xyz\",";
     json << "\"definitions\":[";
     for (size_t i = 0; i < build.definitions.size(); ++i) {
@@ -724,8 +774,13 @@ std::string build_manifest(
     json << "],";
     json << "\"diagnostics\":[";
     bool first = true;
-    if (!has_length_unit) {
-        json << "{\"code\":\"length_unit_not_available\",\"message\":\"Open CASCADE did not expose a document length unit; an explicit user unit selection remains required.\"}";
+    if (!has_document_length_unit) {
+        json << "{\"code\":\"document_length_unit_not_available\",\"message\":\"Open CASCADE did not expose its transferred document length scale; an explicit user unit selection remains required.\"}";
+        first = false;
+    }
+    if (file_length_units.empty()) {
+        if (!first) json << ",";
+        json << "{\"code\":\"file_length_units_not_available\",\"message\":\"The STEP reader did not expose any source representation length units.\"}";
         first = false;
     }
     if (!build.geometry.empty()) {
@@ -791,8 +846,9 @@ extern "C" int tridi_step_xcaf_bundle(
     }
 
     XcafBuild build;
-    bool has_length_unit = false;
-    double meters_per_unit = 1.0;
+    bool has_document_length_unit = false;
+    double document_meters_per_unit = 1.0;
+    std::vector<XcafFileUnit> file_length_units;
     try {
         STEPCAFControl_Reader reader;
         reader.SetColorMode(true);
@@ -800,6 +856,21 @@ extern "C" int tridi_step_xcaf_bundle(
         reader.SetLayerMode(false);
         if (reader.ReadFile(path) != IFSelect_RetDone) {
             return NOT_STEP;
+        }
+
+        // The STEP reader's units are the source-file units. They are not
+        // necessarily the same as the internal unit chosen for the XCAF
+        // document during transfer.
+        NCollection_Sequence<TCollection_AsciiString> length_names;
+        NCollection_Sequence<TCollection_AsciiString> angle_names;
+        NCollection_Sequence<TCollection_AsciiString> solid_angle_names;
+        reader.ChangeReader().FileUnits(length_names, angle_names, solid_angle_names);
+        for (int index = 1; index <= length_names.Length(); ++index) {
+            XcafFileUnit unit;
+            unit.name = length_names.Value(index).ToCString();
+            unit.has_meters_per_unit =
+                step_length_unit_scale(unit.name, unit.meters_per_unit);
+            file_length_units.push_back(std::move(unit));
         }
 #if OCC_VERSION_HEX >= 0x070900
         reader.SetShapeProcessFlags(ShapeProcess::OperationsFlags());
@@ -811,7 +882,8 @@ extern "C" int tridi_step_xcaf_bundle(
         }
         build.shapes = XCAFDoc_DocumentTool::ShapeTool(build.document->Main());
         build.colors = XCAFDoc_DocumentTool::ColorTool(build.document->Main());
-        has_length_unit = XCAFDoc_DocumentTool::GetLengthUnit(build.document, meters_per_unit);
+        has_document_length_unit =
+            XCAFDoc_DocumentTool::GetLengthUnit(build.document, document_meters_per_unit);
         TDF_LabelSequence roots;
         build.shapes->GetFreeShapes(roots);
         if (roots.IsEmpty()) {
@@ -846,7 +918,12 @@ extern "C" int tridi_step_xcaf_bundle(
     if (build.geometry.empty()) {
         return NO_SOLID;
     }
-    const std::string manifest = build_manifest(build, source_sha256, has_length_unit, meters_per_unit);
+    const std::string manifest = build_manifest(
+        build,
+        source_sha256,
+        has_document_length_unit,
+        document_meters_per_unit,
+        file_length_units);
     if (manifest.size() > 64ULL * 1024ULL * 1024ULL) {
         return NO_SOLID;
     }
