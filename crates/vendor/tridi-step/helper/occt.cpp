@@ -730,6 +730,7 @@ std::string build_manifest(
     json << "\"document_meters_per_unit\":";
     if (has_document_length_unit) json << document_meters_per_unit;
     else json << "null";
+    json << ",";
     json << "\"coordinate_convention\":\"occt_right_handed_xyz\",";
     json << "\"definitions\":[";
     for (size_t i = 0; i < build.definitions.size(); ++i) {
