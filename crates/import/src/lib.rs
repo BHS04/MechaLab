@@ -581,10 +581,10 @@ mod tests {
 
     #[test]
     fn unit_and_up_axis_conversion_is_explicit() {
-        assert_eq!(
-            convert_point([10.0, 20.0, 30.0], 0.001, UpAxis::Z),
-            [0.01, 0.02, 0.03]
-        );
+        let converted = convert_point([10.0, 20.0, 30.0], 0.001, UpAxis::Z);
+        for (actual, expected) in converted.into_iter().zip([0.01, 0.02, 0.03]) {
+            assert!((actual - expected).abs() < 1.0e-7);
+        }
         assert_eq!(
             convert_point([1.0, 2.0, 3.0], 1.0, UpAxis::Y),
             [1.0, -3.0, 2.0]
