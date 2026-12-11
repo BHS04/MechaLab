@@ -222,13 +222,7 @@ fn migrate_v2_value(mut value: Value) -> Result<Value, ProjectError> {
         let item = component.as_object_mut().ok_or_else(|| {
             ProjectError::InvalidProject("component must be an object".to_owned())
         })?;
-        const COMPONENT_FIELDS: &[&str] = &[
-            "id",
-            "name",
-            "kind",
-            "transform",
-            "geometry_asset_id",
-        ];
+        const COMPONENT_FIELDS: &[&str] = &["id", "name", "kind", "transform", "geometry_asset_id"];
         if item
             .keys()
             .any(|key| !COMPONENT_FIELDS.contains(&key.as_str()))
@@ -540,8 +534,7 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             .find(|asset| asset.id == geometry_asset_id)
             .expect("component geometry references were validated above");
         if definition.kind != CadDefinitionKind::Part
-            || definition.geometry_sha256.as_deref()
-                != Some(geometry_asset.mesh_sha256.as_str())
+            || definition.geometry_sha256.as_deref() != Some(geometry_asset.mesh_sha256.as_str())
         {
             return Err(ProjectError::InvalidProject(format!(
                 "component {} geometry does not match its linked CAD occurrence definition",
@@ -1117,9 +1110,11 @@ mod tests {
         project.components.push(component);
         project.geometry_assets.push(asset);
         project.bodies.push(body.clone());
-        project
-            .reference_frames
-            .push(ReferenceFrame::new("Origin", body.id, Transform::identity()));
+        project.reference_frames.push(ReferenceFrame::new(
+            "Origin",
+            body.id,
+            Transform::identity(),
+        ));
         project.cad_imports.push(cad_import);
         let objects = vec![source, mesh];
 
@@ -1251,6 +1246,4 @@ mod tests {
             Err(ProjectError::InvalidProject(message)) if message.contains("missing CAD occurrence")
         ));
     }
-
-
 }
