@@ -368,6 +368,8 @@ extern "C" int tridi_step_tessellate(const char *path, int coarse, const uint64_
 #include <string>
 #include <set>
 #include <cstring>
+#include <cstdio>
+#include <stdexcept>
 
 namespace {
 
@@ -481,6 +483,7 @@ void walk_xcaf_occurrence(
     const std::string &parent_id,
     bool has_parent,
     const gp_Trsf &local_transform,
+    const std::string &occurrence_name,
     size_t depth,
     std::set<std::string> &active_definitions) {
     if (depth > build.max_depth) {
@@ -492,12 +495,11 @@ void walk_xcaf_occurrence(
 
     const size_t def_index = ensure_definition(build, definition_label);
     const std::string def_id = build.definitions[def_index].id;
-    const std::string name = build.definitions[def_index].name;
     build.occurrences.push_back({
         occurrence_id,
         def_id,
         parent_id,
-        name,
+        occurrence_name,
         local_transform,
         has_parent,
     });
@@ -525,6 +527,7 @@ void walk_xcaf_occurrence(
             occurrence_id,
             true,
             XCAFDoc_ShapeTool::GetLocation(component_label).Transformation(),
+            label_name(component_label),
             depth + 1,
             active_definitions);
     }
@@ -806,6 +809,7 @@ extern "C" int tridi_step_xcaf_bundle(
                 "",
                 false,
                 XCAFDoc_ShapeTool::GetLocation(root).Transformation(),
+                label_name(root),
                 0,
                 active_definitions);
         }
