@@ -48,7 +48,19 @@ Prioritize adapters by user value and feasible automation, not by extension-name
 
 Native adapters are optional external processes. The core importer consumes a versioned, validated interchange package and remains independent of the source application.
 
-## 4. Assembly interchange package
+## 4. Format-neutral import staging model
+
+The import crate now defines a backend-independent `ImportedAssembly` staging model. It is deliberately separate from the persisted project schema and from the current geometry-only `ImportResult`.
+
+- `ImportedDefinition` represents a reusable source part or subassembly definition. A definition may map to one imported geometry-part index, or have no direct geometry when it represents a subassembly.
+- `ImportedOccurrence` represents one placement of a definition. Its source occurrence ID is distinct from the definition ID, so repeated uses of one part remain distinct.
+- Each occurrence stores its parent occurrence ID and a local-to-parent transform. Root occurrences have no parent.
+- The optional geometry-part index is an explicit adapter-provided mapping. Array order, display-name similarity, and centroid proximity are not accepted as proof of source-solid identity.
+- `ImportedAssembly::validate` checks unique IDs, definition and parent references, geometry index bounds, hierarchy cycles, finite transform values, unit quaternions, and non-zero scale components.
+
+This is a staging contract only. It does not yet persist nested occurrences into `ProjectDocument`, change current STEP import behavior, reconstruct mates, or solve kinematics. An adapter must not populate geometry mappings until it can correlate source geometry and source definitions deterministically. The source STEP file can be supplied later as a fixture without changing this contract.
+
+## 5. Assembly interchange package
 
 A source application may export a neutral geometry file plus a companion manifest. The manifest is versioned and contains:
 
