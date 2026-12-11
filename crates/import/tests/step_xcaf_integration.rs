@@ -264,3 +264,68 @@ fn generated_nested_repeated_multi_solid_multi_root_step_fixture_roundtrips() {
     assert!(loose_definition.geometry_part_index.is_some());
     assert_ne!(loose_definition.geometry_part_index, Some(gear_part_index));
 }
+
+
+#[cfg(feature = "step-test-fixtures")]
+#[test]
+fn generated_centimeter_step_fixture_converts_mesh_and_occurrence_units_once() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock is after Unix epoch")
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "mechalab-generated-centimeter-xcaf-{}-{nonce}.step",
+        std::process::id()
+    ));
+    tridi_step::create_nested_assembly_test_fixture_with_unit(&path, 0.01)
+        .expect("OCCT writes a centimeter STEP fixture");
+
+    let result = import_file(
+        &path,
+        ImportOptions {
+            source_unit: LengthUnit::Unknown,
+            source_up_axis: UpAxis::Z,
+        },
+    )
+    .expect("centimeter STEP file imports through production XCAF path");
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(result.source_unit, LengthUnit::Centimeter);
+    let assembly = result.assembly.expect("STEP contains an XCAF hierarchy");
+    let gear_definition = assembly
+        .definitions
+        .iter()
+        .find(|definition| definition.name == "Two-solid gear")
+        .expect("multi-solid gear definition exists");
+    let gear_part_index = gear_definition
+        .geometry_part_index
+        .expect("gear definition has exact geometry mapping");
+    let gear_occurrence = assembly
+        .occurrences
+        .iter()
+        .find(|occurrence| occurrence.definition_id == gear_definition.source_id)
+        .expect("gear occurrence exists");
+    assert!((gear_occurrence.transform.position_m[0] - 0.1).abs() < 1.0e-6);
+
+    let (minimum, maximum) = mesh_bounds(&result.parts[gear_part_index].mesh_bytes);
+    assert!((minimum[0] - 0.0).abs() < 1.0e-6);
+    assert!((maximum[0] - 0.3).abs() < 1.0e-5);
+    assert!((maximum[1] - 0.1).abs() < 1.0e-5);
+    assert!((maximum[2] - 0.1).abs() < 1.0e-5);
+
+    let gearbox_definition = assembly
+        .definitions
+        .iter()
+        .find(|definition| definition.name == "Reusable gearbox")
+        .expect("reusable gearbox definition exists");
+    let mut gearbox_positions: Vec<_> = assembly
+        .occurrences
+        .iter()
+        .filter(|occurrence| occurrence.definition_id == gearbox_definition.source_id)
+        .map(|occurrence| occurrence.transform.position_m)
+        .collect();
+    gearbox_positions.sort_by(|left, right| left[0].total_cmp(&right[0]));
+    assert_eq!(gearbox_positions.len(), 2);
+    assert!((gearbox_positions[0][1] - 2.0).abs() < 1.0e-5);
+    assert!((gearbox_positions[1][0] - 1.0).abs() < 1.0e-5);
+}
