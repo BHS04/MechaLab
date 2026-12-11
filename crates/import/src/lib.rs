@@ -562,7 +562,7 @@ fn occurrence_transform(
             let dot = (0..3)
                 .map(|axis| source_rotation[axis][row] * source_rotation[axis][column])
                 .sum::<f64>();
-            let expected = f64::from(row == column);
+            let expected = if row == column { 1.0 } else { 0.0 };
             if (dot - expected).abs() > RIGID_TOLERANCE {
                 return Err(ImportError::InvalidModel(
                     "STEP occurrence matrix contains scale or shear".to_owned(),
