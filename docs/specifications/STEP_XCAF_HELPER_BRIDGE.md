@@ -1,0 +1,162 @@
+# STEP XCAF Helper Bridge Specification
+
+**Status:** Implementation design; not yet implemented. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
+
+## Purpose
+
+Expose the assembly information that Open CASCADE already constructs inside the current tridi-step helper, without combining results from independent STEP readers and without running OCCT in the desktop process.
+
+The bridge is an import-adapter boundary. It is not a project persistence schema, not a CAD feature-history importer, and not a mate/constraint importer.
+
+## Current behavior and exact information-loss point
+
+The current tridi-step C++ helper:
+
+1. Creates STEPCAFControl_Reader and enables color transfer.
+2. Reads the STEP document and transfers it into a TDocStd_Document.
+3. Obtains XCAFDoc_ShapeTool and the color tool.
+4. Walks free-shape roots and recursively follows assembly components through GetComponents and GetReferredShape.
+5. Reads each component's GetLocation transform.
+6. Caches each unique part shape label once and appends each placement to that part's placement list.
+7. Tessellates the definition shape once, then bakes every accumulated placement into the returned triangle positions.
+
+The private wire protocol sends a temporary part ID and a flattened geometry payload. The Rust parent discards the part ID before calling the public closure. Parent links, occurrence labels and local transforms never leave the helper.
+
+The bridge should preserve the same traversal and helper-process isolation, while changing the wire payload to return the source structure and definition-local geometry separately.
+
+## Data contract
+
+The helper returns a source-document manifest plus one mesh record for each geometry-bearing definition.
+
+### Manifest
+
+The manifest contains:
+
+- protocol_version: integer version, currently proposed as 1.
+- source_document_sha256: hash of the exact original STEP bytes supplied to the helper.
+- backend: OCCT version, helper build ID and adapter version.
+- step_schema: detected AP203/AP214/AP242 identifier, if available.
+- file_length_units: source unit names and conversion factors read from the STEP document.
+- document_length_unit: OCCT document/system unit used for transferred shapes.
+- coordinate_convention: source right-handed basis and explicit axis-conversion policy.
+- definitions: all referenced XCAF definitions, including assembly-only definitions.
+- occurrences: one row per placed use, including root uses.
+- diagnostics: skipped/unresolved labels, unsupported data and warning codes.
+- geometry_records: exact mapping from a definition ID to one mesh-record ID.
+
+IDs are opaque strings scoped to this source fingerprint. A candidate encoding is the XCAF label entry path, prefixed by an ID namespace (definition: or occurrence:). IDs are not persistent application identities.
+
+### Definition record
+
+A definition record contains:
+
+- source_id: unique source ID for this XCAF definition label.
+- name: source name where available, otherwise an explicit generated display label.
+- kind: part or assembly.
+- geometry_record_id: optional exact reference to a local mesh record.
+- appearance_status: preserved, partially_preserved, not_supported or not_present.
+- source_label: diagnostic XCAF label path, not a stable UUID.
+
+A definition may represent a compound with multiple solids. It remains one definition and one geometry record unless the downstream geometry abstraction explicitly supports multiple independently addressable bodies. Never split one source definition into fake occurrences based on the number of solids.
+
+### Occurrence record
+
+An occurrence record contains:
+
+- source_id: unique source component/instance label ID.
+- definition_id: exact reference to the definition used by this occurrence.
+- parent_occurrence_id: parent occurrence, or null for a top-level root occurrence.
+- name: instance name when supplied by the source.
+- transform_local_to_parent: a rigid transform represented by an explicitly documented 4x4 matrix convention.
+- placement_status: resolved or unresolved.
+
+One definition may be referenced by any number of distinct occurrences. Occurrence identity must not be collapsed when the referenced geometry is identical.
+
+The source root is represented as an occurrence with no parent. Its root placement must not be silently replaced with identity.
+
+### Geometry record
+
+A geometry record contains:
+
+- record_id: unique ID within the helper invocation.
+- definition_id: exact XCAF definition that produced this mesh.
+- mesh_encoding: explicit version, initially the existing MLMESH01 mesh layout if the current geometry limits are met.
+- vertex_count, index_count, and payload length.
+- local-coordinate triangle mesh bytes.
+
+The geometry is meshed from the definition shape before instance placements are applied. The mesh record must not contain any occurrence transform. If the helper cannot produce local-coordinate geometry for a definition, that definition is returned without a geometry record and receives a diagnostic; the bridge must not attach another definition's mesh.
+
+The present geometry asset format has no face/vertex appearance channels. The first bridge implementation may report colors as not retained in MechaLab, but it must preserve color-presence diagnostics. A separate mesh/appearance format revision is required before claiming face-color retention.
+
+## Proposed wire framing
+
+The protocol must not depend on C++ struct layout, host endianness, padding or native pointer width.
+
+Proposed stdout framing:
+
+1. Eight-byte magic: MLXCAF01.
+2. Unsigned 32-bit little-endian protocol version.
+3. Unsigned 64-bit little-endian manifest byte length.
+4. UTF-8 JSON manifest of exactly that length.
+5. Unsigned 32-bit little-endian geometry-record count.
+6. For each geometry record:
+   - Unsigned 32-bit little-endian record-ID byte length.
+   - UTF-8 record ID.
+   - Unsigned 64-bit little-endian mesh payload length.
+   - Exact mesh payload bytes.
+
+Standard error is diagnostic text only. Standard output is exclusively protocol bytes. The helper exit code indicates success, invalid STEP, no usable geometry, cancellation or protocol/write failure. The parent must drain stderr concurrently so a full diagnostics pipe cannot deadlock the helper.
+
+Every length/count is validated before allocation. The parser enforces configured maximum manifest size, definition count, occurrence count, hierarchy depth, geometry-record count, individual mesh size and aggregate output bytes. Checked arithmetic is required for every size calculation. The parser rejects truncated frames, unknown versions, duplicate record IDs, invalid UTF-8, trailing bytes, invalid JSON fields and mesh records not referenced by exactly the intended definition(s).
+
+The protocol version and magic are independent of MLMESH01, which versions the mesh payload itself.
+
+## Coordinate and unit policy
+
+The helper must expose the unit actually used by OCCT after STEP transfer. The parent must not infer units from model extents.
+
+Before implementation, verify with fixtures how STEPCAFControl_Reader sets the document length unit and how its underlying STEPControl_Reader scales source values. Record both the file's declared units and the transferred geometry unit. Geometry and placement translations must share the same coordinate/unit conversion path.
+
+The adapter converts definition-local vertices and occurrence translations into meters once. Rotation is converted with the selected source-axis mapping; no scale is inferred from STEP geometry. The matrix convention must state row/column layout, vector convention, handedness and multiplication order. Transform matrices must be finite, affine and rigid within the documented tolerance. Non-rigid matrices are rejected or classified unresolved.
+
+MechaLab's ImportedOccurrence stores a local-to-parent rigid transform as position, unit quaternion and scale. Scale must remain [1, 1, 1] for STEP occurrences.
+
+## Process and resource boundary
+
+- Keep OCCT work in a helper child process. A parser crash or unbounded heal/mesh operation must not crash or permanently block the desktop process.
+- The parent owns the wall-clock deadline, cancellation and child reaping.
+- Apply parse timeout, idle-between-records timeout and total import deadline.
+- Enforce source-byte, metadata-byte, depth, count, mesh and total-output limits before commit.
+- Reject malformed geometry, non-finite coordinates, invalid indices, duplicate IDs, dangling definition/parent references and cyclic occurrence trees.
+- Do not write project assets from the helper. The application validates the completed import, previews it, then uses the existing revision-checked transaction and manifest-last save path.
+
+## MechaLab adapter mapping
+
+The Rust adapter converts the manifest into the existing staging types:
+
+- Each definition becomes one ImportedDefinition.
+- Each occurrence becomes one ImportedOccurrence.
+- The manifest's explicit geometry_record_id to part-array mapping becomes geometry_part_index.
+- Each geometry record becomes one ImportedPart with local mesh vertices and identity part transform.
+- The ImportedAssembly is validated against the geometry-part count before returning.
+- The source SHA-256 is recomputed from the exact original file bytes and must match the helper manifest.
+
+The existing desktop apply service currently rejects nested occurrences because schema v2 cannot persist parent-child component relationships. The new importer must not bypass that protection. It may return a valid nested ImportedAssembly for review/testing, but applying it to the project remains blocked until a project-schema migration and corresponding undoable commands support hierarchy.
+
+No STEP mates are inferred from geometry, colors or labels. No source constraint is converted into a joint without a separately specified mapping and validation.
+
+## Test plan and exit criteria
+
+Before switching the production STEP path:
+
+- Unit-test the Rust wire decoder with golden frames, every truncation boundary, invalid lengths, invalid JSON, duplicate IDs and trailing data.
+- Test multiple solids in one definition, repeated part occurrences, nested repeated subassemblies and multiple roots.
+- Verify the local geometry mesh bounds independently from the placed assembly bounds.
+- Verify local-to-parent transforms and composed world transforms against known expected coordinates, including rotations and nested placements.
+- Verify source-unit handling with millimeter and non-millimeter fixtures and prove conversion occurs once.
+- Verify XCAF source label IDs produce unique definitions and occurrences for the same source file.
+- Verify colors/names are either preserved or explicitly reported as not retained.
+- Verify timeout, cancellation, child crash, malformed input and each resource bound.
+- Run all fixture tests with the exact CI OCCT version and at least one supported system Open CASCADE installation.
+
+The old geometry-only path remains the production fallback until every exit criterion passes.
