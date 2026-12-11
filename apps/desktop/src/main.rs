@@ -5,8 +5,8 @@ use mecha_application::{
     ReconciliationTolerance, apply_reconciliation_preview, build_reconciliation_preview,
 };
 use mecha_domain::{
-    AssemblyBody, Component, JointType, LengthUnit, ProjectDocument, ReferenceFrame, Transform,
-    UpAxis,
+    AssemblyBody, CadDefinition, CadDefinitionKind, CadImport, CadOccurrence, Component, JointType,
+    LengthUnit, ProjectDocument, ReferenceFrame, Transform, UpAxis,
 };
 use mecha_import::{
     CadDefinitionKind, ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition,
@@ -1895,30 +1895,116 @@ impl eframe::App for MechaLabApp {
             });
         });
 
+        let project_document = self.session.document();
+        let components_by_occurrence: HashMap<_, _> = project_document
+            .components
+            .iter()
+            .filter_map(|component| {
+                component.source_occurrence.as_ref().map(|source| {
+                    (
+                        (source.cad_import_id, source.occurrence_source_id.as_str()),
+                        component,
+                    )
+                })
+            })
+            .collect();
+
         egui::Panel::left("project_panel")
-            .default_size(230.0)
+            .default_size(250.0)
             .resizable(true)
             .show(root, |ui| {
-                ui.heading("Project");
-                ui.label(self.session.document().name.as_str());
-                ui.small(format!("ID: {}", self.session.document().project_id));
-                ui.separator();
-                ui.heading("Components");
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.heading("Project");
+                    ui.label(project_document.name.as_str());
+                    ui.small(format!("ID: {}", project_document.project_id));
+                    ui.separator();
+                    ui.heading("Components");
 
-                if self.session.document().components.is_empty() {
-                    ui.weak("No components yet.");
-                }
-
-                for component in &self.session.document().components {
-                    let selected = self.selected_component == Some(component.id);
-                    if ui
-                        .selectable_label(selected, component.name.as_str())
-                        .clicked()
-                    {
-                        self.selected_component = Some(component.id);
+                    if project_document.components.is_empty() {
+                        ui.weak("No components yet.");
                     }
-                    ui.small(format!("{:?}", component.kind));
-                }
+
+                    for component in &project_document.components {
+                        let selected = self.selected_component == Some(component.id);
+                        if ui
+                            .selectable_label(selected, component.name.as_str())
+                            .clicked()
+                        {
+                            self.selected_component = Some(component.id);
+                        }
+                        ui.small(format!("{:?}", component.kind));
+                    }
+
+                    ui.separator();
+                    ui.heading("Source CAD Structures");
+                    if project_document.cad_imports.is_empty() {
+                        ui.weak("No persisted CAD source hierarchy.");
+                    }
+
+                    for cad_import in &project_document.cad_imports {
+                        let root_occurrences: Vec<_> = cad_import
+                            .occurrences
+                            .iter()
+                            .filter(|occurrence| occurrence.parent_occurrence_id.is_none())
+                            .collect();
+                        let label = format!(
+                            "{} · {} definition(s) · {} occurrence(s)",
+                            cad_import.source_file_name,
+                            cad_import.definitions.len(),
+                            cad_import.occurrences.len()
+                        );
+                        egui::CollapsingHeader::new(label)
+                            .id_salt(("cad-import", cad_import.id))
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.small(format!(
+                                    "Source SHA-256: {}",
+                                    &cad_import.source_sha256[..12]
+                                ));
+                                ui.small(format!(
+                                    "Importer: {} {}",
+                                    cad_import.importer, cad_import.importer_version
+                                ));
+                                let definitions_by_id: HashMap<_, _> = cad_import
+                                    .definitions
+                                    .iter()
+                                    .map(|definition| (definition.source_id.as_str(), definition))
+                                    .collect();
+                                let mut children_by_parent: HashMap<
+                                    &str,
+                                    Vec<&CadOccurrence>,
+                                > = HashMap::new();
+                                for occurrence in &cad_import.occurrences {
+                                    if let Some(parent_id) =
+                                        occurrence.parent_occurrence_id.as_deref()
+                                    {
+                                        children_by_parent
+                                            .entry(parent_id)
+                                            .or_default()
+                                            .push(occurrence);
+                                    }
+                                }
+                                for root_occurrence in root_occurrences {
+                                    draw_cad_occurrence_node(
+                                        ui,
+                                        cad_import,
+                                        root_occurrence,
+                                        &children_by_parent,
+                                        &definitions_by_id,
+                                        &components_by_occurrence,
+                                        &mut self.selected_component,
+                                    );
+                                }
+                                if !cad_import.warnings.is_empty() {
+                                    ui.separator();
+                                    ui.weak("Import diagnostics:");
+                                    for warning in &cad_import.warnings {
+                                        ui.small(warning);
+                                    }
+                                }
+                            });
+                    }
+                });
             });
 
         egui::Panel::right("properties_panel")
@@ -1996,6 +2082,82 @@ impl eframe::App for MechaLabApp {
         self.draw_reconciliation_review(&ctx);
         self.draw_assembly_workbench(&ctx);
         self.draw_kinematics_workbench(&ctx);
+    }
+}
+
+
+fn draw_cad_occurrence_node<'a>(
+    ui: &mut egui::Ui,
+    cad_import: &CadImport,
+    occurrence: &'a CadOccurrence,
+    children_by_parent: &HashMap<&'a str, Vec<&'a CadOccurrence>>,
+    definitions_by_id: &HashMap<&'a str, &'a CadDefinition>,
+    components_by_occurrence: &HashMap<(Uuid, &'a str), &'a Component>,
+    selected_component: &mut Option<Uuid>,
+) {
+    let definition = definitions_by_id
+        .get(occurrence.definition_id.as_str())
+        .copied();
+    let children = children_by_parent
+        .get(occurrence.source_id.as_str())
+        .cloned()
+        .unwrap_or_default();
+    let mapped_component = components_by_occurrence
+        .get(&(cad_import.id, occurrence.source_id.as_str()))
+        .copied();
+    let display_name = if let Some(component) = mapped_component {
+        format!("{}  →  {}", occurrence.name, component.name)
+    } else {
+        occurrence.name.clone()
+    };
+    let is_assembly = definition.is_some_and(|definition| {
+        definition.kind == CadDefinitionKind::Assembly
+    });
+
+    if is_assembly && !children.is_empty() {
+        egui::CollapsingHeader::new(format!("{}  [assembly]", display_name))
+            .id_salt((
+                "cad-occurrence",
+                cad_import.id,
+                occurrence.source_id.as_str(),
+            ))
+            .default_open(false)
+            .show(ui, |ui| {
+                for child in children {
+                    draw_cad_occurrence_node(
+                        ui,
+                        cad_import,
+                        child,
+                        children_by_parent,
+                        definitions_by_id,
+                        components_by_occurrence,
+                        selected_component,
+                    );
+                }
+            });
+    } else {
+        ui.horizontal(|ui| {
+            if let Some(component) = mapped_component {
+                if ui
+                    .selectable_label(
+                        *selected_component == Some(component.id),
+                        display_name,
+                    )
+                    .clicked()
+                {
+                    *selected_component = Some(component.id);
+                }
+            } else {
+                ui.weak(display_name);
+            }
+            if is_assembly {
+                ui.small("Assembly");
+            } else if mapped_component.is_some() {
+                ui.small("Linked part");
+            } else {
+                ui.small("Unmapped part");
+            }
+        });
     }
 }
 
