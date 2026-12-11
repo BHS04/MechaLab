@@ -874,13 +874,40 @@ mod tests {
     use mecha_domain::{GeometryFormat, LengthUnit, UpAxis};
     use mecha_import::{ImportedDefinition, ImportedOccurrence, ImportedPart};
 
+    fn canonical_mesh(tag: &[u8]) -> Vec<u8> {
+        let offset = tag.iter().fold(0_u32, |value, byte| {
+            value.wrapping_mul(31).wrapping_add(u32::from(*byte))
+        }) as f32
+            / 10_000.0;
+        let positions = [
+            [offset, 0.0, 0.0],
+            [offset + 1.0, 0.0, 0.0],
+            [offset, 1.0, 0.0],
+        ];
+        let indices = [0_u32, 1, 2];
+        let mut bytes = Vec::with_capacity(24 + 36 + 12);
+        bytes.extend_from_slice(b"MLMESH01");
+        bytes.extend_from_slice(&3_u64.to_le_bytes());
+        bytes.extend_from_slice(&3_u64.to_le_bytes());
+        for point in positions {
+            for value in point {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        for index in indices {
+            bytes.extend_from_slice(&index.to_le_bytes());
+        }
+        bytes
+    }
+
     fn fixture(
         mesh_bytes: &[u8],
         source_bytes: &[u8],
         transform: Transform,
     ) -> (ProjectDocument, ImportResult, ImportedAssembly) {
         let source_sha256 = sha256_hex(source_bytes);
-        let mesh_sha256 = sha256_hex(mesh_bytes);
+        let mesh_bytes = canonical_mesh(mesh_bytes);
+        let mesh_sha256 = sha256_hex(&mesh_bytes);
         let mut project = ProjectDocument::new("Reconciliation test");
         let asset = GeometryAsset {
             id: Uuid::new_v4(),
@@ -916,7 +943,7 @@ mod tests {
             parts: vec![ImportedPart {
                 name: "Incoming part".to_owned(),
                 transform: transform.clone(),
-                mesh_bytes: mesh_bytes.to_vec(),
+                mesh_bytes: mesh_bytes.clone(),
                 vertex_count: 3,
                 index_count: 3,
                 warnings: Vec::new(),
@@ -1022,7 +1049,7 @@ mod tests {
         let mut incoming = Transform::identity();
         incoming.position_m = [0.2, 0.0, 0.0];
         let (project, mut import, assembly) = fixture(b"same mesh", b"source", incoming);
-        import.parts[0].mesh_bytes = b"changed mesh".to_vec();
+        import.parts[0].mesh_bytes = canonical_mesh(b"changed mesh");
         let result = preview(
             &project,
             &import,
