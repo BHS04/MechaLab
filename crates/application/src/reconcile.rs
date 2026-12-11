@@ -1005,10 +1005,12 @@ pub fn apply_reconciliation_preview(
                     component_id: *component_id,
                     transform: entry.incoming_transform.clone(),
                 });
-                commands.push(DocumentCommand::SetComponentSourceOccurrence {
-                    component_id: *component_id,
-                    source_occurrence,
-                });
+                if let Some(source_occurrence) = source_occurrence {
+                    commands.push(DocumentCommand::SetComponentSourceOccurrence {
+                        component_id: *component_id,
+                        source_occurrence: Some(source_occurrence),
+                    });
+                }
                 updated_component_ids.push(*component_id);
             }
             ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry {
