@@ -8,8 +8,9 @@
 
 use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
 use mecha_domain::{
-    AssemblyBody, Component, ComponentKind, GeometryAsset, ProjectDocument, ReferenceFrame,
-    Transform,
+    AssemblyBody, CadDefinition, CadDefinitionKind, CadImport, CadOccurrence,
+    Component, ComponentKind, ComponentSourceOccurrence, GeometryAsset, ProjectDocument,
+    ReferenceFrame, Transform,
 };
 use mecha_import::{AssemblyValidationError, ImportResult, ImportedAssembly, sha256_hex};
 use mecha_project::{AssetObject, ProjectError, validate_project};
@@ -69,6 +70,9 @@ pub enum ReconciliationTarget {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReconciliationAction {
+    /// Preserve an assembly-only source occurrence as hierarchy metadata. It
+    /// does not create a flat component or rigid body.
+    PreserveHierarchyNode,
     /// The selected component already has this exact mesh and placement.
     Keep { component_id: Uuid },
     /// Geometry is byte-identical; only placement needs to be updated.
@@ -87,8 +91,6 @@ pub enum ReconciliationAction {
 pub enum UnresolvedReason {
     /// A definition has no directly correlated geometry part.
     NoDirectGeometry,
-    /// The current project schema cannot preserve this occurrence's parent.
-    NestedHierarchyNotRepresentable,
     /// No existing component references a byte-identical geometry asset.
     NoExactGeometryCandidate,
     /// One exact geometry candidate exists, but occurrence identity is not stored.
@@ -110,6 +112,9 @@ pub struct ReconciliationEntry {
     pub display_name: String,
     pub parent_occurrence_id: Option<String>,
     pub geometry_part_index: Option<usize>,
+    /// Original source-local-to-parent placement, retained verbatim.
+    pub source_local_transform: Transform,
+    /// Composed project world placement used by the existing flat component API.
     pub incoming_transform: Transform,
     /// Components with the same exact mesh hash. These are hints only.
     pub exact_geometry_candidates: Vec<Uuid>,
@@ -168,8 +173,8 @@ pub enum ReconciliationError {
     UnknownOccurrence(String),
     #[error("occurrence {0} has no directly correlated geometry part")]
     NoGeometryForDecision(String),
-    #[error("occurrence {0} is nested; the current project schema cannot preserve its parent")]
-    NestedOccurrenceNotRepresentable(String),
+    #[error("occurrence {0} uses non-rigid scaling that cannot be represented losslessly in the project component transform")]
+    NonRigidHierarchyTransform(String),
     #[error("project component {0} does not exist")]
     ComponentNotFound(Uuid),
     #[error("project component {0} is selected by more than one source occurrence")]
@@ -207,6 +212,131 @@ pub(super) fn transforms_close(
         .clamp(0.0, 1.0);
     let angular_difference = 2.0 * dot.acos();
     angular_difference <= tolerance.angular_rad
+}
+
+
+fn quaternion_multiply(left: [f64; 4], right: [f64; 4]) -> [f64; 4] {
+    let [x1, y1, z1, w1] = left;
+    let [x2, y2, z2, w2] = right;
+    [
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+    ]
+}
+
+fn rotate_vector(rotation: [f64; 4], vector: [f64; 3]) -> [f64; 3] {
+    let [x, y, z, w] = rotation;
+    let q = [x, y, z];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let uv = cross(q, vector);
+    let uuv = cross(q, uv);
+    [
+        vector[0] + 2.0 * (w * uv[0] + uuv[0]),
+        vector[1] + 2.0 * (w * uv[1] + uuv[1]),
+        vector[2] + 2.0 * (w * uv[2] + uuv[2]),
+    ]
+}
+
+fn compose_rigid(
+    parent: &Transform,
+    local: &Transform,
+    occurrence_id: &str,
+) -> Result<Transform, ReconciliationError> {
+    let unit_scale = [1.0; 3];
+    let rigid_parent = parent
+        .scale
+        .iter()
+        .zip(unit_scale)
+        .all(|(actual, expected)| (*actual - expected).abs() <= 1.0e-9);
+    let rigid_local = local
+        .scale
+        .iter()
+        .zip(unit_scale)
+        .all(|(actual, expected)| (*actual - expected).abs() <= 1.0e-9);
+    if !rigid_parent || !rigid_local {
+        return Err(ReconciliationError::NonRigidHierarchyTransform(
+            occurrence_id.to_owned(),
+        ));
+    }
+
+    let translated = rotate_vector(parent.rotation_xyzw, local.position_m);
+    let position_m = [
+        parent.position_m[0] + translated[0],
+        parent.position_m[1] + translated[1],
+        parent.position_m[2] + translated[2],
+    ];
+    let mut rotation_xyzw = quaternion_multiply(parent.rotation_xyzw, local.rotation_xyzw);
+    let norm = rotation_xyzw.iter().map(|value| value * value).sum::<f64>().sqrt();
+    if !norm.is_finite() || norm <= f64::EPSILON || position_m.iter().any(|value| !value.is_finite()) {
+        return Err(ReconciliationError::NonRigidHierarchyTransform(
+            occurrence_id.to_owned(),
+        ));
+    }
+    for value in &mut rotation_xyzw {
+        *value /= norm;
+    }
+    Ok(Transform {
+        position_m,
+        rotation_xyzw,
+        scale: unit_scale,
+    })
+}
+
+fn world_transforms(
+    assembly: &ImportedAssembly,
+) -> Result<HashMap<String, Transform>, ReconciliationError> {
+    let occurrences: HashMap<&str, _> = assembly
+        .occurrences
+        .iter()
+        .map(|occurrence| (occurrence.source_id.as_str(), occurrence))
+        .collect();
+    let mut resolved = HashMap::with_capacity(assembly.occurrences.len());
+
+    fn resolve(
+        source_id: &str,
+        occurrences: &HashMap<&str, &mecha_import::ImportedOccurrence>,
+        resolved: &mut HashMap<String, Transform>,
+        active: &mut HashSet<String>,
+    ) -> Result<Transform, ReconciliationError> {
+        if let Some(transform) = resolved.get(source_id) {
+            return Ok(transform.clone());
+        }
+        if !active.insert(source_id.to_owned()) {
+            return Err(ReconciliationError::PreviewMismatch(format!(
+                "occurrence hierarchy cycle at {source_id}"
+            )));
+        }
+        let occurrence = occurrences
+            .get(source_id)
+            .expect("assembly validation guarantees occurrence references exist");
+        let world = if let Some(parent_id) = occurrence.parent_occurrence_id.as_deref() {
+            let parent = resolve(parent_id, occurrences, resolved, active)?;
+            compose_rigid(&parent, &occurrence.transform, source_id)?
+        } else {
+            compose_rigid(&Transform::identity(), &occurrence.transform, source_id)?
+        };
+        active.remove(source_id);
+        resolved.insert(source_id.to_owned(), world.clone());
+        Ok(world)
+    }
+
+    for occurrence in &assembly.occurrences {
+        let _ = resolve(
+            &occurrence.source_id,
+            &occurrences,
+            &mut resolved,
+            &mut HashSet::new(),
+        )?;
+    }
+    Ok(resolved)
 }
 
 /// Build an immutable reconciliation preview. This function never mutates the
