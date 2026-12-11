@@ -720,7 +720,7 @@ mod tests {
                 "source_document_sha256":"{source_sha256}",
                 "backend":{{"occt_version":"7.8.1","helper_version":"mecha-xcaf-1"}},
                 "step_schema":"AP214",
-                "file_length_units":[{{"name":"MILLI_METRE","meters_per_unit":0.001}}],
+                "file_length_units":[{{"name":"CENTI_METRE","meters_per_unit":0.01}}],
                 "document_length_unit":"occt_document_unit",
                 "document_meters_per_unit":0.001,
                 "coordinate_convention":"right_handed_z_up",
@@ -769,6 +769,12 @@ mod tests {
 
         assert_eq!(result.manifest.definitions.len(), 2);
         assert_eq!(result.manifest.occurrences.len(), 3);
+        assert_eq!(result.manifest.file_length_units[0].name, "CENTI_METRE");
+        assert_eq!(
+            result.manifest.file_length_units[0].meters_per_unit,
+            Some(0.01)
+        );
+        assert_eq!(result.manifest.document_meters_per_unit, Some(0.001));
         assert_eq!(
             result.manifest.occurrences[1].definition_id,
             result.manifest.occurrences[2].definition_id
