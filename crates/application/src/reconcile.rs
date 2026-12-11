@@ -1602,6 +1602,7 @@ mod tests {
         assembly.occurrences.push(ImportedOccurrence {
             source_id: "occurrence-2".to_owned(),
             definition_id: "definition-1".to_owned(),
+            name: "Incoming part 2".to_owned(),
             parent_occurrence_id: None,
             transform: Transform::identity(),
         });
