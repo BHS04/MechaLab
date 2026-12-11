@@ -262,8 +262,8 @@ pub fn decode_step_xcaf_bundle(
     if version != PROTOCOL_VERSION {
         return Err(StepXcafProtocolError::UnsupportedVersion(version));
     }
-    let manifest_length = usize::try_from(cursor.u64()?)
-        .map_err(|_| StepXcafProtocolError::ManifestTooLarge)?;
+    let manifest_length =
+        usize::try_from(cursor.u64()?).map_err(|_| StepXcafProtocolError::ManifestTooLarge)?;
     if manifest_length > limits.max_manifest_bytes {
         return Err(StepXcafProtocolError::ManifestTooLarge);
     }
@@ -303,8 +303,8 @@ pub fn decode_step_xcaf_bundle(
         if !seen.insert(record_id.clone()) {
             return Err(StepXcafProtocolError::DuplicateGeometryRecordId(record_id));
         }
-        let payload_length = usize::try_from(cursor.u64()?)
-            .map_err(|_| StepXcafProtocolError::MeshTooLarge)?;
+        let payload_length =
+            usize::try_from(cursor.u64()?).map_err(|_| StepXcafProtocolError::MeshTooLarge)?;
         if payload_length > limits.max_mesh_record_bytes {
             return Err(StepXcafProtocolError::MeshTooLarge);
         }
@@ -367,14 +367,18 @@ fn validate_manifest(
         || manifest.document_length_unit.trim().is_empty()
         || manifest.coordinate_convention.trim().is_empty()
     {
-        return Err(StepXcafProtocolError::InvalidField("backend/unit/convention"));
+        return Err(StepXcafProtocolError::InvalidField(
+            "backend/unit/convention",
+        ));
     }
     if manifest.definitions.is_empty()
         || manifest.definitions.len() > limits.max_definitions
         || manifest.occurrences.is_empty()
         || manifest.occurrences.len() > limits.max_occurrences
     {
-        return Err(StepXcafProtocolError::InvalidField("definition/occurrence count"));
+        return Err(StepXcafProtocolError::InvalidField(
+            "definition/occurrence count",
+        ));
     }
     for unit in &manifest.file_length_units {
         if unit.name.trim().is_empty()
@@ -391,7 +395,9 @@ fn validate_manifest(
             || definition.name.trim().is_empty()
             || definition.source_label.trim().is_empty()
         {
-            return Err(StepXcafProtocolError::InvalidField("definition identity/name"));
+            return Err(StepXcafProtocolError::InvalidField(
+                "definition identity/name",
+            ));
         }
         if definitions
             .insert(definition.source_id.as_str(), definition)
@@ -406,7 +412,9 @@ fn validate_manifest(
     let mut occurrences = HashMap::with_capacity(manifest.occurrences.len());
     for occurrence in &manifest.occurrences {
         if occurrence.source_id.trim().is_empty() || occurrence.name.trim().is_empty() {
-            return Err(StepXcafProtocolError::InvalidField("occurrence identity/name"));
+            return Err(StepXcafProtocolError::InvalidField(
+                "occurrence identity/name",
+            ));
         }
         if occurrences
             .insert(occurrence.source_id.as_str(), occurrence)
@@ -437,11 +445,12 @@ fn validate_manifest(
             let parent = occurrences
                 .get(parent_id)
                 .ok_or_else(|| StepXcafProtocolError::MissingParent(parent_id.to_owned()))?;
-            let parent_definition = definitions
-                .get(parent.definition_id.as_str())
-                .ok_or_else(|| StepXcafProtocolError::MissingDefinition(
-                    parent.definition_id.clone(),
-                ))?;
+            let parent_definition =
+                definitions
+                    .get(parent.definition_id.as_str())
+                    .ok_or_else(|| {
+                        StepXcafProtocolError::MissingDefinition(parent.definition_id.clone())
+                    })?;
             if parent_definition.kind != StepXcafDefinitionKind::Assembly {
                 return Err(StepXcafProtocolError::InvalidField(
                     "parent occurrence does not reference an assembly definition",
@@ -450,6 +459,9 @@ fn validate_manifest(
         }
     }
 
+    if manifest.geometry_records.len() > limits.max_geometry_records {
+        return Err(StepXcafProtocolError::TooManyGeometryRecords);
+    }
     validate_hierarchy(&manifest.occurrences, limits.max_hierarchy_depth)?;
     validate_geometry_mappings(manifest, &definitions)?;
     Ok(())
@@ -518,7 +530,9 @@ fn validate_geometry_mappings(
             || !record.index_count.is_multiple_of(3)
             || record.payload_byte_length < MESH_HEADER_BYTES as u64
         {
-            return Err(StepXcafProtocolError::InvalidField("geometry record metadata"));
+            return Err(StepXcafProtocolError::InvalidField(
+                "geometry record metadata",
+            ));
         }
         if !geometry_ids.insert(record.record_id.as_str()) {
             return Err(StepXcafProtocolError::DuplicateGeometryRecordId(
@@ -541,13 +555,20 @@ fn validate_geometry_mappings(
             ));
         }
     }
-    for definition in manifest.definitions.iter() {
-        if let Some(record_id) = definition.geometry_record_id.as_deref()
-            && !geometry_ids.contains(record_id)
-        {
-            return Err(StepXcafProtocolError::GeometryMappingMismatch(
-                definition.source_id.clone(),
-            ));
+    for definition in &manifest.definitions {
+        if let Some(record_id) = definition.geometry_record_id.as_deref() {
+            let record = manifest
+                .geometry_records
+                .iter()
+                .find(|record| record.record_id == record_id)
+                .ok_or_else(|| {
+                    StepXcafProtocolError::GeometryMappingMismatch(definition.source_id.clone())
+                })?;
+            if record.definition_id != definition.source_id {
+                return Err(StepXcafProtocolError::GeometryMappingMismatch(
+                    definition.source_id.clone(),
+                ));
+            }
         }
     }
     Ok(())
@@ -579,8 +600,7 @@ fn is_rigid_transform(matrix: &[[f64; 4]; 4]) -> bool {
     let a = matrix[0];
     let b = matrix[1];
     let c = matrix[2];
-    let determinant = a[0] * (b[1] * c[2] - b[2] * c[1])
-        - a[1] * (b[0] * c[2] - b[2] * c[0])
+    let determinant = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
         + a[2] * (b[0] * c[1] - b[1] * c[0]);
     (determinant - 1.0).abs() <= tolerance
 }
@@ -750,24 +770,16 @@ mod tests {
         let mut frame = wire(SOURCE_SHA);
         frame[0] = b'X';
         assert_eq!(
-            decode_step_xcaf_bundle(
-                &frame,
-                SOURCE_SHA,
-                StepXcafProtocolLimits::default()
-            )
-            .unwrap_err(),
+            decode_step_xcaf_bundle(&frame, SOURCE_SHA, StepXcafProtocolLimits::default())
+                .unwrap_err(),
             StepXcafProtocolError::InvalidMagic
         );
 
         let mut frame = wire(SOURCE_SHA);
         frame[8..12].copy_from_slice(&2_u32.to_le_bytes());
         assert_eq!(
-            decode_step_xcaf_bundle(
-                &frame,
-                SOURCE_SHA,
-                StepXcafProtocolLimits::default()
-            )
-            .unwrap_err(),
+            decode_step_xcaf_bundle(&frame, SOURCE_SHA, StepXcafProtocolLimits::default())
+                .unwrap_err(),
             StepXcafProtocolError::UnsupportedVersion(2)
         );
 
@@ -784,12 +796,8 @@ mod tests {
         let mut frame = wire(SOURCE_SHA);
         frame.push(0);
         assert_eq!(
-            decode_step_xcaf_bundle(
-                &frame,
-                SOURCE_SHA,
-                StepXcafProtocolLimits::default()
-            )
-            .unwrap_err(),
+            decode_step_xcaf_bundle(&frame, SOURCE_SHA, StepXcafProtocolLimits::default())
+                .unwrap_err(),
             StepXcafProtocolError::TrailingBytes
         );
     }
@@ -824,30 +832,31 @@ mod tests {
         let mut frame = wire(SOURCE_SHA);
         let old_manifest = manifest_json(SOURCE_SHA, mesh_bytes().len());
         let offset = 20;
-        frame.splice(offset..offset + old_manifest.len(), json.as_bytes().iter().copied());
+        frame.splice(
+            offset..offset + old_manifest.len(),
+            json.as_bytes().iter().copied(),
+        );
         let new_length = json.len() as u64;
         frame[12..20].copy_from_slice(&new_length.to_le_bytes());
         assert!(matches!(
-            decode_step_xcaf_bundle(
-                &frame,
-                SOURCE_SHA,
-                StepXcafProtocolLimits::default()
-            ),
+            decode_step_xcaf_bundle(&frame, SOURCE_SHA, StepXcafProtocolLimits::default()),
             Err(StepXcafProtocolError::MissingParent(_))
         ));
 
         let mut json = String::from_utf8(manifest_json(SOURCE_SHA, mesh_bytes().len())).unwrap();
-        json = json.replace("[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0]", "[2.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0]");
+        json = json.replace(
+            "[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0]",
+            "[2.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0]",
+        );
         let mut frame = wire(SOURCE_SHA);
         let old_manifest = manifest_json(SOURCE_SHA, mesh_bytes().len());
-        frame.splice(offset..offset + old_manifest.len(), json.as_bytes().iter().copied());
+        frame.splice(
+            offset..offset + old_manifest.len(),
+            json.as_bytes().iter().copied(),
+        );
         frame[12..20].copy_from_slice(&(json.len() as u64).to_le_bytes());
         assert!(matches!(
-            decode_step_xcaf_bundle(
-                &frame,
-                SOURCE_SHA,
-                StepXcafProtocolLimits::default()
-            ),
+            decode_step_xcaf_bundle(&frame, SOURCE_SHA, StepXcafProtocolLimits::default()),
             Err(StepXcafProtocolError::InvalidTransform(_))
         ));
     }
@@ -858,11 +867,7 @@ mod tests {
         let last = frame.len() - 1;
         frame[last] = 0xff;
         assert!(matches!(
-            decode_step_xcaf_bundle(
-                &frame,
-                SOURCE_SHA,
-                StepXcafProtocolLimits::default()
-            ),
+            decode_step_xcaf_bundle(&frame, SOURCE_SHA, StepXcafProtocolLimits::default()),
             Err(StepXcafProtocolError::InvalidMesh(_))
         ));
 
@@ -870,12 +875,8 @@ mod tests {
         let start = 20 + manifest_json(SOURCE_SHA, mesh_bytes().len()).len();
         frame[start..start + 4].copy_from_slice(&2_u32.to_le_bytes());
         assert_eq!(
-            decode_step_xcaf_bundle(
-                &frame,
-                SOURCE_SHA,
-                StepXcafProtocolLimits::default()
-            )
-            .unwrap_err(),
+            decode_step_xcaf_bundle(&frame, SOURCE_SHA, StepXcafProtocolLimits::default())
+                .unwrap_err(),
             StepXcafProtocolError::TooManyGeometryRecords
         );
     }
