@@ -9,5 +9,6 @@ description = "Protocol-neutral document commands and application services for M
 mecha-domain = { path = "../domain" }
 mecha-import = { path = "../import" }
 mecha-project = { path = "../project" }
+serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
