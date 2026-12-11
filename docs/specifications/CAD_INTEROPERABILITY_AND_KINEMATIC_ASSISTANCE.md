@@ -76,7 +76,7 @@ The companion manifest is advisory input, not trusted truth. Validate all identi
 
 The import preview must show a diff: new parts, updated parts, removed parts, changed transforms, imported joints, unresolved constraints and geometry-only entities. Re-import must support explicit create-new or update-mapped-components modes. No silent destructive replacement.
 
-## 5. Geometry representation and identity
+## 6. Geometry representation and identity
 
 Keep source bytes immutable and content-addressed as the current schema v2 asset lifecycle does. Extend the geometry registry in a future schema only after a migration decision:
 
@@ -87,7 +87,7 @@ Keep source bytes immutable and content-addressed as the current schema v2 asset
 
 Component, body, frame, joint and geometry UUIDs remain independent of source filenames, source CAD IDs, array positions and kernel handles. A re-import mapping table is required to maintain identity across changed source files.
 
-## 6. Kinematic intelligence roadmap
+## 7. Kinematic intelligence roadmap
 
 Kinematic assistance is a deterministic engineering capability, not an AI feature. Implement in layers:
 
@@ -135,7 +135,7 @@ Kinematic assistance is a deterministic engineering capability, not an AI featur
 - Require user confirmation and route changes through revision-checked application commands.
 - Preserve an audit trail of proposal, validation, result and user approval.
 
-## 7. Optional model and MCP boundary
+## 8. Optional model and MCP boundary
 
 A small local or external model may:
 - Translate natural language into a typed request.
@@ -152,7 +152,7 @@ It may not:
 
 Expose reviewed document queries, import-preview operations, validation and kinematics analysis through versioned application services. MCP is an optional adapter over those services, not the application architecture. Keep it open to external agents; use scoped capabilities, explicit mutation confirmation, document-revision checks, audit logs and local-first data handling.
 
-## 8. Import transaction and security requirements
+## 9. Import transaction and security requirements
 
 - Parse untrusted input off the UI thread and preferably in a restricted helper process for complex native/kernel parsers.
 - Enforce source, decompressed-resource, entity-count, mesh-size, recursion and time limits.
@@ -164,7 +164,7 @@ Expose reviewed document queries, import-preview operations, validation and kine
 - Publish immutable asset objects before the manifest, as the current save contract requires.
 - Add persistent staging/recovery journal, progress/cancellation, writer arbitration, crash-injection tests and conservative orphan collection before claiming robust multi-file recovery.
 
-## 9. Delivery order and acceptance gates
+## 10. Delivery order and acceptance gates
 
 1. Complete and test schema v2 persistence and current OBJ/STL/glTF/GLB plus optional STEP import.
 2. Verify STEP assembly hierarchy/placement preservation with representative files; record actual kernel limitations.
