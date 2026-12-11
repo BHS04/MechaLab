@@ -74,12 +74,16 @@ fn main() {
         .arg(&out)
         .args(&occt.link);
     let status = cmd.status().expect("cannot run the C++ compiler");
-    assert!(status.success(), "building tridi-step-helper failed: {status}");
+    assert!(
+        status.success(),
+        "building tridi-step-helper failed: {status}"
+    );
 }
 
 /// The system's OpenCASCADE, if its headers are there.
 fn system() -> Option<Occt> {
-    let include = env::var_os("OCCT_INCLUDE_DIR").map_or_else(|| PathBuf::from("/usr/include/opencascade"), PathBuf::from);
+    let include = env::var_os("OCCT_INCLUDE_DIR")
+        .map_or_else(|| PathBuf::from("/usr/include/opencascade"), PathBuf::from);
     let version = include.join("Standard_Version.hxx");
     if !version.exists() {
         return None;
@@ -88,10 +92,15 @@ fn system() -> Option<Occt> {
     // is built again against it
     println!("cargo:rerun-if-changed={}", version.display());
     let lib = env::var_os("OCCT_LIB_DIR").map(PathBuf::from).or_else(|| {
-        ["/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu"]
-            .into_iter()
-            .map(PathBuf::from)
-            .find(|d| d.join("libTKernel.so").exists())
+        [
+            "/usr/lib",
+            "/usr/lib64",
+            "/usr/lib/x86_64-linux-gnu",
+            "/usr/lib/aarch64-linux-gnu",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|d| d.join("libTKernel.so").exists())
     });
     let mut link = Vec::new();
     if let Some(dir) = &lib {
@@ -101,15 +110,23 @@ fn system() -> Option<Occt> {
     if let Some(dir) = env::var_os("OCCT_LIB_DIR") {
         link.push(format!("-Wl,-rpath,{}", Path::new(&dir).display()));
     }
-    let new = lib.as_ref().is_none_or(|d| d.join("libTKDESTEP.so").exists());
-    link.extend(LIBS.iter().chain(if new { STEP_NEW } else { STEP_OLD }).map(|l| format!("-l{l}")));
+    let new = lib
+        .as_ref()
+        .is_none_or(|d| d.join("libTKDESTEP.so").exists());
+    link.extend(
+        LIBS.iter()
+            .chain(if new { STEP_NEW } else { STEP_OLD })
+            .map(|l| format!("-l{l}")),
+    );
     Some(Occt { include, link })
 }
 
 /// OpenCASCADE built by occt-sys into the target dir (once: later builds
 /// find it there), linked statically.
 fn bundled_occt() -> Occt {
-    println!("cargo:warning=building OpenCASCADE from source for STEP: about 10 minutes, the first time only");
+    println!(
+        "cargo:warning=building OpenCASCADE from source for STEP: about 10 minutes, the first time only"
+    );
     // occt-sys's CMakeLists predates CMake 4, which refuses it without this
     if env::var_os("CMAKE_POLICY_VERSION_MINIMUM").is_none() {
         // SAFETY: a build script is one thread, and nothing reads the
