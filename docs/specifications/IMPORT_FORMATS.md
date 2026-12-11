@@ -50,6 +50,12 @@ Each imported part becomes a MechaLab component, a rigid-body record, and an ide
 
 The importer does not infer fixed/revolute joints from touching geometry or source assembly labels. Use the Assembly Workbench to create mating frames and joints after import. OBJ/STL/glTF/GLB preserve only the hierarchy explicitly described in their respective first-slice limitations. STEP currently returns assembly-placed solid tessellations but not the source product tree or local occurrence transforms; the resulting separate components are geometry parts, not a reconstructed mechanical assembly. Every STEP import carries a warning describing this distinction. The source CAD application's constraint graph is not currently preserved.
 
+### Import adapter assembly contract
+
+The import crate exposes a format-neutral `ImportedAssembly` staging model for future hierarchy-aware adapters. It distinguishes reusable part/subassembly definitions from individual placed occurrences, so repeated instances can share a definition without sharing occurrence identity. Occurrence transforms are local to their parent; root occurrences have no parent.
+
+The staging model validates IDs, definition/parent references, hierarchy cycles, explicit geometry-part index bounds, and transform validity. It is not currently emitted by the production STEP, OBJ, STL, glTF, or GLB import path and is not yet persisted in the project document. In particular, the existing STEP tessellator still does not provide a reliable geometry-to-source-occurrence mapping. Do not infer that mapping from mesh order or names.
+
 ## 5. Safety and resource limits
 
 - One source file is limited to 512 MiB.
