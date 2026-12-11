@@ -4,7 +4,9 @@
 
 ## Delivery policy
 
-Work is organized as independently reviewable workstreams. A milestone is complete only when its exit criteria are demonstrated and its tests/docs are merged into `main`. Branch descriptions and this roadmap describe intended achievements, not completed functionality.
+Work is organized as independently reviewable workstreams. A milestone is complete only when its exit criteria are demonstrated and its tests/docs are merged to `main`. Branch descriptions and this roadmap describe intended achievements, not completed functionality.
+
+**Interoperability and assistance contract:** [CAD Interoperability and Kinematic Assistance](docs/specifications/CAD_INTEROPERABILITY_AND_KINEMATIC_ASSISTANCE.md) defines import fidelity levels, native-adapter strategy, assembly interchange manifests, kinematic intelligence layers, optional MCP/agent boundaries, and acceptance gates. Planned capabilities in that document are not implemented merely because they are specified.
 
 ## Phase 0 — Architecture and risk reduction
 
@@ -49,20 +51,19 @@ Achievements:
 Achievements:
 - [x] Import OBJ, STL, glTF, and GLB in the default build with explicit source-unit handling where applicable and visible import errors/warnings.
 - [x] Add optional Open CASCADE STEP import for Linux builds with the `step-import` feature and native OCCT dependencies.
-- [ ] Add IGES, DXF, 3MF, and native source-application readers in later workstreams.
+- [ ] Add IGES, DXF, 3MF, Parasolid, URDF/SDF, and verified native source-application adapters.
+- [ ] Preserve source assembly hierarchy, instance placements, colors, metadata, and supported mate semantics through a validated companion-manifest route.
 - [ ] Create native primitive solids and a real B-rep editing path.
 - [x] Store original source files and normalized triangle meshes as immutable content-addressed sidecar objects.
 - [x] Persist component instances, rigid bodies, body-local reference frames, and six ideal joint types in schema v2.
 - [x] Implement first standalone planar/spatial nominal mobility analysis with ground-connectivity and invalid-reference diagnostics (initial branch implementation).
 - [x] Implement a planar four-bar position solver returning both assembly branches and closure residual (initial branch implementation).
-- [ ] Implement general position-constraint solving with Jacobian/rank and singularity handling.
-- [x] Connect persisted body/joint records to the nominal planar/spatial mobility service and show connectivity/DOF diagnostics in the Assembly Workbench.
-- [ ] Implement frame coincidence/axis compatibility checks, general nonlinear position constraints, Jacobian/rank and singularity handling.
-- [ ] Add a driven-motion timeline and visualize solved motion in a geometry-backed viewport.
+- [ ] Implement mating-frame coincidence/axis compatibility checks and a bounded general position-constraint solver with Jacobian/rank and singularity handling.
+- [x] Connect persisted body/joint records to nominal planar/spatial mobility analysis and show connectivity/DOF diagnostics in the Assembly Workbench.
+- [ ] Add a driven-motion timeline, velocity/acceleration analysis, and visualize solved motion in a geometry-backed viewport.
 - [x] Add a standalone desktop Kinematics Workbench for four-bar dimensions, input pose, branch selection, nominal mobility, closure diagnostics, and schematic preview.
-- [ ] Integrate persisted assembly joints with the kinematics service and visualize driven motion in the CAD viewport once geometry rendering and assembly persistence exist.
 
-**Exit gate:** A user can import a small assembly, constrain it, drive a joint, and save/reopen it.
+**Exit gate:** A user can import a small assembly, validate mating frames, constrain it, drive a joint, and save/reopen it.
 
 ## Phase 3 — Interactive physics and actuators
 
@@ -115,7 +116,7 @@ Candidate work, not first-release commitments:
 - Hydraulic/pneumatic co-simulation via MechaSim.
 - Thermal and structural solver adapters.
 - Scripting and third-party plugin SDK.
-- Optional MCP adapter for third-party automation clients, after the relevant application and engineering APIs are stable.
+- Optional MCP adapter for third-party automation clients over reviewed, versioned application services. The core CAD and engineering features remain usable without MCP or AI.
 - Any remote MCP access only after a dedicated threat model, security review, and explicit opt-in design.
 - Additional operating systems and GPU backends.
 - Component library and manufacturer-data management.
