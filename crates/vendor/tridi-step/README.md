@@ -28,3 +28,30 @@ If the system has OpenCASCADE, 7.6 or later, the helper is built against it: hea
 Otherwise, or with `TRIDI_OCCT=bundled`, the build compiles OpenCASCADE 7.8 from [occt-sys](https://crates.io/crates/occt-sys) and links it statically into the helper, which then needs nothing at run time. It takes about 10 minutes the first time (it stays in `target/`) and needs `cmake` and a C++ compiler.
 
 Linux only.
+
+
+## MechaLab XCAF bridge
+
+This maintained copy adds an optional internal helper mode used by MechaLab's
+STEP adapter. It runs the same `STEPCAFControl_Reader` / XCAF document traversal
+in the isolated helper process and emits a versioned `MLXCAF01` frame:
+
+- One geometry mesh in definition-local coordinates for each geometry-bearing
+  XCAF part definition.
+- One occurrence record per placed use, including its parent path and local
+  transform.
+- A precise source-document digest, OCCT/helper version and transferred
+  document length scale.
+- Bounded manifest and mesh records validated by MechaLab's Rust decoder.
+
+The bridge is called through `load_xcaf_bundle`. Its wire format is private to
+MechaLab and is not a replacement for the public upstream `load` /
+`StepMesh` interface. The original geometry-only API remains intact.
+
+The XCAF prototype does not import source mates, parametric feature history,
+exact B-rep data, or face/instance colors into MechaLab's current mesh/project
+schema. See the repository's
+`docs/specifications/STEP_XCAF_HELPER_BRIDGE.md` for the protocol and limits.
+
+This directory is derived from `rccnroll/tridi` version 3.2.0 and retains the
+upstream MIT OR Apache-2.0 license files.
