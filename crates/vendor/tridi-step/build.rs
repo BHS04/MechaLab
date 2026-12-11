@@ -42,14 +42,7 @@ const STEP_OLD: &[&str] = &[
 ];
 
 /// What a static TKXCAF pulls in that the shared one brings by itself.
-const STATIC_EXTRA: &[&str] = &[
-    "TKVCAF",
-    "TKV3d",
-    "TKService",
-    "TKHLR",
-    "TKBool",
-    "TKBO",
-];
+const STATIC_EXTRA: &[&str] = &["TKVCAF", "TKV3d", "TKService", "TKHLR", "TKBool", "TKBO"];
 
 /// The OpenCASCADE the helper is built against: its headers, and the
 /// linker arguments for its libraries.
