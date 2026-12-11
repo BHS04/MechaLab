@@ -20,7 +20,7 @@ Achievements:
 - [ ] Run Rapier body, contact, and joint examples on the reference machine.
 - [ ] Prototype a separate four-bar position-constraint solver; do not assume the physics engine is a CAD assembly solver.
 - [ ] Inventory MechaSim's real APIs, file formats, licensing, and execution model.
-- [x] Define strict native project schema v1 and deterministic in-memory migration to schema v2 while preserving project/component UUIDs.
+- [x] Define strict native project schema v1/v2 and deterministic in-memory migration to current schema v3 while preserving project/component UUIDs.
 - [x] Implement the v2 geometry asset registry, rigid bodies, reference frames, joint records, and JSON-manifest + content-addressed sidecar persistence.
 - [x] Implement digest verification, manifest-last writes, Save As sidecar copy, and v1 migration tests.
 - [ ] Add persistent import staging journal, crash recovery, writer arbitration, and conservative sidecar garbage collection.
@@ -35,8 +35,8 @@ Achievements:
 - [ ] Rust workspace builds on the Linux reference machine.
 - [ ] Desktop opens with a responsive viewport and project/document panels.
 - [ ] Create, save, close, and reopen a project.
-- [x] Strict v1 and current v2 project schemas define stable UUID identity, component records, geometry references, assembly bodies/frames/joints, SI units, and coordinate/quaternion conventions.
-- [x] Schema v1 documents migrate to v2 in memory without regenerating project/component UUIDs; the source file is rewritten only on save.
+- [x] Strict v1/v2/v3 migrations preserve stable UUID identity; schema v3 adds CAD source definition/occurrence provenance while retaining the existing flat engineering component/body model.
+- [x] Schema v1 and v2 documents migrate in memory to schema v3 without regenerating project/component UUIDs; the source file is rewritten only on save.
 - [x] Initial document commands use revision checks, validate candidate state before commit, support atomic multi-command batches, and provide bounded undo/redo.
 - [x] Desktop component insertion and Undo/Redo use the application command path rather than mutating document records directly.
 - [ ] Expand the application services with domain queries, change notifications, and transaction participants as geometry, assembly, and simulation operations arrive.
@@ -52,7 +52,7 @@ Achievements:
 - [x] Import OBJ, STL, glTF, and GLB in the default build with explicit source-unit handling where applicable and visible import errors/warnings.
 - [x] Add optional Open CASCADE STEP import for Linux builds with the `step-import` feature and native OCCT dependencies.
 - [ ] Add IGES, DXF, 3MF, Parasolid, URDF/SDF, and verified native source-application adapters.
-- [ ] Preserve source assembly hierarchy, instance placements, colors, metadata, and supported mate semantics through a validated adapter. The preferred STEP route extends the existing single-kernel XCAF helper protocol; see [ADR-0013](docs/architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md) and the [STEP XCAF helper bridge specification](docs/specifications/STEP_XCAF_HELPER_BRIDGE.md). Do not treat the current flattened mesh API as assembly reconstruction.
+- [ ] Complete full-fidelity source assembly interchange: nested repeated subassemblies, multi-solid definitions, multiple roots, colors, complete unit declarations, AP203/AP214/AP242 coverage, and supported mate semantics. The STEP XCAF path now returns definition-local meshes and source occurrences; schema v3 persists the source hierarchy and component-to-occurrence links on `work/step-xcaf-helper`, but this is provenance rather than a native editable component hierarchy. See [ADR-0013](docs/architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md), [ADR-0014](docs/architecture/ADR-0014-persisted-cad-import-hierarchy.md), and the [STEP XCAF helper bridge specification](docs/specifications/STEP_XCAF_HELPER_BRIDGE.md).
 - [ ] Create native primitive solids and a real B-rep editing path.
 - [x] Store original source files and normalized triangle meshes as immutable content-addressed sidecar objects.
 - [x] Persist component instances, rigid bodies, body-local reference frames, and six ideal joint types in schema v2.
