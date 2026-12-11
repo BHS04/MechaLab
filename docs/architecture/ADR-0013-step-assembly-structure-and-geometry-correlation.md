@@ -44,6 +44,8 @@ The extended helper must return:
 
 Source IDs from XCAF label entries are scoped to the exact source-document fingerprint. They are provenance keys for that import, not persistent MechaLab UUIDs and not assumed stable after a CAD edit.
 
+Definition IDs may use the reusable definition label path. Occurrence IDs must instead encode the full instantiation path from the root free-shape label through each component label. A reusable subassembly definition has the same internal component labels when placed more than once; therefore the same child label beneath two distinct parent instances must produce two distinct occurrence IDs. Use an unambiguous length-prefixed path encoding or a collision-resistant hash of that canonical path. The bridge must also enable XCAF name transfer before STEP document transfer; the currently inspected upstream helper disables name transfer.
+
 The helper wire format must be versioned and length-delimited. It must reject unknown protocol versions, truncated frames, duplicate IDs, missing references, oversized metadata/mesh frames, non-finite numbers, invalid indices and unexpected trailing bytes. The helper must remain killable as a separate process with parse, idle and total time limits.
 
 ## Units and transforms
