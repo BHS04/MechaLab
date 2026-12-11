@@ -428,12 +428,30 @@ bool step_length_unit_scale(const std::string &source_name, double &meters_per_u
         meters_per_unit = 0.001;
     } else if (normalized == "cm" || normalized == "centimetre" || normalized == "centimeter") {
         meters_per_unit = 0.01;
+    } else if (normalized == "dm" || normalized == "decimetre" || normalized == "decimeter") {
+        meters_per_unit = 0.1;
     } else if (normalized == "m" || normalized == "metre" || normalized == "meter") {
         meters_per_unit = 1.0;
+    } else if (normalized == "dam" || normalized == "decametre" || normalized == "decameter") {
+        meters_per_unit = 10.0;
+    } else if (normalized == "hm" || normalized == "hectometre" || normalized == "hectometer") {
+        meters_per_unit = 100.0;
     } else if (normalized == "km" || normalized == "kilometre" || normalized == "kilometer") {
         meters_per_unit = 1000.0;
+    } else if (normalized == "megametre" || normalized == "megameter") {
+        meters_per_unit = 1.0e6;
+    } else if (normalized == "gigametre" || normalized == "gigameter") {
+        meters_per_unit = 1.0e9;
     } else if (normalized == "micron" || normalized == "micrometre" || normalized == "micrometer") {
         meters_per_unit = 1.0e-6;
+    } else if (normalized == "nanometre" || normalized == "nanometer") {
+        meters_per_unit = 1.0e-9;
+    } else if (normalized == "picometre" || normalized == "picometer") {
+        meters_per_unit = 1.0e-12;
+    } else if (normalized == "femtometre" || normalized == "femtometer") {
+        meters_per_unit = 1.0e-15;
+    } else if (normalized == "attometre" || normalized == "attometer") {
+        meters_per_unit = 1.0e-18;
     } else if (normalized == "inch" || normalized == "in") {
         meters_per_unit = 0.0254;
     } else if (normalized == "foot" || normalized == "feet" || normalized == "ft") {
