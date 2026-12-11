@@ -501,7 +501,9 @@ mod tests {
     fn explicit_mapping_detects_changed_geometry_without_guessing_identity() {
         let mut incoming = Transform::identity();
         incoming.position_m = [0.2, 0.0, 0.0];
-        let (project, import, assembly) = fixture(b"changed mesh", b"source", incoming);
+        let (project, mut import, assembly) =
+            fixture(b"same mesh", b"source", incoming);
+        import.parts[0].mesh_bytes = b"changed mesh".to_vec();
         let result = preview(
             &project,
             &import,
