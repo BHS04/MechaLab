@@ -48,7 +48,7 @@ Unknown units are a blocking error for OBJ, STL, and STEP. The importer never in
 
 Each imported part becomes a MechaLab component, a rigid-body record, and an identity origin reference frame. If the active project has no grounded body, the first imported body is grounded and the remaining imported bodies float. If the project already has a grounded body, newly imported bodies are floating.
 
-The importer does not infer fixed/revolute joints from touching geometry or source assembly labels. Use the Assembly Workbench to create mating frames and joints after import. The initial import path preserves each part and its source provenance, not the source CAD application's constraint graph.
+The importer does not infer fixed/revolute joints from touching geometry or source assembly labels. Use the Assembly Workbench to create mating frames and joints after import. OBJ/STL/glTF/GLB preserve only the hierarchy explicitly described in their respective first-slice limitations. STEP currently returns assembly-placed solid tessellations but not the source product tree or local occurrence transforms; the resulting separate components are geometry parts, not a reconstructed mechanical assembly. Every STEP import carries a warning describing this distinction. The source CAD application's constraint graph is not currently preserved.
 
 ## 5. Safety and resource limits
 
