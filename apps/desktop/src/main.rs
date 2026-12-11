@@ -1,10 +1,17 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
-use mecha_application::{DocumentCommand, DocumentSession, DocumentSnapshot};
+use mecha_application::{
+    DocumentCommand, DocumentSession, DocumentSnapshot, OccurrenceDecision,
+    ReconciliationTarget, ReconciliationTolerance, apply_reconciliation_preview,
+    build_reconciliation_preview,
+};
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, JointType, LengthUnit, ProjectDocument, ReferenceFrame,
     Transform, UpAxis,
 };
-use mecha_import::{ImportOptions, ImportResult, import_file};
+use mecha_import::{
+    ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
+    import_file,
+};
 use mecha_kinematics::{
     AssemblyBranch, AssemblyModel, Body, FourBarDimensions, FourBarSolution, FourBarSolver, Joint,
     JointKind, KinematicMode, analyze_mobility,
@@ -454,77 +461,82 @@ impl MechaLabApp {
         }
 
         let part_count = result.parts.len();
-        let source_object = AssetObject::from_bytes(result.source_bytes.clone());
-        if source_object.sha256 != result.source_sha256 {
-            self.status =
-                "Import rejected: source digest did not match the imported bytes.".to_owned();
-            return;
-        }
-
-        let mut pending_objects = vec![source_object.clone()];
-        let mut commands = Vec::with_capacity(result.parts.len());
         let source_file_name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "imported-model".to_owned());
-        let mut grounded_available = !self
-            .session
-            .document()
-            .bodies
-            .iter()
-            .any(|body| body.grounded);
-        let mut first_component_id = None;
 
-        for part in result.parts {
-            let mesh_object = AssetObject::from_bytes(part.mesh_bytes.clone());
-            let mut warnings = result.warnings.clone();
-            warnings.extend(part.warnings.clone());
-            let asset = GeometryAsset {
-                id: Uuid::new_v4(),
+        // The current UI importer exposes independent mesh parts, not a
+        // lossless source CAD assembly graph. Represent only those importer
+        // outputs as flat roots; never invent nested STEP product structure.
+        let definitions: Vec<_> = result
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| ImportedDefinition {
+                source_id: format!("flat-part:{index}"),
                 name: part.name.clone(),
-                source_file_name: source_file_name.clone(),
-                source_format: result.format,
-                source_sha256: source_object.sha256.clone(),
-                source_byte_length: source_object.bytes.len() as u64,
-                mesh_sha256: mesh_object.sha256.clone(),
-                mesh_byte_length: mesh_object.bytes.len() as u64,
-                vertex_count: part.vertex_count,
-                index_count: part.index_count,
-                source_unit: result.source_unit,
-                source_up_axis: result.source_up_axis,
-                importer: result.importer.clone(),
-                importer_version: result.importer_version.clone(),
-                warnings,
-            };
-            let component = Component::imported_part(part.name.clone(), asset.id, part.transform);
-            let body = AssemblyBody::new(
-                format!("{} body", part.name),
-                component.id,
-                grounded_available,
-            );
-            grounded_available = false;
-            let reference_frame = ReferenceFrame::new("Origin", body.id, Transform::identity());
-            first_component_id.get_or_insert(component.id);
-            commands.push(DocumentCommand::ImportGeometry {
-                component: Box::new(component),
-                asset: Some(Box::new(asset)),
-                body: Box::new(body),
-                reference_frame: Box::new(reference_frame),
-                index: None,
-            });
-            pending_objects.push(mesh_object);
-        }
+                geometry_part_index: Some(index),
+            })
+            .collect();
+        let occurrences: Vec<_> = result
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| ImportedOccurrence {
+                source_id: format!("flat-occurrence:{index}"),
+                definition_id: format!("flat-part:{index}"),
+                parent_occurrence_id: None,
+                transform: part.transform.clone(),
+            })
+            .collect();
+        let assembly = ImportedAssembly {
+            source_document_id: Some(format!("flat:{}", result.source_sha256)),
+            definitions,
+            occurrences,
+        };
+        let decisions: Vec<_> = assembly
+            .occurrences
+            .iter()
+            .map(|occurrence| OccurrenceDecision {
+                occurrence_id: occurrence.source_id.clone(),
+                target: ReconciliationTarget::AddAsNew,
+            })
+            .collect();
+
+        let reviewed = match build_reconciliation_preview(
+            self.session.document(),
+            &result,
+            &assembly,
+            &decisions,
+            ReconciliationTolerance::default(),
+        ) {
+            Ok(preview) => preview,
+            Err(error) => {
+                self.status = format!("Import preview rejected; project unchanged: {error}");
+                return;
+            }
+        };
 
         let expected_revision = self.session.revision();
-        match self.session.execute_batch(commands, expected_revision) {
-            Ok(receipt) => {
-                self.staged_asset_objects.extend(pending_objects);
-                self.selected_component = first_component_id;
+        match apply_reconciliation_preview(
+            &mut self.session,
+            expected_revision,
+            &result,
+            &assembly,
+            &reviewed,
+            &source_file_name,
+        ) {
+            Ok(applied) => {
+                self.staged_asset_objects.extend(applied.staged_asset_objects);
+                self.selected_component = applied.added_component_ids.first().copied();
+                let warning_count = result.warnings.len()
+                    + result.parts.iter().map(|part| part.warnings.len()).sum::<usize>();
                 self.status = format!(
-                    "Imported {} geometry part(s) from {}. Source file and normalized mesh assets are staged; save the project to persist them.",
-                    part_count, source_file_name,
+                    "Imported {} flat geometry part(s) from {}. {} warning(s). Geometry assets are staged; save the project to persist them.",
+                    part_count, source_file_name, warning_count,
                 );
-                if !receipt.changed {
+                if !applied.receipt.changed {
                     self.status = "The import did not change the active project.".to_owned();
                 }
             }
