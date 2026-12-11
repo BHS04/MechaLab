@@ -14,7 +14,7 @@ pub use assembly::{
 };
 pub use mecha_domain::CadDefinitionKind;
 
-use mecha_domain::{CadDefinitionKind, GeometryFormat, LengthUnit, Transform, UpAxis};
+use mecha_domain::{GeometryFormat, LengthUnit, Transform, UpAxis};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
