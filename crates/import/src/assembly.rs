@@ -58,11 +58,20 @@ pub enum AssemblyValidationError {
     #[error("duplicate occurrence source ID: {0}")]
     DuplicateOccurrenceId(String),
     #[error("occurrence {occurrence_id} references missing definition {definition_id}")]
-    MissingDefinition { occurrence_id: String, definition_id: String },
+    MissingDefinition {
+        occurrence_id: String,
+        definition_id: String,
+    },
     #[error("definition {definition_id} references missing geometry part index {part_index}")]
-    GeometryPartOutOfRange { definition_id: String, part_index: usize },
+    GeometryPartOutOfRange {
+        definition_id: String,
+        part_index: usize,
+    },
     #[error("occurrence {occurrence_id} references missing parent occurrence {parent_id}")]
-    MissingParent { occurrence_id: String, parent_id: String },
+    MissingParent {
+        occurrence_id: String,
+        parent_id: String,
+    },
     #[error("occurrence {0} cannot be its own parent")]
     SelfParent(String),
     #[error("occurrence hierarchy contains a cycle at {0}")]
@@ -122,8 +131,7 @@ impl ImportedAssembly {
                 });
             }
             validate_transform(&occurrence.source_id, &occurrence.transform)?;
-            if occurrence.parent_occurrence_id.as_deref()
-                == Some(occurrence.source_id.as_str())
+            if occurrence.parent_occurrence_id.as_deref() == Some(occurrence.source_id.as_str())
             {
                 return Err(AssemblyValidationError::SelfParent(
                     occurrence.source_id.clone(),
@@ -189,9 +197,7 @@ fn validate_transform(
         ));
     }
     if transform.scale.contains(&0.0) {
-        return Err(AssemblyValidationError::ZeroScale(
-            occurrence_id.to_owned(),
-        ));
+        return Err(AssemblyValidationError::ZeroScale(occurrence_id.to_owned()));
     }
     Ok(())
 }
@@ -231,8 +237,18 @@ mod tests {
             ],
             occurrences: vec![
                 occurrence("gearbox-1", "subassembly-def", None, Transform::identity()),
-                occurrence("gear-left", "gear-def", Some("gearbox-1"), Transform::identity()),
-                occurrence("gear-right", "gear-def", Some("gearbox-1"), Transform::identity()),
+                occurrence(
+                    "gear-left",
+                    "gear-def",
+                    Some("gearbox-1"),
+                    Transform::identity(),
+                ),
+                occurrence(
+                    "gear-right",
+                    "gear-def",
+                    Some("gearbox-1"),
+                    Transform::identity(),
+                ),
             ],
         }
     }
@@ -241,8 +257,14 @@ mod tests {
     fn repeated_occurrences_can_share_one_geometry_definition() {
         let assembly = valid_assembly();
         assembly.validate(1).expect("valid nested assembly");
-        assert_eq!(assembly.occurrences[1].definition_id, assembly.occurrences[2].definition_id);
-        assert_ne!(assembly.occurrences[1].source_id, assembly.occurrences[2].source_id);
+        assert_eq!(
+            assembly.occurrences[1].definition_id,
+            assembly.occurrences[2].definition_id
+        );
+        assert_ne!(
+            assembly.occurrences[1].source_id,
+            assembly.occurrences[2].source_id
+        );
     }
 
     #[test]
