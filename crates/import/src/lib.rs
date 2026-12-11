@@ -543,9 +543,9 @@ fn resolve_source_length_unit(
     let source_unit = map_length_unit(first);
     if source_unit == LengthUnit::Unknown {
         (
-            selected_unit,
+            LengthUnit::Unknown,
             vec![format!(
-                "{reported_names} The declared unit scale ({first} m/unit) is not represented by a MechaLab LengthUnit enum; the exact scale is retained in import diagnostics."
+                "{reported_names} The declared unit scale ({first} m/unit) is not represented by a MechaLab LengthUnit enum; the exact scale is retained in import diagnostics (selected override: {selected_unit:?})."
             )],
         )
     } else {
