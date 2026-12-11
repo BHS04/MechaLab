@@ -1418,6 +1418,7 @@ mod tests {
         two_occurrences.occurrences.push(ImportedOccurrence {
             source_id: "occurrence-2".to_owned(),
             definition_id: "definition-1".to_owned(),
+            name: "Incoming part 2".to_owned(),
             parent_occurrence_id: None,
             transform: Transform::identity(),
         });
@@ -1645,6 +1646,7 @@ mod tests {
         assembly.occurrences.push(ImportedOccurrence {
             source_id: "occurrence-2".to_owned(),
             definition_id: "definition-1".to_owned(),
+            name: "Incoming part 2".to_owned(),
             parent_occurrence_id: None,
             transform: Transform {
                 position_m: [0.25, 0.0, 0.0],
@@ -2023,7 +2025,7 @@ mod tests {
         assert!(session.document().components.is_empty());
         assert!(session.document().cad_imports.is_empty());
         session.redo(2).expect("redo full repeated import");
-        assert_eq!(session.document(), document);
+        assert_eq!(session.document(), &document);
 
         std::fs::remove_file(&path).unwrap();
         let _ = std::fs::remove_dir_all(mecha_project::asset_store_path(&path));
