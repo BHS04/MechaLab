@@ -5,7 +5,7 @@
 // ========================================== Imports ========================================== {{{
 
 use std::{
-    env,
+    env as process_env,
     ffi::CStr,
     fs::{self, DirBuilder, File, OpenOptions},
     hash::{DefaultHasher, Hash, Hasher},
@@ -78,12 +78,12 @@ fn place() -> io::Result<Place> {
         Ok(_) => debug!("the helper can't run from memory"),
         Err(e) => debug!("no in-memory file for the helper: {e}"),
     }
-    let cache = env::var_os("XDG_CACHE_HOME")
+    let cache = process_env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
+        .or_else(|| process_env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
         .map(|c| c.join("tridi"));
     // the temp dir is everyone's: only a directory of ours alone will do
-    let shared = env::temp_dir().join(format!("tridi-{}", uid()));
+    let shared = process_env::temp_dir().join(format!("tridi-{}", uid()));
     let mut last = io::Error::other("no cache or temp dir");
     for (dir, private) in cache
         .map(|c| (c, false))
@@ -235,7 +235,7 @@ mod tests {
     // where memfd exec is forbidden (vm.memfd_noexec = 2) the cache copy runs
     #[test]
     fn cache_copy_runs() {
-        let dir = env::temp_dir().join(format!("tridi-helper-test-{}", process::id()));
+        let dir = process_env::temp_dir().join(format!("tridi-helper-test-{}", process::id()));
         let exe = cache_copy(&dir).unwrap();
         let out = retry_busy(|| Command::new(&exe).output()).unwrap();
         // no arguments: the helper's usage, exit 64 (EX_USAGE)
@@ -248,7 +248,7 @@ mod tests {
     // a planted directory in the temp dir is not used
     #[test]
     fn shared_dir_must_be_private() {
-        let base = env::temp_dir().join(format!("tridi-private-test-{}", process::id()));
+        let base = process_env::temp_dir().join(format!("tridi-private-test-{}", process::id()));
         fs::create_dir_all(&base).unwrap();
         let ours = base.join("ours");
         private_dir(&ours, uid()).unwrap();
@@ -268,7 +268,7 @@ mod tests {
     // OpenCASCADE missing is told apart from a place that can't run
     #[test]
     fn missing_library_is_told() {
-        let dir = env::temp_dir().join(format!("tridi-probe-test-{}", process::id()));
+        let dir = process_env::temp_dir().join(format!("tridi-probe-test-{}", process::id()));
         fs::create_dir_all(&dir).unwrap();
         let script = |name: &str, body: &str| {
             let p = dir.join(name);
