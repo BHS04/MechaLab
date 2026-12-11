@@ -128,3 +128,139 @@ fn repeated_step_part_uses_share_geometry_but_keep_distinct_occurrence_paths() {
         assert!(maximum[axis] < 0.002);
     }
 }
+
+
+#[cfg(feature = "step-test-fixtures")]
+#[test]
+fn generated_nested_repeated_multi_solid_multi_root_step_fixture_roundtrips() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock is after Unix epoch")
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "mechalab-generated-xcaf-{}-{nonce}.step",
+        std::process::id()
+    ));
+    tridi_step::create_nested_assembly_test_fixture(&path)
+        .expect("OCCT writes a nested assembly fixture");
+
+    let result = import_file(
+        &path,
+        ImportOptions {
+            source_unit: LengthUnit::Unknown,
+            source_up_axis: UpAxis::Z,
+        },
+    )
+    .expect("generated STEP file is imported by the production XCAF path");
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(result.source_unit, LengthUnit::Millimeter);
+    assert_eq!(result.parts.len(), 2);
+    let assembly = result.assembly.expect("STEP result contains its XCAF tree");
+    assembly
+        .validate(result.parts.len())
+        .expect("generated source assembly validates");
+
+    let roots: Vec<_> = assembly
+        .occurrences
+        .iter()
+        .filter(|occurrence| occurrence.parent_occurrence_id.is_none())
+        .collect();
+    assert_eq!(roots.len(), 2, "machine and loose part are separate roots");
+
+    let machine = roots
+        .iter()
+        .find(|occurrence| {
+            assembly
+                .definitions
+                .iter()
+                .find(|definition| definition.source_id == occurrence.definition_id)
+                .is_some_and(|definition| definition.kind == CadDefinitionKind::Assembly)
+        })
+        .expect("one assembly root exists");
+    let machine_definition = assembly
+        .definitions
+        .iter()
+        .find(|definition| definition.source_id == machine.definition_id)
+        .expect("machine definition exists");
+    assert_eq!(machine_definition.name, "Machine root");
+
+    let gearbox_definition = assembly
+        .definitions
+        .iter()
+        .find(|definition| definition.name == "Reusable gearbox")
+        .expect("reusable gearbox definition survives STEP transfer");
+    assert_eq!(gearbox_definition.kind, CadDefinitionKind::Assembly);
+    assert_eq!(gearbox_definition.geometry_part_index, None);
+
+    let gearbox_occurrences: Vec<_> = assembly
+        .occurrences
+        .iter()
+        .filter(|occurrence| occurrence.definition_id == gearbox_definition.source_id)
+        .collect();
+    assert_eq!(gearbox_occurrences.len(), 2);
+    assert_ne!(
+        gearbox_occurrences[0].source_id,
+        gearbox_occurrences[1].source_id
+    );
+    assert!(gearbox_occurrences.iter().all(|occurrence| {
+        occurrence.parent_occurrence_id.as_deref() == Some(machine.source_id.as_str())
+    }));
+
+    let gear_definition = assembly
+        .definitions
+        .iter()
+        .find(|definition| definition.name == "Two-solid gear")
+        .expect("multi-solid part definition survives STEP transfer");
+    assert_eq!(gear_definition.kind, CadDefinitionKind::Part);
+    let gear_part_index = gear_definition
+        .geometry_part_index
+        .expect("gear definition maps to its own mesh");
+    let gear_occurrences: Vec<_> = assembly
+        .occurrences
+        .iter()
+        .filter(|occurrence| occurrence.definition_id == gear_definition.source_id)
+        .collect();
+    assert_eq!(gear_occurrences.len(), 2);
+    assert_ne!(gear_occurrences[0].source_id, gear_occurrences[1].source_id);
+    assert_eq!(
+        gear_occurrences
+            .iter()
+            .map(|occurrence| occurrence.parent_occurrence_id.as_deref())
+            .collect::<std::collections::HashSet<_>>(),
+        gearbox_occurrences
+            .iter()
+            .map(|occurrence| Some(occurrence.source_id.as_str()))
+            .collect()
+    );
+    assert!(gear_occurrences.iter().all(|occurrence| {
+        occurrence
+            .transform
+            .position_m
+            .iter()
+            .zip([0.01, 0.0, 0.0])
+            .all(|(actual, expected)| (actual - expected).abs() < 1.0e-6)
+    }));
+
+    let (minimum, maximum) = mesh_bounds(&result.parts[gear_part_index].mesh_bytes);
+    assert!((minimum[0] - 0.0).abs() < 1.0e-6);
+    assert!((maximum[0] - 0.03).abs() < 1.0e-6);
+    assert!((maximum[1] - 0.01).abs() < 1.0e-6);
+    assert!((maximum[2] - 0.01).abs() < 1.0e-6);
+
+    let loose_root = roots
+        .iter()
+        .find(|occurrence| occurrence.source_id != machine.source_id)
+        .expect("independent part root survives export");
+    let loose_definition = assembly
+        .definitions
+        .iter()
+        .find(|definition| definition.source_id == loose_root.definition_id)
+        .expect("independent part definition exists");
+    assert_eq!(loose_definition.kind, CadDefinitionKind::Part);
+    assert!(loose_definition.geometry_part_index.is_some());
+    assert_ne!(
+        loose_definition.geometry_part_index,
+        Some(gear_part_index)
+    );
+}
