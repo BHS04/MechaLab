@@ -2019,7 +2019,7 @@ mod tests {
             "mechalab-reused-subassemblies-{}.json",
             Uuid::new_v4()
         ));
-        mecha_project::save_project_with_assets(&path, document, &applied.staged_asset_objects)
+        mecha_project::save_project_with_assets(&path, &document, &applied.staged_asset_objects)
             .expect("persist repeated nested subassemblies");
         assert_eq!(
             mecha_project::load_project(&path).expect("reopen repeated nested subassemblies"),
