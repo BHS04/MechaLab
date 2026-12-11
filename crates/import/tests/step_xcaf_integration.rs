@@ -295,8 +295,7 @@ fn generated_centimeter_step_fixture_converts_mesh_and_occurrence_units_once() {
             && warning.to_ascii_lowercase().contains("centi")
     }));
     assert!(result.warnings.iter().any(|warning| {
-        warning.contains("STEP transfer document unit:")
-            && warning.contains("0.001")
+        warning.contains("STEP transfer document unit:") && warning.contains("0.001")
     }));
     let assembly = result.assembly.expect("STEP contains an XCAF hierarchy");
     let gear_definition = assembly
