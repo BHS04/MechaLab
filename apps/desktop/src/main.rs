@@ -1970,10 +1970,8 @@ impl eframe::App for MechaLabApp {
                                     .iter()
                                     .map(|definition| (definition.source_id.as_str(), definition))
                                     .collect();
-                                let mut children_by_parent: HashMap<
-                                    &str,
-                                    Vec<&CadOccurrence>,
-                                > = HashMap::new();
+                                let mut children_by_parent: HashMap<&str, Vec<&CadOccurrence>> =
+                                    HashMap::new();
                                 for occurrence in &cad_import.occurrences {
                                     if let Some(parent_id) =
                                         occurrence.parent_occurrence_id.as_deref()
@@ -2110,9 +2108,8 @@ fn draw_cad_occurrence_node<'a>(
     } else {
         occurrence.name.clone()
     };
-    let is_assembly = definition.is_some_and(|definition| {
-        definition.kind == CadDefinitionKind::Assembly
-    });
+    let is_assembly =
+        definition.is_some_and(|definition| definition.kind == CadDefinitionKind::Assembly);
 
     if is_assembly && !children.is_empty() {
         egui::CollapsingHeader::new(format!("{}  [assembly]", display_name))
@@ -2138,11 +2135,7 @@ fn draw_cad_occurrence_node<'a>(
     } else {
         ui.horizontal(|ui| {
             if let Some(component) = mapped_component {
-                if ui
-                    .selectable_label(
-                        *selected_component == Some(component.id),
-                        display_name,
-                    )
+                if ui.selectable_label(*selected_component == Some(component.id), display_name)
                     .clicked()
                 {
                     *selected_component = Some(component.id);
