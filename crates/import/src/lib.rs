@@ -263,18 +263,20 @@ fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()
         .map_err(|source| io_error(path, source))?;
-    let buffer_uris = parsed.document.buffers().filter_map(|buffer| {
-        match buffer.source() {
+    let buffer_uris = parsed
+        .document
+        .buffers()
+        .filter_map(|buffer| match buffer.source() {
             gltf::buffer::Source::Uri(uri) => Some(uri),
             gltf::buffer::Source::Bin => None,
-        }
-    });
-    let image_uris = parsed.document.images().filter_map(|image| {
-        match image.source() {
+        });
+    let image_uris = parsed
+        .document
+        .images()
+        .filter_map(|image| match image.source() {
             gltf::image::Source::Uri { uri, .. } => Some(uri),
             gltf::image::Source::View { .. } => None,
-        }
-    });
+        });
     for uri in buffer_uris.chain(image_uris) {
         if uri.starts_with("data:") {
             continue;
