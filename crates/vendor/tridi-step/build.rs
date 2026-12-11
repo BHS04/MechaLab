@@ -32,7 +32,13 @@ const LIBS: &[&str] = &[
 
 /// STEP from 7.8 on, and before.
 const STEP_NEW: &[&str] = &["TKDESTEP", "TKDE"];
-const STEP_OLD: &[&str] = &["TKSTEP", "TKSTEPBase", "TKSTEPAttr", "TKSTEP209", "TKXDESTEP"];
+const STEP_OLD: &[&str] = &[
+    "TKSTEP",
+    "TKSTEPBase",
+    "TKSTEPAttr",
+    "TKSTEP209",
+    "TKXDESTEP",
+];
 
 /// What a static TKXCAF pulls in that the shared one brings by itself.
 const STATIC_EXTRA: &[&str] = &[
