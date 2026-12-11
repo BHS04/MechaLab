@@ -1,12 +1,12 @@
 # STEP XCAF Helper Bridge Specification
 
-**Status:** Implemented and CI-tested for the initial Linux fixture subset on `work/step-xcaf-helper`. CI run [48805798677](https://github.com/BHS04/MechaLab/actions/runs/48805798677) passed the native OCCT helper build, single-part and repeated-part XCAF integration fixtures, protocol decoder tests, Clippy, workspace tests and desktop build. Broader STEP fixture coverage and nested project persistence remain open. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
+**Status:** XCAF helper and initial STEP fixture subset are CI-tested; schema-v3 CAD provenance persistence and nested occurrence apply are implemented on `work/step-xcaf-helper`, with the current full pipeline still being validated. The helper CI run [48805798677](https://github.com/BHS04/MechaLab/actions/runs/48805798677) passed the native OCCT build, single-part/repeated-part fixtures, protocol decoder, Clippy, workspace tests and desktop build. Broader STEP fixture coverage and native editable subassembly semantics remain open. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md) and [ADR-0014](../architecture/ADR-0014-persisted-cad-import-hierarchy.md).
 
 ## Purpose
 
 Expose the assembly information that Open CASCADE already constructs inside the current tridi-step helper, without combining results from independent STEP readers and without running OCCT in the desktop process.
 
-The bridge is an import-adapter boundary. It is not a project persistence schema, not a CAD feature-history importer, and not a mate/constraint importer.
+The bridge is an import-adapter boundary, not a CAD feature-history importer or mate/constraint importer. Its decoded staging records are persisted by the separate schema-v3 `CadImport` provenance model; that project model still does not make source subassemblies into native engineering bodies.
 
 ## Current behavior and exact information-loss point
 
@@ -141,7 +141,7 @@ The Rust adapter converts the manifest into the existing staging types:
 - The ImportedAssembly is validated against the geometry-part count before returning.
 - The source SHA-256 is recomputed from the exact original file bytes and must match the helper manifest.
 
-The importer now returns `ImportResult.assembly = Some(ImportedAssembly)` for STEP, with one `ImportedDefinition` per XCAF definition, one `ImportedOccurrence` per placed use, and an exact geometry-part index from the helper's geometry-record reference. Definition meshes have identity part transforms; placements remain on occurrences. The desktop review window uses this source tree instead of synthesizing flat roots. The application apply service still rejects nested occurrences because schema v2 cannot persist parent-child component relationships. The desktop must keep Apply disabled for such a preview; schema migration and undoable hierarchy commands are still required.
+The importer returns `ImportResult.assembly = Some(ImportedAssembly)` for STEP, with one typed definition per XCAF definition, one occurrence per placed use, and an exact geometry-part mapping from the helper's geometry-record reference. Definition meshes have identity part transforms; placements remain on occurrences. The desktop review displays this source tree. Schema v3 persists the source definitions, all occurrences and parent links, the original local transforms, source-file digest, importer/unit metadata and warnings. Each explicitly added or mapped geometry-bearing part occurrence links its engineering component to that source occurrence. The component transform remains world-space: the application composes the root-to-leaf transform chain for the engineering component while retaining the unmodified local transform in the CAD provenance graph. Assembly-only occurrences are persisted without creating components or rigid bodies. This is hierarchy provenance and traceability, not yet a native editable component/subassembly tree.
 
 No STEP mates are inferred from geometry, colors or labels. No source constraint is converted into a joint without a separately specified mapping and validation.
 
@@ -159,4 +159,4 @@ Before describing the XCAF bridge as full-fidelity STEP assembly support:
 - Verify timeout, cancellation, child crash, malformed input and each resource bound.
 - Run all fixture tests with the exact CI OCCT version and at least one supported system Open CASCADE installation.
 
-The STEP feature currently calls the XCAF bridge prototype. It must not be described as accepted assembly import until the integration fixtures pass on the supported OCCT build and the outstanding schema/appearance/mate limitations are addressed. The original geometry-only helper protocol remains in the vendored crate, but MechaLab has not yet added an automatic fallback if the XCAF helper fails.
+The STEP feature now calls the XCAF helper path. The helper build and initial part/repeated-instance fixture subset have passed CI, and schema-v3 source hierarchy persistence plus nested component world-transform composition are implemented on this branch. The current remaining acceptance gates are broader STEP fixtures (nested repeated subassemblies, multiple roots, multi-solid definitions, non-millimeter units and AP203/AP214/AP242), plus explicit tests for color/name loss, cancellation, timeout and resource limits. Do not claim native editable subassemblies, source mates, face/instance colors, parametric feature history or B-rep preservation. The original geometry-only helper protocol remains available inside the vendored crate, but MechaLab has not yet added an automatic fallback if the XCAF helper fails.
