@@ -471,35 +471,37 @@ impl MechaLabApp {
             return;
         }
 
-        // The current UI importer exposes independent mesh parts, not a
-        // lossless source CAD assembly graph. Represent only those importer
-        // outputs as flat roots; never invent nested STEP product structure.
-        let definitions: Vec<_> = result
-            .parts
-            .iter()
-            .enumerate()
-            .map(|(index, part)| ImportedDefinition {
-                source_id: format!("flat-part:{index}"),
-                name: part.name.clone(),
-                geometry_part_index: Some(index),
-            })
-            .collect();
-        let occurrences: Vec<_> = result
-            .parts
-            .iter()
-            .enumerate()
-            .map(|(index, part)| ImportedOccurrence {
-                source_id: format!("flat-occurrence:{index}"),
-                definition_id: format!("flat-part:{index}"),
-                parent_occurrence_id: None,
-                transform: part.transform.clone(),
-            })
-            .collect();
-        let assembly = ImportedAssembly {
-            source_document_id: Some(format!("flat:{}", result.source_sha256)),
-            definitions,
-            occurrences,
-        };
+        let has_source_assembly = result.assembly.is_some();
+        let assembly = result.assembly.clone().unwrap_or_else(|| {
+            // Geometry-only adapters get flat root records. This fallback is
+            // never used when a CAD adapter supplied a source occurrence tree.
+            let definitions: Vec<_> = result
+                .parts
+                .iter()
+                .enumerate()
+                .map(|(index, part)| ImportedDefinition {
+                    source_id: format!("flat-part:{index}"),
+                    name: part.name.clone(),
+                    geometry_part_index: Some(index),
+                })
+                .collect();
+            let occurrences: Vec<_> = result
+                .parts
+                .iter()
+                .enumerate()
+                .map(|(index, part)| ImportedOccurrence {
+                    source_id: format!("flat-occurrence:{index}"),
+                    definition_id: format!("flat-part:{index}"),
+                    parent_occurrence_id: None,
+                    transform: part.transform.clone(),
+                })
+                .collect();
+            ImportedAssembly {
+                source_document_id: Some(format!("flat:{}", result.source_sha256)),
+                definitions,
+                occurrences,
+            }
+        });
         let decisions: Vec<_> = assembly
             .occurrences
             .iter()
@@ -524,6 +526,7 @@ impl MechaLabApp {
         };
 
         let part_count = result.parts.len();
+        let occurrence_count = assembly.occurrences.len();
         self.show_assembly_workbench = false;
         self.show_kinematics_workbench = false;
         self.pending_reconciliation = Some(PendingReconciliationReview {
@@ -534,8 +537,15 @@ impl MechaLabApp {
             preview: reviewed,
             error: None,
         });
-        self.status =
-            format!("Review {part_count} flat geometry part(s). Nothing has been changed yet.");
+        self.status = if has_source_assembly {
+            format!(
+                "Review {occurrence_count} source CAD occurrence(s) and {part_count} reusable geometry definition(s). Nothing has been changed yet."
+            )
+        } else {
+            format!(
+                "Review {occurrence_count} flat geometry part(s). Nothing has been changed yet."
+            )
+        };
     }
 
     fn refresh_reconciliation_preview(&mut self) {
@@ -622,7 +632,7 @@ impl MechaLabApp {
         let mut request_apply = false;
         let mut cancel = false;
 
-        egui::Window::new("Review imported geometry")
+        egui::Window::new("Review imported CAD structure")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -662,6 +672,11 @@ impl MechaLabApp {
                                             .map(|part| (part + 1).to_string())
                                             .unwrap_or_else(|| "none".to_owned())
                                     ));
+                                    if let Some(parent_id) = &entry.parent_occurrence_id {
+                                        ui.weak(format!("Parent occurrence: {parent_id}"));
+                                    } else {
+                                        ui.weak("Root occurrence");
+                                    }
                                 });
                                 let selected_text = match decision.target {
                                     ReconciliationTarget::AddAsNew => "Add as new".to_owned(),
