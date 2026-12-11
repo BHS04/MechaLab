@@ -58,7 +58,7 @@ The import crate now defines a backend-independent `ImportedAssembly` staging mo
 - The optional geometry-part index is an explicit adapter-provided mapping. Array order, display-name similarity, and centroid proximity are not accepted as proof of source-solid identity.
 - `ImportedAssembly::validate` checks unique IDs, definition and parent references, geometry index bounds, hierarchy cycles, finite transform values, unit quaternions, and non-zero scale components.
 
-This is a staging contract only. It does not yet persist nested occurrences into `ProjectDocument`, change current STEP import behavior, reconstruct mates, or solve kinematics. An adapter must not populate geometry mappings until it can correlate source geometry and source definitions deterministically. The source STEP file can be supplied later as a fixture without changing this contract.
+The STEP XCAF adapter now emits this staging contract and schema v3 persists the original definitions, occurrence paths, parent references, and local transforms as a CAD provenance graph. Geometry-bearing occurrences can be explicitly added or mapped to engineering components; each linked component stores a source-occurrence reference and a composed world-space transform. Assembly-only occurrences remain provenance nodes and do not create rigid bodies. This is not yet a native editable component/subassembly hierarchy, and it does not reconstruct source mates, source constraints, face/instance colors, or parametric history. Geometry mappings remain valid only when the helper supplies an explicit definition-to-mesh record reference.
 
 ## 5. Assembly interchange package
 
@@ -78,7 +78,7 @@ The import preview must show a diff: new parts, updated parts, removed parts, ch
 
 ## 6. Geometry representation and identity
 
-Keep source bytes immutable and content-addressed as the current schema v2 asset lifecycle does. Extend the geometry registry in a future schema only after a migration decision:
+Keep source bytes immutable and content-addressed in the schema-v3 sidecar lifecycle. The current schema stores source CAD hierarchy as provenance separately from engineering components; future schema changes should extend this model rather than silently changing existing world-space component transforms:
 
 - Source asset: original exchange/native package bytes and provenance.
 - Display representation: normalized triangle mesh for viewport performance.
