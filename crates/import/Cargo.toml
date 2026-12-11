@@ -9,9 +9,12 @@ description = "Interchange geometry import for MechaLab"
 default = []
 step-import = ["dep:tridi-step"]
 step-assembly-poc = ["dep:stepq"]
+step-xcaf-protocol-poc = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
 gltf.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 mecha-domain = { path = "../domain" }
 sha2.workspace = true
 stl_io.workspace = true
