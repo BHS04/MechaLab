@@ -8,5 +8,6 @@ description = "Project validation and persistence for MechaLab"
 [dependencies]
 mecha-domain = { path = "../domain" }
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

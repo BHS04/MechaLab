@@ -4,20 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-/// The on-disk format identifier for a MechaLab project document.
 pub const PROJECT_FORMAT: &str = "mechalab-project";
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
-/// The newest project schema understood by this build.
-///
-/// This is an integer schema generation, independent of the application
-/// release version (for example, application 0.1.0 uses schema 1).
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
-
-/// A persistent project document.
-///
-/// Schema v1 deliberately stores only the project identity, metadata, and a
-/// flat collection of component records. Definitions/instances, assets,
-/// documents, joints, ports, and simulation models are future schema work.
+/// A persistent project document. Schema v2 adds explicit geometry references
+/// and a rigid-body assembly graph while keeping v1 migration deterministic.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectDocument {
@@ -27,10 +18,17 @@ pub struct ProjectDocument {
     pub name: String,
     pub created_at_unix_ms: u64,
     pub components: Vec<Component>,
+    #[serde(default)]
+    pub geometry_assets: Vec<GeometryAsset>,
+    #[serde(default)]
+    pub bodies: Vec<AssemblyBody>,
+    #[serde(default)]
+    pub reference_frames: Vec<ReferenceFrame>,
+    #[serde(default)]
+    pub joints: Vec<AssemblyJoint>,
 }
 
 impl ProjectDocument {
-    /// Create a new, empty project with a stable identity.
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         let supplied_name = name.into();
@@ -39,7 +37,6 @@ impl ProjectDocument {
         } else {
             supplied_name.trim().to_owned()
         };
-
         let created_at_unix_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -54,14 +51,16 @@ impl ProjectDocument {
             name,
             created_at_unix_ms,
             components: Vec::new(),
+            geometry_assets: Vec::new(),
+            bodies: Vec::new(),
+            reference_frames: Vec::new(),
+            joints: Vec::new(),
         }
     }
 }
 
-/// A component record stored directly in the project document.
-///
-/// In schema v1 this is not yet a reusable component definition/instance
-/// relationship, and it does not imply that geometry is present.
+/// A component occurrence. Geometry is an immutable external asset referenced
+/// by UUID; it is not embedded in the component record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Component {
@@ -69,10 +68,11 @@ pub struct Component {
     pub name: String,
     pub kind: ComponentKind,
     pub transform: Transform,
+    #[serde(default)]
+    pub geometry_asset_id: Option<Uuid>,
 }
 
 impl Component {
-    /// Create a component record with an identity transform and no geometry.
     #[must_use]
     pub fn placeholder(name: impl Into<String>) -> Self {
         Self {
@@ -80,14 +80,26 @@ impl Component {
             name: name.into(),
             kind: ComponentKind::Placeholder,
             transform: Transform::identity(),
+            geometry_asset_id: None,
+        }
+    }
+
+    #[must_use]
+    pub fn imported_part(
+        name: impl Into<String>,
+        geometry_asset_id: Uuid,
+        transform: Transform,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            kind: ComponentKind::Part,
+            transform,
+            geometry_asset_id: Some(geometry_asset_id),
         }
     }
 }
 
-/// Component categories supported by schema v1.
-///
-/// The serialized values are exactly: `placeholder`, `part`, `assembly`,
-/// and `reference`. `placeholder` is an editor placeholder, not CAD geometry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComponentKind {
@@ -97,19 +109,165 @@ pub enum ComponentKind {
     Reference,
 }
 
-/// Canonical placement record for schema v1.
+/// Stable source/derived-geometry metadata. Binary objects are stored outside
+/// the JSON manifest under SHA-256-derived object keys.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeometryAsset {
+    pub id: Uuid,
+    pub name: String,
+    pub source_file_name: String,
+    pub source_format: GeometryFormat,
+    pub source_sha256: String,
+    pub source_byte_length: u64,
+    pub mesh_sha256: String,
+    pub mesh_byte_length: u64,
+    pub vertex_count: u64,
+    pub index_count: u64,
+    pub source_unit: LengthUnit,
+    pub source_up_axis: UpAxis,
+    pub importer: String,
+    pub importer_version: String,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeometryFormat {
+    Step,
+    Stl,
+    Obj,
+    Gltf,
+    Glb,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LengthUnit {
+    Unknown,
+    Meter,
+    Millimeter,
+    Centimeter,
+    Inch,
+    Foot,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpAxis {
+    X,
+    Y,
+    Z,
+}
+
+/// One rigid body in an assembly. Its placement is owned by its linked
+/// component; grounded fixes that component's placement for mobility analysis.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssemblyBody {
+    pub id: Uuid,
+    pub name: String,
+    pub component_id: Uuid,
+    pub grounded: bool,
+}
+
+impl AssemblyBody {
+    #[must_use]
+    pub fn new(name: impl Into<String>, component_id: Uuid, grounded: bool) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            component_id,
+            grounded,
+        }
+    }
+}
+
+/// A named frame rigidly attached to one body. The transform maps frame-local
+/// coordinates into the owning body's local coordinates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReferenceFrame {
+    pub id: Uuid,
+    pub name: String,
+    pub body_id: Uuid,
+    pub transform: Transform,
+}
+
+impl ReferenceFrame {
+    #[must_use]
+    pub fn new(name: impl Into<String>, body_id: Uuid, transform: Transform) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            body_id,
+            transform,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JointType {
+    Fixed,
+    Revolute,
+    Prismatic,
+    Cylindrical,
+    Universal,
+    Spherical,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointLimits {
+    /// SI units: radians for revolute, meters for prismatic joints.
+    pub minimum: f64,
+    pub maximum: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssemblyJoint {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: JointType,
+    pub body_a_id: Uuid,
+    pub body_b_id: Uuid,
+    pub frame_a_id: Uuid,
+    pub frame_b_id: Uuid,
+    #[serde(default)]
+    pub limits: Option<JointLimits>,
+}
+
+impl AssemblyJoint {
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        kind: JointType,
+        body_a_id: Uuid,
+        body_b_id: Uuid,
+        frame_a_id: Uuid,
+        frame_b_id: Uuid,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            kind,
+            body_a_id,
+            body_b_id,
+            frame_a_id,
+            frame_b_id,
+            limits: None,
+        }
+    }
+}
+
+/// Canonical placement record.
 ///
-/// - Position is in meters in the project world frame.
-/// - The project world is right-handed, with +Z up.
-/// - Rotation is a unit quaternion in [x, y, z, w] order. It represents the
-///   active rotation from component-local axes into the project world frame.
-/// - Scale is dimensionless, positive, and applied on component-local axes
-///   before rotation.
-///
-/// Point transformation semantics are: p_world = position + R(rotation) *
-/// (scale component-wise multiplied by p_local). Transform math and geometry
-/// operations must be covered by their own numerical tests before use by a
-/// geometry backend.
+/// - Position is in meters.
+/// - The project world is right-handed, +Z-up.
+/// - Rotation is an active local-to-parent quaternion in [x, y, z, w] order.
+/// - Scale is dimensionless and applied on local axes before rotation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transform {
@@ -136,45 +294,50 @@ mod tests {
     #[test]
     fn new_project_has_stable_identity_and_current_schema() {
         let project = ProjectDocument::new("Rover");
-
         assert_eq!(project.format, PROJECT_FORMAT);
         assert_eq!(project.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(project.name, "Rover");
         assert!(project.components.is_empty());
+        assert!(project.geometry_assets.is_empty());
+        assert!(project.bodies.is_empty());
+        assert!(project.reference_frames.is_empty());
+        assert!(project.joints.is_empty());
     }
 
     #[test]
     fn blank_project_name_uses_a_safe_default() {
-        let project = ProjectDocument::new("   ");
-        assert_eq!(project.name, "Untitled Project");
+        assert_eq!(ProjectDocument::new("   ").name, "Untitled Project");
     }
 
     #[test]
-    fn placeholder_uses_identity_transform() {
+    fn placeholder_uses_identity_transform_and_no_geometry() {
         let component = Component::placeholder("Chassis");
-
-        assert_eq!(component.name, "Chassis");
         assert_eq!(component.kind, ComponentKind::Placeholder);
         assert_eq!(component.transform, Transform::identity());
+        assert_eq!(component.geometry_asset_id, None);
     }
 
     #[test]
-    fn component_kinds_serialize_with_the_v1_wire_names() {
-        assert_eq!(
-            serde_json::to_string(&ComponentKind::Placeholder).unwrap(),
-            "\"placeholder\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ComponentKind::Part).unwrap(),
-            "\"part\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ComponentKind::Assembly).unwrap(),
-            "\"assembly\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ComponentKind::Reference).unwrap(),
-            "\"reference\""
-        );
+    fn component_kinds_serialize_with_the_wire_names() {
+        assert_eq!(serde_json::to_string(&ComponentKind::Placeholder).unwrap(), "\"placeholder\"");
+        assert_eq!(serde_json::to_string(&ComponentKind::Part).unwrap(), "\"part\"");
+        assert_eq!(serde_json::to_string(&ComponentKind::Assembly).unwrap(), "\"assembly\"");
+        assert_eq!(serde_json::to_string(&ComponentKind::Reference).unwrap(), "\"reference\"");
+    }
+
+    #[test]
+    fn v1_component_without_geometry_reference_still_deserializes() {
+        let json = r#"{
+            "id":"00000000-0000-4000-8000-000000000002",
+            "name":"Chassis",
+            "kind":"placeholder",
+            "transform":{
+                "position_m":[0.0,0.0,0.0],
+                "rotation_xyzw":[0.0,0.0,0.0,1.0],
+                "scale":[1.0,1.0,1.0]
+            }
+        }"#;
+        let component: Component = serde_json::from_str(json).expect("v1 component remains readable");
+        assert_eq!(component.geometry_asset_id, None);
     }
 }

@@ -4,7 +4,9 @@
 //! than mutating project records directly. A session is the single in-memory
 //! writer for one open project document.
 
-use mecha_domain::{Component, ProjectDocument, Transform};
+use mecha_domain::{
+    AssemblyBody, AssemblyJoint, Component, GeometryAsset, ProjectDocument, ReferenceFrame, Transform,
+};
 use mecha_project::{ProjectError, validate_project};
 use thiserror::Error;
 use uuid::Uuid;
@@ -37,6 +39,34 @@ pub enum DocumentCommand {
         component_id: Uuid,
         transform: Transform,
     },
+    ImportGeometry {
+        component: Component,
+        asset: Option<GeometryAsset>,
+        body: AssemblyBody,
+        reference_frame: ReferenceFrame,
+        index: Option<usize>,
+    },
+    RemoveImportedGeometry {
+        component_id: Uuid,
+    },
+    AddAssemblyBody {
+        body: AssemblyBody,
+    },
+    RemoveAssemblyBody {
+        body_id: Uuid,
+    },
+    AddReferenceFrame {
+        frame: ReferenceFrame,
+    },
+    RemoveReferenceFrame {
+        frame_id: Uuid,
+    },
+    AddAssemblyJoint {
+        joint: AssemblyJoint,
+    },
+    RemoveAssemblyJoint {
+        joint_id: Uuid,
+    },
 }
 
 impl DocumentCommand {
@@ -47,6 +77,14 @@ impl DocumentCommand {
             Self::RemoveComponent { .. } => "Remove component",
             Self::RenameComponent { .. } => "Rename component",
             Self::SetComponentTransform { .. } => "Set component transform",
+            Self::ImportGeometry { .. } => "Import geometry",
+            Self::RemoveImportedGeometry { .. } => "Remove imported geometry",
+            Self::AddAssemblyBody { .. } => "Add assembly body",
+            Self::RemoveAssemblyBody { .. } => "Remove assembly body",
+            Self::AddReferenceFrame { .. } => "Add reference frame",
+            Self::RemoveReferenceFrame { .. } => "Remove reference frame",
+            Self::AddAssemblyJoint { .. } => "Add assembly joint",
+            Self::RemoveAssemblyJoint { .. } => "Remove assembly joint",
         }
     }
 }
@@ -483,6 +521,170 @@ fn apply_command(
                 affected_ids: vec![*component_id],
             })
         }
+        DocumentCommand::ImportGeometry {
+            component,
+            asset,
+            body,
+            reference_frame,
+            index,
+        } => {
+            let mut component = component.clone();
+            component.name = normalize_name(&component.name, "component")?;
+            let mut body = body.clone();
+            body.name = normalize_name(&body.name, "body")?;
+            let mut reference_frame = reference_frame.clone();
+            reference_frame.name = normalize_name(&reference_frame.name, "reference frame")?;
+            let insertion_index = index.unwrap_or(document.components.len());
+            if insertion_index > document.components.len() {
+                return Err(SessionError::InvalidInsertionIndex {
+                    index: insertion_index,
+                    length: document.components.len(),
+                });
+            }
+            let component_id = component.id;
+            let mut affected_ids = vec![component_id, body.id, reference_frame.id];
+            if let Some(asset) = &asset {
+                affected_ids.push(asset.id);
+                document.geometry_assets.push(asset.clone());
+            }
+            document.components.insert(insertion_index, component);
+            document.bodies.push(body);
+            document.reference_frames.push(reference_frame);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveImportedGeometry {
+                    component_id,
+                },
+                affected_ids,
+            })
+        }
+        DocumentCommand::RemoveImportedGeometry { component_id } => {
+            let component_index = document.components.iter()
+                .position(|component| component.id == *component_id)
+                .ok_or(SessionError::ComponentNotFound(*component_id))?;
+            let component = document.components[component_index].clone();
+            let asset_id = component.geometry_asset_id.ok_or_else(|| {
+                ProjectError::InvalidProject("component has no geometry asset to remove".to_owned())
+            })?;
+            let body_index = document.bodies.iter()
+                .position(|body| body.component_id == *component_id)
+                .ok_or_else(|| ProjectError::InvalidProject("imported component has no rigid body".to_owned()))?;
+            let body = document.bodies[body_index].clone();
+            let frame_indices: Vec<_> = document.reference_frames.iter().enumerate()
+                .filter(|(_, frame)| frame.body_id == body.id)
+                .map(|(index, _)| index)
+                .collect();
+            if frame_indices.len() != 1 {
+                return Err(ProjectError::InvalidProject(
+                    "imported body must have exactly one origin frame before removal".to_owned()
+                ).into());
+            }
+            let frame_index = frame_indices[0];
+            let frame = document.reference_frames[frame_index].clone();
+            if document.joints.iter().any(|joint| {
+                joint.body_a_id == body.id || joint.body_b_id == body.id
+                    || joint.frame_a_id == frame.id || joint.frame_b_id == frame.id
+            }) {
+                return Err(ProjectError::InvalidProject(
+                    "remove joints attached to this body before removing its imported geometry".to_owned()
+                ).into());
+            }
+            document.reference_frames.remove(frame_index);
+            document.bodies.remove(body_index);
+            document.components.remove(component_index);
+            let asset_still_used = document.components.iter()
+                .any(|item| item.geometry_asset_id == Some(asset_id));
+            let asset = if asset_still_used {
+                None
+            } else {
+                let asset_index = document.geometry_assets.iter()
+                    .position(|item| item.id == asset_id)
+                    .ok_or_else(|| ProjectError::InvalidProject("geometry asset record is missing".to_owned()))?;
+                Some(document.geometry_assets.remove(asset_index))
+            };
+            let mut affected_ids = vec![*component_id, body.id, frame.id];
+            if let Some(item) = &asset {
+                affected_ids.push(item.id);
+            }
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::ImportGeometry {
+                    component,
+                    asset,
+                    body,
+                    reference_frame: frame,
+                    index: Some(component_index),
+                },
+                affected_ids,
+            })
+        }
+        DocumentCommand::AddAssemblyBody { body } => {
+            let mut body = body.clone();
+            body.name = normalize_name(&body.name, "body")?;
+            let body_id = body.id;
+            document.bodies.push(body);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveAssemblyBody { body_id },
+                affected_ids: vec![body_id],
+            })
+        }
+        DocumentCommand::RemoveAssemblyBody { body_id } => {
+            if document.reference_frames.iter().any(|frame| frame.body_id == *body_id)
+                || document.joints.iter().any(|joint| joint.body_a_id == *body_id || joint.body_b_id == *body_id)
+            {
+                return Err(ProjectError::InvalidProject(
+                    "remove reference frames and joints before removing a body".to_owned()
+                ).into());
+            }
+            let index = document.bodies.iter().position(|body| body.id == *body_id)
+                .ok_or_else(|| ProjectError::InvalidProject(format!("body {body_id} does not exist")))?;
+            let body = document.bodies.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddAssemblyBody { body },
+                affected_ids: vec![*body_id],
+            })
+        }
+        DocumentCommand::AddReferenceFrame { frame } => {
+            let mut frame = frame.clone();
+            frame.name = normalize_name(&frame.name, "reference frame")?;
+            let frame_id = frame.id;
+            document.reference_frames.push(frame);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveReferenceFrame { frame_id },
+                affected_ids: vec![frame_id],
+            })
+        }
+        DocumentCommand::RemoveReferenceFrame { frame_id } => {
+            if document.joints.iter().any(|joint| joint.frame_a_id == *frame_id || joint.frame_b_id == *frame_id) {
+                return Err(ProjectError::InvalidProject(
+                    "remove attached joints before removing a reference frame".to_owned()
+                ).into());
+            }
+            let index = document.reference_frames.iter().position(|frame| frame.id == *frame_id)
+                .ok_or_else(|| ProjectError::InvalidProject(format!("reference frame {frame_id} does not exist")))?;
+            let frame = document.reference_frames.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddReferenceFrame { frame },
+                affected_ids: vec![*frame_id],
+            })
+        }
+        DocumentCommand::AddAssemblyJoint { joint } => {
+            let mut joint = joint.clone();
+            joint.name = normalize_name(&joint.name, "joint")?;
+            let joint_id = joint.id;
+            document.joints.push(joint);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveAssemblyJoint { joint_id },
+                affected_ids: vec![joint_id],
+            })
+        }
+        DocumentCommand::RemoveAssemblyJoint { joint_id } => {
+            let index = document.joints.iter().position(|joint| joint.id == *joint_id)
+                .ok_or_else(|| ProjectError::InvalidProject(format!("joint {joint_id} does not exist")))?;
+            let joint = document.joints.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddAssemblyJoint { joint },
+                affected_ids: vec![*joint_id],
+            })
+        }
     }
 }
 
@@ -507,6 +709,140 @@ mod tests {
             )
             .expect("component should be added");
         component
+    }
+
+    fn test_geometry_asset() -> GeometryAsset {
+        let source = b"source bytes";
+        let mesh = b"mesh bytes";
+        GeometryAsset {
+            id: Uuid::new_v4(),
+            name: "Imported part".to_owned(),
+            source_file_name: "part.obj".to_owned(),
+            source_format: mecha_domain::GeometryFormat::Obj,
+            source_sha256: mecha_project::sha256_hex(source),
+            source_byte_length: source.len() as u64,
+            mesh_sha256: mecha_project::sha256_hex(mesh),
+            mesh_byte_length: mesh.len() as u64,
+            vertex_count: 3,
+            index_count: 3,
+            source_unit: mecha_domain::LengthUnit::Millimeter,
+            source_up_axis: mecha_domain::UpAxis::Z,
+            importer: "mecha-import".to_owned(),
+            importer_version: "0.1.0".to_owned(),
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn geometry_import_is_one_undoable_transaction() {
+        let mut session = new_session();
+        let asset = test_geometry_asset();
+        let component = Component::imported_part("Imported part", asset.id, Transform::identity());
+        let body = AssemblyBody::new("Imported body", component.id, true);
+        let frame = ReferenceFrame::new("Origin", body.id, Transform::identity());
+        let receipt = session.execute(
+            DocumentCommand::ImportGeometry {
+                component: component.clone(),
+                asset: Some(asset.clone()),
+                body: body.clone(),
+                reference_frame: frame.clone(),
+                index: None,
+            },
+            session.revision(),
+        ).expect("geometry import should commit as one command");
+
+        assert!(receipt.changed);
+        assert_eq!(session.document().components, vec![component]);
+        assert_eq!(session.document().geometry_assets, vec![asset]);
+        assert_eq!(session.document().bodies, vec![body]);
+        assert_eq!(session.document().reference_frames, vec![frame]);
+
+        session.undo(session.revision()).expect("import should undo atomically");
+        assert!(session.document().components.is_empty());
+        assert!(session.document().geometry_assets.is_empty());
+        assert!(session.document().bodies.is_empty());
+        assert!(session.document().reference_frames.is_empty());
+
+        session.redo(session.revision()).expect("import should redo atomically");
+        assert_eq!(session.document().components.len(), 1);
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(session.document().bodies.len(), 1);
+        assert_eq!(session.document().reference_frames.len(), 1);
+    }
+
+    #[test]
+    fn joint_addition_and_removal_are_undoable_and_validated() {
+        let mut session = new_session();
+        let component_a = Component::placeholder("Ground");
+        let component_b = Component::placeholder("Link");
+        session.execute_batch(
+            vec![
+                DocumentCommand::AddComponent { component: component_a.clone(), index: None },
+                DocumentCommand::AddComponent { component: component_b.clone(), index: None },
+                DocumentCommand::AddAssemblyBody {
+                    body: AssemblyBody::new("Ground", component_a.id, true),
+                },
+                DocumentCommand::AddAssemblyBody {
+                    body: AssemblyBody::new("Link", component_b.id, false),
+                },
+            ],
+            session.revision(),
+        ).expect("components and bodies should be added");
+
+        let body_a = session.document().bodies[0].clone();
+        let body_b = session.document().bodies[1].clone();
+        let frame_a = ReferenceFrame::new("Ground frame", body_a.id, Transform::identity());
+        let frame_b = ReferenceFrame::new("Link frame", body_b.id, Transform::identity());
+        session.execute_batch(
+            vec![
+                DocumentCommand::AddReferenceFrame { frame: frame_a.clone() },
+                DocumentCommand::AddReferenceFrame { frame: frame_b.clone() },
+            ],
+            session.revision(),
+        ).expect("reference frames should be added");
+
+        let joint = AssemblyJoint::new(
+            "Hinge",
+            mecha_domain::JointType::Revolute,
+            body_a.id,
+            body_b.id,
+            frame_a.id,
+            frame_b.id,
+        );
+        session.execute(
+            DocumentCommand::AddAssemblyJoint { joint: joint.clone() },
+            session.revision(),
+        ).expect("joint should be added");
+        assert_eq!(session.document().joints, vec![joint.clone()]);
+        session.undo(session.revision()).expect("joint addition should undo");
+        assert!(session.document().joints.is_empty());
+        session.redo(session.revision()).expect("joint addition should redo");
+        assert_eq!(session.document().joints, vec![joint]);
+    }
+
+    #[test]
+    fn invalid_import_batch_rolls_back_all_assembly_records() {
+        let mut session = new_session();
+        let asset = test_geometry_asset();
+        let component = Component::imported_part("Part", asset.id, Transform::identity());
+        let wrong_body = AssemblyBody::new("Wrong body", Uuid::new_v4(), true);
+        let frame = ReferenceFrame::new("Origin", wrong_body.id, Transform::identity());
+        let error = session.execute(
+            DocumentCommand::ImportGeometry {
+                component,
+                asset: Some(asset),
+                body: wrong_body,
+                reference_frame: frame,
+                index: None,
+            },
+            session.revision(),
+        ).expect_err("body must reference an existing component");
+        assert!(matches!(error, SessionError::Project(_)));
+        assert!(session.document().components.is_empty());
+        assert!(session.document().geometry_assets.is_empty());
+        assert!(session.document().bodies.is_empty());
+        assert!(session.document().reference_frames.is_empty());
+        assert_eq!(session.revision(), 0);
     }
 
     #[test]

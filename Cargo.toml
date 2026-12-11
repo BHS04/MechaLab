@@ -4,6 +4,7 @@ members = [
     "apps/desktop",
     "crates/application",
     "crates/domain",
+    "crates/import",
     "crates/kinematics",
     "crates/project",
 ]
@@ -15,8 +16,13 @@ authors = ["MechaLab Contributors"]
 
 [workspace.dependencies]
 eframe = "0.38.0"
+gltf = { version = "1.4", features = ["import"] }
 rfd = "0.18.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+stl_io = "0.11"
 thiserror = "2"
+tobj = "4.0"
+tridi-step = "3.2"
 uuid = { version = "1", features = ["serde", "v4"] }

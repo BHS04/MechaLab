@@ -1,0 +1,19 @@
+[package]
+name = "mecha-import"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Interchange geometry import for MechaLab"
+
+[features]
+default = []
+step-import = ["dep:tridi-step"]
+
+[dependencies]
+gltf.workspace = true
+mecha-domain = { path = "../domain" }
+sha2.workspace = true
+stl_io.workspace = true
+thiserror.workspace = true
+tobj.workspace = true
+tridi-step = { workspace = true, optional = true }

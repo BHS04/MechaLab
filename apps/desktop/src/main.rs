@@ -1,11 +1,17 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{DocumentCommand, DocumentSession, DocumentSnapshot};
-use mecha_domain::{Component, ProjectDocument};
+use mecha_domain::{
+    AssemblyBody, Component, GeometryAsset, LengthUnit, ProjectDocument, ReferenceFrame, Transform,
+    UpAxis,
+};
+use mecha_import::{ImportOptions, ImportResult, import_file};
 use mecha_kinematics::{
     AssemblyBranch, AssemblyModel, Body, FourBarDimensions, FourBarSolution, FourBarSolver, Joint,
     JointKind, KinematicMode, analyze_mobility,
 };
-use mecha_project::{load_project, normalize_project_path, save_project};
+use mecha_project::{
+    AssetObject, load_project, normalize_project_path, save_project_with_assets_from,
+};
 use rfd::FileDialog;
 use std::{
     path::PathBuf,
@@ -26,6 +32,11 @@ enum ProjectTaskResult {
     Opened {
         path: PathBuf,
         result: Result<ProjectDocument, String>,
+    },
+    ImportPathSelected(Option<PathBuf>),
+    Imported {
+        path: PathBuf,
+        result: Result<ImportResult, String>,
     },
 }
 
@@ -57,6 +68,11 @@ struct MechaLabApp {
     four_bar_lengths_mm: [f64; 4],
     four_bar_input_angle_deg: f64,
     four_bar_branch: AssemblyBranch,
+    staged_asset_objects: Vec<AssetObject>,
+    show_import_settings: bool,
+    pending_import_path: Option<PathBuf>,
+    import_unit: LengthUnit,
+    import_up_axis: UpAxis,
 }
 
 impl Default for MechaLabApp {
@@ -81,6 +97,11 @@ impl Default for MechaLabApp {
             four_bar_lengths_mm: [100.0, 40.0, 90.0, 80.0],
             four_bar_input_angle_deg: 60.0,
             four_bar_branch: AssemblyBranch::PositiveNormal,
+            staged_asset_objects: Vec::new(),
+            show_import_settings: false,
+            pending_import_path: None,
+            import_unit: LengthUnit::Unknown,
+            import_up_axis: UpAxis::Z,
         }
     }
 }
@@ -119,6 +140,7 @@ impl MechaLabApp {
                 self.session = session;
                 self.current_file = None;
                 self.selected_component = None;
+                self.staged_asset_objects.clear();
                 self.status = format!("Created new project: {}", self.session.document().name);
             }
             Err(error) => {
@@ -300,13 +322,20 @@ impl MechaLabApp {
         let display_path = path.display().to_string();
         let snapshot = self.session.snapshot();
         let project_snapshot = snapshot.document().clone();
+        let staged_asset_objects = self.staged_asset_objects.clone();
+        let source_project_path = self.current_file.clone();
         let task_tx = self.task_tx.clone();
 
         let spawn_result = thread::Builder::new()
             .name("mechalab-project-save".to_owned())
             .spawn(move || {
-                let result =
-                    save_project(&path, &project_snapshot).map_err(|error| error.to_string());
+                let result = save_project_with_assets_from(
+                    &path,
+                    &project_snapshot,
+                    &staged_asset_objects,
+                    source_project_path.as_deref(),
+                )
+                .map_err(|error| error.to_string());
                 let _ = task_tx.send(ProjectTaskResult::Saved {
                     path,
                     snapshot,
@@ -324,6 +353,235 @@ impl MechaLabApp {
                 self.status = format!("Could not start project save worker: {error}");
                 self.restore_unsaved_prompt_if_needed();
             }
+        }
+    }
+
+    fn choose_import_file(&mut self) {
+        if self.busy {
+            return;
+        }
+        let current_file = self.current_file.clone();
+        let task_tx = self.task_tx.clone();
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-import-dialog".to_owned())
+            .spawn(move || {
+                let mut dialog = FileDialog::new()
+                    .set_title("Import 3D Geometry")
+                    .add_filter(
+                        "Supported 3D models",
+                        &["step", "stp", "obj", "stl", "gltf", "glb"],
+                    );
+                if let Some(directory) = current_file
+                    .as_ref()
+                    .and_then(|path| path.parent())
+                    .filter(|directory| directory.is_dir())
+                {
+                    dialog = dialog.set_directory(directory);
+                }
+                let selected = dialog.pick_file();
+                let _ = task_tx.send(ProjectTaskResult::ImportPathSelected(selected));
+            });
+
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.status = "Waiting for model selection...".to_owned();
+            }
+            Err(error) => {
+                self.status = format!("Could not start import dialog: {error}");
+            }
+        }
+    }
+
+    fn start_import_worker(&mut self) {
+        let Some(path) = self.pending_import_path.take() else {
+            self.status = "No model file is selected.".to_owned();
+            self.show_import_settings = false;
+            return;
+        };
+        let options = ImportOptions {
+            source_unit: self.import_unit,
+            source_up_axis: self.import_up_axis,
+        };
+        let display_path = path.display().to_string();
+        let task_tx = self.task_tx.clone();
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-model-import".to_owned())
+            .spawn(move || {
+                let result = import_file(&path, options).map_err(|error| error.to_string());
+                let _ = task_tx.send(ProjectTaskResult::Imported { path, result });
+            });
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.show_import_settings = false;
+                self.status = format!("Importing geometry from {display_path}...");
+            }
+            Err(error) => {
+                self.status = format!("Could not start geometry import worker: {error}");
+            }
+        }
+    }
+
+    fn apply_import_result(&mut self, path: PathBuf, result: ImportResult) {
+        if result.parts.is_empty() {
+            self.status = "The importer returned no usable geometry.".to_owned();
+            return;
+        }
+
+        let part_count = result.parts.len();
+        let source_object = AssetObject::from_bytes(result.source_bytes.clone());
+        if source_object.sha256 != result.source_sha256 {
+            self.status = "Import rejected: source digest did not match the imported bytes.".to_owned();
+            return;
+        }
+
+        let mut pending_objects = vec![source_object.clone()];
+        let mut commands = Vec::with_capacity(result.parts.len());
+        let source_file_name = path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "imported-model".to_owned());
+        let mut grounded_available = !self.session.document().bodies.iter().any(|body| body.grounded);
+        let mut first_component_id = None;
+
+        for part in result.parts {
+            let mesh_object = AssetObject::from_bytes(part.mesh_bytes.clone());
+            let mut warnings = result.warnings.clone();
+            warnings.extend(part.warnings.clone());
+            let asset = GeometryAsset {
+                id: Uuid::new_v4(),
+                name: part.name.clone(),
+                source_file_name: source_file_name.clone(),
+                source_format: result.format,
+                source_sha256: source_object.sha256.clone(),
+                source_byte_length: source_object.bytes.len() as u64,
+                mesh_sha256: mesh_object.sha256.clone(),
+                mesh_byte_length: mesh_object.bytes.len() as u64,
+                vertex_count: part.vertex_count,
+                index_count: part.index_count,
+                source_unit: result.source_unit,
+                source_up_axis: result.source_up_axis,
+                importer: result.importer.clone(),
+                importer_version: result.importer_version.clone(),
+                warnings,
+            };
+            let component = Component::imported_part(
+                part.name.clone(),
+                asset.id,
+                part.transform,
+            );
+            let body = AssemblyBody::new(
+                format!("{} body", part.name),
+                component.id,
+                grounded_available,
+            );
+            grounded_available = false;
+            let reference_frame = ReferenceFrame::new(
+                "Origin",
+                body.id,
+                Transform::identity(),
+            );
+            first_component_id.get_or_insert(component.id);
+            commands.push(DocumentCommand::ImportGeometry {
+                component,
+                asset: Some(asset),
+                body,
+                reference_frame,
+                index: None,
+            });
+            pending_objects.push(mesh_object);
+        }
+
+        let expected_revision = self.session.revision();
+        match self.session.execute_batch(commands, expected_revision) {
+            Ok(receipt) => {
+                self.staged_asset_objects.extend(pending_objects);
+                self.selected_component = first_component_id;
+                self.status = format!(
+                    "Imported {} geometry part(s) from {}. Source file and normalized mesh assets are staged; save the project to persist them.",
+                    part_count,
+                    source_file_name,
+                );
+                if !receipt.changed {
+                    self.status = "The import did not change the active project.".to_owned();
+                }
+            }
+            Err(error) => {
+                self.status = format!("Import transaction rejected; project unchanged: {error}");
+            }
+        }
+    }
+
+    fn draw_import_settings(&mut self, ctx: &egui::Context) {
+        if !self.show_import_settings {
+            return;
+        }
+        let mut start_import = false;
+        let mut cancel = false;
+        egui::Window::new("Import model settings")
+            .open(&mut self.show_import_settings)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(390.0)
+            .show(ctx, |ui| {
+                if let Some(path) = &self.pending_import_path {
+                    ui.label(format!("File: {}", path.file_name().unwrap_or_default().to_string_lossy()));
+                }
+                let extension = self.pending_import_path.as_ref()
+                    .and_then(|path| path.extension())
+                    .and_then(|extension| extension.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if extension == "gltf" || extension == "glb" {
+                    ui.label("glTF/GLB specify meters and Y-up; MechaLab converts this to +Z-up.");
+                } else {
+                    ui.label("Select source units and the source up axis. MechaLab will not guess.");
+                    egui::ComboBox::from_label("Length unit")
+                        .selected_text(match self.import_unit {
+                            LengthUnit::Unknown => "Choose a unit",
+                            LengthUnit::Meter => "Meters",
+                            LengthUnit::Millimeter => "Millimeters",
+                            LengthUnit::Centimeter => "Centimeters",
+                            LengthUnit::Inch => "Inches",
+                            LengthUnit::Foot => "Feet",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.import_unit, LengthUnit::Millimeter, "Millimeters");
+                            ui.selectable_value(&mut self.import_unit, LengthUnit::Meter, "Meters");
+                            ui.selectable_value(&mut self.import_unit, LengthUnit::Centimeter, "Centimeters");
+                            ui.selectable_value(&mut self.import_unit, LengthUnit::Inch, "Inches");
+                            ui.selectable_value(&mut self.import_unit, LengthUnit::Foot, "Feet");
+                        });
+                    egui::ComboBox::from_label("Source up axis")
+                        .selected_text(match self.import_up_axis {
+                            UpAxis::X => "X up",
+                            UpAxis::Y => "Y up",
+                            UpAxis::Z => "Z up",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.import_up_axis, UpAxis::X, "X up");
+                            ui.selectable_value(&mut self.import_up_axis, UpAxis::Y, "Y up");
+                            ui.selectable_value(&mut self.import_up_axis, UpAxis::Z, "Z up");
+                        });
+                }
+                ui.separator();
+                ui.weak("Imported source files are preserved. The initial viewport payload is a triangle mesh; editable B-rep and parametric feature history are not yet created.");
+                ui.horizontal(|ui| {
+                    let unit_ready = extension == "gltf" || extension == "glb" || self.import_unit != LengthUnit::Unknown;
+                    if ui.add_enabled(unit_ready, egui::Button::new("Import")).clicked() {
+                        start_import = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel {
+            self.pending_import_path = None;
+            self.show_import_settings = false;
+            self.status = "Geometry import cancelled.".to_owned();
+        } else if start_import {
+            self.start_import_worker();
         }
     }
 
@@ -407,6 +665,7 @@ impl MechaLabApp {
                         Ok(()) => match self.session.mark_saved(&snapshot) {
                             Ok(()) => {
                                 self.current_file = Some(path.clone());
+                                self.staged_asset_objects.clear();
                                 self.status = format!("Saved project to {}", path.display());
 
                                 if let Some(action) = self.pending_document_action.take() {
@@ -426,6 +685,26 @@ impl MechaLabApp {
                         }
                     }
                 }
+                Ok(ProjectTaskResult::ImportPathSelected(selected)) => {
+                    self.busy = false;
+                    match selected {
+                        Some(path) => {
+                            self.pending_import_path = Some(path);
+                            self.import_unit = LengthUnit::Unknown;
+                            self.import_up_axis = UpAxis::Z;
+                            self.show_import_settings = true;
+                            self.status = "Choose units and coordinate metadata before importing.".to_owned();
+                        }
+                        None => self.status = "Geometry import cancelled.".to_owned(),
+                    }
+                }
+                Ok(ProjectTaskResult::Imported { path, result }) => {
+                    self.busy = false;
+                    match result {
+                        Ok(imported) => self.apply_import_result(path, imported),
+                        Err(error) => self.status = format!("Geometry import failed: {error}"),
+                    }
+                }
                 Ok(ProjectTaskResult::Opened { path, result }) => {
                     self.busy = false;
                     match result {
@@ -435,6 +714,7 @@ impl MechaLabApp {
                                 self.selected_component = None;
                                 self.session = session;
                                 self.current_file = Some(path.clone());
+                                self.staged_asset_objects.clear();
                                 self.pending_document_action = None;
                                 self.show_unsaved_dialog = false;
                                 self.status = format!("Opened project from {}", path.display());
@@ -791,6 +1071,12 @@ impl eframe::App for MechaLabApp {
                     self.add_placeholder();
                 }
                 if ui
+                    .add_enabled(!self.busy, egui::Button::new("Import model"))
+                    .clicked()
+                {
+                    self.choose_import_file();
+                }
+                if ui
                     .add_enabled(!self.busy, egui::Button::new("Kinematics"))
                     .clicked()
                 {
@@ -909,6 +1195,7 @@ impl eframe::App for MechaLabApp {
         });
 
         self.draw_unsaved_changes_dialog(&ctx);
+        self.draw_import_settings(&ctx);
         self.draw_kinematics_workbench(&ctx);
     }
 }

@@ -14,6 +14,11 @@ eframe.workspace = true
 mecha-application = { path = "../../crates/application" }
 mecha-domain = { path = "../../crates/domain" }
 mecha-kinematics = { path = "../../crates/kinematics" }
+mecha-import = { path = "../../crates/import" }
 mecha-project = { path = "../../crates/project" }
 rfd.workspace = true
 uuid.workspace = true
+
+[features]
+default = []
+step-import = ["mecha-import/step-import"]
