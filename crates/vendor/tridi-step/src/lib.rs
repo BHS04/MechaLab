@@ -25,12 +25,14 @@
 
 mod helper;
 mod parent;
+mod xcaf;
 
 // }}}
 
 // ======================================== Re-exports ========================================= {{{
 
 pub use parent::{Purpose, StepError, StepMesh, StepResult, load};
+pub use xcaf::load_xcaf_bundle;
 
 // }}}
 
