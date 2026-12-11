@@ -56,6 +56,10 @@ pub enum DocumentCommand {
     RemoveAssemblyBody {
         body_id: Uuid,
     },
+    SetAssemblyBodyGrounded {
+        body_id: Uuid,
+        grounded: bool,
+    },
     AddReferenceFrame {
         frame: ReferenceFrame,
     },
@@ -82,6 +86,7 @@ impl DocumentCommand {
             Self::RemoveImportedGeometry { .. } => "Remove imported geometry",
             Self::AddAssemblyBody { .. } => "Add assembly body",
             Self::RemoveAssemblyBody { .. } => "Remove assembly body",
+            Self::SetAssemblyBodyGrounded { .. } => "Set grounded body",
             Self::AddReferenceFrame { .. } => "Add reference frame",
             Self::RemoveReferenceFrame { .. } => "Remove reference frame",
             Self::AddAssemblyJoint { .. } => "Add assembly joint",
@@ -673,6 +678,23 @@ fn apply_command(
                 affected_ids: vec![*body_id],
             })
         }
+        DocumentCommand::SetAssemblyBodyGrounded { body_id, grounded } => {
+            let body = document
+                .bodies
+                .iter_mut()
+                .find(|body| body.id == *body_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!("body {body_id} does not exist"))
+                })?;
+            let previous = std::mem::replace(&mut body.grounded, *grounded);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::SetAssemblyBodyGrounded {
+                    body_id: *body_id,
+                    grounded: previous,
+                },
+                affected_ids: vec![*body_id],
+            })
+        }
         DocumentCommand::AddReferenceFrame { frame } => {
             let mut frame = frame.clone();
             frame.name = normalize_name(&frame.name, "reference frame")?;
@@ -779,6 +801,42 @@ mod tests {
             importer_version: "0.1.0".to_owned(),
             warnings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn grounding_can_be_switched_in_one_atomic_batch() {
+        let mut session = new_session();
+        let first = Component::placeholder("Base");
+        let second = Component::placeholder("Link");
+        session.execute_batch(
+            vec![
+                DocumentCommand::AddComponent { component: first.clone(), index: None },
+                DocumentCommand::AddComponent { component: second.clone(), index: None },
+                DocumentCommand::AddAssemblyBody {
+                    body: AssemblyBody::new("Base body", first.id, true),
+                },
+                DocumentCommand::AddAssemblyBody {
+                    body: AssemblyBody::new("Link body", second.id, false),
+                },
+            ],
+            session.revision(),
+        ).expect("two-body assembly");
+
+        let base_id = session.document().bodies[0].id;
+        let link_id = session.document().bodies[1].id;
+        session.execute_batch(
+            vec![
+                DocumentCommand::SetAssemblyBodyGrounded { body_id: base_id, grounded: false },
+                DocumentCommand::SetAssemblyBodyGrounded { body_id: link_id, grounded: true },
+            ],
+            session.revision(),
+        ).expect("switch grounding in one transaction");
+        assert!(!session.document().bodies[0].grounded);
+        assert!(session.document().bodies[1].grounded);
+
+        session.undo(session.revision()).expect("grounding change should undo");
+        assert!(session.document().bodies[0].grounded);
+        assert!(!session.document().bodies[1].grounded);
     }
 
     #[test]

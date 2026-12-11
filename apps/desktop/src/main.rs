@@ -1,8 +1,8 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{DocumentCommand, DocumentSession, DocumentSnapshot};
 use mecha_domain::{
-    AssemblyBody, Component, GeometryAsset, LengthUnit, ProjectDocument, ReferenceFrame, Transform,
-    UpAxis,
+    AssemblyBody, Component, GeometryAsset, JointType, LengthUnit, ProjectDocument,
+    ReferenceFrame, Transform, UpAxis,
 };
 use mecha_import::{ImportOptions, ImportResult, import_file};
 use mecha_kinematics::{
@@ -73,6 +73,18 @@ struct MechaLabApp {
     pending_import_path: Option<PathBuf>,
     import_unit: LengthUnit,
     import_up_axis: UpAxis,
+    show_assembly_workbench: bool,
+    assembly_component_id: Option<Uuid>,
+    assembly_frame_body_id: Option<Uuid>,
+    assembly_frame_name: String,
+    assembly_frame_offset_mm: [f64; 3],
+    assembly_joint_name: String,
+    assembly_joint_body_a: Option<Uuid>,
+    assembly_joint_body_b: Option<Uuid>,
+    assembly_joint_frame_a: Option<Uuid>,
+    assembly_joint_frame_b: Option<Uuid>,
+    assembly_joint_type: JointType,
+    assembly_mode: KinematicMode,
 }
 
 impl Default for MechaLabApp {
@@ -102,6 +114,18 @@ impl Default for MechaLabApp {
             pending_import_path: None,
             import_unit: LengthUnit::Unknown,
             import_up_axis: UpAxis::Z,
+            show_assembly_workbench: false,
+            assembly_component_id: None,
+            assembly_frame_body_id: None,
+            assembly_frame_name: "Mating frame".to_owned(),
+            assembly_frame_offset_mm: [0.0, 0.0, 0.0],
+            assembly_joint_name: "Joint".to_owned(),
+            assembly_joint_body_a: None,
+            assembly_joint_body_b: None,
+            assembly_joint_frame_a: None,
+            assembly_joint_frame_b: None,
+            assembly_joint_type: JointType::Revolute,
+            assembly_mode: KinematicMode::Spatial,
         }
     }
 }
@@ -932,6 +956,443 @@ impl MechaLabApp {
             });
     }
 
+    fn create_body_for_component(&mut self, component_id: Uuid) {
+        let Some(component) = self.session.document().components.iter()
+            .find(|component| component.id == component_id).cloned() else {
+            self.status = "Selected component no longer exists.".to_owned();
+            return;
+        };
+        if self.session.document().bodies.iter().any(|body| body.component_id == component_id) {
+            self.status = "This component already has a rigid body.".to_owned();
+            return;
+        }
+        let grounded = self.session.document().bodies.is_empty();
+        let body = AssemblyBody::new(component.name.clone(), component.id, grounded);
+        let frame = ReferenceFrame::new("Origin", body.id, Transform::identity());
+        let body_id = body.id;
+        match self.session.execute_batch(
+            vec![
+                DocumentCommand::AddAssemblyBody { body },
+                DocumentCommand::AddReferenceFrame { frame },
+            ],
+            self.session.revision(),
+        ) {
+            Ok(_) => {
+                self.assembly_frame_body_id = Some(body_id);
+                self.status = format!("Created rigid body for {}.", component.name);
+            }
+            Err(error) => self.status = format!("Could not create rigid body: {error}"),
+        }
+    }
+
+    fn set_grounded_body(&mut self, body_id: Uuid) {
+        let commands = self.session.document().bodies.iter()
+            .filter(|body| body.grounded != (body.id == body_id))
+            .map(|body| DocumentCommand::SetAssemblyBodyGrounded {
+                body_id: body.id,
+                grounded: body.id == body_id,
+            })
+            .collect::<Vec<_>>();
+        match self.session.execute_batch(commands, self.session.revision()) {
+            Ok(_) => self.status = "Grounded body updated.".to_owned(),
+            Err(error) => self.status = format!("Could not change grounded body: {error}"),
+        }
+    }
+
+    fn add_reference_frame(&mut self, body_id: Uuid) {
+        let name = self.assembly_frame_name.trim().to_owned();
+        if name.is_empty() {
+            self.status = "Reference frame name cannot be empty.".to_owned();
+            return;
+        }
+        let mut transform = Transform::identity();
+        transform.position_m = self.assembly_frame_offset_mm.map(|value| value * 0.001);
+        let frame = ReferenceFrame::new(name, body_id, transform);
+        let frame_id = frame.id;
+        match self.session.execute(
+            DocumentCommand::AddReferenceFrame { frame },
+            self.session.revision(),
+        ) {
+            Ok(_) => {
+                self.status = "Reference frame added.".to_owned();
+                if self.assembly_joint_body_a == Some(body_id) {
+                    self.assembly_joint_frame_a = Some(frame_id);
+                } else if self.assembly_joint_body_b == Some(body_id) {
+                    self.assembly_joint_frame_b = Some(frame_id);
+                }
+            }
+            Err(error) => self.status = format!("Could not add reference frame: {error}"),
+        }
+    }
+
+    fn add_assembly_joint(
+        &mut self,
+        name: String,
+        kind: JointType,
+        body_a_id: Uuid,
+        body_b_id: Uuid,
+        frame_a_id: Uuid,
+        frame_b_id: Uuid,
+    ) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.status = "Joint name cannot be empty.".to_owned();
+            return;
+        }
+        if body_a_id == body_b_id {
+            self.status = "A joint must connect two different bodies.".to_owned();
+            return;
+        }
+        let joint = mecha_domain::AssemblyJoint::new(
+            name.to_owned(),
+            kind,
+            body_a_id,
+            body_b_id,
+            frame_a_id,
+            frame_b_id,
+        );
+        match self.session.execute(
+            DocumentCommand::AddAssemblyJoint { joint },
+            self.session.revision(),
+        ) {
+            Ok(_) => self.status = "Assembly joint added.".to_owned(),
+            Err(error) => self.status = format!("Could not add assembly joint: {error}"),
+        }
+    }
+
+    fn draw_assembly_workbench(&mut self, ctx: &egui::Context) {
+        if !self.show_assembly_workbench {
+            return;
+        }
+
+        // Clone the current assembly data so the window can safely update
+        // workbench controls and then dispatch commands after drawing.
+        let components = self.session.document().components.clone();
+        let bodies = self.session.document().bodies.clone();
+        let frames = self.session.document().reference_frames.clone();
+        let joints = self.session.document().joints.clone();
+        let mut create_body = None;
+        let mut set_ground = None;
+        let mut create_frame = None;
+        let mut delete_frame = None;
+        let mut create_joint = None;
+        let mut delete_joint = None;
+
+        egui::Window::new("Assembly Workbench")
+            .open(&mut self.show_assembly_workbench)
+            .default_width(640.0)
+            .default_height(720.0)
+            .show(ctx, |ui| {
+                ui.heading("Rigid bodies");
+                let unassigned: Vec<_> = components.iter()
+                    .filter(|component| !bodies.iter().any(|body| body.component_id == component.id))
+                    .collect();
+                if unassigned.is_empty() {
+                    ui.weak("Every component already has a rigid-body record.");
+                } else {
+                    let selected = self.assembly_component_id
+                        .filter(|id| unassigned.iter().any(|component| component.id == *id))
+                        .or_else(|| unassigned.first().map(|component| component.id));
+                    self.assembly_component_id = selected;
+                    egui::ComboBox::from_label("Component to make rigid")
+                        .selected_text(selected
+                            .and_then(|id| unassigned.iter().find(|component| component.id == id))
+                            .map(|component| component.name.as_str())
+                            .unwrap_or("Select component"))
+                        .show_ui(ui, |ui| {
+                            for component in &unassigned {
+                                ui.selectable_value(
+                                    &mut self.assembly_component_id,
+                                    Some(component.id),
+                                    component.name.as_str(),
+                                );
+                            }
+                        });
+                    if ui.button("Create body + origin frame").clicked() {
+                        create_body = self.assembly_component_id;
+                    }
+                }
+
+                for body in &bodies {
+                    let component_name = components.iter()
+                        .find(|component| component.id == body.component_id)
+                        .map(|component| component.name.as_str())
+                        .unwrap_or("Missing component");
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} — {}", body.name, component_name));
+                        if body.grounded {
+                            ui.colored_label(Color32::LIGHT_GREEN, "Grounded");
+                        } else if ui.small_button("Ground").clicked() {
+                            set_ground = Some(body.id);
+                        }
+                    });
+                }
+
+                ui.separator();
+                ui.heading("Reference frames");
+                if bodies.is_empty() {
+                    ui.weak("Create at least one rigid body first.");
+                } else {
+                    let frame_body = self.assembly_frame_body_id
+                        .filter(|id| bodies.iter().any(|body| body.id == *id))
+                        .or_else(|| bodies.first().map(|body| body.id));
+                    self.assembly_frame_body_id = frame_body;
+                    egui::ComboBox::from_label("Attach frame to body")
+                        .selected_text(frame_body
+                            .and_then(|id| bodies.iter().find(|body| body.id == id))
+                            .map(|body| body.name.as_str())
+                            .unwrap_or("Select body"))
+                        .show_ui(ui, |ui| {
+                            for body in &bodies {
+                                ui.selectable_value(
+                                    &mut self.assembly_frame_body_id,
+                                    Some(body.id),
+                                    body.name.as_str(),
+                                );
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label("Frame name");
+                        ui.text_edit_singleline(&mut self.assembly_frame_name);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Offset (mm)");
+                        for index in 0..3 {
+                            ui.add(
+                                egui::DragValue::new(&mut self.assembly_frame_offset_mm[index])
+                                    .speed(0.5)
+                                    .suffix([" X", " Y", " Z"][index]),
+                            );
+                        }
+                    });
+                    if ui.button("Add reference frame").clicked() {
+                        create_frame = self.assembly_frame_body_id;
+                    }
+                }
+
+                for frame in &frames {
+                    let body_name = bodies.iter()
+                        .find(|body| body.id == frame.body_id)
+                        .map(|body| body.name.as_str())
+                        .unwrap_or("Missing body");
+                    ui.horizontal(|ui| {
+                        ui.small(format!(
+                            "{} / {} at [{:.1}, {:.1}, {:.1}] mm",
+                            body_name,
+                            frame.name,
+                            frame.transform.position_m[0] * 1000.0,
+                            frame.transform.position_m[1] * 1000.0,
+                            frame.transform.position_m[2] * 1000.0,
+                        ));
+                        if ui.small_button("Remove frame").clicked() {
+                            delete_frame = Some(frame.id);
+                        }
+                    });
+                }
+
+                ui.separator();
+                ui.heading("Joints");
+                if bodies.len() < 2 {
+                    ui.weak("Two rigid bodies are needed to create a joint.");
+                } else {
+                    let body_a = self.assembly_joint_body_a
+                        .filter(|id| bodies.iter().any(|body| body.id == *id))
+                        .or_else(|| bodies.first().map(|body| body.id));
+                    let body_b = self.assembly_joint_body_b
+                        .filter(|id| bodies.iter().any(|body| body.id == *id) && Some(*id) != body_a)
+                        .or_else(|| bodies.iter().find(|body| Some(body.id) != body_a).map(|body| body.id));
+                    self.assembly_joint_body_a = body_a;
+                    self.assembly_joint_body_b = body_b;
+
+                    egui::ComboBox::from_label("Body A")
+                        .selected_text(body_a.and_then(|id| bodies.iter().find(|body| body.id == id))
+                            .map(|body| body.name.as_str()).unwrap_or("Select body"))
+                        .show_ui(ui, |ui| {
+                            for body in &bodies {
+                                ui.selectable_value(&mut self.assembly_joint_body_a, Some(body.id), body.name.as_str());
+                            }
+                        });
+                    egui::ComboBox::from_label("Body B")
+                        .selected_text(body_b.and_then(|id| bodies.iter().find(|body| body.id == id))
+                            .map(|body| body.name.as_str()).unwrap_or("Select body"))
+                        .show_ui(ui, |ui| {
+                            for body in &bodies {
+                                ui.selectable_value(
+                                    &mut self.assembly_joint_body_b,
+                                    Some(body.id),
+                                    body.name.as_str(),
+                                );
+                            }
+                        });
+
+                    let frames_a: Vec<_> = frames.iter()
+                        .filter(|frame| Some(frame.body_id) == self.assembly_joint_body_a)
+                        .collect();
+                    let frames_b: Vec<_> = frames.iter()
+                        .filter(|frame| Some(frame.body_id) == self.assembly_joint_body_b)
+                        .collect();
+                    let frame_a = self.assembly_joint_frame_a
+                        .filter(|id| frames_a.iter().any(|frame| frame.id == *id))
+                        .or_else(|| frames_a.first().map(|frame| frame.id));
+                    let frame_b = self.assembly_joint_frame_b
+                        .filter(|id| frames_b.iter().any(|frame| frame.id == *id))
+                        .or_else(|| frames_b.first().map(|frame| frame.id));
+                    self.assembly_joint_frame_a = frame_a;
+                    self.assembly_joint_frame_b = frame_b;
+
+                    egui::ComboBox::from_label("Mating frame A")
+                        .selected_text(frame_a.and_then(|id| frames_a.iter().find(|frame| frame.id == id))
+                            .map(|frame| frame.name.as_str()).unwrap_or("Add a frame to body A"))
+                        .show_ui(ui, |ui| {
+                            for frame in &frames_a {
+                                ui.selectable_value(&mut self.assembly_joint_frame_a, Some(frame.id), frame.name.as_str());
+                            }
+                        });
+                    egui::ComboBox::from_label("Mating frame B")
+                        .selected_text(frame_b.and_then(|id| frames_b.iter().find(|frame| frame.id == id))
+                            .map(|frame| frame.name.as_str()).unwrap_or("Add a frame to body B"))
+                        .show_ui(ui, |ui| {
+                            for frame in &frames_b {
+                                ui.selectable_value(&mut self.assembly_joint_frame_b, Some(frame.id), frame.name.as_str());
+                            }
+                        });
+
+                    egui::ComboBox::from_label("Joint type")
+                        .selected_text(format!("{:?}", self.assembly_joint_type))
+                        .show_ui(ui, |ui| {
+                            for (kind, label) in [
+                                (JointType::Fixed, "Fixed"),
+                                (JointType::Revolute, "Revolute"),
+                                (JointType::Prismatic, "Prismatic"),
+                                (JointType::Cylindrical, "Cylindrical"),
+                                (JointType::Universal, "Universal"),
+                                (JointType::Spherical, "Spherical"),
+                            ] {
+                                ui.selectable_value(&mut self.assembly_joint_type, kind, label);
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label("Joint name");
+                        ui.text_edit_singleline(&mut self.assembly_joint_name);
+                    });
+                    if let (Some(body_a_id), Some(body_b_id), Some(frame_a_id), Some(frame_b_id)) =
+                        (body_a, body_b, frame_a, frame_b)
+                    {
+                        if body_a_id != body_b_id && ui.button("Create joint").clicked() {
+                            create_joint = Some((
+                                self.assembly_joint_name.clone(),
+                                self.assembly_joint_type,
+                                body_a_id,
+                                body_b_id,
+                                frame_a_id,
+                                frame_b_id,
+                            ));
+                        }
+                    }
+                }
+
+                for joint in &joints {
+                    let body_a = bodies.iter().find(|body| body.id == joint.body_a_id)
+                        .map(|body| body.name.as_str()).unwrap_or("Missing body A");
+                    let body_b = bodies.iter().find(|body| body.id == joint.body_b_id)
+                        .map(|body| body.name.as_str()).unwrap_or("Missing body B");
+                    ui.horizontal(|ui| {
+                        ui.small(format!("{}: {} → {}", joint.name, body_a, body_b));
+                        ui.weak(format!("{:?}", joint.kind));
+                        if ui.small_button("Remove joint").clicked() {
+                            delete_joint = Some(joint.id);
+                        }
+                    });
+                }
+
+                ui.separator();
+                ui.heading("Mobility analysis");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.assembly_mode, KinematicMode::Planar, "Planar");
+                    ui.selectable_value(&mut self.assembly_mode, KinematicMode::Spatial, "Spatial");
+                });
+                if bodies.is_empty() {
+                    ui.weak("No rigid bodies are defined in this project.");
+                } else {
+                    let solver_bodies = bodies.iter().map(|body| Body {
+                        id: body.id,
+                        name: body.name.clone(),
+                        grounded: body.grounded,
+                    }).collect();
+                    let solver_joints = joints.iter().map(|joint| Joint {
+                        id: joint.id,
+                        name: joint.name.clone(),
+                        body_a: joint.body_a_id,
+                        body_b: joint.body_b_id,
+                        kind: match joint.kind {
+                            JointType::Fixed => JointKind::Fixed,
+                            JointType::Revolute => JointKind::Revolute,
+                            JointType::Prismatic => JointKind::Prismatic,
+                            JointType::Cylindrical => JointKind::Cylindrical,
+                            JointType::Universal => JointKind::Universal,
+                            JointType::Spherical => JointKind::Spherical,
+                        },
+                    }).collect();
+                    let model = AssemblyModel::new(self.assembly_mode, solver_bodies, solver_joints);
+                    match analyze_mobility(&model) {
+                        Ok(report) => {
+                            ui.strong(format!(
+                                "Nominal mobility: {} DOF ({:?})",
+                                report.nominal_mobility,
+                                report.classification
+                            ));
+                            for id in report.disconnected_body_ids {
+                                let name = bodies.iter().find(|body| body.id == id)
+                                    .map(|body| body.name.as_str()).unwrap_or("Unknown body");
+                                ui.colored_label(Color32::YELLOW, format!("Disconnected from ground: {name}"));
+                            }
+                            if report.nominal_mobility > 0 {
+                                ui.weak("Remaining nominal mobility may be intentional or may indicate missing constraints.");
+                            } else if report.nominal_mobility < 0 {
+                                ui.colored_label(Color32::YELLOW, "Negative nominal mobility: check for redundant or dependent constraints.");
+                            }
+                        }
+                        Err(error) => {
+                            ui.colored_label(Color32::LIGHT_RED, error.to_string());
+                        }
+                    }
+                }
+                ui.separator();
+                ui.weak("Mobility uses a topology-based estimate. It does not yet solve 3D joint-frame coincidence, loop closure, or motion.");
+            });
+
+        if let Some(component_id) = create_body {
+            self.create_body_for_component(component_id);
+        }
+        if let Some(body_id) = set_ground {
+            self.set_grounded_body(body_id);
+        }
+        if let Some(body_id) = create_frame {
+            self.add_reference_frame(body_id);
+        }
+        if let Some(frame_id) = delete_frame {
+            match self.session.execute(
+                DocumentCommand::RemoveReferenceFrame { frame_id },
+                self.session.revision(),
+            ) {
+                Ok(_) => self.status = "Reference frame removed.".to_owned(),
+                Err(error) => self.status = format!("Could not remove reference frame: {error}"),
+            }
+        }
+        if let Some((name, kind, body_a, body_b, frame_a, frame_b)) = create_joint {
+            self.add_assembly_joint(name, kind, body_a, body_b, frame_a, frame_b);
+        }
+        if let Some(joint_id) = delete_joint {
+            match self.session.execute(
+                DocumentCommand::RemoveAssemblyJoint { joint_id },
+                self.session.revision(),
+            ) {
+                Ok(_) => self.status = "Assembly joint removed.".to_owned(),
+                Err(error) => self.status = format!("Could not remove joint: {error}"),
+            }
+        }
+    }
+
     fn draw_viewport(&self, ui: &mut egui::Ui) {
         let available = ui.available_size();
         let (rect, _) = ui.allocate_exact_size(available, egui::Sense::hover());
@@ -1081,6 +1542,12 @@ impl eframe::App for MechaLabApp {
                 {
                     self.show_kinematics_workbench = true;
                 }
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Assembly"))
+                    .clicked()
+                {
+                    self.show_assembly_workbench = true;
+                }
 
                 if self.busy {
                     ui.spinner();
@@ -1195,6 +1662,7 @@ impl eframe::App for MechaLabApp {
 
         self.draw_unsaved_changes_dialog(&ctx);
         self.draw_import_settings(&ctx);
+        self.draw_assembly_workbench(&ctx);
         self.draw_kinematics_workbench(&ctx);
     }
 }

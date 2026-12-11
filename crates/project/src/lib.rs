@@ -372,7 +372,9 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
 /// Add .json when missing and reject unrelated extensions.
 pub fn normalize_project_path(mut path: PathBuf) -> Result<PathBuf, ProjectError> {
     match path.extension().and_then(|extension| extension.to_str()) {
-        None => path.set_extension("json"),
+        None => {
+            path.set_extension("json");
+        }
         Some(extension) if extension.eq_ignore_ascii_case("json") => {}
         Some(extension) => {
             return Err(ProjectError::InvalidProject(format!(
