@@ -402,6 +402,7 @@ struct XcafGeometryRecord {
 };
 
 struct XcafBuild {
+    Handle(TDocStd_Document) document;
     Handle(XCAFDoc_ShapeTool) shapes;
     Handle(XCAFDoc_ColorTool) colors;
     std::vector<XcafDefinitionRecord> definitions;
@@ -797,14 +798,13 @@ extern "C" int tridi_step_xcaf_bundle(
         reader.SetShapeProcessFlags(ShapeProcess::OperationsFlags());
         reader.ChangeReader().SetShapeProcessFlags(ShapeProcess::OperationsFlags());
 #endif
-        Handle(TDocStd_Document) doc;
-        XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", doc);
-        if (!reader.Transfer(doc)) {
+        XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", build.document);
+        if (!reader.Transfer(build.document)) {
             return NO_SOLID;
         }
-        build.shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
-        build.colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
-        has_length_unit = XCAFDoc_DocumentTool::GetLengthUnit(doc, meters_per_unit);
+        build.shapes = XCAFDoc_DocumentTool::ShapeTool(build.document->Main());
+        build.colors = XCAFDoc_DocumentTool::ColorTool(build.document->Main());
+        has_length_unit = XCAFDoc_DocumentTool::GetLengthUnit(build.document, meters_per_unit);
         TDF_LabelSequence roots;
         build.shapes->GetFreeShapes(roots);
         if (roots.IsEmpty()) {
