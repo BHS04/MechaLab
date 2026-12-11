@@ -21,6 +21,7 @@ use mecha_project::{
 };
 use rfd::FileDialog;
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
     thread,
@@ -657,6 +658,13 @@ impl MechaLabApp {
                 ));
                 ui.separator();
 
+                let occurrence_by_id: HashMap<_, _> = pending
+                    .assembly
+                    .occurrences
+                    .iter()
+                    .map(|occurrence| (occurrence.source_id.as_str(), occurrence))
+                    .collect();
+
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| {
@@ -664,8 +672,25 @@ impl MechaLabApp {
                             let Some(entry) = pending.preview.entries.get(index) else {
                                 continue;
                             };
+                            let mut depth = 0_usize;
+                            let mut parent_id = entry.parent_occurrence_id.as_deref();
+                            let mut parent_name = None;
+                            while let Some(id) = parent_id {
+                                let Some(parent) = occurrence_by_id.get(id) else {
+                                    break;
+                                };
+                                if parent_name.is_none() {
+                                    parent_name = Some(parent.name.as_str());
+                                }
+                                depth += 1;
+                                if depth > pending.assembly.occurrences.len() {
+                                    break;
+                                }
+                                parent_id = parent.parent_occurrence_id.as_deref();
+                            }
                             ui.group(|ui| {
                                 ui.horizontal(|ui| {
+                                    ui.add_space((depth as f32) * 18.0);
                                     ui.strong(&entry.display_name);
                                     ui.weak(format!(
                                         "Geometry part {}",
@@ -674,10 +699,10 @@ impl MechaLabApp {
                                             .map(|part| (part + 1).to_string())
                                             .unwrap_or_else(|| "none".to_owned())
                                     ));
-                                    if let Some(parent_id) = &entry.parent_occurrence_id {
-                                        ui.weak(format!("Parent occurrence: {parent_id}"));
+                                    if let Some(parent_name) = parent_name {
+                                        ui.weak(format!("Parent: {parent_name}"));
                                     } else {
-                                        ui.weak("Root occurrence");
+                                        ui.weak("Root");
                                     }
                                 });
                                 if matches!(
@@ -766,6 +791,16 @@ impl MechaLabApp {
                                 ui.small(format!(
                                     "Proposed action: {disposition}. Exact mesh candidates: {}.",
                                     entry.exact_geometry_candidates.len()
+                                ));
+                                ui.small(format!(
+                                    "Local position: [{:.4}, {:.4}, {:.4}] m · World position: [{:.4}, {:.4}, {:.4}] m · Source ID: {}",
+                                    entry.source_local_transform.position_m[0],
+                                    entry.source_local_transform.position_m[1],
+                                    entry.source_local_transform.position_m[2],
+                                    entry.incoming_transform.position_m[0],
+                                    entry.incoming_transform.position_m[1],
+                                    entry.incoming_transform.position_m[2],
+                                    entry.occurrence_id,
                                 ));
                             });
                         }
