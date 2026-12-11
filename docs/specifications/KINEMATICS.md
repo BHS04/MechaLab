@@ -1,6 +1,6 @@
 # Kinematics and Assembly Analysis
 
-**Status:** Implemented first deterministic numerical slice; assembly persistence and general constraint solving remain future work.
+**Status:** Deterministic mobility and four-bar services are implemented; schema v2 persists assembly topology and the desktop Assembly Workbench uses saved bodies/joints for mobility diagnostics. General geometric constraint solving remains future work.
 
 ## 1. Purpose and boundary
 
@@ -30,7 +30,7 @@ Not implemented: general 3D loop closure, a general nonlinear constraint solver,
 
 ## 3. Mobility model
 
-AssemblyModel is an in-memory analysis input containing rigid Body entries, ideal Joint entries, and a KinematicMode.
+The kinematics crate accepts an AssemblyModel containing rigid Body entries, ideal Joint entries, and a KinematicMode. The project layer persists the corresponding AssemblyBody, AssemblyJoint, and ReferenceFrame records in schema v2. The Assembly Workbench maps the saved graph into the numerical input model for mobility analysis.
 
 Exactly one body must be grounded. Every joint must have a unique ID, non-empty name, two distinct body references that exist in the model, and a type supported by the selected mode. Body and joint IDs share one uniqueness set.
 
@@ -79,7 +79,7 @@ The desktop toolbar's **Kinematics** action opens a standalone four-bar analysis
 
 The user can select the positive- or negative-normal circle-intersection branch. The workbench displays nominal planar mobility for the four-link/four-revolute topology, solved coupler and rocker angles, rocker-pin coordinates, maximum link-closure error, and a warning at a toggle/singular pose. A schematic preview draws the four links and pivots.
 
-The panel does not persist an assembly, attach geometry to an existing component, edit project transforms, or generate a CAD solid. It is a focused way to experiment with and verify the current numerical service while the assembly persistence and CAD geometry layers are still being designed. The workbench has compile/CI coverage but has not yet received manual interactive Ubuntu GUI testing.
+The Kinematics Workbench itself remains a standalone four-bar calculator and does not modify saved component geometry. The separate Assembly Workbench persists bodies, reference frames, and joints and feeds that saved topology to mobility analysis. Neither workbench currently solves 3D mating-frame coincidence or generates a driven-motion timeline. GUI interaction has compile/CI coverage but has not yet received manual interactive Ubuntu testing.
 
 ## 6. Engineering-assistance boundary
 

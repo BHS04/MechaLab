@@ -13,8 +13,9 @@ Desktop UI (egui/eframe)
         |
 mecha-application (document commands / session)
         |
-mecha-domain + mecha-project (model / validation / persistence)
+mecha-domain + mecha-project (v2 model / validation / sidecar persistence)
 
+mecha-import (STEP / OBJ / STL / glTF / GLB readers)
 mecha-kinematics (deterministic mobility / linkage analysis)
 Capability registry / plugin host
         |
@@ -54,7 +55,7 @@ Backend-native handles are opaque and transient. Persistent identity belongs to 
 - Mobility/DOF analysis.
 - Position constraint solving and motion drivers.
 
-The first `mecha-kinematics` slice implements nominal mobility estimation and a planar four-bar position solver. It consumes in-memory analysis inputs only; the project schema does not yet persist assemblies or joints. See [KINEMATICS.md](../specifications/KINEMATICS.md).
+Schema v2 persists rigid bodies, body-local reference frames, and fixed/revolute/prismatic/cylindrical/universal/spherical joints. The Assembly Workbench maps the saved graph to the deterministic nominal mobility service; the Kinematics Workbench remains a standalone four-bar position calculator. General geometric 3D constraint solving and motion are not yet implemented. See [KINEMATICS.md](../specifications/KINEMATICS.md) and [PROJECT_SCHEMA_V2.md](../specifications/PROJECT_SCHEMA_V2.md).
 
 ### Physics/dynamics own
 - Runtime body state.
@@ -66,6 +67,8 @@ A CAD assembly constraint is not automatically a physical joint implementation. 
 
 ### Integrations own
 - Format-specific parsing and conversion.
+
+The `mecha-import` crate currently supports OBJ, STL, glTF, and GLB in the default build, plus optional OCCT-backed STEP import on Linux. It preserves original source bytes and emits normalized triangle-mesh representations. See [IMPORT_FORMATS.md](../specifications/IMPORT_FORMATS.md).
 - External process lifecycle.
 - Protocol negotiation.
 - Mapping external identifiers to MechaLab stable IDs.

@@ -3,7 +3,7 @@
 **Branch:** `work/desktop-foundation`  
 **Primary owner:** Desktop / application-core maintainer (assign explicitly in GitHub)  
 **Priority:** P0 — foundational  
-**Status:** Desktop shell, strict native project schema v1, revisioned document command/session layer, deterministic kinematics crate, standalone four-bar Kinematics Workbench, and geometry asset/import architecture contract are implemented on this branch. The current desktop/kinematics code passed formatting, Clippy, all workspace library tests (41 total), and desktop compilation in both push and PR CI. Native GUI/dialog behavior has not been manually exercised.
+**Status:** Desktop shell, schema v2 migration, content-addressed geometry sidecar, OBJ/STL/glTF/GLB import, optional OCCT STEP path, persistent assembly bodies/frames/joints, Assembly Workbench, and deterministic kinematics services are implemented on this branch. The current importer/assembly changes are undergoing full CI. Native GUI/dialog interaction has not been manually exercised.
 
 ## Mission
 
@@ -12,12 +12,15 @@ Create the smallest reliable native desktop shell and project lifecycle that all
 ## Current implementation
 
 The first implementation slice contains:
-- A Rust workspace with `mecha-domain`, `mecha-project`, `mecha-application`, `mecha-kinematics`, and `mechalab-desktop`.
+- A Rust workspace with `mecha-domain`, `mecha-project`, `mecha-application`, `mecha-import`, `mecha-kinematics`, and `mechalab-desktop`.
 - A native egui/eframe 0.38 desktop shell using the current `App::ui` API.
-- A strict single-file JSON project schema v1 with project UUID identity, schema version, creation timestamp, and flat component records.
+- Strict JSON project schema v1 with deterministic v2 migration; v2 stores geometry metadata, asset references, rigid bodies, body-local reference frames, and joint records.
 - Project validation for format/schema, global duplicate IDs, blank names, unknown fields, non-finite transforms, quaternion normalization, and positive scales.
 - A protocol-neutral `mecha-application` crate with revision-checked project/component commands, candidate validation before commit, atomic multi-command batches, inverse-command undo/redo, and immutable document snapshots for background I/O.
 - A backend-independent `mecha-kinematics` crate with nominal planar/spatial mobility analysis, assembly graph validation, grounded-body connectivity diagnostics, and a planar four-bar position solver with both branches and closure residual.
+- A separate `mecha-import` crate for OBJ/STL/glTF/GLB and optional Open CASCADE STEP import; it preserves source bytes and emits normalized mesh objects with explicit unit/axis rules.
+- A content-addressed JSON sidecar store that writes/verifies assets before committing the project manifest; Save As copies referenced sidecar objects.
+- An Assembly Workbench to create rigid bodies, body-local frames, joints, and grounded-body changes through undoable application commands; saved joint topology feeds mobility diagnostics.
 - A desktop Kinematics Workbench with mm/degree input, assembly-branch selection, mobility output, solved linkage angles/joint coordinates, closure-error reporting, toggle warning, and schematic preview. It does not edit saved project data.
 - Savepoints tied to logical document states, so saving a snapshot cannot incorrectly clear dirty state after later edits.
 - Desktop component insertion and Undo/Redo controls routed through the application command session.
@@ -26,7 +29,7 @@ The first implementation slice contains:
 - New/open/save/save-as UI actions using native RFD file dialogs, unsaved-change protection, placeholder component insertion, component list, properties panel, and viewport placeholder.
 - Ubuntu GitHub Actions workflow for formatting, Clippy, project-library tests, and desktop cargo check.
 
-This is a foundation only. It does not yet contain a CAD renderer, general assembly constraint solver, plugin loader, or physics engine. The kinematics crate currently provides nominal mobility analysis and a planar four-bar position solver only; the desktop has no persisted assembly editor. Native file dialogs and project file I/O run on background workers. Larger-project streaming and cancellation remain future work.
+This is a foundation only. It does not yet contain a geometry-backed CAD viewport, editable B-rep/parametric feature history, general 3D nonlinear assembly solver, motion timeline, plugin loader, or physics engine. STEP requires the optional native OCCT build feature; IGES/DXF and native proprietary CAD files are not directly supported. The current viewport remains a placeholder. Native file dialogs, imports, and project file I/O run on background workers. Larger-project streaming, progress reporting, and cancellation remain future work.
 
 ## Remaining scope
 
@@ -35,9 +38,11 @@ This is a foundation only. It does not yet contain a CAD renderer, general assem
 - [x] Immutable document snapshots and exact logical-state savepoints for asynchronous save.
 - [x] Initial backend-independent kinematics services: nominal mobility estimates and planar four-bar position solving.
 - [x] Desktop Kinematics Workbench for exploratory four-bar analysis and schematic preview; no persisted assembly mutation.
-- [ ] Persist assembly bodies, frames, joints, and constraints in the next versioned native schema.
+- [x] Persist assembly bodies, reference frames, and six ideal joint types in schema v2 with deterministic v1 migration.
+- [x] Assembly Workbench creates/removes rigid bodies, reference frames, and joints; switches grounding and analyses the saved graph.
+- [x] Content-addressed source/mesh sidecar storage, manifest-last save, Save As asset copy, and default OBJ/STL/glTF/GLB import.
 - [ ] Broader document/application query services, change notifications, and command coverage for geometry, assembly, connections, and simulation domains.
-- [ ] Implement the content-addressed asset store, staged import service, manifest-last commit coordinator, recovery journal, and writer arbitration defined in the geometry asset specification.
+- [ ] Add persistent multi-file staging/recovery journal, cross-process writer arbitration, orphan-asset garbage collection, crash-injection tests, and import progress/cancellation.
 - [ ] Explicit transaction participants for future operations that span external assets, solver state, or integration processes.
 - [ ] Larger-project streaming, cancellation, and progress reporting.
 - [ ] Reference-machine capture and baseline performance measurement.

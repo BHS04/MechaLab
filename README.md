@@ -52,10 +52,12 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Architecture overview](docs/architecture/OVERVIEW.md) — system boundaries and dependencies.
 - [Decision register](docs/architecture/DECISIONS.md) — accepted decisions and open questions.
 - [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — long-term components, ports, units, and identity.
-- [Native project schema v1](docs/specifications/PROJECT_SCHEMA_V1.md) — exact implemented JSON persistence contract.
+- [Native project schema v1](docs/specifications/PROJECT_SCHEMA_V1.md) — historical v1 contract and migration source.
+- [Native project schema v2](docs/specifications/PROJECT_SCHEMA_V2.md) — current geometry, assembly, and sidecar persistence contract.
+- [Geometry import formats](docs/specifications/IMPORT_FORMATS.md) — supported interchange formats, unit rules, and limitations.
 - [Document commands](docs/specifications/DOCUMENT_COMMANDS.md) — revision checks, atomic mutation, undo/redo, and savepoints.
 - [Kinematics](docs/specifications/KINEMATICS.md) — deterministic mobility analysis and planar four-bar position solving.
-- [Geometry assets](docs/specifications/GEOMETRY_ASSETS.md) — proposed asset identity, import staging, and package transaction contract.
+- [Geometry assets](docs/specifications/GEOMETRY_ASSETS.md) — implemented JSON sidecar asset store and manifest-last save behavior.
 - [Engineering assistance](docs/specifications/ENGINEERING_ASSISTANCE.md) — optional external model/client boundary for typed CAD proposals.
 - [Plugin system](docs/specifications/PLUGIN_SYSTEM.md) — plugin modes, lifecycle, and API boundaries.
 - [MCP integration](docs/specifications/MCP_SERVER.md) — optional external-client access, supported operations, transports, permissions, and compatibility.
@@ -71,10 +73,10 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Capability | Status |
 |---|---|
 | Repository and architecture baseline | Initialized |
-| Desktop shell and project lifecycle | Native dialogs, strict JSON persistence, revisioned command session, bounded undo/redo, snapshot savepoints, and an interactive four-bar Kinematics Workbench; current code CI passed (41 workspace tests) |
-| 3D viewport and geometry import | Viewport placeholder only; geometry import not started; asset lifecycle contract drafted |
+| Desktop shell and project lifecycle | Native dialogs, schema v2 migration, revisioned commands, undo/redo, geometry sidecar storage, interchange import workers, assembly/joint workbench, and four-bar kinematics; latest v2/import CI verification is underway |
+| 3D viewport and geometry import | Viewport is still a placeholder; OBJ/STL/glTF/GLB import is implemented, STEP is an optional Open CASCADE feature, and imported parts are stored as triangle meshes |
 | Parametric CAD authoring | Research / later phase |
-| Assembly and kinematic solver | Nominal planar/spatial mobility analysis and four-bar position solver implemented, with a desktop workbench and schematic preview; no persisted assembly editor or general 3D constraint solver yet |
+| Assembly and kinematic solver | V2 persisted bodies, reference frames, six ideal joint types, Assembly Workbench, nominal mobility analysis, and four-bar solver; no general 3D constraint solver or driven-motion timeline yet |
 | Rigid-body physics | Not started |
 | Motor and actuator models | Not started |
 | KiCad / PCB integration | Not started |

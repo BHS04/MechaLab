@@ -76,9 +76,9 @@ See [ADR-0010 — optional MCP interface](ADR-0010-mcp-server-and-live-document-
 
 ## ADR-0011 — Immutable geometry assets and manifest-last import transactions
 
-**Status:** Proposed architecture contract; implementation deferred until schema/package migration is approved.
+**Status:** Partially implemented: schema v2, content-addressed JSON sidecar, source/mesh digest verification, manifest-last save, Save As object copy, and v1 migration exist. A persistent recovery journal, writer arbitration, archive packaging, and orphan garbage collection remain open.
 
-Keep source and derived geometry as immutable content-addressed assets, separate persistent asset IDs from component IDs, stage parsing asynchronously, publish assets before committing the manifest, and preserve schema v1. See [ADR-0011](ADR-0011-geometry-assets-and-import-transactions.md) and the [geometry asset lifecycle specification](../specifications/GEOMETRY_ASSETS.md).
+See [ADR-0011](ADR-0011-geometry-assets-and-import-transactions.md), [Geometry Asset Lifecycle](../specifications/GEOMETRY_ASSETS.md), [Project Schema v2](../specifications/PROJECT_SCHEMA_V2.md), and [Import Formats](../specifications/IMPORT_FORMATS.md).
 
 ## ADR-0012 — Deterministic kinematics services
 

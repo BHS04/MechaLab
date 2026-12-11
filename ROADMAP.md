@@ -18,8 +18,10 @@ Achievements:
 - [ ] Run Rapier body, contact, and joint examples on the reference machine.
 - [ ] Prototype a separate four-bar position-constraint solver; do not assume the physics engine is a CAD assembly solver.
 - [ ] Inventory MechaSim's real APIs, file formats, licensing, and execution model.
-- [x] Define the implemented first native project document contract (schema v1); defer the directory package and asset registry until external persistent assets are required.
-- [x] Specify immutable content-addressed geometry assets, staged import, and manifest-last commit ordering for the next package generation; implementation remains gated on schema migration and recovery design.
+- [x] Define strict native project schema v1 and deterministic in-memory migration to schema v2 while preserving project/component UUIDs.
+- [x] Implement the v2 geometry asset registry, rigid bodies, reference frames, joint records, and JSON-manifest + content-addressed sidecar persistence.
+- [x] Implement digest verification, manifest-last writes, Save As sidecar copy, and v1 migration tests.
+- [ ] Add persistent import staging journal, crash recovery, writer arbitration, and conservative sidecar garbage collection.
 
 **Exit gate:** A short decision record contains results, limitations, build instructions, and measured resource use for each experiment.
 
@@ -31,7 +33,8 @@ Achievements:
 - [ ] Rust workspace builds on the Linux reference machine.
 - [ ] Desktop opens with a responsive viewport and project/document panels.
 - [ ] Create, save, close, and reopen a project.
-- [x] Strict v1 project schema defines stable UUID identity, the current component records, SI translation units, and coordinate/quaternion conventions.
+- [x] Strict v1 and current v2 project schemas define stable UUID identity, component records, geometry references, assembly bodies/frames/joints, SI units, and coordinate/quaternion conventions.
+- [x] Schema v1 documents migrate to v2 in memory without regenerating project/component UUIDs; the source file is rewritten only on save.
 - [x] Initial document commands use revision checks, validate candidate state before commit, support atomic multi-command batches, and provide bounded undo/redo.
 - [x] Desktop component insertion and Undo/Redo use the application command path rather than mutating document records directly.
 - [ ] Expand the application services with domain queries, change notifications, and transaction participants as geometry, assembly, and simulation operations arrive.
@@ -44,15 +47,18 @@ Achievements:
 **Objective:** Display and assemble real mechanical components.
 
 Achievements:
-- [ ] Import STEP and mesh formats with visible import diagnostics.
-- [ ] Create a few primitive solids.
-- [ ] Cache tessellated display meshes.
-- [ ] Create component instances and assembly reference frames.
-- [ ] Persist bodies, reference frames, fixed/revolute/prismatic joints, and assembly relationships in a versioned document schema.
+- [x] Import OBJ, STL, glTF, and GLB in the default build with explicit source-unit handling where applicable and visible import errors/warnings.
+- [x] Add optional Open CASCADE STEP import for Linux builds with the `step-import` feature and native OCCT dependencies.
+- [ ] Add IGES, DXF, 3MF, and native source-application readers in later workstreams.
+- [ ] Create native primitive solids and a real B-rep editing path.
+- [x] Store original source files and normalized triangle meshes as immutable content-addressed sidecar objects.
+- [x] Persist component instances, rigid bodies, body-local reference frames, and six ideal joint types in schema v2.
 - [x] Implement first standalone planar/spatial nominal mobility analysis with ground-connectivity and invalid-reference diagnostics (initial branch implementation).
 - [x] Implement a planar four-bar position solver returning both assembly branches and closure residual (initial branch implementation).
 - [ ] Implement general position-constraint solving with Jacobian/rank and singularity handling.
-- [ ] Connect persisted assembly joints to the kinematics service and add a driven-motion timeline.
+- [x] Connect persisted body/joint records to the nominal planar/spatial mobility service and show connectivity/DOF diagnostics in the Assembly Workbench.
+- [ ] Implement frame coincidence/axis compatibility checks, general nonlinear position constraints, Jacobian/rank and singularity handling.
+- [ ] Add a driven-motion timeline and visualize solved motion in a geometry-backed viewport.
 - [x] Add a standalone desktop Kinematics Workbench for four-bar dimensions, input pose, branch selection, nominal mobility, closure diagnostics, and schematic preview.
 - [ ] Integrate persisted assembly joints with the kinematics service and visualize driven motion in the CAD viewport once geometry rendering and assembly persistence exist.
 

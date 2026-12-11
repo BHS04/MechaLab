@@ -4,7 +4,7 @@
 
 The MechaLab Engineering Model (MEM) is the long-term canonical representation linking components across engineering domains. It is not a replacement for each domain's native model. It stores identities, relationships, interface metadata, and references to specialist model assets.
 
-**Important scope distinction:** this document describes the intended engineering model across future milestones. It does not mean every entity below is already implemented or persisted. The exact current on-disk contract is [Native Project Document Schema v1](PROJECT_SCHEMA_V1.md).
+**Important scope distinction:** this document describes the intended engineering model across future milestones. The exact current persistence contract is [Native Project Document Schema v2](PROJECT_SCHEMA_V2.md); [schema v1](PROJECT_SCHEMA_V1.md) is the historical format that migrates in memory on load. Components, geometry assets, rigid bodies, reference frames, and joints are persisted. Typed ports, simulation models, and result sets remain future work.
 
 ## 2. Core conceptual entities
 
@@ -22,7 +22,7 @@ The broader engineering model is expected to include:
 - **Simulation model:** executable or external model describing behavior.
 - **Result set:** telemetry, solver diagnostics, and provenance for a run.
 
-Only the project, basic metadata, and flat component records are currently represented by native project schema v1. Do not infer that conceptual entities are already implemented.
+Project schema v2 currently represents project/component records, geometry asset references, rigid bodies, body-local frames, and joints. The other conceptual entities above are still future work.
 
 ## 3. Identity
 
@@ -30,7 +30,7 @@ Every persistent entity must have a stable ID independent of its display name, f
 
 Use UUIDs or a documented namespaced-ID scheme. IDs must remain stable across rename, save/reopen, export/import where mappings are available, and schema migration.
 
-Schema v1 uses UUIDs for the project and component records, with one uniqueness namespace. Future entities must follow the same stable-identity principle.
+Schema v2 uses one global UUID uniqueness namespace for project, component, geometry asset, body, reference-frame, and joint records. The v1-to-v2 migration preserves project and component UUIDs.
 
 ## 4. Component representations
 
@@ -48,7 +48,7 @@ A fully described component may reference several separate representations:
 
 Do not assume that a rendered mesh is suitable for CAD operations or collision detection.
 
-Schema v1 does not yet persist these representations. Its `Component` is a flat project record with a kind and transform only.
+Schema v2 adds an optional geometry_asset_id on each component. GeometryAsset metadata points to the original source bytes and derived mesh bytes in a sidecar store. Separate collision meshes and other physical/electrical representations remain future work.
 
 ## 5. Typed ports
 
@@ -96,12 +96,13 @@ Canonical conventions:
 - Z-up project world.
 - Explicitly documented quaternion order and transform convention.
 
-For schema v1:
-- Component translation is stored in meters.
+For schema v2:
+- Component translations and frame-local offsets are stored in meters.
 - Position vectors use `[x, y, z]`.
-- Rotation is an active local-to-world quaternion in `[x, y, z, w]` order.
+- Rotations are active local-to-parent quaternions in `[x, y, z, w]` order.
 - Scale is dimensionless, positive, and applied on local axes before rotation.
 - The project world is right-handed and +Z-up.
+- OBJ/STL/STEP units and source up axis are user-confirmed; glTF/GLB uses its declared meter/Y-up convention.
 
 Importers must convert units and coordinate frames at the boundary and preserve source metadata. Never infer units from numeric magnitude alone when the source format supplies no reliable unit metadata; request user confirmation or mark the data as unknown.
 
@@ -109,7 +110,7 @@ Importers must convert units and coordinate frames at the boundary and preserve 
 
 Each serialized document has a schema version. Migrations must be deterministic, tested against fixtures, and preserve a backup of the original project. Reject unsupported future schema versions with a useful error instead of attempting a lossy load.
 
-The current v1 implementation has no migration path: it accepts exactly schema version 1, rejects unknown object fields, and rejects invalid records. Loading is read-only and does not rewrite an unsupported or malformed source file. A migration framework and backup/recovery protocol remain future work.
+The loader accepts strict v1 and current v2. V1 migrates in memory to v2 without regenerating project/component IDs or rewriting the original file. Saving writes v2. Unknown v1 fields and unsupported future versions are rejected. A persistent migration backup/recovery UI remains future work.
 
 The broader engineering model must eventually validate:
 - Required identifiers and references.
@@ -122,15 +123,15 @@ The broader engineering model must eventually validate:
 
 ## 9. Current persistence contract
 
-The current project serializer is defined by [Native Project Document Schema v1](PROJECT_SCHEMA_V1.md). It is a single UTF-8 JSON file using the `.json` extension and the `mechalab-project` format identifier. It contains project identity and metadata plus a flat component list. It does not yet include asset references, assembly relationships, typed ports, simulation metadata, or result sets.
+The current serializer is defined by [Native Project Document Schema v2](PROJECT_SCHEMA_V2.md). It uses a UTF-8 JSON manifest and a sibling `.json.assets` content-addressed sidecar for original source and derived triangle-mesh bytes. It contains project/component identity, transforms, geometry references, rigid bodies, reference frames, and joints. It does not yet contain typed ports, simulation models, or result sets.
 
 The schema v1 fixture is [sample-project.json](../../examples/desktop-foundation/sample-project.json). Do not treat conceptual examples elsewhere in this document as serialized v1 structures.
 
 ## 10. Kinematics service boundary
 
-The first standalone deterministic analysis API is implemented in the mecha-kinematics crate and specified in [Kinematics and Assembly Analysis](KINEMATICS.md). It accepts in-memory body and joint records, calculates a nominal planar or spatial mobility estimate, validates graph references and grounding, and solves a local planar four-bar position for a prescribed crank angle.
+The deterministic mecha-kinematics crate is specified in [Kinematics and Assembly Analysis](KINEMATICS.md). The Assembly Workbench maps schema-v2 bodies and joints into the nominal planar/spatial mobility service. The separate Kinematics Workbench solves a local planar four-bar position for a prescribed crank angle.
 
-This does not mean bodies, joints, reference frames, or assemblies are persisted in the current project schema. Schema v1 remains unchanged. The mobility formula is a topological estimate under independent-constraint assumptions, not a geometric constraint-rank solution. General 3D loop closure, joint-frame compatibility, and motion/velocity/acceleration analysis remain future work.
+The mobility formula remains a topological estimate under independent-constraint assumptions, not a geometric constraint-rank solution. General 3D loop closure, joint-frame compatibility, and motion/velocity/acceleration analysis remain future work.
 
 ## 11. Future persistence requirements
 

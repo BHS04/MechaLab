@@ -1,46 +1,54 @@
 # ADR-0011 — Immutable Geometry Assets and Manifest-Last Import Transactions
 
-**Status:** Proposed architecture contract; implementation deferred until schema v2/package work is approved.
+**Status:** Implemented in part: schema v2, content-addressed JSON sidecar, manifest-last save, digest verification, and v1 migration are implemented. A single-file/native directory archive, persistent recovery journal, writer arbitration, and orphan collection remain future work.
 
 ## Context
 
-Schema v1 is a single strict JSON file with flat component records. It has no asset registry, assembly graph, or external file references. The application transaction layer validates and commits only in-memory ProjectDocument values. Geometry import will create external files and derived representations, so it cannot be made atomic by merely adding an ImportGeometry variant to the current command enum.
+Schema v1 was a strict JSON manifest with flat component records. It had no asset registry or assembly graph. Geometry import creates external source/derived files, so the in-memory document command session alone cannot make those filesystem writes atomic.
 
 ## Decision
 
-Adopt the following direction for the next native package generation:
+1. Keep project, component, geometry asset, rigid-body, reference-frame, and joint IDs distinct and stable.
+2. Treat original source bytes and derived representations as immutable, content-addressed assets.
+3. Persist metadata and asset hashes in a versioned JSON manifest; never persist absolute workstation paths or CAD-kernel handles.
+4. Preserve original source bytes separately from canonical triangle-mesh bytes.
+5. Parse and normalize geometry asynchronously; only validated import results reach the application transaction layer.
+6. Publish and verify content-addressed objects before atomically replacing the manifest.
+7. Make undo remove document references, not immediately delete immutable objects that may be shared.
+8. Preserve strict schema v1 and migrate to v2 in memory without regenerating project/component IDs.
 
-1. Keep project/component/body/asset IDs distinct and stable.
-2. Treat imported source files and derived representations as immutable, content-addressed assets.
-3. Keep asset metadata and relative references in a versioned package manifest; never persist absolute workstation paths or kernel-native handles.
-4. Preserve original source bytes separately from canonical geometry, render meshes, and collision meshes.
-5. Parse and normalize geometry asynchronously in an asset service; only a prepared, validated import result may reach the application transaction coordinator.
-6. Publish content-addressed asset objects before atomically replacing the manifest. The manifest is the logical commit point.
-7. Make undo remove references, not immediately delete shared immutable objects. Garbage collection is deferred and reachability-based.
-8. Keep schema v1 unchanged. Introduce a separate package/schema generation and explicit v1 migration with source preservation.
+## Implemented behavior
 
-## Consequences
+- Schema v2 stores geometry asset records/references and assembly bodies, body-local frames, and joints.
+- The sibling sidecar uses \`<manifest>.assets/sha256/<prefix>/<digest>\`; imported filenames never choose the object path.
+- OBJ/STL/glTF/GLB import is available in the default build. STEP is behind the optional Linux \`step-import\` feature.
+- Import parsing runs on a worker. Each imported part is committed as component + asset record + rigid body + origin frame in a revision-checked application batch.
+- Save writes/synchronizes assets before atomically replacing and synchronizing the manifest. Save As copies still-referenced sidecar objects from the source project.
+- Open validates the manifest and verifies every referenced source/mesh object's byte length and SHA-256 before activating the project.
 
-- The current DocumentSession remains correct and intentionally limited to in-memory documents.
-- The future transaction coordinator must coordinate asset storage and document-manifest publication, including recovery and writer locking.
-- A crash before manifest replacement can leave orphan objects, but cannot leave a committed manifest pointing at files that were not published first.
-- A source CAD file, a render mesh, and a collision shape have different roles and validation requirements.
-- Geometry backend handles remain transient implementation details.
+## Consequences and limitations
+
+- A failed import parse or application validation leaves the active project unchanged.
+- A failed manifest commit may leave orphan sidecar objects, but the old manifest remains valid.
+- Undo removes document references but does not immediately delete sidecar objects.
+- The current sidecar is not a single .mechalab directory archive or ZIP.
+- There is no persistent import staging/recovery journal, cross-process writer lock, or automatic orphan-object garbage collection.
+- Full power-loss/crash-injection tests and sandboxed parsing remain future work.
+- The derived display representation is a triangle mesh, not editable B-rep or parametric feature history.
 
 ## Rejected alternatives
 
-- Storing large geometry bytes inline in the JSON project file: poor streaming, memory, and diff behavior.
-- Persisting arbitrary absolute file paths: breaks relocation and portability.
-- Treating a render mesh as editable B-rep: conflates fundamentally different representations.
-- Deleting an asset immediately on undo: unsafe when shared or referenced by a saved snapshot.
-- Mutating schema v1 with optional speculative asset fields: violates its strict compatibility contract.
-- Claiming the in-memory command session atomically rolls back filesystem writes: it does not.
+- Storing large geometry bytes inline in the JSON manifest.
+- Persisting arbitrary absolute source paths.
+- Treating display meshes as editable B-rep.
+- Deleting shared immutable objects immediately on undo.
+- Extending schema v1 with speculative optional fields.
+- Claiming the in-memory document command session alone rolls back filesystem operations.
 
-## Open implementation gates
+## Remaining gates
 
-- Select package directory/ZIP packaging after measuring project sizes and recovery needs.
-- Implement manifest schema versioning and v1 migration fixtures.
-- Implement a safe content-addressed object store, digest verification, and path confinement.
-- Define staged import receipts and a crash-recovery journal.
-- Add writer arbitration and snapshot-aware garbage collection.
-- Validate one STEP path and one mesh path with recorded import limitations.
+- Add a persistent multi-file staging/recovery journal and crash-injection tests.
+- Add cross-process writer arbitration.
+- Add conservative mark-and-sweep garbage collection after snapshot/manifest reachability tracking.
+- Decide whether a directory-native package or ZIP container is useful after measuring project size and recovery needs.
+- Add parser sandboxing, progress reporting, and cancellation.
