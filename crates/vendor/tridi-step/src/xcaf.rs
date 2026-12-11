@@ -14,10 +14,22 @@ use std::{
 };
 
 use crate::{helper, StepError, StepResult};
+use sha2::{Digest, Sha256};
 
 const POLL: Duration = Duration::from_millis(200);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_FRAME_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn source_digest(path: &Path) -> StepResult<String> {
+    let bytes = fs::read(path).map_err(StepError::Read)?;
+    let digest = Sha256::digest(&bytes);
+    let mut output = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(output, "{byte:02x}");
+    }
+    Ok(output)
+}
 
 struct Reaped(Child);
 
@@ -44,6 +56,11 @@ pub fn load_xcaf_bundle(
     if source_sha256.len() != 64 || !source_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(StepError::Failed {
             message: "invalid source SHA-256 supplied to STEP/XCAF helper".to_owned(),
+        });
+    }
+    if !source_digest(path)?.eq_ignore_ascii_case(source_sha256) {
+        return Err(StepError::Failed {
+            message: "STEP source changed before XCAF helper execution".to_owned(),
         });
     }
 
@@ -117,6 +134,12 @@ pub fn load_xcaf_bundle(
             message: "STEP/XCAF helper stdout reader panicked".to_owned(),
         })?
         .map_err(StepError::Read)?;
+
+    if !source_digest(path)?.eq_ignore_ascii_case(source_sha256) {
+        return Err(StepError::Failed {
+            message: "STEP source changed while XCAF helper was running".to_owned(),
+        });
+    }
 
     match status.code() {
         Some(0) => Ok(frame),
