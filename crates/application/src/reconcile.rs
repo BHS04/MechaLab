@@ -623,9 +623,9 @@ fn validate_preview_for_apply(
             ReconciliationDisposition::Planned(ReconciliationAction::UpdatePlacement {
                 component_id,
             }) => {
-                let component = components_by_id.get(component_id).ok_or(
-                    ReconciliationError::ComponentNotFound(*component_id),
-                )?;
+                let component = components_by_id
+                    .get(component_id)
+                    .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
                 if occurrence.parent_occurrence_id.is_some()
                     || !selected_components.insert(*component_id)
                 {
@@ -661,9 +661,9 @@ fn validate_preview_for_apply(
                 geometry_part_index,
                 placement_changed,
             }) => {
-                let component = components_by_id.get(component_id).ok_or(
-                    ReconciliationError::ComponentNotFound(*component_id),
-                )?;
+                let component = components_by_id
+                    .get(component_id)
+                    .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
                 if occurrence.parent_occurrence_id.is_some()
                     || !selected_components.insert(*component_id)
                     || part_index != Some(*geometry_part_index)
@@ -856,9 +856,9 @@ pub fn apply_reconciliation_preview(
                     index: None,
                 });
             }
-            ReconciliationDisposition::Unresolved(_) => unreachable!(
-                "validate_preview_for_apply rejects unresolved entries"
-            ),
+            ReconciliationDisposition::Unresolved(_) => {
+                unreachable!("validate_preview_for_apply rejects unresolved entries")
+            }
         }
     }
 
@@ -1229,8 +1229,7 @@ mod tests {
     #[test]
     fn add_commit_stages_assets_and_creates_grounded_body_and_origin_frame() {
         let empty_project = ProjectDocument::new("Empty import target");
-        let (_, import, assembly) =
-            fixture(b"new mesh", b"source bytes", Transform::identity());
+        let (_, import, assembly) = fixture(b"new mesh", b"source bytes", Transform::identity());
         let reviewed = preview(
             &empty_project,
             &import,
@@ -1275,13 +1274,18 @@ mod tests {
             &project,
             &import,
             &assembly,
-            &decision(ReconciliationTarget::ExistingComponent(project.components[0].id)),
+            &decision(ReconciliationTarget::ExistingComponent(
+                project.components[0].id,
+            )),
         )
         .unwrap();
         let mut session = DocumentSession::new_clean(project).unwrap();
 
         let result = apply(&mut session, 0, &import, &assembly, &reviewed).unwrap();
-        assert_eq!(result.updated_component_ids, vec![original.components[0].id]);
+        assert_eq!(
+            result.updated_component_ids,
+            vec![original.components[0].id]
+        );
         assert_eq!(result.staged_asset_objects.len(), 2);
         assert_eq!(session.document().geometry_assets.len(), 1);
         assert_ne!(
@@ -1378,7 +1382,12 @@ mod tests {
         );
         assert_eq!(session.document().bodies.len(), 2);
         assert_eq!(
-            session.document().bodies.iter().filter(|body| body.grounded).count(),
+            session
+                .document()
+                .bodies
+                .iter()
+                .filter(|body| body.grounded)
+                .count(),
             1
         );
         assert_eq!(session.document().reference_frames.len(), 2);
@@ -1387,8 +1396,7 @@ mod tests {
     #[test]
     fn stale_revision_rejects_apply_without_mutation_or_returning_staged_objects() {
         let empty_project = ProjectDocument::new("Stale preview");
-        let (_, import, assembly) =
-            fixture(b"new mesh", b"source bytes", Transform::identity());
+        let (_, import, assembly) = fixture(b"new mesh", b"source bytes", Transform::identity());
         let reviewed = preview(
             &empty_project,
             &import,
@@ -1502,8 +1510,7 @@ mod tests {
         ));
         assert_eq!(session.document(), &empty_project);
 
-        let (_, import, assembly) =
-            fixture(b"valid mesh", b"source bytes", Transform::identity());
+        let (_, import, assembly) = fixture(b"valid mesh", b"source bytes", Transform::identity());
         let reviewed = preview(
             &empty_project,
             &import,
