@@ -1689,6 +1689,128 @@ mod tests {
     }
 
     #[test]
+    fn nested_step_import_persists_local_hierarchy_and_composed_component_world_pose() {
+        let empty_project = ProjectDocument::new("Nested gearbox import");
+        let (_, mut import, mut assembly) =
+            fixture(b"gear mesh", b"nested source bytes", Transform::identity());
+
+        assembly.definitions.push(ImportedDefinition {
+            source_id: "assembly-definition".to_owned(),
+            name: "Gearbox".to_owned(),
+            kind: CadDefinitionKind::Assembly,
+            geometry_part_index: None,
+        });
+        assembly.occurrences[0].parent_occurrence_id = Some("gearbox-root".to_owned());
+        assembly.occurrences[0].transform = Transform {
+            position_m: [2.0, 0.0, 0.0],
+            ..Transform::identity()
+        };
+        assembly.occurrences.push(ImportedOccurrence {
+            source_id: "gearbox-root".to_owned(),
+            definition_id: "assembly-definition".to_owned(),
+            name: "Gearbox instance".to_owned(),
+            parent_occurrence_id: None,
+            transform: Transform {
+                position_m: [1.0, 0.0, 0.0],
+                rotation_xyzw: [
+                    0.0,
+                    0.0,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                ],
+                scale: [1.0, 1.0, 1.0],
+            },
+        });
+        // The child deliberately precedes its parent in the incoming array.
+        // The resolver must follow parent IDs, not depend on record ordering.
+        import.assembly = Some(assembly.clone());
+
+        let reviewed = preview(
+            &empty_project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .expect("nested STEP preview builds");
+        assert_eq!(
+            reviewed.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
+                geometry_part_index: 0
+            })
+        );
+        assert_eq!(
+            reviewed.entries[1].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::PreserveHierarchyNode)
+        );
+        assert_eq!(
+            reviewed.entries[0].source_local_transform.position_m,
+            [2.0, 0.0, 0.0]
+        );
+        assert!((reviewed.entries[0].incoming_transform.position_m[0] - 1.0).abs() < 1.0e-12);
+        assert!((reviewed.entries[0].incoming_transform.position_m[1] - 2.0).abs() < 1.0e-12);
+
+        let mut session = DocumentSession::new_clean(empty_project.clone()).unwrap();
+        let applied = apply(&mut session, 0, &import, &assembly, &reviewed)
+            .expect("nested STEP hierarchy applies as one transaction");
+        assert_eq!(applied.added_component_ids.len(), 1);
+        assert!(applied.cad_import_id.is_some());
+        assert_eq!(applied.staged_asset_objects.len(), 2);
+
+        let document = session.document();
+        assert_eq!(document.components.len(), 1);
+        assert_eq!(document.bodies.len(), 1);
+        assert_eq!(document.reference_frames.len(), 1);
+        assert_eq!(document.geometry_assets.len(), 1);
+        assert_eq!(document.cad_imports.len(), 1);
+        assert_eq!(document.cad_imports[0].definitions.len(), 2);
+        assert_eq!(document.cad_imports[0].occurrences.len(), 2);
+        let component = &document.components[0];
+        assert!((component.transform.position_m[0] - 1.0).abs() < 1.0e-12);
+        assert!((component.transform.position_m[1] - 2.0).abs() < 1.0e-12);
+        assert!((component.transform.rotation_xyzw[2].abs()
+            - std::f64::consts::FRAC_1_SQRT_2)
+            .abs()
+            < 1.0e-12);
+        assert_eq!(
+            component.source_occurrence,
+            Some(ComponentSourceOccurrence {
+                cad_import_id: applied.cad_import_id.unwrap(),
+                occurrence_source_id: "occurrence-1".to_owned(),
+            })
+        );
+        assert_eq!(
+            document.cad_imports[0]
+                .occurrences
+                .iter()
+                .find(|occurrence| occurrence.source_id == "occurrence-1")
+                .and_then(|occurrence| occurrence.parent_occurrence_id.as_deref()),
+            Some("gearbox-root")
+        );
+
+        let path = std::env::temp_dir()
+            .join(format!("mechalab-nested-cad-{}.json", Uuid::new_v4()));
+        mecha_project::save_project_with_assets(
+            &path,
+            document,
+            &applied.staged_asset_objects,
+        )
+        .expect("persist CAD hierarchy and sidecar objects");
+        assert_eq!(
+            mecha_project::load_project(&path).expect("reopen nested CAD document"),
+            *document
+        );
+
+        let before_undo = document.clone();
+        session.undo(1).expect("undo nested CAD import batch");
+        assert_eq!(session.document(), &empty_project);
+        session.redo(2).expect("redo nested CAD import batch");
+        assert_eq!(session.document(), &before_undo);
+
+        std::fs::remove_file(&path).unwrap();
+        let _ = std::fs::remove_dir_all(mecha_project::asset_store_path(&path));
+    }
+
+    #[test]
     fn stale_revision_rejects_apply_without_mutation_or_returning_staged_objects() {
         let empty_project = ProjectDocument::new("Stale preview");
         let (_, import, assembly) = fixture(b"new mesh", b"source bytes", Transform::identity());
