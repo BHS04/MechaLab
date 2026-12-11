@@ -233,8 +233,6 @@ impl ImportedAssembly {
             }
         }
 
-
-
         Ok(())
     }
 }
