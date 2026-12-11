@@ -492,18 +492,18 @@ fn step_file_unit_scale(name: &str) -> Option<f64> {
 fn resolve_source_length_unit(
     file_units: &[step_xcaf_protocol::StepXcafFileUnit],
     selected_unit: LengthUnit,
-) -> (LengthUnit, Vec<String>) {
+) -> (LengthUnit, Option<f64>, Vec<String>) {
     if file_units.is_empty() {
         let warning = if selected_unit == LengthUnit::Unknown {
-            "The STEP source did not declare a detectable length unit; no source-unit enum is assigned."
+            "The STEP source did not declare a detectable length unit; an explicit unit selection is required."
                 .to_owned()
         } else {
             format!(
-                "The STEP source did not declare a detectable length unit; the explicit {:?} selection is recorded as the source-unit override.",
+                "The STEP source did not declare a detectable length unit; the explicit {:?} selection is used to interpret source coordinates.",
                 selected_unit
             )
         };
-        return (selected_unit, vec![warning]);
+        return (selected_unit, None, vec![warning]);
     }
 
     let names = file_units
@@ -522,18 +522,22 @@ fn resolve_source_length_unit(
     let Some(scales) = scales else {
         return (
             LengthUnit::Unknown,
+            None,
             vec![format!(
                 "{reported_names} At least one declaration has an unrecognized conversion factor; the source unit is recorded as unknown."
             )],
         );
     };
-    let first = scales[0];
+    let Some(first) = scales.first().copied() else {
+        return (LengthUnit::Unknown, None, vec![reported_names]);
+    };
     if scales
         .iter()
         .any(|scale| (scale - first).abs() > first.abs().max(1.0) * 1.0e-9)
     {
         return (
             LengthUnit::Unknown,
+            None,
             vec![format!(
                 "{reported_names} The file uses multiple different length units; a single project source-unit enum would be misleading."
             )],
@@ -544,12 +548,13 @@ fn resolve_source_length_unit(
     if source_unit == LengthUnit::Unknown {
         (
             LengthUnit::Unknown,
+            Some(first),
             vec![format!(
                 "{reported_names} The declared unit scale ({first} m/unit) is not represented by a MechaLab LengthUnit enum; the exact scale is retained in import diagnostics (selected override: {selected_unit:?})."
             )],
         )
     } else {
-        (source_unit, vec![reported_names])
+        (source_unit, Some(first), vec![reported_names])
     }
 }
 
@@ -805,13 +810,27 @@ fn load_step(
     // deliberately separate. STEP transfer may normalize source centimeters,
     // inches, etc. into an internal millimeter document before XCAF exposes
     // the shapes. Geometry and placements use only the latter scale.
-    let (source_unit, mut warnings) =
+    let (source_unit, source_meters_per_unit, mut warnings) =
         resolve_source_length_unit(&bundle.manifest.file_length_units, options.source_unit);
-    let document_meters_per_unit = bundle
-        .manifest
-        .document_meters_per_unit
-        .or_else(|| unit_scale(options.source_unit).ok())
-        .ok_or(ImportError::UnitRequired("STEP"))?;
+    let document_meters_per_unit = if bundle.manifest.file_length_units.is_empty() {
+        // OCCT may still assign its default millimeter unit to an unlabelled
+        // STEP document. That default is not source metadata: an explicit user
+        // selection is required to interpret the unitless source coordinates.
+        unit_scale(options.source_unit).map_err(|_| ImportError::UnitRequired("STEP"))?
+    } else {
+        bundle
+            .manifest
+            .document_meters_per_unit
+            .or(source_meters_per_unit)
+            .or_else(|| {
+                if bundle.manifest.file_length_units.len() == 1 {
+                    unit_scale(options.source_unit).ok()
+                } else {
+                    None
+                }
+            })
+            .ok_or(ImportError::UnitRequired("STEP"))?
+    };
     let meters_per_unit = document_meters_per_unit as f32;
     if !meters_per_unit.is_finite() || meters_per_unit <= 0.0 {
         return Err(ImportError::InvalidModel(
