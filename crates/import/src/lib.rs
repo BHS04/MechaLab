@@ -6,8 +6,11 @@
 
 pub mod assembly;
 
-pub use assembly::{\n    AssemblyValidationError, ImportedAssembly, ImportedDefinition, ImportedOccurrence,\n};
-\nuse mecha_domain::{GeometryFormat, LengthUnit, Transform, UpAxis};
+pub use assembly::{
+    AssemblyValidationError, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
+};
+
+use mecha_domain::{GeometryFormat, LengthUnit, Transform, UpAxis};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
