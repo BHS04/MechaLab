@@ -73,7 +73,10 @@ fn save_as_copies_referenced_content_addressed_objects_and_preserves_identity() 
         .expect("save as without restaging objects");
 
     assert_eq!(load_project(&destination_path).expect("load copy"), project);
-    assert_eq!(load_project(&source_path).expect("source remains intact"), project);
+    assert_eq!(
+        load_project(&source_path).expect("source remains intact"),
+        project
+    );
     assert!(asset_store_path(&destination_path).exists());
     assert_ne!(source_path, destination_path);
 }
@@ -97,7 +100,9 @@ fn invalid_save_does_not_replace_the_last_valid_manifest() {
         original_manifest
     );
     assert_eq!(
-        load_project(&path).expect("last valid project remains loadable").name,
+        load_project(&path)
+            .expect("last valid project remains loadable")
+            .name,
         "Known good project"
     );
 }
