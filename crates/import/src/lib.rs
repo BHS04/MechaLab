@@ -1137,17 +1137,20 @@ mod tests {
             name: "CENTI_METRE".to_owned(),
             meters_per_unit: Some(0.01),
         };
-        let (source_unit, warnings) =
+        let (source_unit, source_scale, warnings) =
             resolve_source_length_unit(&[centimeter], LengthUnit::Unknown);
         assert_eq!(source_unit, LengthUnit::Centimeter);
+        assert_eq!(source_scale, Some(0.01));
         assert!(warnings[0].contains("CENTI_METRE"));
 
         let inch = step_xcaf_protocol::StepXcafFileUnit {
             name: "INCH".to_owned(),
             meters_per_unit: None,
         };
-        let (source_unit, _) = resolve_source_length_unit(&[inch], LengthUnit::Unknown);
+        let (source_unit, source_scale, _) =
+            resolve_source_length_unit(&[inch], LengthUnit::Unknown);
         assert_eq!(source_unit, LengthUnit::Inch);
+        assert_eq!(source_scale, Some(0.0254));
     }
 
     #[cfg(feature = "step-import")]
@@ -1163,19 +1166,38 @@ mod tests {
                 meters_per_unit: None,
             },
         ];
-        let (source_unit, warnings) =
+        let (source_unit, source_scale, warnings) =
             resolve_source_length_unit(&mixed_units, LengthUnit::Millimeter);
         assert_eq!(source_unit, LengthUnit::Unknown);
+        assert_eq!(source_scale, None);
         assert!(warnings[0].contains("multiple different length units"));
 
         let unknown_unit = [step_xcaf_protocol::StepXcafFileUnit {
             name: "PROPRIETARY_LENGTH_UNIT".to_owned(),
             meters_per_unit: None,
         }];
-        let (source_unit, warnings) =
+        let (source_unit, source_scale, warnings) =
             resolve_source_length_unit(&unknown_unit, LengthUnit::Millimeter);
         assert_eq!(source_unit, LengthUnit::Unknown);
+        assert_eq!(source_scale, None);
         assert!(warnings[0].contains("unrecognized conversion factor"));
+    }
+
+    #[cfg(feature = "step-import")]
+    #[test]
+    fn unitless_step_requires_an_explicit_source_unit_selection() {
+        let (source_unit, source_scale, warnings) =
+            resolve_source_length_unit(&[], LengthUnit::Unknown);
+        assert_eq!(source_unit, LengthUnit::Unknown);
+        assert_eq!(source_scale, None);
+        assert!(warnings[0].contains("explicit unit selection is required"));
+
+        let (source_unit, source_scale, warnings) =
+            resolve_source_length_unit(&[], LengthUnit::Centimeter);
+        assert_eq!(source_unit, LengthUnit::Centimeter);
+        assert_eq!(source_scale, None);
+        assert!(warnings[0].contains("explicit Centimeter selection"));
+        assert_eq!(unit_scale(source_unit).unwrap(), 0.01);
     }
 
     #[cfg(feature = "step-import")]
