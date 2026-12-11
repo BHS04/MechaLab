@@ -9,8 +9,8 @@ use mecha_domain::{
     LengthUnit, ProjectDocument, ReferenceFrame, Transform, UpAxis,
 };
 use mecha_import::{
-    CadDefinitionKind, ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition,
-    ImportedOccurrence, import_file,
+    ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
+    import_file,
 };
 use mecha_kinematics::{
     AssemblyBranch, AssemblyModel, Body, FourBarDimensions, FourBarSolution, FourBarSolver, Joint,
