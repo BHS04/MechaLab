@@ -680,59 +680,68 @@ impl MechaLabApp {
                                         ui.weak("Root occurrence");
                                     }
                                 });
-                                let selected_text = match decision.target {
-                                    ReconciliationTarget::AddAsNew => "Add as new".to_owned(),
-                                    ReconciliationTarget::ExistingComponent(component_id) => {
-                                        components
-                                            .iter()
-                                            .find(|component| component.id == component_id)
-                                            .map(|component| format!("Map to: {}", component.name))
-                                            .unwrap_or_else(|| {
-                                                "Mapped component no longer exists".to_owned()
-                                            })
-                                    }
-                                };
-                                egui::ComboBox::from_id_salt((
-                                    "reconciliation-target",
-                                    decision.occurrence_id.as_str(),
-                                ))
-                                .selected_text(selected_text)
-                                .show_ui(ui, |ui| {
-                                    if ui
-                                        .selectable_value(
-                                            &mut decision.target,
-                                            ReconciliationTarget::AddAsNew,
-                                            "Add as new component",
-                                        )
-                                        .changed()
-                                    {
-                                        decisions_changed = true;
-                                    }
-                                    for component in &components {
-                                        let label = format!(
-                                            "Map to: {} ({})",
-                                            component.name,
-                                            component
-                                                .id
-                                                .to_string()
-                                                .chars()
-                                                .take(8)
-                                                .collect::<String>()
-                                        );
+                                if matches!(
+                                    entry.disposition,
+                                    ReconciliationDisposition::Planned(
+                                        ReconciliationAction::PreserveHierarchyNode
+                                    )
+                                ) {
+                                    ui.weak("Assembly node · preserved as source hierarchy only; no rigid body created.");
+                                } else {
+                                    let selected_text = match decision.target {
+                                        ReconciliationTarget::AddAsNew => "Add as new".to_owned(),
+                                        ReconciliationTarget::ExistingComponent(component_id) => {
+                                            components
+                                                .iter()
+                                                .find(|component| component.id == component_id)
+                                                .map(|component| format!("Map to: {}", component.name))
+                                                .unwrap_or_else(|| {
+                                                    "Mapped component no longer exists".to_owned()
+                                                })
+                                        }
+                                    };
+                                    egui::ComboBox::from_id_salt((
+                                        "reconciliation-target",
+                                        decision.occurrence_id.as_str(),
+                                    ))
+                                    .selected_text(selected_text)
+                                    .show_ui(ui, |ui| {
                                         if ui
                                             .selectable_value(
                                                 &mut decision.target,
-                                                ReconciliationTarget::ExistingComponent(
-                                                    component.id,
-                                                ),
-                                                label,
+                                                ReconciliationTarget::AddAsNew,
+                                                "Add as new component",
                                             )
                                             .changed()
                                         {
                                             decisions_changed = true;
                                         }
-                                    }
-                                });
+                                        for component in &components {
+                                            let label = format!(
+                                                "Map to: {} ({})",
+                                                component.name,
+                                                component
+                                                    .id
+                                                    .to_string()
+                                                    .chars()
+                                                    .take(8)
+                                                    .collect::<String>()
+                                            );
+                                            if ui
+                                                .selectable_value(
+                                                    &mut decision.target,
+                                                    ReconciliationTarget::ExistingComponent(
+                                                        component.id,
+                                                    ),
+                                                    label,
+                                                )
+                                                .changed()
+                                            {
+                                                decisions_changed = true;
+                                            }
+                                        }
+                                    });
+                                }
 
                                 let disposition = match &entry.disposition {
                                     ReconciliationDisposition::Unresolved(reason) => {
@@ -750,6 +759,9 @@ impl MechaLabApp {
                                     ReconciliationDisposition::Planned(
                                         ReconciliationAction::AddComponent { .. },
                                     ) => "Add new component".to_owned(),
+                                    ReconciliationDisposition::Planned(
+                                        ReconciliationAction::PreserveHierarchyNode,
+                                    ) => "Preserve source assembly node".to_owned(),
                                 };
                                 ui.small(format!(
                                     "Proposed action: {disposition}. Exact mesh candidates: {}.",
