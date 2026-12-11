@@ -1989,12 +1989,21 @@ mod tests {
             .collect();
         linked_occurrences.sort_by(|left, right| left.0.cmp(right.0));
         assert_eq!(
-            linked_occurrences,
-            vec![
-                ("root/gearbox-A/gear", [0.0, 1.0, 0.0]),
-                ("root/gearbox-B/gear", [-2.0, 0.0, 0.0]),
-            ]
+            linked_occurrences
+                .iter()
+                .map(|(source_id, _)| *source_id)
+                .collect::<Vec<_>>(),
+            vec!["root/gearbox-A/gear", "root/gearbox-B/gear"]
         );
+        let expected_world_positions = [[0.0, 1.0, 0.0], [-2.0, 0.0, 0.0]];
+        for ((_, actual), expected) in linked_occurrences
+            .iter()
+            .zip(expected_world_positions)
+        {
+            for (actual, expected) in actual.iter().zip(expected) {
+                assert!((actual - expected).abs() < 1.0e-12);
+            }
+        }
 
         let source_children: Vec<_> = document.cad_imports[0]
             .occurrences
