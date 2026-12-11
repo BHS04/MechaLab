@@ -470,14 +470,26 @@ mod tests {
 
     #[test]
     fn missing_file_is_a_read_error() {
-        let r = load(Path::new("/nonexistent.step"), [0.5; 3], Purpose::View, &|| false, |_| {});
+        let r = load(
+            Path::new("/nonexistent.step"),
+            [0.5; 3],
+            Purpose::View,
+            &|| false,
+            |_| {},
+        );
         assert!(matches!(r, Err(StepError::Read(_))), "{r:?}");
     }
 
     // a closed window: the helper is killed, nothing comes
     #[test]
     fn cancel() {
-        let r = load(&data("assembly.step"), [0.5; 3], Purpose::View, &|| true, |_| {});
+        let r = load(
+            &data("assembly.step"),
+            [0.5; 3],
+            Purpose::View,
+            &|| true,
+            |_| {},
+        );
         assert!(matches!(r, Err(StepError::Cancelled)), "{r:?}");
     }
 }
