@@ -6,9 +6,9 @@
 
 pub mod reconcile;
 pub use reconcile::{
-    OccurrenceDecision, ReconciliationAction, ReconciliationDisposition, ReconciliationEntry,
-    ReconciliationError, ReconciliationPreview, ReconciliationTarget, ReconciliationTolerance,
-    ReconciliationApplyResult, UnresolvedReason, apply_reconciliation_preview,
+    OccurrenceDecision, ReconciliationAction, ReconciliationApplyResult, ReconciliationDisposition,
+    ReconciliationEntry, ReconciliationError, ReconciliationPreview, ReconciliationTarget,
+    ReconciliationTolerance, UnresolvedReason, apply_reconciliation_preview,
     build_reconciliation_preview,
 };
 
@@ -567,7 +567,11 @@ fn apply_command(
                     )
                     .into());
                 }
-                if document.geometry_assets.iter().any(|existing| existing.id == asset.id) {
+                if document
+                    .geometry_assets
+                    .iter()
+                    .any(|existing| existing.id == asset.id)
+                {
                     return Err(ProjectError::InvalidProject(format!(
                         "geometry asset {} is already registered",
                         asset.id
