@@ -13,8 +13,8 @@ pub use reconcile::{
 };
 
 use mecha_domain::{
-    AssemblyBody, AssemblyJoint, Component, GeometryAsset, ProjectDocument, ReferenceFrame,
-    Transform,
+    AssemblyBody, AssemblyJoint, CadImport, Component, ComponentSourceOccurrence, GeometryAsset,
+    ProjectDocument, ReferenceFrame, Transform,
 };
 use mecha_project::{ProjectError, validate_project};
 use thiserror::Error;
@@ -89,6 +89,16 @@ pub enum DocumentCommand {
     RemoveAssemblyJoint {
         joint_id: Uuid,
     },
+    SetComponentSourceOccurrence {
+        component_id: Uuid,
+        source_occurrence: Option<ComponentSourceOccurrence>,
+    },
+    AddCadImport {
+        cad_import: Box<CadImport>,
+    },
+    RemoveCadImport {
+        cad_import_id: Uuid,
+    },
 }
 
 impl DocumentCommand {
@@ -109,6 +119,9 @@ impl DocumentCommand {
             Self::RemoveReferenceFrame { .. } => "Remove reference frame",
             Self::AddAssemblyJoint { .. } => "Add assembly joint",
             Self::RemoveAssemblyJoint { .. } => "Remove assembly joint",
+            Self::SetComponentSourceOccurrence { .. } => "Set component source occurrence",
+            Self::AddCadImport { .. } => "Add CAD import hierarchy",
+            Self::RemoveCadImport { .. } => "Remove CAD import hierarchy",
         }
     }
 }
@@ -749,6 +762,74 @@ fn apply_command(
                     index: Some(component_index),
                 },
                 affected_ids,
+            })
+        }
+        DocumentCommand::SetComponentSourceOccurrence {
+            component_id,
+            source_occurrence,
+        } => {
+            let component = document
+                .components
+                .iter_mut()
+                .find(|component| component.id == *component_id)
+                .ok_or(SessionError::ComponentNotFound(*component_id))?;
+            let old_source_occurrence =
+                std::mem::replace(&mut component.source_occurrence, source_occurrence.clone());
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::SetComponentSourceOccurrence {
+                    component_id: *component_id,
+                    source_occurrence: old_source_occurrence,
+                },
+                affected_ids: vec![*component_id],
+            })
+        }
+        DocumentCommand::AddCadImport { cad_import } => {
+            let cad_import = (**cad_import).clone();
+            if document
+                .cad_imports
+                .iter()
+                .any(|existing| existing.id == cad_import.id)
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "CAD import {} is already registered",
+                    cad_import.id
+                ))
+                .into());
+            }
+            let cad_import_id = cad_import.id;
+            document.cad_imports.push(cad_import);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveCadImport { cad_import_id },
+                affected_ids: vec![cad_import_id],
+            })
+        }
+        DocumentCommand::RemoveCadImport { cad_import_id } => {
+            if document.components.iter().any(|component| {
+                component
+                    .source_occurrence
+                    .as_ref()
+                    .is_some_and(|source| source.cad_import_id == *cad_import_id)
+            }) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "CAD import {cad_import_id} is still referenced by a component"
+                ))
+                .into());
+            }
+            let index = document
+                .cad_imports
+                .iter()
+                .position(|cad_import| cad_import.id == *cad_import_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "CAD import {cad_import_id} does not exist"
+                    ))
+                })?;
+            let cad_import = document.cad_imports.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddCadImport {
+                    cad_import: Box::new(cad_import),
+                },
+                affected_ids: vec![*cad_import_id],
             })
         }
         DocumentCommand::AddAssemblyBody { body } => {
