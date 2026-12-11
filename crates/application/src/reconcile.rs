@@ -1606,6 +1606,7 @@ mod tests {
             parent_occurrence_id: None,
             transform: Transform::identity(),
         });
+        import.assembly = Some(assembly.clone());
         let decisions = vec![
             OccurrenceDecision {
                 occurrence_id: "occurrence-1".to_owned(),
@@ -1642,7 +1643,7 @@ mod tests {
     #[test]
     fn repeated_new_occurrences_share_one_geometry_asset_and_one_ground() {
         let empty_project = ProjectDocument::new("Repeated part import");
-        let (_, import, mut assembly) =
+        let (_, mut import, mut assembly) =
             fixture(b"repeated mesh", b"source bytes", Transform::identity());
         assembly.occurrences.push(ImportedOccurrence {
             source_id: "occurrence-2".to_owned(),
@@ -1654,6 +1655,7 @@ mod tests {
                 ..Transform::identity()
             },
         });
+        import.assembly = Some(assembly.clone());
         let decisions = vec![
             OccurrenceDecision {
                 occurrence_id: "occurrence-1".to_owned(),
@@ -2098,6 +2100,30 @@ mod tests {
         ));
         assert_eq!(session.document().name, "Changed project");
         assert_eq!(session.revision(), 1);
+    }
+
+    #[test]
+    fn apply_rejects_a_supplied_assembly_that_differs_from_import_result() {
+        let empty_project = ProjectDocument::new("Mismatched import assembly");
+        let (_, import, mut assembly) =
+            fixture(b"same mesh", b"source bytes", Transform::identity());
+        assembly.occurrences[0].name = "Tampered occurrence name".to_owned();
+        let reviewed = preview(
+            &empty_project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .expect("a read-only preview may inspect a caller-provided assembly");
+        let mut session = DocumentSession::new_clean(empty_project.clone()).unwrap();
+
+        assert!(matches!(
+            apply(&mut session, 0, &import, &assembly, &reviewed),
+            Err(ReconciliationError::PreviewMismatch(message))
+                if message.contains("exact source assembly")
+        ));
+        assert_eq!(session.document(), &empty_project);
+        assert_eq!(session.revision(), 0);
     }
 
     #[test]
