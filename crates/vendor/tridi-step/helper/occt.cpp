@@ -980,11 +980,16 @@ extern "C" int tridi_step_xcaf_bundle(
 
 constexpr int XCAF_FIXTURE_USAGE = 64;
 
+// Interface_Static is process-global in OCCT 7.9. Serialize test-fixture
+// writers so parallel unit tests cannot cross-contaminate output-unit settings.
+static std::mutex xcaf_fixture_writer_mutex;
+
 // Test-only fixture generator. It deliberately writes a real STEP/XCAF
 // assembly: one root assembly instantiates the same subassembly twice; that
 // subassembly contains one multi-solid part definition. A second free part
 // provides an independent root shape for multiple-root coverage.
 extern "C" int tridi_step_write_xcaf_test_fixture(const char *path, double meters_per_unit) {
+    const std::lock_guard<std::mutex> fixture_writer_lock(xcaf_fixture_writer_mutex);
     if (path == nullptr || *path == '\0' || !std::isfinite(meters_per_unit)
         || meters_per_unit <= 0.0) {
         return XCAF_FIXTURE_USAGE;
