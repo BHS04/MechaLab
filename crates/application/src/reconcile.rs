@@ -962,6 +962,7 @@ mod tests {
             occurrences: vec![ImportedOccurrence {
                 source_id: "occurrence-1".to_owned(),
                 definition_id: "definition-1".to_owned(),
+                name: "Incoming part".to_owned(),
                 parent_occurrence_id: None,
                 transform,
             }],
