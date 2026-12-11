@@ -354,16 +354,15 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 joint.id
             )));
         }
-        if let Some(limits) = &joint.limits {
-            if !limits.minimum.is_finite()
+        if let Some(limits) = &joint.limits
+            && (!limits.minimum.is_finite()
                 || !limits.maximum.is_finite()
-                || limits.minimum > limits.maximum
-            {
-                return Err(ProjectError::InvalidProject(format!(
-                    "joint {} has invalid limits",
-                    joint.id
-                )));
-            }
+                || limits.minimum > limits.maximum)
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "joint {} has invalid limits",
+                joint.id
+            )));
         }
     }
     Ok(())
