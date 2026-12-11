@@ -21,15 +21,29 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_FRAME_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[cfg(feature = "test-fixtures")]
-/// Generate a deterministic STEP/XCAF hierarchy fixture using the same OCCT
-/// runtime and writer family as the production importer.
-///
-/// This is exposed only for MechaLab's opt-in integration-test feature.
+/// Generate a deterministic millimeter STEP/XCAF hierarchy fixture using the
+/// same OCCT runtime and writer family as the production importer.
 pub fn create_nested_assembly_test_fixture(path: &Path) -> StepResult<()> {
+    create_nested_assembly_test_fixture_with_unit(path, 0.001)
+}
+
+#[cfg(feature = "test-fixtures")]
+/// Generate a nested STEP/XCAF fixture whose source length unit is configured
+/// by its meters-per-unit scale. Used to test non-millimeter conversions.
+pub fn create_nested_assembly_test_fixture_with_unit(
+    path: &Path,
+    meters_per_unit: f64,
+) -> StepResult<()> {
+    if !meters_per_unit.is_finite() || meters_per_unit <= 0.0 {
+        return Err(StepError::Failed {
+            message: "invalid XCAF fixture unit scale".to_owned(),
+        });
+    }
     let mut command = helper::command().map_err(StepError::Helper)?;
     command
         .arg("--write-xcaf-test-fixture")
         .arg(path)
+        .arg(format!("{meters_per_unit:.17}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
