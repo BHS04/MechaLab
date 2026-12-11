@@ -1383,10 +1383,7 @@ mod tests {
         project.cad_imports[0].occurrences.push(CadOccurrence {
             source_id: format!("assembly-{MAX_CAD_OCCURRENCE_DEPTH}"),
             definition_id: "assembly-definition".to_owned(),
-            parent_occurrence_id: Some(format!(
-                "assembly-{}",
-                MAX_CAD_OCCURRENCE_DEPTH - 1
-            )),
+            parent_occurrence_id: Some(format!("assembly-{}", MAX_CAD_OCCURRENCE_DEPTH - 1)),
             name: "Over-depth assembly".to_owned(),
             transform_local_to_parent: Transform::identity(),
         });
