@@ -756,7 +756,14 @@ fn load_step(
         .validate(parts.len())
         .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
 
-    let mut warnings = Vec::new();
+    let mut warnings = vec![
+        format!(
+            "STEP XCAF backend: OCCT {}, helper {}.",
+            bundle.manifest.backend.occt_version,
+            bundle.manifest.backend.helper_version
+        ),
+        "Source CAD mates/constraints are not imported and no kinematic joints are inferred.".to_owned(),
+    ];
     if document_unit.is_none() {
         warnings.push(
             "The STEP document did not expose a length unit; the explicit import unit selection was used."
