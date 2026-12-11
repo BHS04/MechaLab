@@ -266,9 +266,7 @@ pub fn build_reconciliation_preview(
             })
             .unwrap_or_default();
 
-        let disposition = if let Some(target) =
-            decisions_by_occurrence.get(&occurrence.source_id)
-        {
+        let disposition = if let Some(target) = decisions_by_occurrence.get(&occurrence.source_id) {
             if occurrence.parent_occurrence_id.is_some() {
                 return Err(ReconciliationError::NestedOccurrenceNotRepresentable(
                     occurrence.source_id.clone(),
