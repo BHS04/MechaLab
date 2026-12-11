@@ -1433,7 +1433,7 @@ mod tests {
             &decision(ReconciliationTarget::AddAsNew),
         )
         .unwrap();
-        let mut session = DocumentSession::new_clean(empty_project.clone());
+        let mut session = DocumentSession::new_clean(empty_project.clone()).unwrap();
         session
             .execute(
                 DocumentCommand::RenameProject {
