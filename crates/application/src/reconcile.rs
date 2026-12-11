@@ -1460,7 +1460,7 @@ mod tests {
         let (project, import, assembly) =
             fixture(b"same mesh", b"source bytes", Transform::identity());
         let unresolved = preview(&project, &import, &assembly, &[]).unwrap();
-        let mut session = DocumentSession::new_clean(project.clone());
+        let mut session = DocumentSession::new_clean(project.clone()).unwrap();
         assert!(matches!(
             apply(&mut session, 0, &import, &assembly, &unresolved),
             Err(ReconciliationError::UnresolvedPreview(_))
