@@ -1,6 +1,6 @@
 # ADR-0013 — STEP Assembly Structure and Geometry Correlation
 
-**Status:** Accepted investigation boundary; implementation direction selected, fixture acceptance still open.
+**Status:** Direction accepted; XCAF helper prototype implemented on `work/step-xcaf-helper`; fixture acceptance and project-schema integration remain open.
 
 ## Context
 
@@ -29,7 +29,9 @@ The preferred implementation is to extend or maintain a MechaLab-compatible fork
 
 The existing `stepq` proof of concept remains useful as an independent Part 21 metadata cross-check and parser fixture generator. It is not the production source of occurrence-to-geometry correlation.
 
-The current public `tridi-step` API remains geometry-only until the extended protocol and MechaLab adapter pass the fixture gate below. No current STEP import fidelity claim changes as a result of this source inspection.
+The MechaLab branch now vendors the `tridi-step` helper under `crates/vendor/tridi-step`, preserving its embedded, killable process and OCCT build detection. A new `--xcaf` helper mode emits a versioned `MLXCAF01` frame with unique XCAF definitions, path-qualified occurrences, local transforms, document-unit scale and one local-coordinate `MLMESH01` mesh per geometry-bearing definition. The Rust side checks the source digest before and after extraction, bounds the helper response, decodes/validates the manifest, and builds the existing `ImportedAssembly` staging model. The existing geometry-only API remains available within the vendored crate.
+
+The optional `step-import` path now uses this XCAF prototype rather than the flattened public `tridi-step::load` callback. The desktop review consumes the actual source assembly tree. This is still a prototype: only cube and repeated-part fixtures have been added; CI validation on the supported OCCT build is pending. The current project schema cannot persist nested occurrence parents, face/instance appearance is not retained, source mates are not imported, and AP schema detection is not yet implemented. Therefore this branch does not yet satisfy the full assembly-import acceptance gate.
 
 ## Required bridge behavior
 
@@ -100,4 +102,4 @@ STEP source mates and constraints are not imported by this bridge. They remain u
 
 The implementation is approved only after the fixtures pass identity, hierarchy, placement, repeated-instance, multi-solid, unit-conversion, information-loss and resource-limit tests.
 
-Until then, the STEP importer must keep emitting its explicit geometry-only fidelity warning. The current desktop review flow may continue to stage flat mesh parts, but it must not advertise a reconstructed mechanical assembly.
+The branch prototype returns STEP definition/occurrence structure to the import review and must identify its fidelity limitations. Nested assembly application remains blocked by schema v2; review is not the same as project persistence. Do not claim that STEP mates, face/instance appearance, parametric B-rep, or complete source-unit declarations are preserved. The production acceptance gate remains open until the required fixture matrix and schema changes pass.
