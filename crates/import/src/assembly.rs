@@ -27,6 +27,7 @@ pub struct ImportedOccurrence {
     /// Stable occurrence identifier, not the definition identifier.
     pub source_id: String,
     pub definition_id: String,
+    pub name: String,
     /// Parent occurrence ID; `None` marks a root occurrence.
     pub parent_occurrence_id: Option<String>,
     /// Maps occurrence-local coordinates into its parent occurrence frame.
@@ -265,6 +266,7 @@ mod tests {
         ImportedOccurrence {
             source_id: id.to_owned(),
             definition_id: definition.to_owned(),
+            name: id.to_owned(),
             parent_occurrence_id: parent.map(str::to_owned),
             transform,
         }
