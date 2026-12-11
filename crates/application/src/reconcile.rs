@@ -455,14 +455,9 @@ fn validate_mesh_payload(part: &mecha_import::ImportedPart) -> bool {
         return false;
     }
     let index_chunks = bytes[vertex_end..].as_chunks::<4>().0;
-    if index_chunks
+    !index_chunks
         .iter()
         .any(|chunk| u32::from_le_bytes(*chunk) as u64 >= vertex_count)
-    {
-        return false;
-    }
-
-    true
 }
 
 fn validate_import_result(import: &ImportResult) -> Result<(), ReconciliationError> {
