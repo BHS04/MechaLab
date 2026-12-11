@@ -797,10 +797,11 @@ fn load_step(
         .map(|definition| ImportedDefinition {
             source_id: definition.source_id.clone(),
             name: definition.name.clone(),
-            kind: match definition.kind.as_str() {
-                "assembly" => CadDefinitionKind::Assembly,
-                "part" => CadDefinitionKind::Part,
-                _ => unreachable!("the XCAF protocol validates definition kinds"),
+            kind: match definition.kind {
+                step_xcaf_protocol::StepXcafDefinitionKind::Assembly => {
+                    CadDefinitionKind::Assembly
+                }
+                step_xcaf_protocol::StepXcafDefinitionKind::Part => CadDefinitionKind::Part,
             },
             geometry_part_index: definition
                 .geometry_record_id
