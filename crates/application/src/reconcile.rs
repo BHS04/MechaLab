@@ -1796,8 +1796,8 @@ mod tests {
         mecha_project::save_project_with_assets(&path, &document, &applied.staged_asset_objects)
             .expect("persist CAD hierarchy and sidecar objects");
         assert_eq!(
-            mecha_project::load_project(&path).expect("reopen nested CAD document"),
-            document
+            &mecha_project::load_project(&path).expect("reopen nested CAD document"),
+            &document
         );
 
         let before_undo = document.clone();
