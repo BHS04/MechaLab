@@ -1,7 +1,7 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, GeometryAsset, ProjectDocument, PROJECT_FORMAT, Transform,
+    CURRENT_SCHEMA_VERSION, GeometryAsset, PROJECT_FORMAT, ProjectDocument, Transform,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -20,12 +20,18 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Debug, Error)]
 pub enum ProjectError {
     #[error("I/O error at {path}: {source}")]
-    Io { path: PathBuf, #[source] source: std::io::Error },
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("Project JSON is invalid: {0}")]
     Json(#[from] serde_json::Error),
     #[error("Unsupported project format: {0}")]
     UnsupportedFormat(String),
-    #[error("Unsupported project schema version {found}; this build supports versions 1 through {supported}")]
+    #[error(
+        "Unsupported project schema version {found}; this build supports versions 1 through {supported}"
+    )]
     UnsupportedSchema { found: u32, supported: u32 },
     #[error("Invalid project: {0}")]
     InvalidProject(String),
@@ -36,7 +42,10 @@ pub enum ProjectError {
 }
 
 fn io_error(path: &Path, source: std::io::Error) -> ProjectError {
-    ProjectError::Io { path: path.to_path_buf(), source }
+    ProjectError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,34 +75,46 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 fn is_sha256(value: &str) -> bool {
     value.len() == 64
-        && value.as_bytes().iter().all(|byte| {
-            byte.is_ascii_digit() || (b'a'..=b'f').contains(byte)
-        })
+        && value
+            .as_bytes()
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
 }
 
 fn validate_transform(transform: &Transform, context: &str) -> Result<(), ProjectError> {
-    let finite = transform.position_m.iter()
+    let finite = transform
+        .position_m
+        .iter()
         .chain(transform.rotation_xyzw.iter())
         .chain(transform.scale.iter())
         .all(|value| value.is_finite());
     if !finite {
-        return Err(ProjectError::InvalidProject(format!("{context} has a non-finite transform")));
+        return Err(ProjectError::InvalidProject(format!(
+            "{context} has a non-finite transform"
+        )));
     }
     let [x, y, z, w] = transform.rotation_xyzw;
     let norm = (x * x + y * y + z * z + w * w).sqrt();
     if (norm - 1.0).abs() > 1.0e-3 {
-        return Err(ProjectError::InvalidProject(format!("{context} has a non-normalized quaternion")));
+        return Err(ProjectError::InvalidProject(format!(
+            "{context} has a non-normalized quaternion"
+        )));
     }
     if transform.scale.iter().any(|scale| *scale <= 0.0) {
-        return Err(ProjectError::InvalidProject(format!("{context} must have positive scale")));
+        return Err(ProjectError::InvalidProject(format!(
+            "{context} must have positive scale"
+        )));
     }
     Ok(())
 }
 
 fn migrate_v1_value(mut value: Value) -> Result<Value, ProjectError> {
-    let object = value.as_object_mut()
+    let object = value
+        .as_object_mut()
         .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
-    let version = object.get("schema_version").and_then(Value::as_u64)
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
         .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
     if version != 1 {
         return Err(ProjectError::UnsupportedSchema {
@@ -103,25 +124,46 @@ fn migrate_v1_value(mut value: Value) -> Result<Value, ProjectError> {
     }
 
     const PROJECT_FIELDS: &[&str] = &[
-        "format", "schema_version", "project_id", "name", "created_at_unix_ms", "components",
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
     ];
-    if object.keys().any(|key| !PROJECT_FIELDS.contains(&key.as_str())) {
-        return Err(ProjectError::InvalidProject("schema v1 contains an unknown field".to_owned()));
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS.contains(&key.as_str()))
+    {
+        return Err(ProjectError::InvalidProject(
+            "schema v1 contains an unknown field".to_owned(),
+        ));
     }
 
-    let components = object.get_mut("components").and_then(Value::as_array_mut)
+    let components = object
+        .get_mut("components")
+        .and_then(Value::as_array_mut)
         .ok_or_else(|| ProjectError::InvalidProject("components must be an array".to_owned()))?;
     for component in components {
-        let item = component.as_object_mut()
-            .ok_or_else(|| ProjectError::InvalidProject("component must be an object".to_owned()))?;
+        let item = component.as_object_mut().ok_or_else(|| {
+            ProjectError::InvalidProject("component must be an object".to_owned())
+        })?;
         const COMPONENT_FIELDS: &[&str] = &["id", "name", "kind", "transform"];
-        if item.keys().any(|key| !COMPONENT_FIELDS.contains(&key.as_str())) {
-            return Err(ProjectError::InvalidProject("schema v1 component contains an unknown field".to_owned()));
+        if item
+            .keys()
+            .any(|key| !COMPONENT_FIELDS.contains(&key.as_str()))
+        {
+            return Err(ProjectError::InvalidProject(
+                "schema v1 component contains an unknown field".to_owned(),
+            ));
         }
         item.insert("geometry_asset_id".to_owned(), Value::Null);
     }
 
-    object.insert("schema_version".to_owned(), Value::from(CURRENT_SCHEMA_VERSION));
+    object.insert(
+        "schema_version".to_owned(),
+        Value::from(CURRENT_SCHEMA_VERSION),
+    );
     for field in ["geometry_assets", "bodies", "reference_frames", "joints"] {
         object.insert(field.to_owned(), Value::Array(Vec::new()));
     }
@@ -131,15 +173,19 @@ fn migrate_v1_value(mut value: Value) -> Result<Value, ProjectError> {
 /// Parse schema v1/v2 data and return a schema-v2 in-memory project.
 pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
     let value: Value = serde_json::from_str(contents)?;
-    let version = value.get("schema_version").and_then(Value::as_u64)
+    let version = value
+        .get("schema_version")
+        .and_then(Value::as_u64)
         .ok_or_else(|| ProjectError::InvalidProject("missing schema_version".to_owned()))?;
     let value = match version {
         1 => migrate_v1_value(value)?,
         2 => value,
-        other => return Err(ProjectError::UnsupportedSchema {
-            found: u32::try_from(other).unwrap_or(u32::MAX),
-            supported: CURRENT_SCHEMA_VERSION,
-        }),
+        other => {
+            return Err(ProjectError::UnsupportedSchema {
+                found: u32::try_from(other).unwrap_or(u32::MAX),
+                supported: CURRENT_SCHEMA_VERSION,
+            });
+        }
     };
     let project: ProjectDocument = serde_json::from_value(value)?;
     validate_project(&project)?;
@@ -148,14 +194,18 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
 
 fn validate_name(name: &str, kind: &str) -> Result<(), ProjectError> {
     if name.trim().is_empty() {
-        return Err(ProjectError::InvalidProject(format!("{kind} name cannot be empty")));
+        return Err(ProjectError::InvalidProject(format!(
+            "{kind} name cannot be empty"
+        )));
     }
     Ok(())
 }
 
 fn insert_id(ids: &mut HashSet<Uuid>, id: Uuid) -> Result<(), ProjectError> {
     if !ids.insert(id) {
-        return Err(ProjectError::InvalidProject(format!("duplicate persistent ID {id}")));
+        return Err(ProjectError::InvalidProject(format!(
+            "duplicate persistent ID {id}"
+        )));
     }
     Ok(())
 }
@@ -194,12 +244,21 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         insert_id(&mut ids, asset.id)?;
         asset_ids.insert(asset.id);
         if !is_sha256(&asset.source_sha256) || !is_sha256(&asset.mesh_sha256) {
-            return Err(ProjectError::InvalidProject(format!("asset {} has invalid SHA-256 metadata", asset.id)));
+            return Err(ProjectError::InvalidProject(format!(
+                "asset {} has invalid SHA-256 metadata",
+                asset.id
+            )));
         }
-        if asset.source_byte_length == 0 || asset.mesh_byte_length == 0
-            || asset.vertex_count == 0 || asset.index_count == 0 || asset.index_count % 3 != 0
+        if asset.source_byte_length == 0
+            || asset.mesh_byte_length == 0
+            || asset.vertex_count == 0
+            || asset.index_count == 0
+            || asset.index_count % 3 != 0
         {
-            return Err(ProjectError::InvalidProject(format!("asset {} has invalid byte or mesh counts", asset.id)));
+            return Err(ProjectError::InvalidProject(format!(
+                "asset {} has invalid byte or mesh counts",
+                asset.id
+            )));
         }
     }
 
@@ -208,7 +267,8 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         if let Some(asset_id) = component.geometry_asset_id {
             if !asset_ids.contains(&asset_id) {
                 return Err(ProjectError::InvalidProject(format!(
-                    "component {} references missing geometry asset {asset_id}", component.id
+                    "component {} references missing geometry asset {asset_id}",
+                    component.id
                 )));
             }
             referenced_assets.insert(asset_id);
@@ -216,7 +276,10 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
     }
     for asset in &project.geometry_assets {
         if !referenced_assets.contains(&asset.id) {
-            return Err(ProjectError::InvalidProject(format!("asset {} is unreferenced", asset.id)));
+            return Err(ProjectError::InvalidProject(format!(
+                "asset {} is unreferenced",
+                asset.id
+            )));
         }
     }
 
@@ -234,12 +297,14 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         insert_id(&mut ids, body.id)?;
         if !component_ids.contains(&body.component_id) {
             return Err(ProjectError::InvalidProject(format!(
-                "body {} references missing component {}", body.id, body.component_id
+                "body {} references missing component {}",
+                body.id, body.component_id
             )));
         }
         if !body_components.insert(body.component_id) {
             return Err(ProjectError::InvalidProject(format!(
-                "component {} is linked to multiple rigid bodies", body.component_id
+                "component {} is linked to multiple rigid bodies",
+                body.component_id
             )));
         }
         body_ids.insert(body.id);
@@ -251,7 +316,8 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         insert_id(&mut ids, frame.id)?;
         if !body_ids.contains(&frame.body_id) {
             return Err(ProjectError::InvalidProject(format!(
-                "frame {} references missing body {}", frame.id, frame.body_id
+                "frame {} references missing body {}",
+                frame.id, frame.body_id
             )));
         }
         validate_transform(&frame.transform, &format!("frame {}", frame.id))?;
@@ -265,24 +331,38 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             || !body_ids.contains(&joint.body_a_id)
             || !body_ids.contains(&joint.body_b_id)
         {
-            return Err(ProjectError::InvalidProject(format!("joint {} has invalid body endpoints", joint.id)));
+            return Err(ProjectError::InvalidProject(format!(
+                "joint {} has invalid body endpoints",
+                joint.id
+            )));
         }
-        let frame_a = project.reference_frames.iter().find(|frame| frame.id == joint.frame_a_id);
-        let frame_b = project.reference_frames.iter().find(|frame| frame.id == joint.frame_b_id);
+        let frame_a = project
+            .reference_frames
+            .iter()
+            .find(|frame| frame.id == joint.frame_a_id);
+        let frame_b = project
+            .reference_frames
+            .iter()
+            .find(|frame| frame.id == joint.frame_b_id);
         if frame_a.is_none_or(|frame| frame.body_id != joint.body_a_id)
             || frame_b.is_none_or(|frame| frame.body_id != joint.body_b_id)
             || !frame_ids.contains(&joint.frame_a_id)
             || !frame_ids.contains(&joint.frame_b_id)
         {
             return Err(ProjectError::InvalidProject(format!(
-                "joint {} has missing or incorrectly owned mating frames", joint.id
+                "joint {} has missing or incorrectly owned mating frames",
+                joint.id
             )));
         }
         if let Some(limits) = &joint.limits {
-            if !limits.minimum.is_finite() || !limits.maximum.is_finite()
+            if !limits.minimum.is_finite()
+                || !limits.maximum.is_finite()
                 || limits.minimum > limits.maximum
             {
-                return Err(ProjectError::InvalidProject(format!("joint {} has invalid limits", joint.id)));
+                return Err(ProjectError::InvalidProject(format!(
+                    "joint {} has invalid limits",
+                    joint.id
+                )));
             }
         }
     }
@@ -294,9 +374,11 @@ pub fn normalize_project_path(mut path: PathBuf) -> Result<PathBuf, ProjectError
     match path.extension().and_then(|extension| extension.to_str()) {
         None => path.set_extension("json"),
         Some(extension) if extension.eq_ignore_ascii_case("json") => {}
-        Some(extension) => return Err(ProjectError::InvalidProject(format!(
-            "unsupported project extension .{extension}; MechaLab projects currently use .json"
-        ))),
+        Some(extension) => {
+            return Err(ProjectError::InvalidProject(format!(
+                "unsupported project extension .{extension}; MechaLab projects currently use .json"
+            )));
+        }
     }
     Ok(path)
 }
@@ -315,14 +397,20 @@ fn object_path(store: &Path, digest: &str) -> PathBuf {
 fn write_object(store: &Path, object: &AssetObject) -> Result<(), ProjectError> {
     let actual = sha256_hex(&object.bytes);
     if !is_sha256(&object.sha256) || actual != object.sha256 {
-        return Err(ProjectError::AssetHashMismatch { expected: object.sha256.clone(), actual });
+        return Err(ProjectError::AssetHashMismatch {
+            expected: object.sha256.clone(),
+            actual,
+        });
     }
     let destination = object_path(store, &object.sha256);
     if destination.exists() {
         let existing = fs::read(&destination).map_err(|source| io_error(&destination, source))?;
         let actual = sha256_hex(&existing);
         if actual != object.sha256 {
-            return Err(ProjectError::AssetHashMismatch { expected: object.sha256.clone(), actual });
+            return Err(ProjectError::AssetHashMismatch {
+                expected: object.sha256.clone(),
+                actual,
+            });
         }
         return Ok(());
     }
@@ -333,10 +421,15 @@ fn write_object(store: &Path, object: &AssetObject) -> Result<(), ProjectError> 
     temp_name.push(format!(".{}.tmp", Uuid::new_v4()));
     let temporary = PathBuf::from(temp_name);
     let result = (|| -> Result<(), ProjectError> {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
             .map_err(|source| io_error(&temporary, source))?;
-        file.write_all(&object.bytes).map_err(|source| io_error(&temporary, source))?;
-        file.sync_all().map_err(|source| io_error(&temporary, source))?;
+        file.write_all(&object.bytes)
+            .map_err(|source| io_error(&temporary, source))?;
+        file.sync_all()
+            .map_err(|source| io_error(&temporary, source))?;
         fs::rename(&temporary, &destination).map_err(|source| io_error(&destination, source))?;
         Ok(())
     })();
@@ -357,21 +450,30 @@ fn verify_object(store: &Path, digest: &str, expected_length: u64) -> Result<(),
     })?;
     if metadata.len() != expected_length {
         return Err(ProjectError::InvalidProject(format!(
-            "object {digest} has length {}, expected {expected_length}", metadata.len()
+            "object {digest} has length {}, expected {expected_length}",
+            metadata.len()
         )));
     }
     let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
     let actual = sha256_hex(&bytes);
     if actual != digest {
-        return Err(ProjectError::AssetHashMismatch { expected: digest.to_owned(), actual });
+        return Err(ProjectError::AssetHashMismatch {
+            expected: digest.to_owned(),
+            actual,
+        });
     }
     Ok(())
 }
 
 fn verify_project_objects(path: &Path, project: &ProjectDocument) -> Result<(), ProjectError> {
     let store = asset_store_path(path);
-    for GeometryAsset { source_sha256, source_byte_length, mesh_sha256, mesh_byte_length, .. }
-        in &project.geometry_assets
+    for GeometryAsset {
+        source_sha256,
+        source_byte_length,
+        mesh_sha256,
+        mesh_byte_length,
+        ..
+    } in &project.geometry_assets
     {
         verify_object(&store, source_sha256, *source_byte_length)?;
         verify_object(&store, mesh_sha256, *mesh_byte_length)?;
@@ -397,7 +499,9 @@ pub fn save_project_with_assets_from(
     source_project: Option<&Path>,
 ) -> Result<(), ProjectError> {
     validate_project(project)?;
-    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
 
@@ -418,10 +522,13 @@ pub fn save_project_with_assets_from(
                     verify_object(&source_store, digest, byte_length)?;
                     let bytes = fs::read(object_path(&source_store, digest))
                         .map_err(|source| io_error(&object_path(&source_store, digest), source))?;
-                    write_object(&store, &AssetObject {
-                        sha256: digest.clone(),
-                        bytes,
-                    })?;
+                    write_object(
+                        &store,
+                        &AssetObject {
+                            sha256: digest.clone(),
+                            bytes,
+                        },
+                    )?;
                 }
             }
         }
@@ -430,19 +537,26 @@ pub fn save_project_with_assets_from(
 
     let serialized = serde_json::to_vec_pretty(project)?;
     if serialized.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(ProjectError::InvalidProject("manifest exceeds 64 MiB".to_owned()));
+        return Err(ProjectError::InvalidProject(
+            "manifest exceeds 64 MiB".to_owned(),
+        ));
     }
-    let name = path.file_name().ok_or_else(|| {
-        ProjectError::InvalidProject("project path has no file name".to_owned())
-    })?.to_string_lossy();
+    let name = path
+        .file_name()
+        .ok_or_else(|| ProjectError::InvalidProject("project path has no file name".to_owned()))?
+        .to_string_lossy();
     let temp_path = parent.join(format!(".{name}.{}.tmp", Uuid::new_v4()));
     let result = (|| -> Result<(), ProjectError> {
         let mut file = File::create(&temp_path).map_err(|source| io_error(&temp_path, source))?;
-        file.write_all(&serialized).map_err(|source| io_error(&temp_path, source))?;
-        file.sync_all().map_err(|source| io_error(&temp_path, source))?;
+        file.write_all(&serialized)
+            .map_err(|source| io_error(&temp_path, source))?;
+        file.sync_all()
+            .map_err(|source| io_error(&temp_path, source))?;
         fs::rename(&temp_path, path).map_err(|source| io_error(path, source))?;
         if let Ok(directory) = File::open(parent) {
-            directory.sync_all().map_err(|source| io_error(parent, source))?;
+            directory
+                .sync_all()
+                .map_err(|source| io_error(parent, source))?;
         }
         Ok(())
     })();
@@ -458,7 +572,9 @@ pub fn save_project(path: &Path, project: &ProjectDocument) -> Result<(), Projec
 pub fn load_project(path: &Path) -> Result<ProjectDocument, ProjectError> {
     let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
     if metadata.len() > MAX_MANIFEST_BYTES {
-        return Err(ProjectError::InvalidProject("manifest exceeds 64 MiB".to_owned()));
+        return Err(ProjectError::InvalidProject(
+            "manifest exceeds 64 MiB".to_owned(),
+        ));
     }
     let contents = fs::read_to_string(path).map_err(|source| io_error(path, source))?;
     let project = deserialize_project(&contents)?;
@@ -482,12 +598,21 @@ mod tests {
         let source = AssetObject::from_bytes(b"source-data".to_vec());
         let mesh = AssetObject::from_bytes(b"mesh-data".to_vec());
         let asset = GeometryAsset {
-            id: Uuid::new_v4(), name: "Part".into(), source_file_name: "part.obj".into(),
-            source_format: GeometryFormat::Obj, source_sha256: source.sha256.clone(),
-            source_byte_length: source.bytes.len() as u64, mesh_sha256: mesh.sha256.clone(),
-            mesh_byte_length: mesh.bytes.len() as u64, vertex_count: 3, index_count: 3,
-            source_unit: LengthUnit::Millimeter, source_up_axis: UpAxis::Z,
-            importer: "mecha-import".into(), importer_version: "0.1.0".into(), warnings: vec![],
+            id: Uuid::new_v4(),
+            name: "Part".into(),
+            source_file_name: "part.obj".into(),
+            source_format: GeometryFormat::Obj,
+            source_sha256: source.sha256.clone(),
+            source_byte_length: source.bytes.len() as u64,
+            mesh_sha256: mesh.sha256.clone(),
+            mesh_byte_length: mesh.bytes.len() as u64,
+            vertex_count: 3,
+            index_count: 3,
+            source_unit: LengthUnit::Millimeter,
+            source_up_axis: UpAxis::Z,
+            importer: "mecha-import".into(),
+            importer_version: "0.1.0".into(),
+            warnings: vec![],
         };
         (asset, vec![source, mesh])
     }
@@ -523,7 +648,12 @@ mod tests {
         let frame_a = ReferenceFrame::new("A", body_a.id, Transform::identity());
         let frame_b = ReferenceFrame::new("B", body_b.id, Transform::identity());
         let joint = AssemblyJoint::new(
-            "Hinge", JointType::Revolute, body_a.id, body_b.id, frame_a.id, frame_b.id,
+            "Hinge",
+            JointType::Revolute,
+            body_a.id,
+            body_b.id,
+            frame_a.id,
+            frame_b.id,
         );
         project.components.extend([a, b]);
         project.bodies.extend([body_a, body_b]);
@@ -542,13 +672,20 @@ mod tests {
         project.components.push(component);
         project.geometry_assets.push(asset.clone());
         project.bodies.push(body.clone());
-        project.reference_frames.push(ReferenceFrame::new("Origin", body.id, Transform::identity()));
+        project.reference_frames.push(ReferenceFrame::new(
+            "Origin",
+            body.id,
+            Transform::identity(),
+        ));
         save_project_with_assets(&path, &project, &objects).expect("save assets");
         assert_eq!(load_project(&path).expect("load assets"), project);
 
         let object = object_path(&asset_store_path(&path), &asset.source_sha256);
         fs::write(&object, b"tampered").expect("tamper");
-        assert!(matches!(load_project(&path), Err(ProjectError::AssetHashMismatch { .. })));
+        assert!(matches!(
+            load_project(&path),
+            Err(ProjectError::AssetHashMismatch { .. })
+        ));
         fs::remove_file(&path).unwrap();
         let _ = fs::remove_dir_all(asset_store_path(&path));
     }
@@ -563,8 +700,15 @@ mod tests {
         project.components.push(component);
         project.geometry_assets.push(asset);
         project.bodies.push(body.clone());
-        project.reference_frames.push(ReferenceFrame::new("Origin", body.id, Transform::identity()));
-        assert!(matches!(save_project(&path, &project), Err(ProjectError::MissingAssetObject(_))));
+        project.reference_frames.push(ReferenceFrame::new(
+            "Origin",
+            body.id,
+            Transform::identity(),
+        ));
+        assert!(matches!(
+            save_project(&path, &project),
+            Err(ProjectError::MissingAssetObject(_))
+        ));
         assert!(!path.exists());
         let _ = fs::remove_dir_all(asset_store_path(&path));
     }

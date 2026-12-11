@@ -73,9 +73,13 @@ pub enum ImportError {
     },
     #[error("Unsupported import format for file extension {0}")]
     UnsupportedFormat(String),
-    #[error("This build does not include the optional STEP/Open CASCADE reader. Build with the step-import feature and install the Open CASCADE development libraries.")]
+    #[error(
+        "This build does not include the optional STEP/Open CASCADE reader. Build with the step-import feature and install the Open CASCADE development libraries."
+    )]
     StepBackendUnavailable,
-    #[error("A source length unit must be selected explicitly for {0} files; unit guessing is disabled.")]
+    #[error(
+        "A source length unit must be selected explicitly for {0} files; unit guessing is disabled."
+    )]
     UnitRequired(&'static str),
     #[error("Import source exceeds the configured size limit ({limit} bytes)")]
     SourceTooLarge { limit: u64 },
@@ -129,16 +133,15 @@ fn convert_point(point: [f32; 3], scale: f32, up: UpAxis) -> [f32; 3] {
     }
 }
 
-fn encode_mesh(
-    positions: &[[f32; 3]],
-    indices: &[u32],
-) -> Result<Vec<u8>, ImportError> {
+fn encode_mesh(positions: &[[f32; 3]], indices: &[u32]) -> Result<Vec<u8>, ImportError> {
     if positions.is_empty()
         || indices.is_empty()
         || positions.len() > MAX_MESH_VERTICES
         || indices.len() > MAX_MESH_INDICES
         || indices.len() % 3 != 0
-        || indices.iter().any(|index| *index as usize >= positions.len())
+        || indices
+            .iter()
+            .any(|index| *index as usize >= positions.len())
         || positions.iter().flatten().any(|value| !value.is_finite())
     {
         return Err(ImportError::MeshTooLarge);
@@ -182,9 +185,12 @@ fn make_part(
     })
 }
 
-fn load_obj(path: &Path, bytes: &[u8], options: ImportOptions) -> Result<Vec<ImportedPart>, ImportError> {
-    let scale = unit_scale(options.source_unit)
-        .map_err(|_| ImportError::UnitRequired("OBJ"))?;
+fn load_obj(
+    path: &Path,
+    bytes: &[u8],
+    options: ImportOptions,
+) -> Result<Vec<ImportedPart>, ImportError> {
+    let scale = unit_scale(options.source_unit).map_err(|_| ImportError::UnitRequired("OBJ"))?;
     let options_obj = tobj::LoadOptions {
         triangulate: true,
         single_index: true,
@@ -192,11 +198,9 @@ fn load_obj(path: &Path, bytes: &[u8], options: ImportOptions) -> Result<Vec<Imp
         ignore_lines: true,
     };
     let mut reader = Cursor::new(bytes);
-    let (models, _materials) = tobj::load_obj_buf(
-        &mut reader,
-        &options_obj,
-        |_| Ok((Vec::new(), HashMap::new())),
-    )
+    let (models, _materials) = tobj::load_obj_buf(&mut reader, &options_obj, |_| {
+        Ok((Vec::new(), HashMap::new()))
+    })
     .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
 
     let mut parts = Vec::new();
@@ -220,7 +224,10 @@ fn load_obj(path: &Path, bytes: &[u8], options: ImportOptions) -> Result<Vec<Imp
             model.mesh.indices,
             scale,
             options.source_up_axis,
-            vec!["OBJ material libraries and textures are not imported in this initial slice.".to_owned()],
+            vec![
+                "OBJ material libraries and textures are not imported in this initial slice."
+                    .to_owned(),
+            ],
         )?);
     }
     if parts.is_empty() {
@@ -231,8 +238,7 @@ fn load_obj(path: &Path, bytes: &[u8], options: ImportOptions) -> Result<Vec<Imp
 }
 
 fn load_stl(bytes: &[u8], options: ImportOptions) -> Result<Vec<ImportedPart>, ImportError> {
-    let scale = unit_scale(options.source_unit)
-        .map_err(|_| ImportError::UnitRequired("STL"))?;
+    let scale = unit_scale(options.source_unit).map_err(|_| ImportError::UnitRequired("STL"))?;
     let mesh = stl_io::read_stl(&mut Cursor::new(bytes))
         .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
     let positions: Vec<[f32; 3]> = mesh.vertices.iter().map(|vertex| vertex.0).collect();
@@ -251,25 +257,44 @@ fn load_stl(bytes: &[u8], options: ImportOptions) -> Result<Vec<ImportedPart>, I
 }
 
 fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
-    let parsed = gltf::Gltf::open(path)
-        .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
-    let root = path.parent().unwrap_or_else(|| Path::new("."))
-        .canonicalize().map_err(|source| io_error(path, source))?;
-    for uri in parsed.document.buffers().filter_map(|buffer| buffer.uri())
+    let parsed =
+        gltf::Gltf::open(path).map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+    let root = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .map_err(|source| io_error(path, source))?;
+    for uri in parsed
+        .document
+        .buffers()
+        .filter_map(|buffer| buffer.uri())
         .chain(parsed.document.images().filter_map(|image| image.uri()))
     {
         if uri.starts_with("data:") {
             continue;
         }
         if uri.contains("://") || uri.starts_with('/') || uri.contains('\\') {
-            return Err(ImportError::ExternalResourceOutsideModel(PathBuf::from(uri)));
+            return Err(ImportError::ExternalResourceOutsideModel(PathBuf::from(
+                uri,
+            )));
         }
         let relative = Path::new(uri);
-        if relative.components().any(|component| matches!(component, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))) {
-            return Err(ImportError::ExternalResourceOutsideModel(relative.to_path_buf()));
+        if relative.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        }) {
+            return Err(ImportError::ExternalResourceOutsideModel(
+                relative.to_path_buf(),
+            ));
         }
-        let candidate = root.join(relative)
-            .canonicalize().map_err(|source| io_error(&root.join(relative), source))?;
+        let candidate = root
+            .join(relative)
+            .canonicalize()
+            .map_err(|source| io_error(&root.join(relative), source))?;
         if !candidate.starts_with(&root) {
             return Err(ImportError::ExternalResourceOutsideModel(candidate));
         }
@@ -295,7 +320,9 @@ fn transform_point(matrix: [[f32; 4]; 4], point: [f32; 3]) -> [f32; 3] {
     let input = [point[0], point[1], point[2], 1.0];
     let mut output = [0.0; 3];
     for row in 0..3 {
-        output[row] = (0..4).map(|column| matrix[column][row] * input[column]).sum();
+        output[row] = (0..4)
+            .map(|column| matrix[column][row] * input[column])
+            .sum();
     }
     output
 }
@@ -304,7 +331,9 @@ fn triangle_indices(mode: gltf::mesh::Mode, input: &[u32]) -> Option<Vec<u32>> {
     let mut output = Vec::new();
     match mode {
         gltf::mesh::Mode::Triangles => {
-            if input.len() % 3 != 0 { return None; }
+            if input.len() % 3 != 0 {
+                return None;
+            }
             output.extend_from_slice(input);
         }
         gltf::mesh::Mode::TriangleStrip => {
@@ -338,17 +367,26 @@ fn walk_gltf_node(
         for (primitive_index, primitive) in mesh.primitives().enumerate() {
             let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
             let Some(position_iter) = reader.read_positions() else {
-                warnings.push(format!("Node {} primitive {} has no positions and was skipped.", node.index(), primitive_index));
+                warnings.push(format!(
+                    "Node {} primitive {} has no positions and was skipped.",
+                    node.index(),
+                    primitive_index
+                ));
                 continue;
             };
             let positions: Vec<[f32; 3]> = position_iter
                 .map(|point| transform_point(matrix, point))
                 .collect();
-            let raw_indices: Vec<u32> = reader.read_indices()
+            let raw_indices: Vec<u32> = reader
+                .read_indices()
                 .map(|indices| indices.into_u32().collect())
                 .unwrap_or_else(|| (0..positions.len() as u32).collect());
             let Some(indices) = triangle_indices(primitive.mode(), &raw_indices) else {
-                warnings.push(format!("Node {} primitive {} is not triangle geometry and was skipped.", node.index(), primitive_index));
+                warnings.push(format!(
+                    "Node {} primitive {} is not triangle geometry and was skipped.",
+                    node.index(),
+                    primitive_index
+                ));
                 continue;
             };
             let part = make_part(
@@ -370,11 +408,13 @@ fn walk_gltf_node(
 
 fn load_gltf(path: &Path) -> Result<(Vec<ImportedPart>, Vec<String>), ImportError> {
     validate_gltf_external_resources(path)?;
-    let (document, buffers, _images) = gltf::import(path)
-        .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+    let (document, buffers, _images) =
+        gltf::import(path).map_err(|error| ImportError::InvalidModel(error.to_string()))?;
     let mut parts = Vec::new();
     let mut warnings = Vec::new();
-    let scene = document.default_scene().or_else(|| document.scenes().next())
+    let scene = document
+        .default_scene()
+        .or_else(|| document.scenes().next())
         .ok_or_else(|| ImportError::InvalidModel("glTF document has no scene".to_owned()))?;
     let identity = [
         [1.0, 0.0, 0.0, 0.0],
@@ -392,7 +432,10 @@ fn load_gltf(path: &Path) -> Result<(Vec<ImportedPart>, Vec<String>), ImportErro
 }
 
 #[cfg(feature = "step-import")]
-fn load_step(path: &Path, options: ImportOptions) -> Result<(Vec<ImportedPart>, Vec<String>), ImportError> {
+fn load_step(
+    path: &Path,
+    options: ImportOptions,
+) -> Result<(Vec<ImportedPart>, Vec<String>), ImportError> {
     let scale = unit_scale(options.source_unit).map_err(|_| ImportError::UnitRequired("STEP"))?;
     let mut parts = Vec::new();
     let skipped = tridi_step::load(
@@ -428,7 +471,10 @@ fn load_step(path: &Path, options: ImportOptions) -> Result<(Vec<ImportedPart>, 
 }
 
 #[cfg(not(feature = "step-import"))]
-fn load_step(_path: &Path, _options: ImportOptions) -> Result<(Vec<ImportedPart>, Vec<String>), ImportError> {
+fn load_step(
+    _path: &Path,
+    _options: ImportOptions,
+) -> Result<(Vec<ImportedPart>, Vec<String>), ImportError> {
     Err(ImportError::StepBackendUnavailable)
 }
 
@@ -437,30 +483,56 @@ fn load_step(_path: &Path, _options: ImportOptions) -> Result<(Vec<ImportedPart>
 pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, ImportError> {
     let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
     if metadata.len() > MAX_SOURCE_BYTES {
-        return Err(ImportError::SourceTooLarge { limit: MAX_SOURCE_BYTES });
+        return Err(ImportError::SourceTooLarge {
+            limit: MAX_SOURCE_BYTES,
+        });
     }
     let source_bytes = fs::read(path).map_err(|source| io_error(path, source))?;
     let source_sha256 = sha256_hex(&source_bytes);
-    let extension = path.extension().and_then(|extension| extension.to_str())
-        .unwrap_or("").to_ascii_lowercase();
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
 
     let (format, source_unit, source_up_axis, parts, warnings) = match extension.as_str() {
         "obj" => (
-            GeometryFormat::Obj, options.source_unit, options.source_up_axis,
-            load_obj(path, &source_bytes, options)?, vec![],
+            GeometryFormat::Obj,
+            options.source_unit,
+            options.source_up_axis,
+            load_obj(path, &source_bytes, options)?,
+            vec![],
         ),
         "stl" => (
-            GeometryFormat::Stl, options.source_unit, options.source_up_axis,
-            load_stl(&source_bytes, options)?, vec![],
+            GeometryFormat::Stl,
+            options.source_unit,
+            options.source_up_axis,
+            load_stl(&source_bytes, options)?,
+            vec![],
         ),
         "gltf" | "glb" => {
             let (parts, warnings) = load_gltf(path)?;
-            (if extension == "glb" { GeometryFormat::Glb } else { GeometryFormat::Gltf },
-             LengthUnit::Meter, UpAxis::Y, parts, warnings)
+            (
+                if extension == "glb" {
+                    GeometryFormat::Glb
+                } else {
+                    GeometryFormat::Gltf
+                },
+                LengthUnit::Meter,
+                UpAxis::Y,
+                parts,
+                warnings,
+            )
         }
         "step" | "stp" => {
             let (parts, warnings) = load_step(path, options)?;
-            (GeometryFormat::Step, options.source_unit, options.source_up_axis, parts, warnings)
+            (
+                GeometryFormat::Step,
+                options.source_unit,
+                options.source_up_axis,
+                parts,
+                warnings,
+            )
         }
         _ => return Err(ImportError::UnsupportedFormat(extension)),
     };
@@ -481,10 +553,16 @@ pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::Write, time::{SystemTime, UNIX_EPOCH}};
+    use std::{
+        io::Write,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     fn temp_file(extension: &str, content: &[u8]) -> PathBuf {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let path = std::env::temp_dir().join(format!("mecha-import-{nonce}.{extension}"));
         let mut file = fs::File::create(&path).unwrap();
         file.write_all(content).unwrap();
@@ -493,14 +571,27 @@ mod tests {
 
     #[test]
     fn unit_and_up_axis_conversion_is_explicit() {
-        assert_eq!(convert_point([10.0, 20.0, 30.0], 0.001, UpAxis::Z), [0.01, 0.02, 0.03]);
-        assert_eq!(convert_point([1.0, 2.0, 3.0], 1.0, UpAxis::Y), [1.0, -3.0, 2.0]);
-        assert!(matches!(unit_scale(LengthUnit::Unknown), Err(ImportError::UnitRequired(_))));
+        assert_eq!(
+            convert_point([10.0, 20.0, 30.0], 0.001, UpAxis::Z),
+            [0.01, 0.02, 0.03]
+        );
+        assert_eq!(
+            convert_point([1.0, 2.0, 3.0], 1.0, UpAxis::Y),
+            [1.0, -3.0, 2.0]
+        );
+        assert!(matches!(
+            unit_scale(LengthUnit::Unknown),
+            Err(ImportError::UnitRequired(_))
+        ));
     }
 
     #[test]
     fn mesh_encoding_has_stable_header_counts_and_triangle_payload() {
-        let bytes = encode_mesh(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[0, 1, 2]).unwrap();
+        let bytes = encode_mesh(
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            &[0, 1, 2],
+        )
+        .unwrap();
         assert_eq!(&bytes[..8], b"MLMESH01");
         assert_eq!(u64::from_le_bytes(bytes[8..16].try_into().unwrap()), 3);
         assert_eq!(u64::from_le_bytes(bytes[16..24].try_into().unwrap()), 3);
@@ -510,10 +601,18 @@ mod tests {
     fn obj_import_requires_explicit_units_and_builds_a_triangle_mesh() {
         let obj = b"o Triangle\nv 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n";
         let path = temp_file("obj", obj);
-        assert!(matches!(import_file(&path, ImportOptions::default()), Err(ImportError::UnitRequired("OBJ"))));
-        let result = import_file(&path, ImportOptions {
-            source_unit: LengthUnit::Millimeter, source_up_axis: UpAxis::Z,
-        }).unwrap();
+        assert!(matches!(
+            import_file(&path, ImportOptions::default()),
+            Err(ImportError::UnitRequired("OBJ"))
+        ));
+        let result = import_file(
+            &path,
+            ImportOptions {
+                source_unit: LengthUnit::Millimeter,
+                source_up_axis: UpAxis::Z,
+            },
+        )
+        .unwrap();
         assert_eq!(result.format, GeometryFormat::Obj);
         assert_eq!(result.parts.len(), 1);
         assert_eq!(result.parts[0].vertex_count, 3);
@@ -525,10 +624,18 @@ mod tests {
     fn stl_import_requires_explicit_units() {
         let stl = b"solid triangle\n facet normal 0 0 1\n  outer loop\n   vertex 0 0 0\n   vertex 1 0 0\n   vertex 0 1 0\n  endloop\n endfacet\nendsolid triangle\n";
         let path = temp_file("stl", stl);
-        assert!(matches!(import_file(&path, ImportOptions::default()), Err(ImportError::UnitRequired("STL"))));
-        let result = import_file(&path, ImportOptions {
-            source_unit: LengthUnit::Meter, source_up_axis: UpAxis::Z,
-        }).unwrap();
+        assert!(matches!(
+            import_file(&path, ImportOptions::default()),
+            Err(ImportError::UnitRequired("STL"))
+        ));
+        let result = import_file(
+            &path,
+            ImportOptions {
+                source_unit: LengthUnit::Meter,
+                source_up_axis: UpAxis::Z,
+            },
+        )
+        .unwrap();
         assert_eq!(result.format, GeometryFormat::Stl);
         assert_eq!(result.parts[0].index_count, 3);
         fs::remove_file(path).unwrap();
@@ -537,7 +644,10 @@ mod tests {
     #[test]
     fn unsupported_file_extension_is_rejected() {
         let path = temp_file("fcstd", b"not a project");
-        assert!(matches!(import_file(&path, ImportOptions::default()), Err(ImportError::UnsupportedFormat(_))));
+        assert!(matches!(
+            import_file(&path, ImportOptions::default()),
+            Err(ImportError::UnsupportedFormat(_))
+        ));
         fs::remove_file(path).unwrap();
     }
 }

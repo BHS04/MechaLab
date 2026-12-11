@@ -432,16 +432,23 @@ impl MechaLabApp {
         let part_count = result.parts.len();
         let source_object = AssetObject::from_bytes(result.source_bytes.clone());
         if source_object.sha256 != result.source_sha256 {
-            self.status = "Import rejected: source digest did not match the imported bytes.".to_owned();
+            self.status =
+                "Import rejected: source digest did not match the imported bytes.".to_owned();
             return;
         }
 
         let mut pending_objects = vec![source_object.clone()];
         let mut commands = Vec::with_capacity(result.parts.len());
-        let source_file_name = path.file_name()
+        let source_file_name = path
+            .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "imported-model".to_owned());
-        let mut grounded_available = !self.session.document().bodies.iter().any(|body| body.grounded);
+        let mut grounded_available = !self
+            .session
+            .document()
+            .bodies
+            .iter()
+            .any(|body| body.grounded);
         let mut first_component_id = None;
 
         for part in result.parts {
@@ -465,22 +472,14 @@ impl MechaLabApp {
                 importer_version: result.importer_version.clone(),
                 warnings,
             };
-            let component = Component::imported_part(
-                part.name.clone(),
-                asset.id,
-                part.transform,
-            );
+            let component = Component::imported_part(part.name.clone(), asset.id, part.transform);
             let body = AssemblyBody::new(
                 format!("{} body", part.name),
                 component.id,
                 grounded_available,
             );
             grounded_available = false;
-            let reference_frame = ReferenceFrame::new(
-                "Origin",
-                body.id,
-                Transform::identity(),
-            );
+            let reference_frame = ReferenceFrame::new("Origin", body.id, Transform::identity());
             first_component_id.get_or_insert(component.id);
             commands.push(DocumentCommand::ImportGeometry {
                 component,
@@ -499,8 +498,7 @@ impl MechaLabApp {
                 self.selected_component = first_component_id;
                 self.status = format!(
                     "Imported {} geometry part(s) from {}. Source file and normalized mesh assets are staged; save the project to persist them.",
-                    part_count,
-                    source_file_name,
+                    part_count, source_file_name,
                 );
                 if !receipt.changed {
                     self.status = "The import did not change the active project.".to_owned();
@@ -693,7 +691,8 @@ impl MechaLabApp {
                             self.import_unit = LengthUnit::Unknown;
                             self.import_up_axis = UpAxis::Z;
                             self.show_import_settings = true;
-                            self.status = "Choose units and coordinate metadata before importing.".to_owned();
+                            self.status =
+                                "Choose units and coordinate metadata before importing.".to_owned();
                         }
                         None => self.status = "Geometry import cancelled.".to_owned(),
                     }

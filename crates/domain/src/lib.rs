@@ -319,10 +319,22 @@ mod tests {
 
     #[test]
     fn component_kinds_serialize_with_the_wire_names() {
-        assert_eq!(serde_json::to_string(&ComponentKind::Placeholder).unwrap(), "\"placeholder\"");
-        assert_eq!(serde_json::to_string(&ComponentKind::Part).unwrap(), "\"part\"");
-        assert_eq!(serde_json::to_string(&ComponentKind::Assembly).unwrap(), "\"assembly\"");
-        assert_eq!(serde_json::to_string(&ComponentKind::Reference).unwrap(), "\"reference\"");
+        assert_eq!(
+            serde_json::to_string(&ComponentKind::Placeholder).unwrap(),
+            "\"placeholder\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ComponentKind::Part).unwrap(),
+            "\"part\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ComponentKind::Assembly).unwrap(),
+            "\"assembly\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ComponentKind::Reference).unwrap(),
+            "\"reference\""
+        );
     }
 
     #[test]
@@ -337,7 +349,8 @@ mod tests {
                 "scale":[1.0,1.0,1.0]
             }
         }"#;
-        let component: Component = serde_json::from_str(json).expect("v1 component remains readable");
+        let component: Component =
+            serde_json::from_str(json).expect("v1 component remains readable");
         assert_eq!(component.geometry_asset_id, None);
     }
 }
