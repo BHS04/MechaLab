@@ -7,7 +7,7 @@ description = "Interchange geometry import for MechaLab"
 
 [features]
 default = []
-step-import = ["dep:tridi-step"]
+step-import = ["dep:tridi-step", "dep:serde", "dep:serde_json"]
 step-assembly-poc = ["dep:stepq"]
 step-xcaf-protocol-poc = ["dep:serde", "dep:serde_json"]
 
