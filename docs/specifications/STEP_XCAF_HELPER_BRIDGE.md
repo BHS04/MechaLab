@@ -1,6 +1,6 @@
 # STEP XCAF Helper Bridge Specification
 
-**Status:** XCAF helper and initial STEP fixture subset are CI-tested; schema-v3 CAD provenance persistence and nested occurrence apply are implemented on `work/step-xcaf-helper`, with the current full pipeline still being validated. The helper CI run [48805798677](https://github.com/BHS04/MechaLab/actions/runs/48805798677) passed the native OCCT build, single-part/repeated-part fixtures, protocol decoder, Clippy, workspace tests and desktop build. Broader STEP fixture coverage and native editable subassembly semantics remain open. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md) and [ADR-0014](../architecture/ADR-0014-persisted-cad-import-hierarchy.md).
+**Status:** The XCAF helper, generated multi-root/nested/repeated/multi-solid fixture, schema-v3 provenance persistence, nested part reconciliation, save/reopen, and initial desktop source-tree browser are implemented on `work/step-xcaf-helper`. The XCAF test stage passed in CI run [48869717114](https://github.com/BHS04/MechaLab/actions/runs/48869717114) at commit `756e2cf`; the subsequent desktop browser and persisted-hierarchy resource-bound changes are undergoing a fresh full CI run. Native editable subassembly semantics, full unit/schema/color/mate fidelity, and additional OCCT-version coverage remain open. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md) and [ADR-0014](../architecture/ADR-0014-persisted-cad-import-hierarchy.md).
 
 ## Purpose
 
@@ -22,17 +22,17 @@ The current tridi-step C++ helper:
 
 The private wire protocol sends a temporary part ID and a flattened geometry payload. The Rust parent discards the part ID before calling the public closure. Parent links, occurrence labels and local transforms never leave the helper.
 
-The branch prototype preserves the same XCAF traversal and helper-process isolation. It adds a `--xcaf` helper mode and an `MLXCAF01` response containing the definition records, full occurrence paths, local placements and definition-local geometry. The existing geometry-only helper mode remains available to other `tridi-step` callers.
+The MechaLab-maintained helper fork preserves the same XCAF traversal and process isolation. Its `--xcaf` mode emits an `MLXCAF01` response containing definition records, full occurrence paths, local placements and definition-local geometry. The original geometry-only helper mode remains available to other `tridi-step` callers. The production STEP adapter uses the XCAF mode.
 
 ## Data contract
 
-The helper returns a source-document manifest plus one mesh record for each geometry-bearing definition. The helper must enable XCAF name transfer (`STEPCAFControl_Reader::SetNameMode(true)`) before document transfer; the current upstream helper disables it, so source names cannot be assumed to survive without this change.
+The helper returns a source-document manifest plus one mesh record for each geometry-bearing definition. The MechaLab fork enables XCAF name transfer (`STEPCAFControl_Reader::SetNameMode(true)`) before document transfer. Source instance/definition names are preserved where the source STEP and OCCT transfer expose them; missing names fall back to explicit XCAF label-entry identifiers.
 
 ### Manifest
 
 The current prototype manifest contains:
 
-- protocol_version: integer version, currently proposed as 1.
+- protocol_version: implemented integer version 1.
 - source_document_sha256: hash of the exact original STEP bytes supplied to the helper.
 - backend: OCCT version, helper build ID and adapter version.
 - step_schema: currently null; exact AP203/AP214/AP242 schema detection is not implemented.
@@ -88,11 +88,9 @@ The geometry is meshed from the definition shape before instance placements are 
 
 The present geometry asset format has no face/vertex appearance channels. The first bridge implementation may report colors as not retained in MechaLab, but it must preserve color-presence diagnostics. A separate mesh/appearance format revision is required before claiming face-color retention.
 
-## Proposed wire framing
+## Implemented wire framing
 
-The protocol must not depend on C++ struct layout, host endianness, padding or native pointer width.
-
-Proposed stdout framing:
+The protocol does not depend on C++ struct layout, host endianness, padding or native pointer width. The helper emits this stdout framing:
 
 1. Eight-byte magic: MLXCAF01.
 2. Unsigned 32-bit little-endian protocol version.
@@ -115,7 +113,7 @@ The protocol version and magic are independent of MLMESH01, which versions the m
 
 The helper must expose the unit actually used by OCCT after STEP transfer. The parent must not infer units from model extents.
 
-Before implementation, verify with fixtures how STEPCAFControl_Reader sets the document length unit and how its underlying STEPControl_Reader scales source values. Record both the file's declared units and the transferred geometry unit. Geometry and placement translations must share the same coordinate/unit conversion path.
+The current adapter reads the transferred XCAF document length scale through `XCAFDoc_DocumentTool::GetLengthUnit`. It applies that scale once to definition-local mesh vertices and once to occurrence translations. The tested STEP fixtures use millimeter document units; the generated fixture sets the XCAF document unit explicitly and checks that the local two-solid mesh bounds remain in millimeters before meter conversion. The current manifest reports the transferred OCCT document unit, not a complete inventory of every unit declaration in the source Part 21 file. Non-millimeter and mixed-unit source fixtures remain required before broader unit-fidelity claims.
 
 The adapter converts definition-local vertices and occurrence translations into meters once. Rotation is converted with the selected source-axis mapping; no scale is inferred from STEP geometry. The matrix convention must state row/column layout, vector convention, handedness and multiplication order. Transform matrices must be finite, affine and rigid within the documented tolerance. Non-rigid matrices are rejected or classified unresolved.
 
@@ -150,13 +148,13 @@ No STEP mates are inferred from geometry, colors or labels. No source constraint
 Before describing the XCAF bridge as full-fidelity STEP assembly support:
 
 - Unit-test the Rust wire decoder with golden frames, every truncation boundary, invalid lengths, invalid JSON, duplicate IDs and trailing data.
-- Test multiple solids in one definition, repeated part occurrences, nested repeated subassemblies and multiple roots. In the nested repeated-subassembly fixture, assert that the same source child component label produces different occurrence IDs beneath the two parent instances.
+- CI now generates an OCCT-written STEP fixture containing a two-solid part definition, one reusable nested subassembly instantiated twice, repeated child-part occurrences, and a second independent root. The test checks distinct path-qualified occurrence IDs, shared definition/mesh identity, parent paths, local placements, and mesh bounds. Copied single-part and repeated-part Part 21 fixtures remain as additional tests.
 - Verify the local geometry mesh bounds independently from the placed assembly bounds.
 - Verify local-to-parent transforms and composed world transforms against known expected coordinates, including rotations and nested placements.
-- Verify source-unit handling with millimeter and non-millimeter fixtures and prove conversion occurs once.
+- Verify millimeter unit handling and one-time conversion against the generated XCAF fixture. Non-millimeter and mixed-unit fixtures are still an acceptance gap.
 - Verify XCAF source label IDs produce unique definitions and occurrences for the same source file.
 - Verify colors/names are either preserved or explicitly reported as not retained.
-- Verify timeout, cancellation, child crash, malformed input and each resource bound.
+- Decoder bounds, source digest checks, helper output limits, parent timeout, and child reaping are implemented. Dedicated integration tests for timeout, cancellation callback, child crash, and every resource-bound failure remain open; the desktop does not yet expose a user-facing cancel control.
 - Run all fixture tests with the exact CI OCCT version and at least one supported system Open CASCADE installation.
 
 The STEP feature now calls the XCAF helper path. The helper build and initial part/repeated-instance fixture subset have passed CI, and schema-v3 source hierarchy persistence plus nested component world-transform composition are implemented on this branch. The current remaining acceptance gates are broader STEP fixtures (nested repeated subassemblies, multiple roots, multi-solid definitions, non-millimeter units and AP203/AP214/AP242), plus explicit tests for color/name loss, cancellation, timeout and resource limits. Do not claim native editable subassemblies, source mates, face/instance colors, parametric feature history or B-rep preservation. The original geometry-only helper protocol remains available inside the vendored crate, but MechaLab has not yet added an automatic fallback if the XCAF helper fails.
