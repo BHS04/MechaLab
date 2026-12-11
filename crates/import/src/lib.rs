@@ -919,8 +919,7 @@ fn load_step(
     ));
     warnings.push(format!(
         "STEP XCAF backend: OCCT {}, helper {}.",
-        bundle.manifest.backend.occt_version,
-        bundle.manifest.backend.helper_version
+        bundle.manifest.backend.occt_version, bundle.manifest.backend.helper_version
     ));
     warnings.push(
         "Source CAD mates/constraints are not imported and no kinematic joints are inferred."
