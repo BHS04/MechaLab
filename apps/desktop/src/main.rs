@@ -5,8 +5,8 @@ use mecha_application::{
     ReconciliationTolerance, apply_reconciliation_preview, build_reconciliation_preview,
 };
 use mecha_domain::{
-    AssemblyBody, Component, JointType, LengthUnit, ProjectDocument, ReferenceFrame,
-    Transform, UpAxis,
+    AssemblyBody, Component, JointType, LengthUnit, ProjectDocument, ReferenceFrame, Transform,
+    UpAxis,
 };
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
