@@ -1,6 +1,10 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{DocumentCommand, DocumentSession, DocumentSnapshot};
 use mecha_domain::{Component, ProjectDocument};
+use mecha_kinematics::{
+    AssemblyBranch, AssemblyModel, Body, FourBarDimensions, FourBarSolution, FourBarSolver,
+    Joint, JointKind, KinematicMode, analyze_mobility,
+};
 use mecha_project::{load_project, normalize_project_path, save_project};
 use rfd::FileDialog;
 use std::{
@@ -49,6 +53,10 @@ struct MechaLabApp {
     pending_document_action: Option<PendingDocumentAction>,
     task_tx: Sender<ProjectTaskResult>,
     task_rx: Receiver<ProjectTaskResult>,
+    show_kinematics_workbench: bool,
+    four_bar_lengths_mm: [f64; 4],
+    four_bar_input_angle_deg: f64,
+    four_bar_branch: AssemblyBranch,
 }
 
 impl Default for MechaLabApp {
@@ -69,6 +77,10 @@ impl Default for MechaLabApp {
             pending_document_action: None,
             task_tx,
             task_rx,
+            show_kinematics_workbench: false,
+            four_bar_lengths_mm: [100.0, 40.0, 90.0, 80.0],
+            four_bar_input_angle_deg: 60.0,
+            four_bar_branch: AssemblyBranch::PositiveNormal,
         }
     }
 }
@@ -491,6 +503,156 @@ impl MechaLabApp {
         }
     }
 
+    fn draw_kinematics_workbench(&mut self, ctx: &egui::Context) {
+        if !self.show_kinematics_workbench {
+            return;
+        }
+
+        egui::Window::new("Kinematics Workbench")
+            .open(&mut self.show_kinematics_workbench)
+            .default_width(480.0)
+            .show(ctx, |ui| {
+                ui.label("Planar four-bar position analysis");
+                ui.small("Enter link lengths in millimeters and the input crank angle in degrees.");
+                ui.separator();
+
+                for (label, index) in [
+                    ("Ground", 0),
+                    ("Input crank", 1),
+                    ("Coupler", 2),
+                    ("Output rocker", 3),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        ui.add(
+                            egui::DragValue::new(&mut self.four_bar_lengths_mm[index])
+                                .speed(0.5)
+                                .suffix(" mm"),
+                        );
+                    });
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label("Input angle");
+                    ui.add(
+                        egui::DragValue::new(&mut self.four_bar_input_angle_deg)
+                            .speed(0.5)
+                            .suffix(" deg"),
+                    );
+                });
+
+                egui::ComboBox::from_label("Assembly branch")
+                    .selected_text(match self.four_bar_branch {
+                        AssemblyBranch::PositiveNormal => "Positive normal",
+                        AssemblyBranch::NegativeNormal => "Negative normal",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.four_bar_branch,
+                            AssemblyBranch::PositiveNormal,
+                            "Positive normal",
+                        );
+                        ui.selectable_value(
+                            &mut self.four_bar_branch,
+                            AssemblyBranch::NegativeNormal,
+                            "Negative normal",
+                        );
+                    });
+
+                let ground = Body::new("Ground", true);
+                let crank = Body::new("Crank", false);
+                let coupler = Body::new("Coupler", false);
+                let rocker = Body::new("Rocker", false);
+                let assembly = AssemblyModel::new(
+                    KinematicMode::Planar,
+                    vec![
+                        ground.clone(),
+                        crank.clone(),
+                        coupler.clone(),
+                        rocker.clone(),
+                    ],
+                    vec![
+                        Joint::new("Ground-crank", ground.id, crank.id, JointKind::Revolute),
+                        Joint::new("Crank-coupler", crank.id, coupler.id, JointKind::Revolute),
+                        Joint::new("Coupler-rocker", coupler.id, rocker.id, JointKind::Revolute),
+                        Joint::new("Rocker-ground", rocker.id, ground.id, JointKind::Revolute),
+                    ],
+                );
+
+                match analyze_mobility(&assembly) {
+                    Ok(report) => {
+                        ui.horizontal(|ui| {
+                            ui.strong(format!(
+                                "Nominal mobility: {} DOF",
+                                report.nominal_mobility
+                            ));
+                            ui.weak("(4 ideal revolute joints, one grounded link)");
+                        });
+                    }
+                    Err(error) => {
+                        ui.colored_label(Color32::LIGHT_RED, error.to_string());
+                    }
+                }
+
+                let dimensions = FourBarDimensions::new(
+                    self.four_bar_lengths_mm[0] * 0.001,
+                    self.four_bar_lengths_mm[1] * 0.001,
+                    self.four_bar_lengths_mm[2] * 0.001,
+                    self.four_bar_lengths_mm[3] * 0.001,
+                );
+
+                match FourBarSolver::new(dimensions) {
+                    Ok(solver) => match solver.solve(
+                        self.four_bar_input_angle_deg.to_radians(),
+                        self.four_bar_branch,
+                    ) {
+                        Ok(solution) => {
+                            ui.separator();
+                            ui.strong("Solved position");
+                            ui.label(format!(
+                                "Coupler angle: {:.3} deg",
+                                solution.coupler_angle_rad.to_degrees()
+                            ));
+                            ui.label(format!(
+                                "Rocker angle: {:.3} deg",
+                                solution.rocker_angle_rad.to_degrees()
+                            ));
+                            ui.label(format!(
+                                "Rocker pin: [{:.3}, {:.3}] mm",
+                                solution.rocker_pin_m[0] * 1000.0,
+                                solution.rocker_pin_m[1] * 1000.0
+                            ));
+                            ui.label(format!(
+                                "Maximum link-closure error: {:.6} mm",
+                                solution.closure_error_m * 1000.0
+                            ));
+                            if solution.is_singular {
+                                ui.colored_label(
+                                    Color32::YELLOW,
+                                    "Toggle configuration: the two assembly branches merge.",
+                                );
+                            }
+                            draw_four_bar_preview(ui, dimensions, &solution);
+                        }
+                        Err(error) => {
+                            ui.separator();
+                            ui.colored_label(Color32::LIGHT_RED, error.to_string());
+                            ui.weak("No nearby pose is substituted when loop closure fails.");
+                        }
+                    },
+                    Err(error) => {
+                        ui.separator();
+                        ui.colored_label(Color32::LIGHT_RED, error.to_string());
+                    }
+                }
+
+                ui.separator();
+                ui.weak(
+                    "This is a standalone planar analysis tool. It does not yet read or modify saved CAD components or assemblies.",
+                );
+            });
+    }
+
     fn draw_viewport(&self, ui: &mut egui::Ui) {
         let available = ui.available_size();
         let (rect, _) = ui.allocate_exact_size(available, egui::Sense::hover());
@@ -628,6 +790,12 @@ impl eframe::App for MechaLabApp {
                 {
                     self.add_placeholder();
                 }
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Kinematics"))
+                    .clicked()
+                {
+                    self.show_kinematics_workbench = true;
+                }
 
                 if self.busy {
                     ui.spinner();
@@ -741,7 +909,79 @@ impl eframe::App for MechaLabApp {
         });
 
         self.draw_unsaved_changes_dialog(&ctx);
+        self.draw_kinematics_workbench(&ctx);
     }
+}
+
+fn draw_four_bar_preview(
+    ui: &mut egui::Ui,
+    dimensions: FourBarDimensions,
+    solution: &FourBarSolution,
+) {
+    let width = ui.available_width().max(280.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 220.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, egui::CornerRadius::same(4), Color32::from_gray(24));
+
+    let ground_left = [0.0, 0.0];
+    let ground_right = [dimensions.ground_m, 0.0];
+    let points = [
+        ground_left,
+        solution.crank_pin_m,
+        solution.rocker_pin_m,
+        ground_right,
+    ];
+    let min_x = points.iter().map(|point| point[0]).fold(f64::INFINITY, f64::min);
+    let max_x = points.iter().map(|point| point[0]).fold(f64::NEG_INFINITY, f64::max);
+    let min_y = points.iter().map(|point| point[1]).fold(f64::INFINITY, f64::min);
+    let max_y = points.iter().map(|point| point[1]).fold(f64::NEG_INFINITY, f64::max);
+    let extent_x = (max_x - min_x).max(dimensions.ground_m * 0.2);
+    let extent_y = (max_y - min_y).max(extent_x * 0.25);
+    let scale = ((rect.width() - 48.0) / extent_x as f32)
+        .min((rect.height() - 48.0) / extent_y as f32);
+    let center_x = (min_x + max_x) * 0.5;
+    let center_y = (min_y + max_y) * 0.5;
+
+    let map_point = |point: [f64; 2]| {
+        egui::pos2(
+            rect.center().x + ((point[0] - center_x) as f32 * scale),
+            rect.center().y - ((point[1] - center_y) as f32 * scale),
+        )
+    };
+    let a = map_point(ground_left);
+    let b = map_point(solution.crank_pin_m);
+    let c = map_point(solution.rocker_pin_m);
+    let d = map_point(ground_right);
+
+    painter.line_segment([a, d], Stroke::new(4.0, Color32::from_gray(125)));
+    painter.line_segment([a, b], Stroke::new(4.0, Color32::from_rgb(65, 155, 235)));
+    painter.line_segment([b, c], Stroke::new(4.0, Color32::from_rgb(90, 195, 130)));
+    painter.line_segment([c, d], Stroke::new(4.0, Color32::from_rgb(220, 155, 65)));
+    for point in [a, b, c, d] {
+        painter.circle_filled(point, 5.0, Color32::WHITE);
+        painter.circle_stroke(point, 5.0, Stroke::new(1.0, Color32::BLACK));
+    }
+    painter.text(
+        a + Vec2::new(0.0, 10.0),
+        Align2::CENTER_TOP,
+        "Ground pivot",
+        FontId::proportional(10.0),
+        Color32::LIGHT_GRAY,
+    );
+    painter.text(
+        d + Vec2::new(0.0, 10.0),
+        Align2::CENTER_TOP,
+        "Output pivot",
+        FontId::proportional(10.0),
+        Color32::LIGHT_GRAY,
+    );
+    painter.text(
+        rect.left_top() + Vec2::new(8.0, 8.0),
+        Align2::LEFT_TOP,
+        "Planar linkage preview — not a CAD solid",
+        FontId::proportional(10.0),
+        Color32::GRAY,
+    );
 }
 
 fn main() -> eframe::Result {
