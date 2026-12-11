@@ -58,8 +58,12 @@ pub struct StepXcafManifest {
     pub source_document_sha256: String,
     pub backend: StepXcafBackend,
     pub step_schema: Option<String>,
+    /// Units declared by the source STEP representation contexts.
     pub file_length_units: Vec<StepXcafFileUnit>,
+    /// Label for the internal OCCT coordinate unit used after transfer.
     pub document_length_unit: String,
+    /// Meters per internal OCCT document unit, distinct from source STEP units.
+    pub document_meters_per_unit: Option<f64>,
     pub coordinate_convention: String,
     pub definitions: Vec<StepXcafDefinition>,
     pub occurrences: Vec<StepXcafOccurrence>,
@@ -78,7 +82,7 @@ pub struct StepXcafBackend {
 #[serde(deny_unknown_fields)]
 pub struct StepXcafFileUnit {
     pub name: String,
-    pub meters_per_unit: f64,
+    pub meters_per_unit: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
@@ -366,6 +370,9 @@ fn validate_manifest(
         || manifest.backend.helper_version.trim().is_empty()
         || manifest.document_length_unit.trim().is_empty()
         || manifest.coordinate_convention.trim().is_empty()
+        || manifest
+            .document_meters_per_unit
+            .is_some_and(|scale| !scale.is_finite() || scale <= 0.0)
     {
         return Err(StepXcafProtocolError::InvalidField(
             "backend/unit/convention",
@@ -382,8 +389,9 @@ fn validate_manifest(
     }
     for unit in &manifest.file_length_units {
         if unit.name.trim().is_empty()
-            || !unit.meters_per_unit.is_finite()
-            || unit.meters_per_unit <= 0.0
+            || unit
+                .meters_per_unit
+                .is_some_and(|scale| !scale.is_finite() || scale <= 0.0)
         {
             return Err(StepXcafProtocolError::InvalidField("file length unit"));
         }
@@ -713,7 +721,8 @@ mod tests {
                 "backend":{{"occt_version":"7.8.1","helper_version":"mecha-xcaf-1"}},
                 "step_schema":"AP214",
                 "file_length_units":[{{"name":"MILLI_METRE","meters_per_unit":0.001}}],
-                "document_length_unit":"millimeter",
+                "document_length_unit":"occt_document_unit",
+                "document_meters_per_unit":0.001,
                 "coordinate_convention":"right_handed_z_up",
                 "definitions":[
                     {{"source_id":"root-def","name":"Gearbox","kind":"assembly","geometry_record_id":null,"appearance_status":"not_present","source_label":"0:1"}},
