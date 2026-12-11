@@ -1296,17 +1296,17 @@ impl MechaLabApp {
                     });
                     if let (Some(body_a_id), Some(body_b_id), Some(frame_a_id), Some(frame_b_id)) =
                         (body_a, body_b, frame_a, frame_b)
+                        && body_a_id != body_b_id
+                        && ui.button("Create joint").clicked()
                     {
-                        if body_a_id != body_b_id && ui.button("Create joint").clicked() {
-                            create_joint = Some((
-                                self.assembly_joint_name.clone(),
-                                self.assembly_joint_type,
-                                body_a_id,
-                                body_b_id,
-                                frame_a_id,
-                                frame_b_id,
-                            ));
-                        }
+                        create_joint = Some((
+                            self.assembly_joint_name.clone(),
+                            self.assembly_joint_type,
+                            body_a_id,
+                            body_b_id,
+                            frame_a_id,
+                            frame_b_id,
+                        ));
                     }
                 }
 
