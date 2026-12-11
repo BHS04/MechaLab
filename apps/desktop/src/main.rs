@@ -695,7 +695,12 @@ impl MechaLabApp {
                                         let label = format!(
                                             "Map to: {} ({})",
                                             component.name,
-                                            component.id.to_string().chars().take(8).collect::<String>()
+                                            component
+                                                .id
+                                                .to_string()
+                                                .chars()
+                                                .take(8)
+                                                .collect::<String>()
                                         );
                                         if ui
                                             .selectable_value(
