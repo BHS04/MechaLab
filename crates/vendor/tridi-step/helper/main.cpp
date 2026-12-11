@@ -23,6 +23,7 @@ extern "C" int tridi_step_tessellate(
     void *ctx, IdsFn ids, PartFn part);
 extern "C" int tridi_step_xcaf_bundle(
     const char *path, const char *source_sha256, void *ctx, ByteWriter writer);
+extern "C" int tridi_step_write_xcaf_test_fixture(const char *path);
 
 namespace {
 
@@ -88,10 +89,14 @@ bool valid_sha256(const char *value) {
 } // namespace
 
 int main(int argc, char **argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--write-xcaf-test-fixture") == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        return tridi_step_write_xcaf_test_fixture(argv[2]);
+    }
     if (argc < 2) {
         std::fputs(
             "usage: tridi-step-helper PATH [--coarse] [--only ID,...] "
-            "| PATH --xcaf SOURCE_SHA256\n",
+            "| PATH --xcaf SOURCE_SHA256 | --write-xcaf-test-fixture PATH\n",
             stderr);
         return USAGE;
     }
