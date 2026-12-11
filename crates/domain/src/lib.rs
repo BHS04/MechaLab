@@ -8,7 +8,8 @@ pub const PROJECT_FORMAT: &str = "mechalab-project";
 pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
-/// and a rigid-body assembly graph while keeping v1 migration deterministic.
+/// and a rigid-body assembly graph; schema v3 adds the source CAD provenance
+/// graph while preserving the existing world-space component transform contract.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectDocument {
@@ -64,8 +65,11 @@ impl ProjectDocument {
     }
 }
 
-/// A component occurrence. Geometry is an immutable external asset referenced
-/// by UUID; it is not embedded in the component record.
+/// An engineering component occurrence. Geometry is an immutable external
+/// asset referenced by UUID; it is not embedded in the component record.
+/// The transform is stored in project world coordinates for the current flat
+/// component/body model. CAD source-local hierarchy is stored separately in
+/// ProjectDocument::cad_imports and linked through source_occurrence.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Component {
