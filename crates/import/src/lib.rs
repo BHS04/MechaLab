@@ -7,7 +7,6 @@
 use mecha_domain::{GeometryFormat, LengthUnit, Transform, UpAxis};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
     fs,
     io::Cursor,
     path::{Path, PathBuf},
@@ -199,7 +198,7 @@ fn load_obj(
     };
     let mut reader = Cursor::new(bytes);
     let (models, _materials) = tobj::load_obj_buf(&mut reader, &options_obj, |_| {
-        Ok((Vec::new(), HashMap::new()))
+        Ok((Vec::new(), std::collections::HashMap::new()))
     })
     .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
 

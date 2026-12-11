@@ -506,10 +506,10 @@ impl MechaLabApp {
             let reference_frame = ReferenceFrame::new("Origin", body.id, Transform::identity());
             first_component_id.get_or_insert(component.id);
             commands.push(DocumentCommand::ImportGeometry {
-                component,
-                asset: Some(asset),
-                body,
-                reference_frame,
+                component: Box::new(component),
+                asset: Some(Box::new(asset)),
+                body: Box::new(body),
+                reference_frame: Box::new(reference_frame),
                 index: None,
             });
             pending_objects.push(mesh_object);

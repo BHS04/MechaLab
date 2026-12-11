@@ -41,10 +41,10 @@ pub enum DocumentCommand {
         transform: Transform,
     },
     ImportGeometry {
-        component: Component,
-        asset: Option<GeometryAsset>,
-        body: AssemblyBody,
-        reference_frame: ReferenceFrame,
+        component: Box<Component>,
+        asset: Option<Box<GeometryAsset>>,
+        body: Box<AssemblyBody>,
+        reference_frame: Box<ReferenceFrame>,
         index: Option<usize>,
     },
     RemoveImportedGeometry {
@@ -534,11 +534,11 @@ fn apply_command(
             reference_frame,
             index,
         } => {
-            let mut component = component.clone();
+            let mut component = (**component).clone();
             component.name = normalize_name(&component.name, "component")?;
-            let mut body = body.clone();
+            let mut body = (**body).clone();
             body.name = normalize_name(&body.name, "body")?;
-            let mut reference_frame = reference_frame.clone();
+            let mut reference_frame = (**reference_frame).clone();
             reference_frame.name = normalize_name(&reference_frame.name, "reference frame")?;
             let insertion_index = index.unwrap_or(document.components.len());
             if insertion_index > document.components.len() {
@@ -551,7 +551,7 @@ fn apply_command(
             let mut affected_ids = vec![component_id, body.id, reference_frame.id];
             if let Some(asset) = &asset {
                 affected_ids.push(asset.id);
-                document.geometry_assets.push(asset.clone());
+                document.geometry_assets.push((**asset).clone());
             }
             document.components.insert(insertion_index, component);
             document.bodies.push(body);
@@ -631,10 +631,10 @@ fn apply_command(
             }
             Ok(AppliedCommand {
                 inverse: DocumentCommand::ImportGeometry {
-                    component,
-                    asset,
-                    body,
-                    reference_frame: frame,
+                    component: Box::new(component),
+                    asset: asset.map(Box::new),
+                    body: Box::new(body),
+                    reference_frame: Box::new(frame),
                     index: Some(component_index),
                 },
                 affected_ids,
@@ -867,10 +867,10 @@ mod tests {
         let receipt = session
             .execute(
                 DocumentCommand::ImportGeometry {
-                    component: component.clone(),
-                    asset: Some(asset.clone()),
-                    body: body.clone(),
-                    reference_frame: frame.clone(),
+                    component: Box::new(component.clone()),
+                    asset: Some(Box::new(asset.clone())),
+                    body: Box::new(body.clone()),
+                    reference_frame: Box::new(frame.clone()),
                     index: None,
                 },
                 session.revision(),
@@ -982,10 +982,10 @@ mod tests {
         let error = session
             .execute(
                 DocumentCommand::ImportGeometry {
-                    component,
-                    asset: Some(asset),
-                    body: wrong_body,
-                    reference_frame: frame,
+                    component: Box::new(component),
+                    asset: Some(Box::new(asset)),
+                    body: Box::new(wrong_body),
+                    reference_frame: Box::new(frame),
                     index: None,
                 },
                 session.revision(),
