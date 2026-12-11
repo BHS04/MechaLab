@@ -131,8 +131,7 @@ impl ImportedAssembly {
                 });
             }
             validate_transform(&occurrence.source_id, &occurrence.transform)?;
-            if occurrence.parent_occurrence_id.as_deref() == Some(occurrence.source_id.as_str())
-            {
+            if occurrence.parent_occurrence_id.as_deref() == Some(occurrence.source_id.as_str()) {
                 return Err(AssemblyValidationError::SelfParent(
                     occurrence.source_id.clone(),
                 ));
