@@ -532,9 +532,8 @@ impl MechaLabApp {
             preview: reviewed,
             error: None,
         });
-        self.status = format!(
-            "Review {part_count} flat geometry part(s). Nothing has been changed yet."
-        );
+        self.status =
+            format!("Review {part_count} flat geometry part(s). Nothing has been changed yet.");
     }
 
     fn refresh_reconciliation_preview(&mut self) {
@@ -593,7 +592,8 @@ impl MechaLabApp {
                     warning_count,
                 );
                 if !applied.receipt.changed {
-                    self.status = "The reviewed import did not change the active project.".to_owned();
+                    self.status =
+                        "The reviewed import did not change the active project.".to_owned();
                 }
             }
             Err(error) => {
