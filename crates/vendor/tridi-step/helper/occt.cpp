@@ -16,6 +16,7 @@
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <StepData_StepModel.hxx>
+#include <Interface_Static.hxx>
 #include <XSControl_WorkSession.hxx>
 #include <STEPControl_Reader.hxx>
 #include <Standard_Failure.hxx>
@@ -1048,6 +1049,26 @@ extern "C" int tridi_step_write_xcaf_test_fixture(const char *path, double meter
             TCollection_ExtendedString("Independent root part"));
 
         shapes->UpdateAssemblies();
+
+        // STEPControl's model constructor reads write.step.unit from the
+        // Interface_Static registry. Configure it before constructing the
+        // writer; setting StepData_StepModel afterwards does not reliably
+        // update the unit entities emitted by the STEP header writer.
+        const char *write_unit = nullptr;
+        if (std::abs(meters_per_unit - 0.01) < 1.0e-12) {
+            write_unit = "CM";
+        } else if (std::abs(meters_per_unit - 0.001) < 1.0e-12) {
+            write_unit = "MM";
+        } else if (std::abs(meters_per_unit - 1.0) < 1.0e-12) {
+            write_unit = "M";
+        } else {
+            std::fprintf(stderr, "unsupported STEP fixture unit scale\n");
+            return XCAF_FIXTURE_USAGE;
+        }
+        if (!Interface_Static::SetCVal("write.step.unit", write_unit)) {
+            std::fprintf(stderr, "could not configure STEP fixture output unit\n");
+            return WRITE;
+        }
 
         STEPCAFControl_Writer writer;
         writer.SetNameMode(Standard_True);
