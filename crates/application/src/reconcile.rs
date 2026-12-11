@@ -1937,6 +1937,81 @@ mod tests {
     }
 
     #[test]
+    fn removing_linked_component_keeps_source_occurrence_and_undo_restores_link() {
+        let empty_project = ProjectDocument::new("Unlink component from CAD source");
+        let (_, mut import, mut assembly) =
+            fixture(b"gear mesh", b"CAD source bytes", Transform::identity());
+        assembly.definitions.push(ImportedDefinition {
+            source_id: "assembly-definition".to_owned(),
+            name: "Gearbox".to_owned(),
+            kind: CadDefinitionKind::Assembly,
+            geometry_part_index: None,
+        });
+        assembly.occurrences[0].parent_occurrence_id = Some("gearbox-root".to_owned());
+        assembly.occurrences.push(ImportedOccurrence {
+            source_id: "gearbox-root".to_owned(),
+            definition_id: "assembly-definition".to_owned(),
+            name: "Gearbox".to_owned(),
+            parent_occurrence_id: None,
+            transform: Transform::identity(),
+        });
+        assembly.occurrences.swap(0, 1);
+        import.assembly = Some(assembly.clone());
+
+        let reviewed = preview(
+            &empty_project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .expect("nested CAD source preview builds");
+        let mut session = DocumentSession::new_clean(empty_project).unwrap();
+        let applied = apply(&mut session, 0, &import, &assembly, &reviewed)
+            .expect("nested CAD source applies");
+        let original = session.document().clone();
+        let component_id = applied.added_component_ids[0];
+        let cad_import_id = applied.cad_import_id.expect("CAD import record exists");
+
+        session
+            .execute(
+                DocumentCommand::RemoveImportedGeometry { component_id },
+                session.revision(),
+            )
+            .expect("remove component geometry and body");
+
+        assert!(session.document().components.is_empty());
+        assert!(session.document().geometry_assets.is_empty());
+        assert!(session.document().bodies.is_empty());
+        assert!(session.document().reference_frames.is_empty());
+        let retained_source = session
+            .document()
+            .cad_imports
+            .iter()
+            .find(|record| record.id == cad_import_id)
+            .expect("source CAD import remains after component removal");
+        assert_eq!(retained_source.occurrences.len(), 2);
+        assert!(
+            retained_source
+                .occurrences
+                .iter()
+                .any(|occurrence| occurrence.source_id == "occurrence-1")
+        );
+
+        session
+            .undo(session.revision())
+            .expect("undo restores linked component and geometry");
+        assert_eq!(session.document(), &original);
+        assert_eq!(
+            session.document().components[0]
+                .source_occurrence
+                .as_ref()
+                .expect("restored source link")
+                .cad_import_id,
+            cad_import_id
+        );
+    }
+
+    #[test]
     fn repeated_nested_subassembly_instances_keep_distinct_children_and_share_definition_mesh() {
         let empty_project = ProjectDocument::new("Repeated nested subassemblies");
         let (_, mut import, mut assembly) = fixture(
