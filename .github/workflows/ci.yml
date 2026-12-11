@@ -30,7 +30,12 @@ jobs:
             libxcb-xfixes0-dev \
             libxkbcommon-dev \
             libssl-dev \
-            pkg-config
+            pkg-config \
+            libocct-data-exchange-dev \
+            libocct-ocaf-dev \
+            libocct-modeling-algorithms-dev \
+            libocct-modeling-data-dev \
+            libocct-foundation-dev
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -48,6 +53,9 @@ jobs:
 
       - name: Check STEP assembly metadata proof of concept
         run: cargo test -p mecha-import --features step-assembly-poc --test step_assembly_poc
+
+      - name: Build and test Open CASCADE STEP XCAF bridge
+        run: cargo test -p mecha-import --features step-import --test step_xcaf_integration
 
       - name: Check STEP XCAF helper protocol decoder
         run: cargo test -p mecha-import --features step-xcaf-protocol-poc
