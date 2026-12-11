@@ -245,7 +245,7 @@ pub fn build_reconciliation_preview(
         let definition = definition_by_id[occurrence.definition_id.as_str()];
         let geometry_part_index = definition.geometry_part_index;
         let incoming_mesh_sha256 =
-            geometry_part_index.map(|index| sha256_hex(&import.parts[index].mesh_bytes));
+            geometry_part_index.map(|index| part_mesh_sha256[index].as_str());
 
         let exact_geometry_candidates = incoming_mesh_sha256
             .as_ref()
