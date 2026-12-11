@@ -548,12 +548,16 @@ fn occurrence_transform(
         multiply_rotation(basis, source_rotation),
         basis_inverse,
     );
-    let raw_position = [
-        (matrix[0][3] * meters_per_unit) as f32,
-        (matrix[1][3] * meters_per_unit) as f32,
-        (matrix[2][3] * meters_per_unit) as f32,
+    let source_position = [
+        matrix[0][3] * meters_per_unit,
+        matrix[1][3] * meters_per_unit,
+        matrix[2][3] * meters_per_unit,
     ];
-    let position = convert_point(raw_position, 1.0, up).map(f64::from);
+    let position = match up {
+        UpAxis::Z => source_position,
+        UpAxis::Y => [source_position[0], -source_position[2], source_position[1]],
+        UpAxis::X => [-source_position[2], source_position[1], source_position[0]],
+    };
     let rotation_xyzw = quaternion_from_rotation(rotation);
     if position.iter().any(|value| !value.is_finite())
         || rotation_xyzw.iter().any(|value| !value.is_finite())
