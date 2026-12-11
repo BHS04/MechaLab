@@ -35,7 +35,15 @@ const STEP_NEW: &[&str] = &["TKDESTEP", "TKDE"];
 const STEP_OLD: &[&str] = &["TKSTEP", "TKSTEPBase", "TKSTEPAttr", "TKSTEP209", "TKXDESTEP"];
 
 /// What a static TKXCAF pulls in that the shared one brings by itself.
-const STATIC_EXTRA: &[&str] = &["TKVCAF", "TKV3d", "TKService", "TKHLR", "TKBool", "TKBO", "TKPrim"];
+const STATIC_EXTRA: &[&str] = &[
+    "TKVCAF",
+    "TKV3d",
+    "TKService",
+    "TKHLR",
+    "TKBool",
+    "TKBO",
+    "TKPrim",
+];
 
 /// The OpenCASCADE the helper is built against: its headers, and the
 /// linker arguments for its libraries.
@@ -50,7 +58,8 @@ fn main() {
     println!("cargo:rerun-if-changed=helper/occt.cpp");
     println!("cargo:rerun-if-env-changed=OCCT_INCLUDE_DIR");
     println!("cargo:rerun-if-env-changed=OCCT_LIB_DIR");
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("tridi-step-helper");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))
+        .join("tridi-step-helper");
     // docs.rs has no OpenCASCADE, and documentation runs nothing
     if env::var_os("DOCS_RS").is_some() {
         fs::write(&out, b"").expect("OUT_DIR is writable");
@@ -62,7 +71,11 @@ fn main() {
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     // cc picks the compiler and the flags (CXX, CXXFLAGS) as for a library;
     // the link into an executable is ours
-    let compiler = cc::Build::new().cpp(true).std("c++17").opt_level(2).get_compiler();
+    let compiler = cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .opt_level(2)
+        .get_compiler();
     let mut cmd = compiler.to_command();
     cmd.arg("-w") // OpenCASCADE's own headers warn by the hundred
         .arg(format!("-ffile-prefix-map={manifest}=/build")) // no build paths in the helper
