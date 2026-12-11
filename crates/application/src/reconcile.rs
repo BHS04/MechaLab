@@ -1205,4 +1205,332 @@ mod tests {
         ));
         assert!(result.has_unresolved_entries());
     }
+
+    fn apply(
+        session: &mut DocumentSession,
+        expected_revision: u64,
+        import: &ImportResult,
+        assembly: &ImportedAssembly,
+        reviewed: &ReconciliationPreview,
+    ) -> Result<ReconciliationApplyResult, ReconciliationError> {
+        apply_reconciliation_preview(
+            session,
+            expected_revision,
+            import,
+            assembly,
+            reviewed,
+            "robot.step",
+        )
+    }
+
+    #[test]
+    fn add_commit_stages_assets_and_creates_grounded_body_and_origin_frame() {
+        let empty_project = ProjectDocument::new("Empty import target");
+        let (_, import, assembly) =
+            fixture(b"new mesh", b"source bytes", Transform::identity());
+        let reviewed = preview(
+            &empty_project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .unwrap();
+        let mut session = DocumentSession::new_clean(empty_project).unwrap();
+
+        let result = apply(&mut session, 0, &import, &assembly, &reviewed).unwrap();
+        assert!(result.receipt.changed);
+        assert_eq!(result.receipt.revision, 1);
+        assert_eq!(result.added_component_ids.len(), 1);
+        assert!(result.updated_component_ids.is_empty());
+        assert_eq!(result.staged_asset_objects.len(), 2);
+        assert_eq!(session.document().components.len(), 1);
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(session.document().bodies.len(), 1);
+        assert!(session.document().bodies[0].grounded);
+        assert_eq!(session.document().reference_frames.len(), 1);
+        assert_eq!(
+            session.document().reference_frames[0].body_id,
+            session.document().bodies[0].id
+        );
+
+        session
+            .undo(session.revision())
+            .expect("the whole import should undo as one transaction");
+        assert!(session.document().components.is_empty());
+        assert!(session.document().geometry_assets.is_empty());
+        assert!(session.document().bodies.is_empty());
+        assert!(session.document().reference_frames.is_empty());
+    }
+
+    #[test]
+    fn replacement_swaps_geometry_and_undo_restores_the_old_asset_record() {
+        let (project, mut import, assembly) =
+            fixture(b"original mesh", b"source bytes", Transform::identity());
+        let original = project.clone();
+        import.parts[0].mesh_bytes = canonical_mesh(b"revised mesh");
+        let reviewed = preview(
+            &project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::ExistingComponent(project.components[0].id)),
+        )
+        .unwrap();
+        let mut session = DocumentSession::new_clean(project).unwrap();
+
+        let result = apply(&mut session, 0, &import, &assembly, &reviewed).unwrap();
+        assert_eq!(result.updated_component_ids, vec![original.components[0].id]);
+        assert_eq!(result.staged_asset_objects.len(), 2);
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_ne!(
+            session.document().components[0].geometry_asset_id,
+            original.components[0].geometry_asset_id
+        );
+        assert_eq!(session.document().components[0].kind, ComponentKind::Part);
+
+        session
+            .undo(session.revision())
+            .expect("replacement should restore the previous component and asset");
+        assert_eq!(session.document(), &original);
+    }
+
+    #[test]
+    fn mixed_replace_and_add_share_one_asset_record_and_undo_atomically() {
+        let (project, mut import, mut assembly) =
+            fixture(b"original mesh", b"source bytes", Transform::identity());
+        import.parts[0].mesh_bytes = canonical_mesh(b"updated mesh");
+        assembly.occurrences.push(ImportedOccurrence {
+            source_id: "occurrence-2".to_owned(),
+            definition_id: "definition-1".to_owned(),
+            parent_occurrence_id: None,
+            transform: Transform::identity(),
+        });
+        let decisions = vec![
+            OccurrenceDecision {
+                occurrence_id: "occurrence-1".to_owned(),
+                target: ReconciliationTarget::ExistingComponent(project.components[0].id),
+            },
+            OccurrenceDecision {
+                occurrence_id: "occurrence-2".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+        ];
+        let reviewed = preview(&project, &import, &assembly, &decisions).unwrap();
+        let original = project.clone();
+        let mut session = DocumentSession::new_clean(project).unwrap();
+
+        let result = apply(&mut session, 0, &import, &assembly, &reviewed).unwrap();
+        assert_eq!(result.staged_asset_objects.len(), 2);
+        assert_eq!(session.document().components.len(), 2);
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(
+            session.document().components[0].geometry_asset_id,
+            session.document().components[1].geometry_asset_id
+        );
+        assert_eq!(session.document().bodies.len(), 1);
+        assert!(session.document().bodies[0].grounded);
+        assert_eq!(result.added_component_ids.len(), 1);
+        assert_eq!(result.updated_component_ids.len(), 1);
+
+        session
+            .undo(session.revision())
+            .expect("mixed add/replace batch should undo atomically");
+        assert_eq!(session.document(), &original);
+    }
+
+    #[test]
+    fn repeated_new_occurrences_share_one_geometry_asset_and_one_ground() {
+        let empty_project = ProjectDocument::new("Repeated part import");
+        let (_, import, mut assembly) =
+            fixture(b"repeated mesh", b"source bytes", Transform::identity());
+        assembly.occurrences.push(ImportedOccurrence {
+            source_id: "occurrence-2".to_owned(),
+            definition_id: "definition-1".to_owned(),
+            parent_occurrence_id: None,
+            transform: Transform {
+                position_m: [0.25, 0.0, 0.0],
+                ..Transform::identity()
+            },
+        });
+        let decisions = vec![
+            OccurrenceDecision {
+                occurrence_id: "occurrence-1".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+            OccurrenceDecision {
+                occurrence_id: "occurrence-2".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+        ];
+        let reviewed = preview(&empty_project, &import, &assembly, &decisions).unwrap();
+        let mut session = DocumentSession::new_clean(empty_project).unwrap();
+
+        let result = apply(&mut session, 0, &import, &assembly, &reviewed).unwrap();
+        assert_eq!(result.added_component_ids.len(), 2);
+        assert_eq!(result.staged_asset_objects.len(), 2);
+        assert_eq!(session.document().components.len(), 2);
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(
+            session.document().components[0].geometry_asset_id,
+            session.document().components[1].geometry_asset_id
+        );
+        assert_eq!(session.document().bodies.len(), 2);
+        assert_eq!(
+            session.document().bodies.iter().filter(|body| body.grounded).count(),
+            1
+        );
+        assert_eq!(session.document().reference_frames.len(), 2);
+    }
+
+    #[test]
+    fn stale_revision_rejects_apply_without_mutation_or_returning_staged_objects() {
+        let empty_project = ProjectDocument::new("Stale preview");
+        let (_, import, assembly) =
+            fixture(b"new mesh", b"source bytes", Transform::identity());
+        let reviewed = preview(
+            &empty_project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .unwrap();
+        let mut session = DocumentSession::new_clean(empty_project.clone());
+        session
+            .execute(
+                DocumentCommand::RenameProject {
+                    name: "Temporary name".to_owned(),
+                },
+                0,
+            )
+            .unwrap();
+        session.undo(1).unwrap();
+        let revision_before = session.revision();
+
+        let error = apply(&mut session, 0, &import, &assembly, &reviewed)
+            .expect_err("a stale revision must not commit");
+        assert!(matches!(
+            error,
+            ReconciliationError::Session(SessionError::StaleRevision { .. })
+        ));
+        assert_eq!(session.document(), &empty_project);
+        assert_eq!(session.revision(), revision_before);
+    }
+
+    #[test]
+    fn project_snapshot_mismatch_and_unresolved_preview_are_rejected() {
+        let (project, import, assembly) =
+            fixture(b"same mesh", b"source bytes", Transform::identity());
+        let unresolved = preview(&project, &import, &assembly, &[]).unwrap();
+        let mut session = DocumentSession::new_clean(project.clone());
+        assert!(matches!(
+            apply(&mut session, 0, &import, &assembly, &unresolved),
+            Err(ReconciliationError::UnresolvedPreview(_))
+        ));
+        assert_eq!(session.revision(), 0);
+
+        let reviewed = preview(
+            &project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .unwrap();
+        session
+            .execute(
+                DocumentCommand::RenameProject {
+                    name: "Changed project".to_owned(),
+                },
+                0,
+            )
+            .unwrap();
+        assert!(matches!(
+            apply(&mut session, 1, &import, &assembly, &reviewed),
+            Err(ReconciliationError::PreviewProjectMismatch)
+        ));
+        assert_eq!(session.document().name, "Changed project");
+        assert_eq!(session.revision(), 1);
+    }
+
+    #[test]
+    fn staged_objects_round_trip_through_the_project_sidecar_save_contract() {
+        let empty_project = ProjectDocument::new("Sidecar apply test");
+        let (_, import, assembly) =
+            fixture(b"sidecar mesh", b"source bytes", Transform::identity());
+        let reviewed = preview(
+            &empty_project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .unwrap();
+        let mut session = DocumentSession::new_clean(empty_project).unwrap();
+        let result = apply(&mut session, 0, &import, &assembly, &reviewed).unwrap();
+
+        let path = std::env::temp_dir().join(format!("mechalab-reconcile-{}.json", Uuid::new_v4()));
+        mecha_project::save_project_with_assets(
+            &path,
+            session.document(),
+            &result.staged_asset_objects,
+        )
+        .expect("apply result assets should satisfy manifest-last persistence");
+        let loaded = mecha_project::load_project(&path).expect("saved project should reopen");
+        assert_eq!(&loaded, session.document());
+
+        std::fs::remove_file(&path).unwrap();
+        let _ = std::fs::remove_dir_all(mecha_project::asset_store_path(&path));
+    }
+
+    #[test]
+    fn corrupt_source_digest_and_path_like_source_names_are_rejected() {
+        let empty_project = ProjectDocument::new("Invalid input test");
+        let (_, mut import, assembly) =
+            fixture(b"valid mesh", b"source bytes", Transform::identity());
+        let reviewed = preview(
+            &empty_project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .unwrap();
+        let mut session = DocumentSession::new_clean(empty_project.clone());
+        import.source_bytes.push(b'!');
+        assert!(matches!(
+            apply(&mut session, 0, &import, &assembly, &reviewed),
+            Err(ReconciliationError::SourceDigestMismatch)
+        ));
+        assert_eq!(session.document(), &empty_project);
+
+        let (_, import, assembly) =
+            fixture(b"valid mesh", b"source bytes", Transform::identity());
+        let reviewed = preview(
+            &empty_project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .unwrap();
+        assert!(matches!(
+            apply_reconciliation_preview(
+                &mut session,
+                0,
+                &import,
+                &assembly,
+                &reviewed,
+                "../outside.step",
+            ),
+            Err(ReconciliationError::InvalidSourceFileName)
+        ));
+        assert_eq!(session.revision(), 0);
+    }
+
+    #[test]
+    fn malformed_canonical_mesh_payload_is_rejected_before_preview() {
+        let (project, mut import, assembly) =
+            fixture(b"valid mesh", b"source bytes", Transform::identity());
+        import.parts[0].mesh_bytes[24..28].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(matches!(
+            preview(&project, &import, &assembly, &[]),
+            Err(ReconciliationError::InvalidMeshPayload(0))
+        ));
+    }
+
 }
