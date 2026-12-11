@@ -176,3 +176,17 @@ Expose reviewed document queries, import-preview operations, validation and kine
 8. Expand MCP/tool contracts only as the corresponding deterministic services become stable.
 
 A format is not considered supported because a file picker accepts its extension. It is supported only when representative fixtures, explicit information-loss reporting, resource-limit tests, malformed-file tests, and documented build/runtime dependencies pass.
+
+## 11. Import reconciliation preview
+
+The application layer exposes a non-mutating reconciliation preview between an incoming `ImportResult` / `ImportedAssembly` and a validated project snapshot.
+
+- A byte-identical mesh SHA-256 is shown only as a candidate signal. It is not treated as source occurrence identity.
+- Candidate matches are never applied automatically. A unique candidate still requires an explicit user mapping; duplicate candidates are shown as ambiguous.
+- The caller must explicitly choose to keep a component, update its placement, replace its geometry, or add a new component. The preview itself does not execute document commands or write project data.
+- Unmatched geometry is unresolved by default because it could be either a new component or a changed existing component.
+- No component removal is inferred or planned. Absence from an import is not sufficient evidence that the user intended deletion.
+- The current project schema does not persist CAD occurrence IDs or component-parent links. Accordingly, nested occurrences are reported as not representable and cannot be planned as root components. They must not be silently flattened.
+- Names, array order, centroids, and spatial proximity are not matching keys.
+
+The preview is a planning primitive, not an import commit workflow. Applying a reviewed plan still requires explicit command construction, geometry-asset staging, revision checking, and one validated document transaction. Persistent source-identity metadata and lossless parent-child component relationships are separate schema work.
