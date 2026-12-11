@@ -55,7 +55,7 @@ jobs:
         run: cargo test -p mecha-import --features step-assembly-poc --test step_assembly_poc
 
       - name: Build and test Open CASCADE STEP XCAF bridge
-        run: cargo test -p mecha-import --features step-import --test step_xcaf_integration
+        run: cargo test -p mecha-import --features step-test-fixtures --test step_xcaf_integration
 
       - name: Check STEP XCAF helper protocol decoder
         run: cargo test -p mecha-import --features step-xcaf-protocol-poc
