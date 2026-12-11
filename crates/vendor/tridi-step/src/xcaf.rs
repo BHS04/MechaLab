@@ -21,8 +21,17 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_FRAME_BYTES: u64 = 1024 * 1024 * 1024;
 
 fn source_digest(path: &Path) -> StepResult<String> {
-    let bytes = fs::read(path).map_err(StepError::Read)?;
-    let digest = Sha256::digest(&bytes);
+    let mut file = fs::File::open(path).map_err(StepError::Read)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(StepError::Read)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    let digest = hasher.finalize();
     let mut output = String::with_capacity(64);
     for byte in digest {
         use std::fmt::Write as _;
