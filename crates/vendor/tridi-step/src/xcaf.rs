@@ -46,7 +46,6 @@ pub fn create_nested_assembly_test_fixture(path: &Path) -> StepResult<()> {
     })
 }
 
-
 fn source_digest(path: &Path) -> StepResult<String> {
     let mut file = fs::File::open(path).map_err(StepError::Read)?;
     let mut hasher = Sha256::new();
