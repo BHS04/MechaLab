@@ -2083,7 +2083,6 @@ impl eframe::App for MechaLabApp {
     }
 }
 
-
 fn draw_cad_occurrence_node<'a>(
     ui: &mut egui::Ui,
     cad_import: &CadImport,
@@ -2135,7 +2134,8 @@ fn draw_cad_occurrence_node<'a>(
     } else {
         ui.horizontal(|ui| {
             if let Some(component) = mapped_component {
-                if ui.selectable_label(*selected_component == Some(component.id), display_name)
+                if ui
+                    .selectable_label(*selected_component == Some(component.id), display_name)
                     .clicked()
                 {
                     *selected_component = Some(component.id);
