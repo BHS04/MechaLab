@@ -20,9 +20,10 @@ Achievements:
 - [ ] Run Rapier body, contact, and joint examples on the reference machine.
 - [ ] Prototype a separate four-bar position-constraint solver; do not assume the physics engine is a CAD assembly solver.
 - [ ] Inventory MechaSim's real APIs, file formats, licensing, and execution model.
-- [x] Define strict native project schema v1/v2 and deterministic in-memory migration to current schema v3 while preserving project/component UUIDs.
+- [x] Define strict native project schemas v1-v3 and deterministic in-memory migration to current schema v3 while preserving project/component UUIDs.
 - [x] Implement the v2 geometry asset registry, rigid bodies, reference frames, joint records, and JSON-manifest + content-addressed sidecar persistence.
-- [x] Implement digest verification, manifest-last writes, Save As sidecar copy, and v1 migration tests.
+- [x] Implement v1/v2 migration, digest verification, manifest-last writes, Save As sidecar copy, and CAD source-object persistence.
+- [x] Persist CAD source definitions, nested occurrence paths/local transforms, and component-to-source-occurrence links in schema v3. This is source provenance; the engineering component/body graph remains flat.
 - [ ] Add persistent import staging journal, crash recovery, writer arbitration, and conservative sidecar garbage collection.
 
 **Exit gate:** A short decision record contains results, limitations, build instructions, and measured resource use for each experiment.
