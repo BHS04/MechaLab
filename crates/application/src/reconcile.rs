@@ -2,9 +2,10 @@
 //! against an existing MechaLab project.
 //!
 //! Exact geometry hashes are candidate signals, not persistent source identity.
-//! The project schema does not yet store CAD occurrence IDs or component parents,
-//! so this module never auto-matches, never removes components, and refuses to
-//! plan edits to nested occurrences that cannot be represented losslessly.
+//! Schema v3 preserves the source definition/occurrence graph separately from
+//! the flat engineering component/body graph. Nested part occurrences are
+//! composed into world-space component transforms and linked back to their
+//! exact source occurrence; assembly-only nodes remain provenance records.
 
 use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
 use mecha_domain::{
@@ -93,7 +94,7 @@ pub enum UnresolvedReason {
     NoDirectGeometry,
     /// No existing component references a byte-identical geometry asset.
     NoExactGeometryCandidate,
-    /// One exact geometry candidate exists, but occurrence identity is not stored.
+    /// One exact geometry candidate exists; explicit user confirmation is required.
     ConfirmUniqueGeometryCandidate,
     /// More than one component has the same exact mesh; identity is ambiguous.
     AmbiguousGeometryCandidates,
