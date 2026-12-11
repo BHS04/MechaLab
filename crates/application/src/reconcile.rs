@@ -378,7 +378,6 @@ pub fn build_reconciliation_preview(
     })
 }
 
-
 fn project_fingerprint(project: &ProjectDocument) -> Result<String, ReconciliationError> {
     let serialized = serde_json::to_vec(project)?;
     Ok(sha256_hex(&serialized))
@@ -394,9 +393,12 @@ fn transform_is_valid(transform: &Transform) -> bool {
     {
         return false;
     }
-    let norm_squared: f64 = transform.rotation_xyzw.iter().map(|value| value * value).sum();
-    (norm_squared - 1.0).abs() <= 1.0e-6
-        && transform.scale.iter().all(|scale| *scale > 0.0)
+    let norm_squared: f64 = transform
+        .rotation_xyzw
+        .iter()
+        .map(|value| value * value)
+        .sum();
+    (norm_squared - 1.0).abs() <= 1.0e-6 && transform.scale.iter().all(|scale| *scale > 0.0)
 }
 
 /// Validate the canonical MLMESH01 payload rather than trusting the public
@@ -448,12 +450,9 @@ fn validate_mesh_payload(part: &mecha_import::ImportedPart, index: usize) -> boo
     {
         return false;
     }
-    if bytes[vertex_end..]
-        .chunks_exact(4)
-        .any(|chunk| {
-            u32::from_le_bytes(chunk.try_into().expect("fixed index slice")) as u64 >= vertex_count
-        })
-    {
+    if bytes[vertex_end..].chunks_exact(4).any(|chunk| {
+        u32::from_le_bytes(chunk.try_into().expect("fixed index slice")) as u64 >= vertex_count
+    }) {
         return false;
     }
 
@@ -462,9 +461,7 @@ fn validate_mesh_payload(part: &mecha_import::ImportedPart, index: usize) -> boo
 }
 
 fn validate_import_result(import: &ImportResult) -> Result<(), ReconciliationError> {
-    if import.source_bytes.is_empty()
-        || sha256_hex(&import.source_bytes) != import.source_sha256
-    {
+    if import.source_bytes.is_empty() || sha256_hex(&import.source_bytes) != import.source_sha256 {
         return Err(ReconciliationError::SourceDigestMismatch);
     }
     if import.importer.trim().is_empty()
@@ -586,9 +583,9 @@ fn validate_preview_for_apply(
                 }
             }
             ReconciliationDisposition::Planned(ReconciliationAction::Keep { component_id }) => {
-                let component = components_by_id.get(component_id).ok_or(
-                    ReconciliationError::ComponentNotFound(*component_id),
-                )?;
+                let component = components_by_id
+                    .get(component_id)
+                    .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
                 if occurrence.parent_occurrence_id.is_some()
                     || !selected_components.insert(*component_id)
                 {
@@ -729,12 +726,11 @@ pub fn apply_reconciliation_preview(
                 required_part_indices.insert(*geometry_part_index);
             }
             ReconciliationDisposition::Planned(
-                ReconciliationAction::Keep { .. }
-                | ReconciliationAction::UpdatePlacement { .. },
+                ReconciliationAction::Keep { .. } | ReconciliationAction::UpdatePlacement { .. },
             ) => {}
-            ReconciliationDisposition::Unresolved(_) => unreachable!(
-                "validate_preview_for_apply rejects unresolved entries"
-            ),
+            ReconciliationDisposition::Unresolved(_) => {
+                unreachable!("validate_preview_for_apply rejects unresolved entries")
+            }
         }
     }
 
@@ -835,8 +831,11 @@ pub fn apply_reconciliation_preview(
                 } else {
                     entry.display_name.trim().to_owned()
                 };
-                let component =
-                    Component::imported_part(component_name.clone(), asset.id, entry.incoming_transform.clone());
+                let component = Component::imported_part(
+                    component_name.clone(),
+                    asset.id,
+                    entry.incoming_transform.clone(),
+                );
                 let body = AssemblyBody::new(
                     format!("{component_name} body"),
                     component.id,
