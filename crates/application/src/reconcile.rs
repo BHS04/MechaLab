@@ -488,7 +488,8 @@ fn validate_source_file_name(name: &str) -> Result<&str, ReconciliationError> {
     if name.is_empty()
         || name == "."
         || name == ".."
-        || (name.contains('/') || name.contains('\\'))
+        || name.contains('/')
+        || name.contains('\\')
         || name.chars().any(char::is_control)
     {
         return Err(ReconciliationError::InvalidSourceFileName);
@@ -681,7 +682,7 @@ fn validate_preview_for_apply(
                 let actually_moved = !transforms_close(
                     &component.transform,
                     &occurrence.transform,
-                    ReconciliationTolerance::default(),
+                    preview.tolerance,
                 );
                 if !actually_changed || *placement_changed != actually_moved {
                     return Err(ReconciliationError::PreviewMismatch(format!(
