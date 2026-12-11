@@ -34,9 +34,9 @@ mod xcaf;
 // ======================================== Re-exports ========================================= {{{
 
 pub use parent::{Purpose, StepError, StepMesh, StepResult, load};
-pub use xcaf::load_xcaf_bundle;
 #[cfg(feature = "test-fixtures")]
 pub use xcaf::create_nested_assembly_test_fixture;
+pub use xcaf::load_xcaf_bundle;
 
 // }}}
 
