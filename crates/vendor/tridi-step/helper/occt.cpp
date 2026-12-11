@@ -16,6 +16,7 @@
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <StepData_StepModel.hxx>
+#include <XSControl_WorkSession.hxx>
 #include <STEPControl_Reader.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Version.hxx>
@@ -1055,8 +1056,8 @@ extern "C" int tridi_step_write_xcaf_test_fixture(const char *path, double meter
         // interpreted, but STEP's write unit is a separate model setting.
         // Explicitly set it so a requested centimeter fixture is not silently
         // emitted as millimeters by OCCT's default global WriteUnit setting.
-        auto step_model = occ::down_cast<StepData_StepModel>(
-            writer.ChangeWriter().WS()->Model());
+        Handle(StepData_StepModel) step_model =
+            Handle(StepData_StepModel)::DownCast(writer.ChangeWriter().WS()->Model());
         if (step_model.IsNull()) {
             std::fprintf(stderr, "could not access generated STEP model\n");
             return WRITE;
