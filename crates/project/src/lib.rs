@@ -386,13 +386,6 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             )));
         }
 
-        if cad_import.definitions.is_empty() || cad_import.occurrences.is_empty() {
-            return Err(ProjectError::InvalidProject(format!(
-                "CAD import {} has no definition or occurrence records",
-                cad_import.id
-            )));
-        }
-
         let mut definitions = HashMap::with_capacity(cad_import.definitions.len());
         for definition in &cad_import.definitions {
             if definition.source_id.trim().is_empty() {
