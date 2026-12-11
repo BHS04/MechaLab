@@ -548,53 +548,62 @@ fn apply_command(
         DocumentCommand::SetComponentGeometry { component, asset } => {
             let mut component = (**component).clone();
             component.name = normalize_name(&component.name, "component")?;
-            let new_asset_id = component.geometry_asset_id.ok_or_else(|| {
-                ProjectError::InvalidProject(
-                    "replacement component must reference a geometry asset".to_owned(),
-                )
-            })?;
+            let new_asset_id = component.geometry_asset_id;
             let component_index = document
                 .components
                 .iter()
                 .position(|existing| existing.id == component.id)
                 .ok_or(SessionError::ComponentNotFound(component.id))?;
 
-            if let Some(asset) = asset {
-                if asset.id != new_asset_id {
+            match (new_asset_id, asset) {
+                (Some(asset_id), Some(asset)) => {
+                    if asset.id != asset_id {
+                        return Err(ProjectError::InvalidProject(
+                            "replacement asset ID does not match the component geometry reference"
+                                .to_owned(),
+                        )
+                        .into());
+                    }
+                    if document
+                        .geometry_assets
+                        .iter()
+                        .any(|existing| existing.id == asset.id)
+                    {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "geometry asset {} is already registered",
+                            asset.id
+                        ))
+                        .into());
+                    }
+                    document.geometry_assets.push((**asset).clone());
+                }
+                (Some(asset_id), None) => {
+                    if !document
+                        .geometry_assets
+                        .iter()
+                        .any(|existing| existing.id == asset_id)
+                    {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "replacement component references missing geometry asset {asset_id}"
+                        ))
+                        .into());
+                    }
+                }
+                (None, None) => {}
+                (None, Some(_)) => {
                     return Err(ProjectError::InvalidProject(
-                        "replacement asset ID does not match the component geometry reference"
+                        "a component without geometry cannot register a replacement asset"
                             .to_owned(),
                     )
                     .into());
                 }
-                if document
-                    .geometry_assets
-                    .iter()
-                    .any(|existing| existing.id == asset.id)
-                {
-                    return Err(ProjectError::InvalidProject(format!(
-                        "geometry asset {} is already registered",
-                        asset.id
-                    ))
-                    .into());
-                }
-                document.geometry_assets.push((**asset).clone());
-            } else if !document
-                .geometry_assets
-                .iter()
-                .any(|existing| existing.id == new_asset_id)
-            {
-                return Err(ProjectError::InvalidProject(format!(
-                    "replacement component references missing geometry asset {new_asset_id}"
-                ))
-                .into());
             }
 
             let previous_component =
                 std::mem::replace(&mut document.components[component_index], component);
             let previous_asset_id = previous_component.geometry_asset_id;
             let removed_asset = if let Some(previous_asset_id) = previous_asset_id
-                && previous_asset_id != new_asset_id
+                && Some(previous_asset_id) != new_asset_id
                 && !document
                     .components
                     .iter()
@@ -614,7 +623,10 @@ fn apply_command(
                 None
             };
 
-            let mut affected_ids = vec![previous_component.id, new_asset_id];
+            let mut affected_ids = vec![previous_component.id];
+            if let Some(new_asset_id) = new_asset_id {
+                affected_ids.push(new_asset_id);
+            }
             if let Some(removed_asset) = &removed_asset {
                 affected_ids.push(removed_asset.id);
             }
