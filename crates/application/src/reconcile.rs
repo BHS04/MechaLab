@@ -1304,6 +1304,37 @@ mod tests {
     }
 
     #[test]
+    fn replacing_geometry_on_placeholder_undoes_back_to_no_geometry() {
+        let placeholder = Component::placeholder("Placeholder");
+        let mut project = ProjectDocument::new("Placeholder replacement");
+        project.components.push(placeholder.clone());
+        let (_, import, assembly) =
+            fixture(b"new geometry", b"source bytes", Transform::identity());
+        let reviewed = preview(
+            &project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::ExistingComponent(placeholder.id)),
+        )
+        .unwrap();
+        assert!(matches!(
+            reviewed.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry { .. })
+        ));
+        let mut session = DocumentSession::new_clean(project.clone()).unwrap();
+
+        let result = apply(&mut session, 0, &import, &assembly, &reviewed).unwrap();
+        assert_eq!(result.updated_component_ids, vec![placeholder.id]);
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert!(session.document().components[0].geometry_asset_id.is_some());
+
+        session
+            .undo(session.revision())
+            .expect("placeholder geometry assignment should undo");
+        assert_eq!(session.document(), &project);
+    }
+
+    #[test]
     fn mixed_replace_and_add_share_one_asset_record_and_undo_atomically() {
         let (project, mut import, mut assembly) =
             fixture(b"original mesh", b"source bytes", Transform::identity());
