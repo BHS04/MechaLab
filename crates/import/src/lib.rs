@@ -1044,6 +1044,54 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
+    #[cfg(feature = "step-import")]
+    #[test]
+    fn step_occurrence_transform_preserves_rigid_rotation_and_translation() {
+        let root_two = std::f64::consts::FRAC_1_SQRT_2;
+        let matrix = [
+            [0.0, -1.0, 0.0, 10.0],
+            [1.0, 0.0, 0.0, 20.0],
+            [0.0, 0.0, 1.0, 30.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let transform = occurrence_transform(matrix, 0.001, UpAxis::Z).unwrap();
+        assert_eq!(transform.position_m, [0.01, 0.02, 0.03]);
+        assert!((transform.rotation_xyzw[2] - root_two).abs() < 1.0e-12);
+        assert!((transform.rotation_xyzw[3] - root_two).abs() < 1.0e-12);
+        assert_eq!(transform.scale, [1.0, 1.0, 1.0]);
+    }
+
+    #[cfg(feature = "step-import")]
+    #[test]
+    fn step_occurrence_transform_rejects_scale_shear_and_reflection() {
+        let invalid_matrices = [
+            [
+                [2.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            [
+                [1.0, 0.25, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            [
+                [-1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        ];
+        for matrix in invalid_matrices {
+            assert!(matches!(
+                occurrence_transform(matrix, 1.0, UpAxis::Z),
+                Err(ImportError::InvalidModel(_))
+            ));
+        }
+    }
+
     #[test]
     fn unsupported_file_extension_is_rejected() {
         let path = temp_file("fcstd", b"not a project");
