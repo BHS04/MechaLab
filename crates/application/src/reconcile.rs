@@ -1811,6 +1811,223 @@ mod tests {
     }
 
     #[test]
+    fn repeated_nested_subassembly_instances_keep_distinct_children_and_share_definition_mesh() {
+        let empty_project = ProjectDocument::new("Repeated nested subassemblies");
+        let (_, mut import, mut assembly) =
+            fixture(b"reused gear mesh", b"repeated subassembly source", Transform::identity());
+
+        assembly.definitions = vec![
+            ImportedDefinition {
+                source_id: "definition:root".to_owned(),
+                name: "Machine".to_owned(),
+                kind: CadDefinitionKind::Assembly,
+                geometry_part_index: None,
+            },
+            ImportedDefinition {
+                source_id: "definition:gearbox".to_owned(),
+                name: "Gearbox".to_owned(),
+                kind: CadDefinitionKind::Assembly,
+                geometry_part_index: None,
+            },
+            ImportedDefinition {
+                source_id: "definition:gear".to_owned(),
+                name: "Gear".to_owned(),
+                kind: CadDefinitionKind::Part,
+                geometry_part_index: Some(0),
+            },
+        ];
+        let rotation_z_90 = [
+            0.0,
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ];
+        assembly.occurrences = vec![
+            ImportedOccurrence {
+                source_id: "root".to_owned(),
+                definition_id: "definition:root".to_owned(),
+                name: "Machine".to_owned(),
+                parent_occurrence_id: None,
+                transform: Transform {
+                    position_m: [1.0, 0.0, 0.0],
+                    rotation_xyzw: rotation_z_90,
+                    ..Transform::identity()
+                },
+            },
+            ImportedOccurrence {
+                source_id: "root/gearbox-A".to_owned(),
+                definition_id: "definition:gearbox".to_owned(),
+                name: "Gearbox A".to_owned(),
+                parent_occurrence_id: Some("root".to_owned()),
+                transform: Transform {
+                    position_m: [1.0, 0.0, 0.0],
+                    ..Transform::identity()
+                },
+            },
+            ImportedOccurrence {
+                source_id: "root/gearbox-B".to_owned(),
+                definition_id: "definition:gearbox".to_owned(),
+                name: "Gearbox B".to_owned(),
+                parent_occurrence_id: Some("root".to_owned()),
+                transform: Transform {
+                    position_m: [0.0, 2.0, 0.0],
+                    ..Transform::identity()
+                },
+            },
+            ImportedOccurrence {
+                source_id: "root/gearbox-A/gear".to_owned(),
+                definition_id: "definition:gear".to_owned(),
+                name: "Gear A".to_owned(),
+                parent_occurrence_id: Some("root/gearbox-A".to_owned()),
+                transform: Transform {
+                    position_m: [0.0, 1.0, 0.0],
+                    ..Transform::identity()
+                },
+            },
+            ImportedOccurrence {
+                source_id: "root/gearbox-B/gear".to_owned(),
+                definition_id: "definition:gear".to_owned(),
+                name: "Gear B".to_owned(),
+                parent_occurrence_id: Some("root/gearbox-B".to_owned()),
+                transform: Transform {
+                    position_m: [0.0, 1.0, 0.0],
+                    ..Transform::identity()
+                },
+            },
+        ];
+        assembly.validate(import.parts.len()).expect("valid reused assembly graph");
+        import.assembly = Some(assembly.clone());
+
+        let decisions = vec![
+            OccurrenceDecision {
+                occurrence_id: "root/gearbox-A/gear".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+            OccurrenceDecision {
+                occurrence_id: "root/gearbox-B/gear".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+        ];
+        let reviewed = preview(&empty_project, &import, &assembly, &decisions)
+            .expect("repeated subassembly preview should be lossless");
+
+        assert!(reviewed.entries[..3].iter().all(|entry| {
+            entry.disposition
+                == ReconciliationDisposition::Planned(
+                    ReconciliationAction::PreserveHierarchyNode,
+                )
+        }));
+        assert_eq!(
+            reviewed.entries[3].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
+                geometry_part_index: 0,
+            })
+        );
+        assert_eq!(
+            reviewed.entries[4].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
+                geometry_part_index: 0,
+            })
+        );
+        assert_eq!(
+            reviewed.entries[3].incoming_transform.position_m,
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            reviewed.entries[4].incoming_transform.position_m,
+            [-2.0, 0.0, 0.0]
+        );
+
+        let mut session = DocumentSession::new_clean(empty_project).unwrap();
+        let applied = apply(&mut session, 0, &import, &assembly, &reviewed)
+            .expect("apply repeated nested occurrences atomically");
+        let document = session.document();
+        let cad_import_id = applied.cad_import_id.expect("CAD source record was created");
+        assert_eq!(document.cad_imports.len(), 1);
+        assert_eq!(document.cad_imports[0].definitions.len(), 3);
+        assert_eq!(document.cad_imports[0].occurrences.len(), 5);
+        assert_eq!(document.components.len(), 2);
+        assert_eq!(document.geometry_assets.len(), 1);
+        assert_eq!(document.bodies.len(), 2);
+        assert_eq!(
+            document.bodies.iter().filter(|body| body.grounded).count(),
+            1
+        );
+        assert_eq!(applied.staged_asset_objects.len(), 2);
+
+        let mut linked_occurrences: Vec<_> = document
+            .components
+            .iter()
+            .map(|component| {
+                let source = component
+                    .source_occurrence
+                    .as_ref()
+                    .expect("each component retains its source occurrence");
+                assert_eq!(source.cad_import_id, cad_import_id);
+                assert_eq!(component.geometry_asset_id, document.components[0].geometry_asset_id);
+                (source.occurrence_source_id.as_str(), component.transform.position_m)
+            })
+            .collect();
+        linked_occurrences.sort_by(|left, right| left.0.cmp(right.0));
+        assert_eq!(
+            linked_occurrences,
+            vec![
+                ("root/gearbox-A/gear", [0.0, 0.0, 0.0]),
+                ("root/gearbox-B/gear", [-2.0, 0.0, 0.0]),
+            ]
+        );
+
+        let source_children: Vec<_> = document.cad_imports[0]
+            .occurrences
+            .iter()
+            .filter(|occurrence| occurrence.definition_id == "definition:gearbox")
+            .collect();
+        assert_eq!(source_children.len(), 2);
+        assert_ne!(source_children[0].source_id, source_children[1].source_id);
+        assert!(source_children
+            .iter()
+            .all(|occurrence| occurrence.definition_id == "definition:gearbox"));
+        let child_parts: Vec<_> = document.cad_imports[0]
+            .occurrences
+            .iter()
+            .filter(|occurrence| occurrence.definition_id == "definition:gear")
+            .collect();
+        assert_eq!(child_parts.len(), 2);
+        assert_ne!(child_parts[0].source_id, child_parts[1].source_id);
+        assert_eq!(
+            child_parts
+                .iter()
+                .map(|occurrence| occurrence.parent_occurrence_id.as_deref())
+                .collect::<HashSet<_>>(),
+            HashSet::from([
+                Some("root/gearbox-A"),
+                Some("root/gearbox-B"),
+            ])
+        );
+
+        let path = std::env::temp_dir()
+            .join(format!("mechalab-reused-subassemblies-{}.json", Uuid::new_v4()));
+        mecha_project::save_project_with_assets(
+            &path,
+            document,
+            &applied.staged_asset_objects,
+        )
+        .expect("persist repeated nested subassemblies");
+        assert_eq!(
+            mecha_project::load_project(&path).expect("reopen repeated nested subassemblies"),
+            *document
+        );
+        session.undo(1).expect("undo full repeated import");
+        assert!(session.document().components.is_empty());
+        assert!(session.document().cad_imports.is_empty());
+        session.redo(2).expect("redo full repeated import");
+        assert_eq!(session.document(), document);
+
+        std::fs::remove_file(&path).unwrap();
+        let _ = std::fs::remove_dir_all(mecha_project::asset_store_path(&path));
+    }
+
+    #[test]
     fn stale_revision_rejects_apply_without_mutation_or_returning_staged_objects() {
         let empty_project = ProjectDocument::new("Stale preview");
         let (_, import, assembly) = fixture(b"new mesh", b"source bytes", Transform::identity());
