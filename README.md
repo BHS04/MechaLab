@@ -71,10 +71,10 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Capability | Status |
 |---|---|
 | Repository and architecture baseline | Initialized |
-| Desktop shell and project lifecycle | Native dialogs, strict JSON persistence, revisioned command session, bounded undo/redo, snapshot savepoints, and the initial kinematics crate implemented; current-head CI passed (41 workspace tests) |
+| Desktop shell and project lifecycle | Native dialogs, strict JSON persistence, revisioned command session, bounded undo/redo, snapshot savepoints, and an interactive four-bar Kinematics Workbench; current code CI passed (41 workspace tests) |
 | 3D viewport and geometry import | Viewport placeholder only; geometry import not started; asset lifecycle contract drafted |
 | Parametric CAD authoring | Research / later phase |
-| Assembly and kinematic solver | Initial standalone mobility estimator and planar four-bar solver implemented; no persisted assembly editor or general 3D constraint solver yet |
+| Assembly and kinematic solver | Nominal planar/spatial mobility analysis and four-bar position solver implemented, with a desktop workbench and schematic preview; no persisted assembly editor or general 3D constraint solver yet |
 | Rigid-body physics | Not started |
 | Motor and actuator models | Not started |
 | KiCad / PCB integration | Not started |

@@ -53,7 +53,8 @@ Achievements:
 - [x] Implement a planar four-bar position solver returning both assembly branches and closure residual (initial branch implementation).
 - [ ] Implement general position-constraint solving with Jacobian/rank and singularity handling.
 - [ ] Connect persisted assembly joints to the kinematics service and add a driven-motion timeline.
-- [ ] Demonstrate a four-bar linkage through ordinary and toggle positions in the desktop viewport.
+- [x] Add a standalone desktop Kinematics Workbench for four-bar dimensions, input pose, branch selection, nominal mobility, closure diagnostics, and schematic preview.
+- [ ] Integrate persisted assembly joints with the kinematics service and visualize driven motion in the CAD viewport once geometry rendering and assembly persistence exist.
 
 **Exit gate:** A user can import a small assembly, constrain it, drive a joint, and save/reopen it.
 

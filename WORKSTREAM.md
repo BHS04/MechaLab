@@ -3,7 +3,7 @@
 **Branch:** `work/desktop-foundation`  
 **Primary owner:** Desktop / application-core maintainer (assign explicitly in GitHub)  
 **Priority:** P0 — foundational  
-**Status:** Desktop shell, strict native project schema v1, revisioned document command/session layer, initial deterministic kinematics crate, and geometry asset/import architecture contract are implemented on this branch. The current kinematics implementation passed formatting, Clippy, all workspace library tests (41 total), and desktop compilation in both push and PR CI. Native GUI/dialog behavior has not been manually exercised.
+**Status:** Desktop shell, strict native project schema v1, revisioned document command/session layer, deterministic kinematics crate, standalone four-bar Kinematics Workbench, and geometry asset/import architecture contract are implemented on this branch. The current desktop/kinematics code passed formatting, Clippy, all workspace library tests (41 total), and desktop compilation in both push and PR CI. Native GUI/dialog behavior has not been manually exercised.
 
 ## Mission
 
@@ -18,6 +18,7 @@ The first implementation slice contains:
 - Project validation for format/schema, global duplicate IDs, blank names, unknown fields, non-finite transforms, quaternion normalization, and positive scales.
 - A protocol-neutral `mecha-application` crate with revision-checked project/component commands, candidate validation before commit, atomic multi-command batches, inverse-command undo/redo, and immutable document snapshots for background I/O.
 - A backend-independent `mecha-kinematics` crate with nominal planar/spatial mobility analysis, assembly graph validation, grounded-body connectivity diagnostics, and a planar four-bar position solver with both branches and closure residual.
+- A desktop Kinematics Workbench with mm/degree input, assembly-branch selection, mobility output, solved linkage angles/joint coordinates, closure-error reporting, toggle warning, and schematic preview. It does not edit saved project data.
 - Savepoints tied to logical document states, so saving a snapshot cannot incorrectly clear dirty state after later edits.
 - Desktop component insertion and Undo/Redo controls routed through the application command session.
 - JSON project save/load with a temporary sibling file, file synchronization, and rename.
@@ -33,6 +34,7 @@ This is a foundation only. It does not yet contain a CAD renderer, general assem
 - [x] Initial document commands, revision checks, atomic multi-command transactions, and bounded inverse-command undo/redo.
 - [x] Immutable document snapshots and exact logical-state savepoints for asynchronous save.
 - [x] Initial backend-independent kinematics services: nominal mobility estimates and planar four-bar position solving.
+- [x] Desktop Kinematics Workbench for exploratory four-bar analysis and schematic preview; no persisted assembly mutation.
 - [ ] Persist assembly bodies, frames, joints, and constraints in the next versioned native schema.
 - [ ] Broader document/application query services, change notifications, and command coverage for geometry, assembly, connections, and simulation domains.
 - [ ] Implement the content-addressed asset store, staged import service, manifest-last commit coordinator, recovery journal, and writer arbitration defined in the geometry asset specification.
@@ -54,7 +56,7 @@ This is a foundation only. It does not yet contain a CAD renderer, general assem
 
 ## Acceptance criteria
 
-- [x] Full current kinematics implementation passed format, Clippy with warnings denied, workspace library tests (41 passed), and desktop compilation in GitHub Actions ([PR run #48735654760](https://github.com/BHS04/MechaLab/actions/runs/48735654760); [push run #48735649131](https://github.com/BHS04/MechaLab/actions/runs/48735649131)).
+- [x] Format, Clippy, workspace library-test (41 tests), and desktop-check gates passed with the interactive Kinematics Workbench on the code-bearing head ([PR run #48736860537](https://github.com/BHS04/MechaLab/actions/runs/48736860537); [push run #48736852682](https://github.com/BHS04/MechaLab/actions/runs/48736852682)).
 - [ ] App launches on the Ubuntu reference machine.
 - [ ] Create/save/close/reopen desktop flow passes an integration test.
 - [x] Native project Open/Save/Save As dialogs are integrated through the XDG Desktop Portal backend.
@@ -68,6 +70,7 @@ This is a foundation only. It does not yet contain a CAD renderer, general assem
 - [ ] All future mutating UI controls use this same command path; no direct document mutations are permitted.
 - [ ] Broader query/change-summary contracts are established before other workstreams consume them.
 - [ ] Mobility estimates are connected to a persisted assembly model only after the assembly schema and reference-frame contract are reviewed.
+- [x] A desktop analysis workbench exercises the planar four-bar solver without changing project files.
 - [ ] Baseline measurements are committed under `docs/performance/` or attached to the PR.
 
 ## Dependencies and contracts

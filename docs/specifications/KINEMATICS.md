@@ -16,6 +16,8 @@ Implemented contracts:
 - A planar four-bar linkage position solver that returns both circle-intersection branches for a crank input angle.
 - Link-length closure residual and a toggle/singularity indicator.
 
+The desktop also provides a standalone Kinematics Workbench for the planar four-bar example (see Section 5). It is exploratory analysis only and does not create or modify saved project components.
+
 Not implemented: general 3D loop closure, a general nonlinear constraint solver, joint-axis/frame geometry checks, collision/interference checks, joint limits, motion laws, velocity/acceleration analysis, or dynamic simulation.
 
 ## 2. Coordinate and unit contract
@@ -71,7 +73,15 @@ Each solution returns crank/coupler/rocker angles, the two moving pin positions,
 
 Errors are explicit for invalid lengths, impossible link sets, non-finite input, coincident circle centers, and an input angle with no closed configuration. The solver never fabricates a nearby pose to hide a failed closure.
 
-## 5. Engineering-assistance boundary
+## 5. Desktop Kinematics Workbench
+
+The desktop toolbar's **Kinematics** action opens a standalone four-bar analysis window. It accepts ground, crank, coupler, and rocker lengths in millimeters plus a crank input angle in degrees. The UI converts these values at the boundary to meters/radians; the numerical core remains SI/radian-only.
+
+The user can select the positive- or negative-normal circle-intersection branch. The workbench displays nominal planar mobility for the four-link/four-revolute topology, solved coupler and rocker angles, rocker-pin coordinates, maximum link-closure error, and a warning at a toggle/singular pose. A schematic preview draws the four links and pivots.
+
+The panel does not persist an assembly, attach geometry to an existing component, edit project transforms, or generate a CAD solid. It is a focused way to experiment with and verify the current numerical service while the assembly persistence and CAD geometry layers are still being designed. The workbench has compile/CI coverage but has not yet received manual interactive Ubuntu GUI testing.
+
+## 6. Engineering-assistance boundary
 
 A small language model may eventually help translate a natural-language request into a typed proposal, for example: “make a four-bar with a 40 mm crank and estimate its mobility.” It must not be the source of numerical truth.
 
@@ -85,7 +95,7 @@ The safe flow is:
 
 Models must not create a constraint solution, silently infer unspecified dimensions, or label an unverified result as safe/certified. Core kinematics must remain fully usable with no model or network connection. The product does not bundle a model runtime in this milestone.
 
-## 6. Verification and next solver gate
+## 7. Verification and next solver gate
 
 The initial tests cover a planar four-bar mobility count, joint freedom mapping, missing/multiple grounds, disconnected bodies, invalid joint references, unsupported planar joint types, both four-bar assembly branches, link-length closure residuals, impossible poses, and invalid dimensions/angles.
 
