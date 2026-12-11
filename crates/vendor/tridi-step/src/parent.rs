@@ -370,7 +370,10 @@ mod tests {
     use std::{env, fs, path::PathBuf, process};
 
     fn data(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data").join(name)
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("data")
+            .join(name)
     }
 
     /// Every solid of `name`, through the helper, for `purpose`.
