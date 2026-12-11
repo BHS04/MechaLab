@@ -31,11 +31,13 @@ The existing `stepq` proof of concept remains useful as an independent Part 21 m
 
 The MechaLab branch now vendors the `tridi-step` helper under `crates/vendor/tridi-step`, preserving its embedded, killable process and OCCT build detection. A new `--xcaf` helper mode emits a versioned `MLXCAF01` frame with unique XCAF definitions, path-qualified occurrences, local transforms, document-unit scale and one local-coordinate `MLMESH01` mesh per geometry-bearing definition. The Rust side checks the source digest before and after extraction, bounds the helper response, decodes/validates the manifest, and builds the existing `ImportedAssembly` staging model. The existing geometry-only API remains available within the vendored crate.
 
-The optional `step-import` path now uses this XCAF prototype rather than the flattened public `tridi-step::load` callback. The desktop review consumes the actual source assembly tree. This is still a prototype: only cube and repeated-part fixtures have been added; CI validation on the supported OCCT build is pending. The current project schema cannot persist nested occurrence parents, face/instance appearance is not retained, source mates are not imported, and AP schema detection is not yet implemented. Therefore this branch does not yet satisfy the full assembly-import acceptance gate.
+The optional `step-import` path now uses this XCAF prototype rather than the flattened public `tridi-step::load` callback. The desktop review consumes the actual source assembly tree. On 2026-12-11, CI run [48805798677](https://github.com/BHS04/MechaLab/actions/runs/48805798677) passed formatting, Clippy, workspace tests, the existing `stepq` proof of concept, the native Open CASCADE helper build, both XCAF integration fixtures, the wire decoder tests, and the desktop binary check on the supported Linux CI image. The end-to-end fixtures currently cover a millimeter-unit single-part file and a repeated part instance with distinct placements, including a 90-degree rotation and a check that definition geometry stays local.
+
+This validates the implemented subset, not the full STEP acceptance matrix. Nested subassemblies, multiple solids in one part definition, multiple free-shape roots, non-millimeter units, AP203/AP214/AP242 diversity, and malformed placement/resource stress fixtures remain untested. The current project schema cannot persist nested occurrence parents; face/instance appearance is not retained, source mates are not imported, and AP schema detection is not implemented. Therefore the branch does not yet satisfy the full assembly-import acceptance gate.
 
 ## Required bridge behavior
 
-The extended helper must return:
+The helper bridge returns:
 
 1. One definition record per unique XCAF shape definition, with an opaque source ID, name, definition kind and optional exact geometry-record reference.
 2. One occurrence record per placed use, with a distinct source ID, definition reference, parent occurrence reference and local-to-parent rigid transform.
@@ -100,6 +102,6 @@ STEP source mates and constraints are not imported by this bridge. They remain u
 
 ## Acceptance gate
 
-The implementation is approved only after the fixtures pass identity, hierarchy, placement, repeated-instance, multi-solid, unit-conversion, information-loss and resource-limit tests.
+The implemented subset has passed CI for the single-part and repeated-part fixtures listed above. Full acceptance remains open until the additional fixture matrix passes identity, hierarchy, placement, repeated-instance, multi-solid, unit-conversion, information-loss and resource-limit tests.
 
 The branch prototype returns STEP definition/occurrence structure to the import review and must identify its fidelity limitations. Nested assembly application remains blocked by schema v2; review is not the same as project persistence. Do not claim that STEP mates, face/instance appearance, parametric B-rep, or complete source-unit declarations are preserved. The production acceptance gate remains open until the required fixture matrix and schema changes pass.
