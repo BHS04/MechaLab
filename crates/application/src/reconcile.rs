@@ -1155,7 +1155,7 @@ mod tests {
         project.geometry_assets.push(asset);
         project.components.push(component);
 
-        let import = ImportResult {
+        let mut import = ImportResult {
             format: GeometryFormat::Step,
             source_bytes: source_bytes.to_vec(),
             source_sha256: sha256_hex(source_bytes),
@@ -1190,6 +1190,7 @@ mod tests {
                 transform,
             }],
         };
+        import.assembly = Some(assembly.clone());
         (project, import, assembly)
     }
 
