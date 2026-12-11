@@ -1113,6 +1113,54 @@ mod tests {
 
     #[cfg(feature = "step-import")]
     #[test]
+    fn step_source_unit_names_are_distinct_from_transfer_document_scale() {
+        let centimeter = step_xcaf_protocol::StepXcafFileUnit {
+            name: "CENTI_METRE".to_owned(),
+            meters_per_unit: Some(0.01),
+        };
+        let (source_unit, warnings) =
+            resolve_source_length_unit(&[centimeter], LengthUnit::Unknown);
+        assert_eq!(source_unit, LengthUnit::Centimeter);
+        assert!(warnings[0].contains("CENTI_METRE"));
+
+        let inch = step_xcaf_protocol::StepXcafFileUnit {
+            name: "INCH".to_owned(),
+            meters_per_unit: None,
+        };
+        let (source_unit, _) = resolve_source_length_unit(&[inch], LengthUnit::Unknown);
+        assert_eq!(source_unit, LengthUnit::Inch);
+    }
+
+    #[cfg(feature = "step-import")]
+    #[test]
+    fn multiple_or_unknown_step_source_units_are_not_collapsed_to_one_enum() {
+        let mixed_units = [
+            step_xcaf_protocol::StepXcafFileUnit {
+                name: "MILLI_METRE".to_owned(),
+                meters_per_unit: Some(0.001),
+            },
+            step_xcaf_protocol::StepXcafFileUnit {
+                name: "INCH".to_owned(),
+                meters_per_unit: None,
+            },
+        ];
+        let (source_unit, warnings) =
+            resolve_source_length_unit(&mixed_units, LengthUnit::Millimeter);
+        assert_eq!(source_unit, LengthUnit::Unknown);
+        assert!(warnings[0].contains("multiple different length units"));
+
+        let unknown_unit = [step_xcaf_protocol::StepXcafFileUnit {
+            name: "PROPRIETARY_LENGTH_UNIT".to_owned(),
+            meters_per_unit: None,
+        }];
+        let (source_unit, warnings) =
+            resolve_source_length_unit(&unknown_unit, LengthUnit::Millimeter);
+        assert_eq!(source_unit, LengthUnit::Unknown);
+        assert!(warnings[0].contains("unrecognized conversion factor"));
+    }
+
+    #[cfg(feature = "step-import")]
+    #[test]
     fn step_occurrence_transform_preserves_rigid_rotation_and_translation() {
         let root_two = std::f64::consts::FRAC_1_SQRT_2;
         let matrix = [
