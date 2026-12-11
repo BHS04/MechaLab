@@ -307,7 +307,8 @@ fn world_transforms(
         .iter()
         .map(|occurrence| (occurrence.source_id.as_str(), occurrence))
         .collect();
-    let mut resolved = HashMap::with_capacity(assembly.occurrences.len());
+    let mut resolved: HashMap<String, Transform> =
+        HashMap::with_capacity(assembly.occurrences.len());
 
     // Resolve chains iteratively. Imported source files can contain deeply
     // nested assemblies; avoid making source-controlled depth consume the Rust
