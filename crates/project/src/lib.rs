@@ -1338,4 +1338,56 @@ mod tests {
             Err(ProjectError::InvalidProject(message)) if message.contains("no definition/occurrence hierarchy")
         ));
     }
+
+    #[test]
+    fn cad_import_hierarchy_depth_is_bounded() {
+        let mut project = ProjectDocument::new("Bounded CAD hierarchy");
+        let mut occurrences = Vec::with_capacity(MAX_CAD_OCCURRENCE_DEPTH);
+        for index in 0..MAX_CAD_OCCURRENCE_DEPTH {
+            occurrences.push(CadOccurrence {
+                source_id: format!("assembly-{index}"),
+                definition_id: "assembly-definition".to_owned(),
+                parent_occurrence_id: (index > 0).then(|| format!("assembly-{}", index - 1)),
+                name: format!("Assembly {index}"),
+                transform_local_to_parent: Transform::identity(),
+            });
+        }
+        project.cad_imports.push(CadImport {
+            id: Uuid::new_v4(),
+            source_file_name: "nested.step".to_owned(),
+            source_format: GeometryFormat::Step,
+            source_sha256: "a".repeat(64),
+            source_byte_length: 1,
+            source_unit: LengthUnit::Millimeter,
+            source_up_axis: UpAxis::Z,
+            importer: "mecha-import".to_owned(),
+            importer_version: "test".to_owned(),
+            warnings: Vec::new(),
+            definitions: vec![CadDefinition {
+                source_id: "assembly-definition".to_owned(),
+                name: "Assembly".to_owned(),
+                kind: CadDefinitionKind::Assembly,
+                geometry_sha256: None,
+            }],
+            occurrences,
+        });
+
+        validate_project(&project).expect("the configured maximum hierarchy depth is accepted");
+        project.cad_imports[0].occurrences.push(CadOccurrence {
+            source_id: format!("assembly-{MAX_CAD_OCCURRENCE_DEPTH}"),
+            definition_id: "assembly-definition".to_owned(),
+            parent_occurrence_id: Some(format!(
+                "assembly-{}",
+                MAX_CAD_OCCURRENCE_DEPTH - 1
+            )),
+            name: "Over-depth assembly".to_owned(),
+            transform_local_to_parent: Transform::identity(),
+        });
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("maximum hierarchy depth")
+        ));
+    }
+
 }
