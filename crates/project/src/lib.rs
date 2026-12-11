@@ -1,8 +1,8 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, CadDefinitionKind, GeometryAsset, PROJECT_FORMAT, ProjectDocument,
-    Transform,
+    CURRENT_SCHEMA_VERSION, CadDefinitionKind, ComponentKind, GeometryAsset, PROJECT_FORMAT,
+    ProjectDocument, Transform,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -373,6 +373,12 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             )));
         }
         insert_id(&mut ids, cad_import.id)?;
+        if cad_import.definitions.is_empty() || cad_import.occurrences.is_empty() {
+            return Err(ProjectError::InvalidProject(format!(
+                "CAD import {} has no definition/occurrence hierarchy",
+                cad_import.id
+            )));
+        }
         if !is_sha256(&cad_import.source_sha256) || cad_import.source_byte_length == 0 {
             return Err(ProjectError::InvalidProject(format!(
                 "CAD import {} has invalid source object metadata",
@@ -540,6 +546,12 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         let definition = definitions
             .get(occurrence.definition_id.as_str())
             .expect("validated CAD occurrence definition exists");
+        if component.kind != ComponentKind::Part {
+            return Err(ProjectError::InvalidProject(format!(
+                "component {} links to a CAD part occurrence but is not a part component",
+                component.id
+            )));
+        }
         let geometry_asset_id = component.geometry_asset_id.ok_or_else(|| {
             ProjectError::InvalidProject(format!(
                 "component {} links to CAD provenance but has no geometry asset",
