@@ -28,6 +28,24 @@ fn import(name: &str) -> mecha_import::ImportResult {
     .expect("valid STEP XCAF fixture imports")
 }
 
+fn mesh_bounds(mesh: &[u8]) -> ([f32; 3], [f32; 3]) {
+    let vertex_count = u64::from_le_bytes(mesh[8..16].try_into().expect("mesh header"));
+    let mut minimum = [f32::INFINITY; 3];
+    let mut maximum = [f32::NEG_INFINITY; 3];
+    for vertex in 0..vertex_count as usize {
+        let offset = 24 + vertex * 12;
+        for axis in 0..3 {
+            let start = offset + axis * 4;
+            let value = f32::from_le_bytes(
+                mesh[start..start + 4].try_into().expect("mesh vertex"),
+            );
+            minimum[axis] = minimum[axis].min(value);
+            maximum[axis] = maximum[axis].max(value);
+        }
+    }
+    (minimum, maximum)
+}
+
 #[test]
 fn single_part_fixture_returns_definition_local_geometry_and_root_occurrence() {
     let result = import("cube.step");
@@ -88,4 +106,13 @@ fn repeated_step_part_uses_share_geometry_but_keep_distinct_occurrence_paths() {
     assembly
         .validate(result.parts.len())
         .expect("repeated placed occurrences share one validated definition");
+
+    // The part definition mesh is local and therefore remains a 1 mm cube;
+    // neither the 10 mm instance placement nor the assembly world transform
+    // may have been baked into the reusable geometry payload.
+    let (minimum, maximum) = mesh_bounds(&result.parts[0].mesh_bytes);
+    for axis in 0..3 {
+        assert!((maximum[axis] - minimum[axis] - 0.001).abs() < 1.0e-6);
+        assert!(maximum[axis] < 0.002);
+    }
 }
