@@ -9,8 +9,8 @@ use mecha_domain::{
     UpAxis,
 };
 use mecha_import::{
-    ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
-    import_file,
+    CadDefinitionKind, ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition,
+    ImportedOccurrence, import_file,
 };
 use mecha_kinematics::{
     AssemblyBranch, AssemblyModel, Body, FourBarDimensions, FourBarSolution, FourBarSolver, Joint,
@@ -606,7 +606,7 @@ impl MechaLabApp {
                         .map(|part| part.warnings.len())
                         .sum::<usize>();
                 self.status = format!(
-                    "Applied import review: {} added, {} updated, {} warning(s). Save the project to persist geometry assets.",
+                    "Applied import review: {} added, {} updated, {} warning(s). Save the project to persist geometry and CAD source provenance.",
                     applied.added_component_ids.len(),
                     applied.updated_component_ids.len(),
                     warning_count,
