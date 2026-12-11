@@ -12,8 +12,9 @@ pub mod step_xcaf_protocol;
 pub use assembly::{
     AssemblyValidationError, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
 };
+pub use mecha_domain::CadDefinitionKind;
 
-use mecha_domain::{GeometryFormat, LengthUnit, Transform, UpAxis};
+use mecha_domain::{CadDefinitionKind, GeometryFormat, LengthUnit, Transform, UpAxis};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -753,6 +754,11 @@ fn load_step(
         .map(|definition| ImportedDefinition {
             source_id: definition.source_id.clone(),
             name: definition.name.clone(),
+            kind: match definition.kind.as_str() {
+                "assembly" => CadDefinitionKind::Assembly,
+                "part" => CadDefinitionKind::Part,
+                _ => unreachable!("the XCAF protocol validates definition kinds"),
+            },
             geometry_part_index: definition
                 .geometry_record_id
                 .as_ref()
