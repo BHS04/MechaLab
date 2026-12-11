@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.92"
 description = "STEP files tessellated by OpenCASCADE in an isolated helper process, with MechaLab XCAF bridge"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/rccnroll/tridi"
+repository = "https://github.com/BHS04/MechaLab"
 readme = "README.md"
 
 [dependencies]
