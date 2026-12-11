@@ -133,7 +133,9 @@ The project validator checks:
 - part component kind and exact linked geometry hash agreement;
 - at most one component link per source occurrence.
 
-Load verifies all geometry source/mesh objects and every CAD source object. Save and Save As publish or copy required immutable objects before replacing the manifest. Orphan sidecar objects are not automatically collected in this increment.
+Persisted CAD provenance is resource-bounded by the project validator: at most 4,096 CAD imports, 100,000 definitions per import, 1,000,000 occurrences per import, and 512 occurrence levels. These limits are applied before the hierarchy is exposed to the desktop tree browser. Occurrence-depth validation is iterative, memoized, and independent of record ordering.
+
+Load verifies all geometry source/mesh objects and every CAD source object. Save and Save As publish or copy required immutable objects before replacing the manifest. Orphan sidecar objects are not automatically collected in this increment. The desktop project panel provides a read-only source CAD tree, expands nested assemblies, and selects engineering components through their source-occurrence links.
 
 ## 9. Explicit limitations
 
