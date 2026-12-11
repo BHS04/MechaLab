@@ -1790,11 +1790,11 @@ mod tests {
 
         let path =
             std::env::temp_dir().join(format!("mechalab-nested-cad-{}.json", Uuid::new_v4()));
-        mecha_project::save_project_with_assets(&path, document, &applied.staged_asset_objects)
+        mecha_project::save_project_with_assets(&path, &document, &applied.staged_asset_objects)
             .expect("persist CAD hierarchy and sidecar objects");
         assert_eq!(
             mecha_project::load_project(&path).expect("reopen nested CAD document"),
-            *document
+            document
         );
 
         let before_undo = document.clone();
@@ -1941,7 +1941,7 @@ mod tests {
         let mut session = DocumentSession::new_clean(empty_project).unwrap();
         let applied = apply(&mut session, 0, &import, &assembly, &reviewed)
             .expect("apply repeated nested occurrences atomically");
-        let document = session.document();
+        let document = session.document().clone();
         let cad_import_id = applied
             .cad_import_id
             .expect("CAD source record was created");
