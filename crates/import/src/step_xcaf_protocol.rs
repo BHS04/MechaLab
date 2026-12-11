@@ -4,7 +4,6 @@
 //! OCCT helper or change the production STEP importer.
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
