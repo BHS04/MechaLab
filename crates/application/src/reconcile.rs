@@ -837,9 +837,8 @@ fn validate_preview_for_apply(
                     .geometry_asset_id
                     .and_then(|asset_id| assets_by_id.get(&asset_id))
                     .map(|asset| asset.mesh_sha256.as_str());
-                let actually_changed =
-                    component.kind != ComponentKind::Part
-                        || existing_hash != Some(incoming_hash.as_str());
+                let actually_changed = component.kind != ComponentKind::Part
+                    || existing_hash != Some(incoming_hash.as_str());
                 let actually_moved = !transforms_close(
                     &component.transform,
                     &entry.incoming_transform,
@@ -1683,7 +1682,9 @@ mod tests {
         assert_eq!(session.document().components[0].kind, ComponentKind::Part);
         assert_eq!(session.document().components[0].id, original.id);
 
-        session.undo(1).expect("undo restores original component kind");
+        session
+            .undo(1)
+            .expect("undo restores original component kind");
         assert_eq!(session.document(), &project);
         assert_eq!(project.components[0].kind, ComponentKind::Reference);
         assert_eq!(applied.updated_component_ids, vec![original.id]);
