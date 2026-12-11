@@ -336,6 +336,59 @@ mod tests {
     }
 
     #[test]
+    fn multiple_root_occurrences_remain_independent() {
+        let assembly = ImportedAssembly {
+            source_document_id: Some("two-roots".to_owned()),
+            definitions: vec![ImportedDefinition {
+                source_id: "shared-part".to_owned(),
+                name: "Bracket".to_owned(),
+                kind: CadDefinitionKind::Part,
+                geometry_part_index: Some(0),
+            }],
+            occurrences: vec![
+                occurrence(
+                    "root-left",
+                    "shared-part",
+                    None,
+                    Transform {
+                        position_m: [-0.25, 0.0, 0.0],
+                        ..Transform::identity()
+                    },
+                ),
+                occurrence(
+                    "root-right",
+                    "shared-part",
+                    None,
+                    Transform {
+                        position_m: [0.25, 0.0, 0.0],
+                        ..Transform::identity()
+                    },
+                ),
+            ],
+        };
+
+        assembly
+            .validate(1)
+            .expect("multiple free-shape roots are a valid forest");
+        assert_eq!(
+            assembly
+                .occurrences
+                .iter()
+                .filter(|node| node.parent_occurrence_id.is_none())
+                .count(),
+            2
+        );
+        assert_eq!(
+            assembly.occurrences[0].definition_id,
+            assembly.occurrences[1].definition_id
+        );
+        assert_ne!(
+            assembly.occurrences[0].source_id,
+            assembly.occurrences[1].source_id
+        );
+    }
+
+    #[test]
     fn missing_definition_is_rejected() {
         let mut assembly = valid_assembly();
         assembly.occurrences[0].definition_id = "missing".to_owned();
