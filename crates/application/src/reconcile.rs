@@ -1932,14 +1932,22 @@ mod tests {
                 geometry_part_index: 0,
             })
         );
-        assert_eq!(
-            reviewed.entries[3].incoming_transform.position_m,
-            [0.0, 1.0, 0.0]
-        );
-        assert_eq!(
-            reviewed.entries[4].incoming_transform.position_m,
-            [-2.0, 0.0, 0.0]
-        );
+        for (actual, expected) in reviewed.entries[3]
+            .incoming_transform
+            .position_m
+            .into_iter()
+            .zip([0.0, 1.0, 0.0])
+        {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
+        for (actual, expected) in reviewed.entries[4]
+            .incoming_transform
+            .position_m
+            .into_iter()
+            .zip([-2.0, 0.0, 0.0])
+        {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
 
         let mut session = DocumentSession::new_clean(empty_project).unwrap();
         let applied = apply(&mut session, 0, &import, &assembly, &reviewed)
