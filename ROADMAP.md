@@ -52,7 +52,7 @@ Achievements:
 - [x] Import OBJ, STL, glTF, and GLB in the default build with explicit source-unit handling where applicable and visible import errors/warnings.
 - [x] Add optional Open CASCADE STEP import for Linux builds with the `step-import` feature and native OCCT dependencies.
 - [ ] Add IGES, DXF, 3MF, Parasolid, URDF/SDF, and verified native source-application adapters.
-- [ ] Preserve source assembly hierarchy, instance placements, colors, metadata, and supported mate semantics through a validated companion-manifest route.
+- [ ] Preserve source assembly hierarchy, instance placements, colors, metadata, and supported mate semantics through a validated adapter. See [ADR-0013](docs/architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md) for the STEP geometry-to-occurrence correlation gate; do not merge metadata from independent parsers without proven mapping.
 - [ ] Create native primitive solids and a real B-rep editing path.
 - [x] Store original source files and normalized triangle meshes as immutable content-addressed sidecar objects.
 - [x] Persist component instances, rigid bodies, body-local reference frames, and six ideal joint types in schema v2.
