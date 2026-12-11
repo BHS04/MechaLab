@@ -294,8 +294,7 @@ pub fn build_reconciliation_preview(
                         .geometry_asset_id
                         .and_then(|asset_id| asset_by_id.get(&asset_id))
                         .map(|asset| asset.mesh_sha256.as_str());
-                    let geometry_unchanged =
-                        existing_mesh_sha256 == incoming_mesh_sha256;
+                    let geometry_unchanged = existing_mesh_sha256 == incoming_mesh_sha256;
                     let placement_unchanged =
                         transforms_close(&component.transform, &occurrence.transform, tolerance);
 
