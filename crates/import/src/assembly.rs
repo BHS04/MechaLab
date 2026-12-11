@@ -101,13 +101,13 @@ impl ImportedAssembly {
                     definition.source_id.clone(),
                 ));
             }
-            if let Some(index) = definition.geometry_part_index {
-                if index >= geometry_part_count {
-                    return Err(AssemblyValidationError::GeometryPartOutOfRange {
-                        definition_id: definition.source_id.clone(),
-                        part_index: index,
-                    });
-                }
+            if let Some(index) = definition.geometry_part_index
+                && index >= geometry_part_count
+            {
+                return Err(AssemblyValidationError::GeometryPartOutOfRange {
+                    definition_id: definition.source_id.clone(),
+                    part_index: index,
+                });
             }
         }
 
@@ -139,13 +139,13 @@ impl ImportedAssembly {
         }
 
         for occurrence in &self.occurrences {
-            if let Some(parent_id) = occurrence.parent_occurrence_id.as_deref() {
-                if !occurrences.contains_key(parent_id) {
-                    return Err(AssemblyValidationError::MissingParent {
-                        occurrence_id: occurrence.source_id.clone(),
-                        parent_id: parent_id.to_owned(),
-                    });
-                }
+            if let Some(parent_id) = occurrence.parent_occurrence_id.as_deref()
+                && !occurrences.contains_key(parent_id)
+            {
+                return Err(AssemblyValidationError::MissingParent {
+                    occurrence_id: occurrence.source_id.clone(),
+                    parent_id: parent_id.to_owned(),
+                });
             }
         }
 
