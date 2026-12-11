@@ -74,6 +74,18 @@ MCP is an optional external integration adapter for independent automation clien
 
 See [ADR-0010 — optional MCP interface](ADR-0010-mcp-server-and-live-document-control.md) and [MCP Server Specification](../specifications/MCP_SERVER.md).
 
+## ADR-0011 — Immutable geometry assets and manifest-last import transactions
+
+**Status:** Proposed architecture contract; implementation deferred until schema/package migration is approved.
+
+Keep source and derived geometry as immutable content-addressed assets, separate persistent asset IDs from component IDs, stage parsing asynchronously, publish assets before committing the manifest, and preserve schema v1. See [ADR-0011](ADR-0011-geometry-assets-and-import-transactions.md) and the [geometry asset lifecycle specification](../specifications/GEOMETRY_ASSETS.md).
+
+## ADR-0012 — Deterministic kinematics services
+
+**Status:** Accepted for the first numerical slice.
+
+Implement backend-independent mobility analysis and planar linkage position solving as deterministic engineering services, separate from physics and any model runtime. See [ADR-0012](ADR-0012-deterministic-kinematics-services.md) and the [kinematics specification](../specifications/KINEMATICS.md).
+
 ## Open decisions
 
 - Which Truck operations and STEP cases are sufficiently robust for the first release?
@@ -82,4 +94,6 @@ See [ADR-0010 — optional MCP interface](ADR-0010-mcp-server-and-live-document-
 - What constraint solver strategy handles closed-loop mechanisms?
 - Which MechaSim API/file format can be supported without duplicating its implementation?
 - What is the smallest validated electromechanical co-simulation example?
+- Which body/reference-frame and joint representation should schema v2 persist, and which additional constraint types need general loop closure?
+- Which numerical solver and Jacobian strategy handles redundant and singular closed loops?
 - Which AgriRobot representation and coordinate conventions are actually accepted by that project?

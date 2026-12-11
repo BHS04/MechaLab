@@ -4,6 +4,7 @@ members = [
     "apps/desktop",
     "crates/application",
     "crates/domain",
+    "crates/kinematics",
     "crates/project",
 ]
 

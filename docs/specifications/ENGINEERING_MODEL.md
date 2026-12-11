@@ -126,7 +126,13 @@ The current project serializer is defined by [Native Project Document Schema v1]
 
 The schema v1 fixture is [sample-project.json](../../examples/desktop-foundation/sample-project.json). Do not treat conceptual examples elsewhere in this document as serialized v1 structures.
 
-## 10. Future persistence requirements
+## 10. Kinematics service boundary
+
+The first standalone deterministic analysis API is implemented in the mecha-kinematics crate and specified in [Kinematics and Assembly Analysis](KINEMATICS.md). It accepts in-memory body and joint records, calculates a nominal planar or spatial mobility estimate, validates graph references and grounding, and solves a local planar four-bar position for a prescribed crank angle.
+
+This does not mean bodies, joints, reference frames, or assemblies are persisted in the current project schema. Schema v1 remains unchanged. The mobility formula is a topological estimate under independent-constraint assumptions, not a geometric constraint-rank solution. General 3D loop closure, joint-frame compatibility, and motion/velocity/acceleration analysis remain future work.
+
+## 11. Future persistence requirements
 
 When richer engineering entities are introduced:
 - Use typed Rust structures and explicit serialized names.

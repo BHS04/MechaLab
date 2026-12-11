@@ -19,6 +19,7 @@ Achievements:
 - [ ] Prototype a separate four-bar position-constraint solver; do not assume the physics engine is a CAD assembly solver.
 - [ ] Inventory MechaSim's real APIs, file formats, licensing, and execution model.
 - [x] Define the implemented first native project document contract (schema v1); defer the directory package and asset registry until external persistent assets are required.
+- [x] Specify immutable content-addressed geometry assets, staged import, and manifest-last commit ordering for the next package generation; implementation remains gated on schema migration and recovery design.
 
 **Exit gate:** A short decision record contains results, limitations, build instructions, and measured resource use for each experiment.
 
@@ -47,9 +48,12 @@ Achievements:
 - [ ] Create a few primitive solids.
 - [ ] Cache tessellated display meshes.
 - [ ] Create component instances and assembly reference frames.
-- [ ] Support fixed, revolute, and prismatic joints.
-- [ ] Ground a body and calculate basic mobility.
-- [ ] Demonstrate a four-bar linkage with position closure and a driven input.
+- [ ] Persist bodies, reference frames, fixed/revolute/prismatic joints, and assembly relationships in a versioned document schema.
+- [x] Implement first standalone planar/spatial nominal mobility analysis with ground-connectivity and invalid-reference diagnostics (initial branch implementation).
+- [x] Implement a planar four-bar position solver returning both assembly branches and closure residual (initial branch implementation).
+- [ ] Implement general position-constraint solving with Jacobian/rank and singularity handling.
+- [ ] Connect persisted assembly joints to the kinematics service and add a driven-motion timeline.
+- [ ] Demonstrate a four-bar linkage through ordinary and toggle positions in the desktop viewport.
 
 **Exit gate:** A user can import a small assembly, constrain it, drive a joint, and save/reopen it.
 

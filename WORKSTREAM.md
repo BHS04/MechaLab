@@ -3,7 +3,7 @@
 **Branch:** `work/desktop-foundation`  
 **Primary owner:** Desktop / application-core maintainer (assign explicitly in GitHub)  
 **Priority:** P0 — foundational  
-**Status:** Desktop shell, strict native project schema v1, and the initial revisioned document command/session layer are implemented. The current branch head passes formatting, Clippy, library tests, and desktop compilation in GitHub Actions. Native GUI/dialog behavior has not been manually exercised.
+**Status:** Desktop shell, strict native project schema v1, revisioned document command/session layer, initial deterministic kinematics crate, and geometry asset/import architecture contract are implemented on this branch. Kinematics and documentation changes are awaiting branch CI. Native GUI/dialog behavior has not been manually exercised.
 
 ## Mission
 
@@ -17,6 +17,7 @@ The first implementation slice contains:
 - A strict single-file JSON project schema v1 with project UUID identity, schema version, creation timestamp, and flat component records.
 - Project validation for format/schema, global duplicate IDs, blank names, unknown fields, non-finite transforms, quaternion normalization, and positive scales.
 - A protocol-neutral `mecha-application` crate with revision-checked project/component commands, candidate validation before commit, atomic multi-command batches, inverse-command undo/redo, and immutable document snapshots for background I/O.
+- A backend-independent `mecha-kinematics` crate with nominal planar/spatial mobility analysis, assembly graph validation, grounded-body connectivity diagnostics, and a planar four-bar position solver with both branches and closure residual.
 - Savepoints tied to logical document states, so saving a snapshot cannot incorrectly clear dirty state after later edits.
 - Desktop component insertion and Undo/Redo controls routed through the application command session.
 - JSON project save/load with a temporary sibling file, file synchronization, and rename.
@@ -31,7 +32,10 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 - [ ] wgpu viewport prototype beyond the current egui placeholder.
 - [x] Initial document commands, revision checks, atomic multi-command transactions, and bounded inverse-command undo/redo.
 - [x] Immutable document snapshots and exact logical-state savepoints for asynchronous save.
+- [x] Initial backend-independent kinematics services: nominal mobility estimates and planar four-bar position solving.
+- [ ] Persist assembly bodies, frames, joints, and constraints in the next versioned native schema.
 - [ ] Broader document/application query services, change notifications, and command coverage for geometry, assembly, connections, and simulation domains.
+- [ ] Implement the content-addressed asset store, staged import service, manifest-last commit coordinator, recovery journal, and writer arbitration defined in the geometry asset specification.
 - [ ] Explicit transaction participants for future operations that span external assets, solver state, or integration processes.
 - [ ] Larger-project streaming, cancellation, and progress reporting.
 - [ ] Reference-machine capture and baseline performance measurement.
@@ -50,7 +54,8 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 
 ## Acceptance criteria
 
-- [x] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --exclude mechalab-desktop`, and `cargo check -p mechalab-desktop` passed with atomic command batches in GitHub Actions ([PR run #48667335315](https://github.com/BHS04/MechaLab/actions/runs/48667335315)).
+- [x] Existing desktop/application foundation checks passed in GitHub Actions ([PR run #48667335315](https://github.com/BHS04/MechaLab/actions/runs/48667335315)).
+- [ ] Re-run the same format, Clippy, workspace library-test, and desktop-check gates after adding the kinematics crate.
 - [ ] App launches on the Ubuntu reference machine.
 - [ ] Create/save/close/reopen desktop flow passes an integration test.
 - [x] Native project Open/Save/Save As dialogs are integrated through the XDG Desktop Portal backend.
@@ -63,6 +68,7 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 - [x] Active-document snapshots, revision checks, and savepoint semantics have application-service tests.
 - [ ] All future mutating UI controls use this same command path; no direct document mutations are permitted.
 - [ ] Broader query/change-summary contracts are established before other workstreams consume them.
+- [ ] Mobility estimates are connected to a persisted assembly model only after the assembly schema and reference-frame contract are reviewed.
 - [ ] Baseline measurements are committed under `docs/performance/` or attached to the PR.
 
 ## Dependencies and contracts

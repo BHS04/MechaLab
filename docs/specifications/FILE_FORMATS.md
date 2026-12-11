@@ -17,6 +17,8 @@ Unknown JSON members and unsupported schema versions are rejected. No automatic 
 
 ## 2. Future native project package
 
+See the proposed [Geometry Asset Lifecycle and Import Transactions](GEOMETRY_ASSETS.md) contract and [ADR-0011](../architecture/ADR-0011-geometry-assets-and-import-transactions.md). It defines immutable content-addressed source/derived assets, explicit provenance and unit conversion, staging, and manifest-last publication. It is a design contract only; it does not implement a package store or modify schema v1.
+
 A directory-based `.mechalab` package is a **future design candidate**, not a current file format. It should be reconsidered when MechaLab has real persistent external assets (for example, STEP sources, tessellated caches, PCB files, or simulation results) and has designed atomic multi-file transactions, recovery, and large-project behavior.
 
 An illustrative future layout, not an accepted contract:

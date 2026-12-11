@@ -14,7 +14,8 @@ Desktop UI (egui/eframe)
 mecha-application (document commands / session)
         |
 mecha-domain + mecha-project (model / validation / persistence)
-        |
+
+mecha-kinematics (deterministic mobility / linkage analysis)
 Capability registry / plugin host
         |
 +--------------------- Engineering capabilities --------------------+
@@ -52,6 +53,8 @@ Backend-native handles are opaque and transient. Persistent identity belongs to 
 - Joint definitions and constraints.
 - Mobility/DOF analysis.
 - Position constraint solving and motion drivers.
+
+The first `mecha-kinematics` slice implements nominal mobility estimation and a planar four-bar position solver. It consumes in-memory analysis inputs only; the project schema does not yet persist assemblies or joints. See [KINEMATICS.md](../specifications/KINEMATICS.md).
 
 ### Physics/dynamics own
 - Runtime body state.
@@ -122,6 +125,12 @@ When implemented, the preferred topology is a separate optional MCP bridge conne
 MechaLab does not bundle an AI assistant, agent runtime, or model-provider integration. External clients are independently selected and operated by users. MCP implementation is deferred until the relevant application and engineering APIs are stable; it must not block core engineering work. See [MCP Server and External Automation](../specifications/MCP_SERVER.md) and [ADR-0010](ADR-0010-mcp-server-and-live-document-control.md).
 
 ## 9. Related documents
+
+- [Geometry asset lifecycle and import transactions](../specifications/GEOMETRY_ASSETS.md)
+- [Kinematics and assembly analysis](../specifications/KINEMATICS.md)
+- [Engineering assistance interface](../specifications/ENGINEERING_ASSISTANCE.md)
+- [ADR-0011 — geometry assets and import transactions](ADR-0011-geometry-assets-and-import-transactions.md)
+- [ADR-0012 — deterministic kinematics services](ADR-0012-deterministic-kinematics-services.md)
 
 - [Decision register](DECISIONS.md)
 - [Document commands and transaction contract](../specifications/DOCUMENT_COMMANDS.md)

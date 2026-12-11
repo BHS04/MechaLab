@@ -54,6 +54,9 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — long-term components, ports, units, and identity.
 - [Native project schema v1](docs/specifications/PROJECT_SCHEMA_V1.md) — exact implemented JSON persistence contract.
 - [Document commands](docs/specifications/DOCUMENT_COMMANDS.md) — revision checks, atomic mutation, undo/redo, and savepoints.
+- [Kinematics](docs/specifications/KINEMATICS.md) — deterministic mobility analysis and planar four-bar position solving.
+- [Geometry assets](docs/specifications/GEOMETRY_ASSETS.md) — proposed asset identity, import staging, and package transaction contract.
+- [Engineering assistance](docs/specifications/ENGINEERING_ASSISTANCE.md) — optional external model/client boundary for typed CAD proposals.
 - [Plugin system](docs/specifications/PLUGIN_SYSTEM.md) — plugin modes, lifecycle, and API boundaries.
 - [MCP integration](docs/specifications/MCP_SERVER.md) — optional external-client access, supported operations, transports, permissions, and compatibility.
 - [Simulation architecture](docs/specifications/SIMULATION.md) — time, scheduling, co-simulation, and fidelity.
@@ -69,13 +72,14 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 |---|---|
 | Repository and architecture baseline | Initialized |
 | Desktop shell and project lifecycle | Native dialogs, strict JSON persistence, revisioned command session, bounded undo/redo, and snapshot savepoints implemented; latest CI verification pending |
-| 3D viewport and geometry import | Viewport placeholder only; geometry import not started |
+| 3D viewport and geometry import | Viewport placeholder only; geometry import not started; asset lifecycle contract drafted |
 | Parametric CAD authoring | Research / later phase |
-| Assembly and kinematic solver | Not started |
+| Assembly and kinematic solver | Initial standalone mobility estimator and planar four-bar solver implemented; no persisted assembly editor or general 3D constraint solver yet |
 | Rigid-body physics | Not started |
 | Motor and actuator models | Not started |
 | KiCad / PCB integration | Not started |
 | MCP / external automation | Optional future integration; deferred until application and domain APIs are stable |
+| CAD intent assistance | Optional external model/client contract documented; no model runtime is bundled |
 | MechaSim co-simulation | Interface discovery required |
 | AgriRobot export | Not started |
 | Automated engineering validation | Not started |
