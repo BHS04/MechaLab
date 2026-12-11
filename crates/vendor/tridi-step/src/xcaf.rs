@@ -84,7 +84,7 @@ pub fn load_xcaf_bundle(
 
     let child = helper::retry_busy(|| command.spawn()).map_err(StepError::Spawn)?;
     let mut child = Reaped(child);
-    let stdout =
+    let mut stdout =
         child.0.stdout.take().ok_or_else(|| {
             StepError::Spawn(io::Error::other("STEP/XCAF helper has no stdout pipe"))
         })?;
