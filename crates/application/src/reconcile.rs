@@ -120,6 +120,8 @@ pub struct ReconciliationEntry {
 pub struct ReconciliationPreview {
     /// Canonical fingerprint of the entire project snapshot used to create this preview.
     pub base_project_sha256: String,
+    /// The tolerances used when classifying placement changes.
+    pub tolerance: ReconciliationTolerance,
     pub source_sha256: String,
     pub source_document_id: Option<String>,
     pub entries: Vec<ReconciliationEntry>,
@@ -372,6 +374,7 @@ pub fn build_reconciliation_preview(
 
     Ok(ReconciliationPreview {
         base_project_sha256: project_fingerprint(project)?,
+        tolerance,
         source_sha256: import.source_sha256.clone(),
         source_document_id: assembly.source_document_id.clone(),
         entries,
@@ -405,7 +408,7 @@ fn transform_is_valid(transform: &Transform) -> bool {
 /// ImportedPart counters. The importer produces this representation at its
 /// boundary; this check protects the application transaction from stale or
 /// hand-constructed ImportResult values.
-fn validate_mesh_payload(part: &mecha_import::ImportedPart, index: usize) -> bool {
+fn validate_mesh_payload(part: &mecha_import::ImportedPart) -> bool {
     let bytes = &part.mesh_bytes;
     if bytes.len() < 24 || &bytes[..8] != b"MLMESH01" {
         return false;
@@ -456,7 +459,6 @@ fn validate_mesh_payload(part: &mecha_import::ImportedPart, index: usize) -> boo
         return false;
     }
 
-    let _ = index;
     true
 }
 
@@ -474,7 +476,7 @@ fn validate_import_result(import: &ImportResult) -> Result<(), ReconciliationErr
         if part.name.trim().is_empty() || !transform_is_valid(&part.transform) {
             return Err(ReconciliationError::InvalidImportMetadata);
         }
-        if !validate_mesh_payload(part, index) {
+        if !validate_mesh_payload(part) {
             return Err(ReconciliationError::InvalidMeshPayload(index));
         }
     }
@@ -486,7 +488,7 @@ fn validate_source_file_name(name: &str) -> Result<&str, ReconciliationError> {
     if name.is_empty()
         || name == "."
         || name == ".."
-        || name.contains(['/', '\\'])
+        || (name.contains('/') || name.contains('\\'))
         || name.chars().any(char::is_control)
     {
         return Err(ReconciliationError::InvalidSourceFileName);
@@ -514,6 +516,7 @@ fn validate_preview_for_apply(
     if preview.base_project_sha256 != project_fingerprint(project)? {
         return Err(ReconciliationError::PreviewProjectMismatch);
     }
+    preview.tolerance.validate()?;
     if preview.source_sha256 != import.source_sha256
         || preview.source_sha256 != sha256_hex(&import.source_bytes)
         || preview.source_document_id != assembly.source_document_id
@@ -607,7 +610,7 @@ fn validate_preview_for_apply(
                     || !transforms_close(
                         &component.transform,
                         &occurrence.transform,
-                        ReconciliationTolerance::default(),
+                        preview.tolerance,
                     )
                 {
                     return Err(ReconciliationError::PreviewMismatch(format!(
@@ -643,7 +646,7 @@ fn validate_preview_for_apply(
                     || transforms_close(
                         &component.transform,
                         &occurrence.transform,
-                        ReconciliationTolerance::default(),
+                        preview.tolerance,
                     )
                 {
                     return Err(ReconciliationError::PreviewMismatch(format!(
