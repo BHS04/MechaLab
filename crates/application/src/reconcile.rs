@@ -378,6 +378,496 @@ pub fn build_reconciliation_preview(
     })
 }
 
+
+fn project_fingerprint(project: &ProjectDocument) -> Result<String, ReconciliationError> {
+    let serialized = serde_json::to_vec(project)?;
+    Ok(sha256_hex(&serialized))
+}
+
+fn transform_is_valid(transform: &Transform) -> bool {
+    if transform
+        .position_m
+        .iter()
+        .chain(transform.rotation_xyzw.iter())
+        .chain(transform.scale.iter())
+        .any(|value| !value.is_finite())
+    {
+        return false;
+    }
+    let norm_squared: f64 = transform.rotation_xyzw.iter().map(|value| value * value).sum();
+    (norm_squared - 1.0).abs() <= 1.0e-6
+        && transform.scale.iter().all(|scale| *scale > 0.0)
+}
+
+/// Validate the canonical MLMESH01 payload rather than trusting the public
+/// ImportedPart counters. The importer produces this representation at its
+/// boundary; this check protects the application transaction from stale or
+/// hand-constructed ImportResult values.
+fn validate_mesh_payload(part: &mecha_import::ImportedPart, index: usize) -> bool {
+    let bytes = &part.mesh_bytes;
+    if bytes.len() < 24 || &bytes[..8] != b"MLMESH01" {
+        return false;
+    }
+    let vertex_count = u64::from_le_bytes(bytes[8..16].try_into().expect("fixed header slice"));
+    let index_count = u64::from_le_bytes(bytes[16..24].try_into().expect("fixed header slice"));
+    if vertex_count == 0
+        || index_count == 0
+        || index_count % 3 != 0
+        || vertex_count != part.vertex_count
+        || index_count != part.index_count
+    {
+        return false;
+    }
+
+    let Ok(vertex_count_usize) = usize::try_from(vertex_count) else {
+        return false;
+    };
+    let Ok(index_count_usize) = usize::try_from(index_count) else {
+        return false;
+    };
+    let Some(vertex_bytes) = vertex_count_usize.checked_mul(12) else {
+        return false;
+    };
+    let Some(index_bytes) = index_count_usize.checked_mul(4) else {
+        return false;
+    };
+    let Some(expected_length) = 24usize
+        .checked_add(vertex_bytes)
+        .and_then(|length| length.checked_add(index_bytes))
+    else {
+        return false;
+    };
+    if bytes.len() != expected_length {
+        return false;
+    }
+
+    let vertex_end = 24 + vertex_bytes;
+    if bytes[24..vertex_end]
+        .chunks_exact(4)
+        .any(|chunk| !f32::from_le_bytes(chunk.try_into().expect("fixed float slice")).is_finite())
+    {
+        return false;
+    }
+    if bytes[vertex_end..]
+        .chunks_exact(4)
+        .any(|chunk| {
+            u32::from_le_bytes(chunk.try_into().expect("fixed index slice")) as u64 >= vertex_count
+        })
+    {
+        return false;
+    }
+
+    let _ = index;
+    true
+}
+
+fn validate_import_result(import: &ImportResult) -> Result<(), ReconciliationError> {
+    if import.source_bytes.is_empty()
+        || sha256_hex(&import.source_bytes) != import.source_sha256
+    {
+        return Err(ReconciliationError::SourceDigestMismatch);
+    }
+    if import.importer.trim().is_empty()
+        || import.importer_version.trim().is_empty()
+        || import.parts.is_empty()
+    {
+        return Err(ReconciliationError::InvalidImportMetadata);
+    }
+    for (index, part) in import.parts.iter().enumerate() {
+        if part.name.trim().is_empty() || !transform_is_valid(&part.transform) {
+            return Err(ReconciliationError::InvalidImportMetadata);
+        }
+        if !validate_mesh_payload(part, index) {
+            return Err(ReconciliationError::InvalidMeshPayload(index));
+        }
+    }
+    Ok(())
+}
+
+fn validate_source_file_name(name: &str) -> Result<&str, ReconciliationError> {
+    let name = name.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(ReconciliationError::InvalidSourceFileName);
+    }
+    Ok(name)
+}
+
+/// The asset objects returned here are immutable sidecar objects. The caller
+/// should append them to its pending-save buffer only after this function
+/// succeeds, then persist them with the returned session snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReconciliationApplyResult {
+    pub receipt: CommandReceipt,
+    pub staged_asset_objects: Vec<AssetObject>,
+    pub added_component_ids: Vec<Uuid>,
+    pub updated_component_ids: Vec<Uuid>,
+}
+
+fn validate_preview_for_apply(
+    project: &ProjectDocument,
+    import: &ImportResult,
+    assembly: &ImportedAssembly,
+    preview: &ReconciliationPreview,
+) -> Result<(), ReconciliationError> {
+    if preview.base_project_sha256 != project_fingerprint(project)? {
+        return Err(ReconciliationError::PreviewProjectMismatch);
+    }
+    if preview.source_sha256 != import.source_sha256
+        || preview.source_sha256 != sha256_hex(&import.source_bytes)
+        || preview.source_document_id != assembly.source_document_id
+    {
+        return Err(ReconciliationError::PreviewMismatch(
+            "source document fingerprint does not match".to_owned(),
+        ));
+    }
+    if preview.entries.len() != assembly.occurrences.len() {
+        return Err(ReconciliationError::PreviewMismatch(
+            "occurrence count does not match".to_owned(),
+        ));
+    }
+
+    let assets_by_id: HashMap<Uuid, &GeometryAsset> = project
+        .geometry_assets
+        .iter()
+        .map(|asset| (asset.id, asset))
+        .collect();
+    let components_by_id: HashMap<Uuid, &Component> = project
+        .components
+        .iter()
+        .map(|component| (component.id, component))
+        .collect();
+    let definitions_by_id: HashMap<&str, _> = assembly
+        .definitions
+        .iter()
+        .map(|definition| (definition.source_id.as_str(), definition))
+        .collect();
+    let mut selected_components = HashSet::new();
+
+    for (entry, occurrence) in preview.entries.iter().zip(&assembly.occurrences) {
+        let definition = definitions_by_id
+            .get(occurrence.definition_id.as_str())
+            .expect("assembly validation guarantees referenced definitions exist");
+        if entry.occurrence_id != occurrence.source_id
+            || entry.definition_id != occurrence.definition_id
+            || entry.parent_occurrence_id != occurrence.parent_occurrence_id
+            || entry.geometry_part_index != definition.geometry_part_index
+            || entry.display_name != definition.name
+            || entry.incoming_transform != occurrence.transform
+        {
+            return Err(ReconciliationError::PreviewMismatch(format!(
+                "occurrence {} metadata was changed after preview",
+                occurrence.source_id
+            )));
+        }
+
+        let part_index = definition.geometry_part_index;
+        match &entry.disposition {
+            ReconciliationDisposition::Unresolved(reason) => {
+                return Err(ReconciliationError::UnresolvedPreview(format!(
+                    "{} ({reason:?})",
+                    occurrence.source_id
+                )));
+            }
+            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
+                geometry_part_index,
+            }) => {
+                if occurrence.parent_occurrence_id.is_some()
+                    || part_index != Some(*geometry_part_index)
+                {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "add action for {} does not map to a root geometry occurrence",
+                        occurrence.source_id
+                    )));
+                }
+            }
+            ReconciliationDisposition::Planned(ReconciliationAction::Keep { component_id }) => {
+                let component = components_by_id.get(component_id).ok_or(
+                    ReconciliationError::ComponentNotFound(*component_id),
+                )?;
+                if occurrence.parent_occurrence_id.is_some()
+                    || !selected_components.insert(*component_id)
+                {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "component {component_id} is mapped more than once or through a nested occurrence"
+                    )));
+                }
+                let incoming_index = part_index.ok_or_else(|| {
+                    ReconciliationError::PreviewMismatch(
+                        "keep action has no correlated geometry".to_owned(),
+                    )
+                })?;
+                let incoming_hash = sha256_hex(&import.parts[incoming_index].mesh_bytes);
+                let existing_hash = component
+                    .geometry_asset_id
+                    .and_then(|asset_id| assets_by_id.get(&asset_id))
+                    .map(|asset| asset.mesh_sha256.as_str());
+                if existing_hash != Some(incoming_hash.as_str())
+                    || !transforms_close(
+                        &component.transform,
+                        &occurrence.transform,
+                        ReconciliationTolerance::default(),
+                    )
+                {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "keep action for {} is no longer valid",
+                        occurrence.source_id
+                    )));
+                }
+            }
+            ReconciliationDisposition::Planned(ReconciliationAction::UpdatePlacement {
+                component_id,
+            }) => {
+                let component = components_by_id.get(component_id).ok_or(
+                    ReconciliationError::ComponentNotFound(*component_id),
+                )?;
+                if occurrence.parent_occurrence_id.is_some()
+                    || !selected_components.insert(*component_id)
+                {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "component {component_id} is mapped more than once or through a nested occurrence"
+                    )));
+                }
+                let incoming_index = part_index.ok_or_else(|| {
+                    ReconciliationError::PreviewMismatch(
+                        "placement update has no correlated geometry".to_owned(),
+                    )
+                })?;
+                let incoming_hash = sha256_hex(&import.parts[incoming_index].mesh_bytes);
+                let existing_hash = component
+                    .geometry_asset_id
+                    .and_then(|asset_id| assets_by_id.get(&asset_id))
+                    .map(|asset| asset.mesh_sha256.as_str());
+                if existing_hash != Some(incoming_hash.as_str())
+                    || transforms_close(
+                        &component.transform,
+                        &occurrence.transform,
+                        ReconciliationTolerance::default(),
+                    )
+                {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "placement update for {} is no longer valid",
+                        occurrence.source_id
+                    )));
+                }
+            }
+            ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry {
+                component_id,
+                geometry_part_index,
+                placement_changed,
+            }) => {
+                let component = components_by_id.get(component_id).ok_or(
+                    ReconciliationError::ComponentNotFound(*component_id),
+                )?;
+                if occurrence.parent_occurrence_id.is_some()
+                    || !selected_components.insert(*component_id)
+                    || part_index != Some(*geometry_part_index)
+                {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "geometry replacement for {} is not a unique root occurrence mapping",
+                        occurrence.source_id
+                    )));
+                }
+                let incoming_hash = sha256_hex(&import.parts[*geometry_part_index].mesh_bytes);
+                let existing_hash = component
+                    .geometry_asset_id
+                    .and_then(|asset_id| assets_by_id.get(&asset_id))
+                    .map(|asset| asset.mesh_sha256.as_str());
+                let actually_changed = existing_hash != Some(incoming_hash.as_str());
+                let actually_moved = !transforms_close(
+                    &component.transform,
+                    &occurrence.transform,
+                    ReconciliationTolerance::default(),
+                );
+                if !actually_changed || *placement_changed != actually_moved {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "geometry replacement for {} no longer matches the project",
+                        occurrence.source_id
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Apply a fully reviewed preview as one undoable document transaction.
+///
+/// The preview must belong to the exact current project snapshot. The expected
+/// session revision is checked by DocumentSession immediately before mutation.
+/// Immutable source/mesh objects are returned only after the command batch has
+/// committed; callers then add them to their pending-save buffer.
+pub fn apply_reconciliation_preview(
+    session: &mut DocumentSession,
+    expected_revision: u64,
+    import: &ImportResult,
+    assembly: &ImportedAssembly,
+    preview: &ReconciliationPreview,
+    source_file_name: &str,
+) -> Result<ReconciliationApplyResult, ReconciliationError> {
+    validate_import_result(import)?;
+    validate_source_file_name(source_file_name)?;
+    validate_project(session.document())?;
+    assembly.validate(import.parts.len())?;
+    validate_preview_for_apply(session.document(), import, assembly, preview)?;
+
+    let project = session.document();
+    let mut required_part_indices = std::collections::BTreeSet::new();
+    for entry in &preview.entries {
+        match &entry.disposition {
+            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
+                geometry_part_index,
+            })
+            | ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry {
+                geometry_part_index,
+                ..
+            }) => {
+                required_part_indices.insert(*geometry_part_index);
+            }
+            ReconciliationDisposition::Planned(
+                ReconciliationAction::Keep { .. }
+                | ReconciliationAction::UpdatePlacement { .. },
+            ) => {}
+            ReconciliationDisposition::Unresolved(_) => unreachable!(
+                "validate_preview_for_apply rejects unresolved entries"
+            ),
+        }
+    }
+
+    let mut assets_by_part = HashMap::with_capacity(required_part_indices.len());
+    let mut objects_by_hash = std::collections::BTreeMap::new();
+    if !required_part_indices.is_empty() {
+        let source_object = AssetObject::from_bytes(import.source_bytes.clone());
+        objects_by_hash.insert(source_object.sha256.clone(), source_object);
+    }
+    for part_index in &required_part_indices {
+        let part = &import.parts[*part_index];
+        let mesh_object = AssetObject::from_bytes(part.mesh_bytes.clone());
+        let mut warnings = import.warnings.clone();
+        warnings.extend(part.warnings.clone());
+        let asset = GeometryAsset {
+            id: Uuid::new_v4(),
+            name: part.name.clone(),
+            source_file_name: source_file_name.trim().to_owned(),
+            source_format: import.format,
+            source_sha256: import.source_sha256.clone(),
+            source_byte_length: import.source_bytes.len() as u64,
+            mesh_sha256: mesh_object.sha256.clone(),
+            mesh_byte_length: mesh_object.bytes.len() as u64,
+            vertex_count: part.vertex_count,
+            index_count: part.index_count,
+            source_unit: import.source_unit,
+            source_up_axis: import.source_up_axis,
+            importer: import.importer.clone(),
+            importer_version: import.importer_version.clone(),
+            warnings,
+        };
+        objects_by_hash
+            .entry(mesh_object.sha256.clone())
+            .or_insert(mesh_object);
+        assets_by_part.insert(*part_index, asset);
+    }
+
+    let mut registered_parts = HashSet::new();
+    let mut commands = Vec::new();
+    let mut added_component_ids = Vec::new();
+    let mut updated_component_ids = Vec::new();
+    let mut grounded_available = project.bodies.is_empty();
+
+    for entry in &preview.entries {
+        match &entry.disposition {
+            ReconciliationDisposition::Planned(ReconciliationAction::Keep { .. }) => {}
+            ReconciliationDisposition::Planned(ReconciliationAction::UpdatePlacement {
+                component_id,
+            }) => {
+                commands.push(DocumentCommand::SetComponentTransform {
+                    component_id: *component_id,
+                    transform: entry.incoming_transform.clone(),
+                });
+                updated_component_ids.push(*component_id);
+            }
+            ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry {
+                component_id,
+                geometry_part_index,
+                ..
+            }) => {
+                let mut component = project
+                    .components
+                    .iter()
+                    .find(|component| component.id == *component_id)
+                    .expect("preview validation guarantees mapped component exists")
+                    .clone();
+                let asset = assets_by_part
+                    .get(geometry_part_index)
+                    .expect("required geometry assets are staged");
+                component.kind = ComponentKind::Part;
+                component.geometry_asset_id = Some(asset.id);
+                component.transform = entry.incoming_transform.clone();
+                let asset_record = if registered_parts.insert(*geometry_part_index) {
+                    Some(Box::new(asset.clone()))
+                } else {
+                    None
+                };
+                commands.push(DocumentCommand::SetComponentGeometry {
+                    component: Box::new(component),
+                    asset: asset_record,
+                });
+                updated_component_ids.push(*component_id);
+            }
+            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
+                geometry_part_index,
+            }) => {
+                let asset = assets_by_part
+                    .get(geometry_part_index)
+                    .expect("required geometry assets are staged");
+                let asset_record = if registered_parts.insert(*geometry_part_index) {
+                    Some(Box::new(asset.clone()))
+                } else {
+                    None
+                };
+                let part = &import.parts[*geometry_part_index];
+                let component_name = if entry.display_name.trim().is_empty() {
+                    part.name.clone()
+                } else {
+                    entry.display_name.trim().to_owned()
+                };
+                let component =
+                    Component::imported_part(component_name.clone(), asset.id, entry.incoming_transform.clone());
+                let body = AssemblyBody::new(
+                    format!("{component_name} body"),
+                    component.id,
+                    grounded_available,
+                );
+                grounded_available = false;
+                let frame = ReferenceFrame::new("Origin", body.id, Transform::identity());
+                added_component_ids.push(component.id);
+                commands.push(DocumentCommand::ImportGeometry {
+                    component: Box::new(component),
+                    asset: asset_record,
+                    body: Box::new(body),
+                    reference_frame: Box::new(frame),
+                    index: None,
+                });
+            }
+            ReconciliationDisposition::Unresolved(_) => unreachable!(
+                "validate_preview_for_apply rejects unresolved entries"
+            ),
+        }
+    }
+
+    let receipt = session.execute_batch(commands, expected_revision)?;
+    Ok(ReconciliationApplyResult {
+        receipt,
+        staged_asset_objects: objects_by_hash.into_values().collect(),
+        added_component_ids,
+        updated_component_ids,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
