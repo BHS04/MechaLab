@@ -127,13 +127,27 @@ These limitations remain explicit. They must be addressed before MechaLab claims
 
 The application command set includes `SetComponentGeometry`. It replaces a component record's geometry reference and placement in the same undoable transaction. When the previous asset becomes unreferenced, the command removes its registry record and stores it in the inverse command; undo restores the old component and asset. A replacement may share one newly staged asset with other imported occurrences, with the asset record registered only once per batch.
 
+### CAD hierarchy and source-occurrence commands
+
+Schema v3 persists the imported source tree separately from the engineering component/body model.
+
+- \`AddCadImport\` adds one validated source CAD graph (source fingerprint, reusable definitions, occurrence tree, local transforms, unit/axis and importer metadata) as an undoable command.
+- \`RemoveCadImport\` removes a source graph only when no component still links to one of its occurrences.
+- \`SetComponentSourceOccurrence\` changes a component's source-occurrence provenance link and records the prior link in its inverse command.
+- Removing a component does not remove the CAD import or source occurrence. The source node remains available as provenance and can become unlinked; undo restores the component and its link.
+- A CAD occurrence transform is local-to-parent. The existing \`Component.transform\` remains world-space. The reconciliation service composes the full root-to-leaf transform chain for mapped geometry-bearing part occurrences and rejects non-unit scale rather than approximating it.
+- Assembly-only occurrences are stored in the CAD provenance graph and create no engineering component, rigid body or origin frame. This is not native editable subassembly support.
+
 ### Reconciliation apply service
 
-`apply_reconciliation_preview` accepts only a preview tied to the exact canonical project snapshot used to create it. It verifies the source digest, canonical mesh payload headers/counts/finite vertices/index bounds, source-to-occurrence correspondence, and each planned action before constructing commands.
+\`apply_reconciliation_preview\` accepts only a preview tied to the exact canonical project snapshot used to create it. It verifies the source digest, canonical mesh payload headers/counts/finite vertices/index bounds, exact definition-to-geometry references, the source occurrence graph, the composed world transforms, and each planned action before constructing commands.
 
-- Any unresolved occurrence rejects the whole apply operation; partial assembly imports are not implicit.
-- Keep entries create no command; placement updates, geometry replacements and new root components become document commands.
-- New source/mesh objects are content-addressed and returned to the caller only after `DocumentSession::execute_batch` succeeds.
+- Any unresolved geometry-bearing occurrence rejects the whole apply operation; partial geometry imports are not implicit. Assembly-only hierarchy nodes are preserved as source metadata and are not treated as unresolved geometry.
+- Keep entries link the existing component to its exact source occurrence. Placement updates and geometry replacements update the component's world transform and source link. Add decisions create a new component for the selected part occurrence.
+- Repeated part occurrences may share one mesh asset and one definition, while each mapped occurrence has its own component identity and source-occurrence link.
+- The source CAD record and component/source links are added in the same undoable command batch. The CAD record is added before linked component commands, so undo removes component links and geometry first and removes the source record last.
+- Original source bytes are staged even when all geometry occurrences map to existing components. Mesh objects are staged only when new or replacement geometry is required.
+- Source/mesh objects are content-addressed and returned to the caller only after \`DocumentSession::execute_batch\` succeeds.
 - The command batch uses the caller's expected revision. Stale revisions reject without document mutation or returning staged objects.
-- New root components receive rigid bodies and origin frames. The first new body is grounded only when the project currently has no grounded body; subsequent new bodies are ungrounded.
+- New geometry components receive rigid bodies and origin frames. The first new body is grounded only when the project currently has no grounded body; subsequent new bodies are ungrounded. Assembly-only CAD nodes never become fake grounded bodies.
 - The caller adds returned objects to its pending-save buffer and persists them with the corresponding document snapshot. The application service does not write files or bypass the project's manifest-last save contract.
