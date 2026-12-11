@@ -480,32 +480,40 @@ fn validate_hierarchy(
             )
         })
         .collect();
-    let mut complete = HashSet::with_capacity(occurrences.len());
+    let mut depths = HashMap::with_capacity(occurrences.len());
     let mut root_count = 0;
     for occurrence in occurrences {
         if occurrence.parent_occurrence_id.is_none() {
             root_count += 1;
         }
+
+        // Resolve each parent chain iteratively. Memoized depths keep this
+        // linear even when the source lists children before their parents.
+        let mut path = Vec::new();
         let mut active = HashSet::new();
         let mut current = Some(occurrence.source_id.as_str());
         let mut depth = 0;
         while let Some(id) = current {
-            if complete.contains(id) {
+            if let Some(known_depth) = depths.get(id) {
+                depth = *known_depth;
                 break;
             }
             if !active.insert(id) {
                 return Err(StepXcafProtocolError::HierarchyCycle(id.to_owned()));
             }
-            depth += 1;
-            if depth > max_depth {
-                return Err(StepXcafProtocolError::HierarchyTooDeep);
-            }
+            path.push(id);
             current = parents
                 .get(id)
                 .copied()
                 .ok_or_else(|| StepXcafProtocolError::MissingParent(id.to_owned()))?;
         }
-        complete.extend(active);
+        for id in path.into_iter().rev() {
+            depth += 1;
+            if depth > max_depth {
+                return Err(StepXcafProtocolError::HierarchyTooDeep);
+            }
+            depths.insert(id, depth);
+        }
     }
     if root_count == 0 {
         return Err(StepXcafProtocolError::InvalidField(
@@ -886,6 +894,16 @@ mod tests {
             decode_step_xcaf_bundle(&frame, SOURCE_SHA, StepXcafProtocolLimits::default()),
             Err(StepXcafProtocolError::GeometryMappingMismatch(_))
         ));
+    }
+
+    #[test]
+    fn hierarchy_depth_is_checked_through_already_visited_parents() {
+        let mut limits = StepXcafProtocolLimits::default();
+        limits.max_hierarchy_depth = 1;
+        assert_eq!(
+            decode_step_xcaf_bundle(&wire(SOURCE_SHA), SOURCE_SHA, limits).unwrap_err(),
+            StepXcafProtocolError::HierarchyTooDeep
+        );
     }
 
     #[test]
