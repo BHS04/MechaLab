@@ -408,8 +408,11 @@ struct XcafBuild {
     std::vector<XcafGeometryRecord> geometry;
     std::unordered_map<std::string, size_t> definition_index;
     std::vector<std::string> diagnostics;
+    size_t max_definitions = 100000;
     size_t max_occurrences = 1000000;
     size_t max_depth = 512;
+    uint64_t total_mesh_payload_bytes = 0;
+    uint64_t max_total_mesh_payload_bytes = 1024ULL * 1024ULL * 1024ULL;
 };
 
 std::string label_entry(const TDF_Label &label) {
@@ -462,7 +465,7 @@ size_t ensure_definition(XcafBuild &build, const TDF_Label &label) {
     if (found != build.definition_index.end()) {
         return found->second;
     }
-    if (build.definitions.size() >= build.max_occurrences) {
+    if (build.definitions.size() >= build.max_definitions) {
         throw std::runtime_error("STEP definition count exceeds configured limit");
     }
     XcafDefinitionRecord definition;
@@ -619,6 +622,12 @@ void tessellate_definitions(XcafBuild &build) {
                 build.diagnostics.push_back("definition_tessellation_empty:" + definition.id);
                 continue;
             }
+            const uint64_t payload_size = static_cast<uint64_t>(payload.size());
+            if (payload_size > build.max_total_mesh_payload_bytes
+                || build.total_mesh_payload_bytes > build.max_total_mesh_payload_bytes - payload_size) {
+                throw std::runtime_error("STEP aggregate mesh output exceeds configured limit");
+            }
+            build.total_mesh_payload_bytes += payload_size;
             XcafGeometryRecord record;
             record.record_id = "mesh:" + definition.id;
             record.definition_id = definition.id;
