@@ -226,7 +226,6 @@ fn runs(exe: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
     use std::{
-        env,
         fs::{self, Permissions},
         os::unix::fs::{PermissionsExt, symlink},
         process,
