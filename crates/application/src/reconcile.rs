@@ -1531,7 +1531,7 @@ mod tests {
             &decision(ReconciliationTarget::AddAsNew),
         )
         .unwrap();
-        let mut session = DocumentSession::new_clean(empty_project.clone());
+        let mut session = DocumentSession::new_clean(empty_project.clone());.unwrap()
         import.source_bytes.push(b'!');
         assert!(matches!(
             apply(&mut session, 0, &import, &assembly, &reviewed),
