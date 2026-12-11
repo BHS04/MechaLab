@@ -816,7 +816,9 @@ fn load_step(
         // OCCT may still assign its default millimeter unit to an unlabelled
         // STEP document. That default is not source metadata: an explicit user
         // selection is required to interpret the unitless source coordinates.
-        unit_scale(options.source_unit).map_err(|_| ImportError::UnitRequired("STEP"))?
+        f64::from(
+            unit_scale(options.source_unit).map_err(|_| ImportError::UnitRequired("STEP"))?,
+        )
     } else {
         bundle
             .manifest
@@ -824,7 +826,7 @@ fn load_step(
             .or(source_meters_per_unit)
             .or_else(|| {
                 if bundle.manifest.file_length_units.len() == 1 {
-                    unit_scale(options.source_unit).ok()
+                    unit_scale(options.source_unit).ok().map(f64::from)
                 } else {
                     None
                 }
