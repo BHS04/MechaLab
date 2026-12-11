@@ -1,74 +1,101 @@
 # ADR-0013 — STEP Assembly Structure and Geometry Correlation
 
-**Status:** Accepted as an investigation boundary; implementation choice remains open.
+**Status:** Accepted investigation boundary; implementation direction selected, fixture acceptance still open.
 
 ## Context
 
-The current optional STEP path uses `tridi-step` with Open CASCADE. Its callback returns one `StepMesh` per solid. The mesh contains triangle positions, normals, and optional per-vertex colors. Positions are already placed in assembly coordinates. It does not expose source product-definition IDs, occurrence IDs, local component transforms, or assembly hierarchy.
+The optional STEP path uses `tridi-step` and Open CASCADE. Its public Rust API returns a `StepMesh` containing triangle positions, normals and optional per-vertex colors. It does not expose source definition IDs, occurrence IDs, local transforms or the assembly tree.
 
-The current MechaLab adapter therefore stores each returned solid as a separate mesh part with an identity component transform. This is acceptable for a geometry-only preview, but it is not an assembly reconstruction and must not be used as the basis for source-mate or kinematic import.
+A source inspection of `tridi-step` 3.2.0 on 2026-12-11 changes the diagnosis of where that information is lost:
 
-A separate STEP Part 21 parser can expose product structure and placements. The `stepq` crate currently documents:
-- Product definitions, product names/IDs and assembly usages.
-- Occurrence paths and nested assembly structure.
-- Usage names, reference designators and quantities.
-- Placement transforms in millimetres, composed from assembly root to occurrence.
-- Shape-representation IDs and diagnostics for unresolved placements.
+- The C++ helper already uses `STEPCAFControl_Reader`, transfers into one XCAF document, and traverses the resulting `XCAFDoc_ShapeTool` tree.
+- Its traversal distinguishes assembly labels from component-reference labels, resolves each component to its referred definition, and reads the component's `GetLocation` transform.
+- It caches each unique part shape label once and keeps a list of every placement at which that shape is used.
+- It meshes the part shape, then applies every stored placement before returning the mesh.
+- The helper's private wire protocol includes a temporary numeric part ID. The Rust parent consumes that ID and discards it before invoking the public callback. Occurrence IDs, parent links and local placements are never sent over the wire.
 
-These metadata capabilities do not by themselves solve the critical join: correlating each Open CASCADE tessellated solid to the exact source product definition and occurrence that produced it.
+Consequently, this is not a failure of two kernel readers to correlate. The existing single-kernel XCAF pass already knows the relationship; the information is discarded at the helper boundary. The returned mesh is a part-definition mesh with all of that definition's occurrences flattened into it. It is not necessarily one STEP solid: an XCAF part shape may contain multiple solids.
+
+Relevant upstream implementation:
+- [tridi-step C++ XCAF traversal](https://github.com/rccnroll/tridi/blob/main/crates/tridi-step/helper/occt.cpp)
+- [tridi-step Rust helper protocol](https://github.com/rccnroll/tridi/blob/main/crates/tridi-step/src/parent.rs)
+- [tridi-step 3.2.0 API](https://docs.rs/tridi-step/3.2.0/tridi_step/)
 
 ## Decision
 
-Do not claim or implement faithful STEP assembly import by simply combining two independent parser outputs.
+Do not join `stepq` metadata to `tridi-step` meshes by mesh order, names, centroids, bounding boxes or approximate geometry matching.
 
-Keep the current STEP route explicitly geometry-only until a proof-of-concept demonstrates stable, unambiguous geometry-to-occurrence correlation on real AP203/AP214/AP242 files.
+The preferred implementation is to extend or maintain a MechaLab-compatible fork of the existing XCAF helper protocol. Keep the STEP parse, XCAF document, definition geometry and occurrence tree in one Open CASCADE process. Do not move the kernel into the desktop process.
 
-Investigate two candidate routes in parallel:
+The existing `stepq` proof of concept remains useful as an independent Part 21 metadata cross-check and parser fixture generator. It is not the production source of occurrence-to-geometry correlation.
 
-1. **Single-kernel route:** use an Open CASCADE XCAF/document reader that can return product definitions, assembly occurrences, local placements, colors, and geometry under stable document labels in one import session.
-2. **Dual-reader route:** use a Part 21 metadata parser such as stepq for product hierarchy and placements, paired with the tessellator. This route is acceptable only if geometry can be correlated to source shape representations and repeated occurrences without guessing based on mesh order, names, or floating-point centroid matching.
+The current public `tridi-step` API remains geometry-only until the extended protocol and MechaLab adapter pass the fixture gate below. No current STEP import fidelity claim changes as a result of this source inspection.
 
-The current `tridi-step` tessellator is not a sufficient source of correlation keys: its documented `StepMesh` payload has positions, normals and optional colors, but no STEP entity/representation identifier.
+## Required bridge behavior
 
-## Required proof-of-concept
+The extended helper must return:
 
-Use a version-controlled, redistributable fixture set covering:
+1. One definition record per unique XCAF shape definition, with an opaque source ID, name, definition kind and optional exact geometry-record reference.
+2. One occurrence record per placed use, with a distinct source ID, definition reference, parent occurrence reference and local-to-parent rigid transform.
+3. Root free shapes as root occurrences, preserving their root placement.
+4. One local-coordinate mesh per geometry-bearing definition, not one mesh per placed occurrence. A definition used many times must still map to one geometry record.
+5. Explicit source-document fingerprint, helper/backend version, unit metadata, coordinate convention and bounded diagnostics.
+6. Explicit loss reports for information MechaLab cannot store yet, including face/instance appearance and source mates.
 
-- A single part with multiple solids.
+Source IDs from XCAF label entries are scoped to the exact source-document fingerprint. They are provenance keys for that import, not persistent MechaLab UUIDs and not assumed stable after a CAD edit.
+
+The helper wire format must be versioned and length-delimited. It must reject unknown protocol versions, truncated frames, duplicate IDs, missing references, oversized metadata/mesh frames, non-finite numbers, invalid indices and unexpected trailing bytes. The helper must remain killable as a separate process with parse, idle and total time limits.
+
+## Units and transforms
+
+The bridge must establish the actual OCCT document/system length unit and file unit metadata. Do not use bounding-box heuristics. The current explicit source-unit selection must not be removed until tests prove how the STEP reader scales geometry and placements for files whose declared units differ.
+
+The contract to MechaLab is:
+- Geometry vertices are local to the source definition.
+- Occurrence transforms map occurrence-local coordinates to the immediate parent occurrence frame.
+- Root occurrence transforms map into the MechaLab world.
+- Translation and geometry coordinates are converted to meters exactly once.
+- Rotation is converted consistently with the selected source-axis to MechaLab right-handed +Z-up mapping.
+- Placement composition is performed by the application when needed; the importer must not both bake and return the same placement.
+
+Only rigid placements are expected from STEP assembly occurrences. Non-rigid or unsupported placement data must be rejected or explicitly reported, never approximated as a scale transform.
+
+## Required proof-of-concept fixtures
+
+Use version-controlled, redistributable fixtures covering:
+
+- A single part containing multiple solids.
 - A top-level assembly with differently placed parts.
-- A repeated instance of the same part at two transforms.
+- One part definition used by multiple occurrences at different transforms.
 - A nested subassembly used more than once.
-- A file with colors and product names.
+- Multiple top-level/free-shape roots.
+- A file with product names and colors.
 - At least one AP214 and one AP242 file, plus AP203 where available.
+- Declared millimeter and non-millimeter source units.
 - Missing or malformed placement references.
 
-For every fixture, record source file hash, parser/backend versions, imported product tree, part-definition count, occurrence count, transform residuals, tessellated solid count, warnings and resource use.
+For every fixture, record source file hash, STEP schema, source units, OCCT/helper version, definition count, occurrence count, geometry-record count, hierarchy, transform residuals, warnings and resource use.
 
-The POC must prove:
-1. Product definition and occurrence identity remain distinct. One part definition may have many occurrences.
-2. Nested occurrence transforms compose correctly from component coordinates to the assembly root.
-3. STEP millimetres convert to MechaLab metres exactly once; coordinate handedness/up-axis conversion is explicit and tested.
-4. Every tessellated geometry item maps to one source definition/representation, or is explicitly classified as unresolved.
-5. Repeated occurrences reuse definition geometry while preserving independent occurrence transforms.
-6. Colors, names, quantities and source IDs are either preserved or reported as lost.
-7. Cycles, excessive depth, huge occurrence expansion, dangling references and malformed geometry fail safely or produce bounded diagnostics.
+Acceptance tests must prove:
+1. Repeated occurrences remain distinct while sharing exactly one geometry definition.
+2. Nested hierarchy and local transform composition match known fixture placements.
+3. Root placements are preserved.
+4. Multiple solids belonging to one part definition remain one exact definition-to-geometry mapping.
+5. Every geometry-bearing definition maps to one local mesh record produced from that same XCAF label.
+6. Units are detected/overridden explicitly and converted exactly once.
+7. Color and name retention is either demonstrated or reported as lost.
+8. Deep/cyclic structures, huge occurrence expansion, malformed geometry and oversized files fail safely with bounded work.
 
 ## MechaLab document mapping
 
-Do not map source STEP IDs directly to MechaLab UUIDs. Store source identifiers as provenance and maintain a deterministic import mapping scoped to the source document fingerprint.
+The current `ImportedAssembly` staging model already represents reusable definitions, individual occurrences and local-to-parent transforms. Its `geometry_part_index` must be assigned from the helper's explicit definition-to-mesh reference, never inferred from array order.
 
-The intended mapping is:
-- STEP product definition → reusable geometry/part definition.
-- STEP assembly usage / occurrence path → component occurrence with its own stable MechaLab component UUID and transform.
-- STEP product hierarchy → MechaLab assembly/component relationships.
-- STEP placement → component-local-to-parent transform after unit and coordinate conversion.
-- STEP source shape representation → geometry provenance key.
-- STEP mates/constraints → unresolved metadata until a separate, explicit and validated mate adapter exists.
+Schema v2 still has flat components, rigid bodies, frames and joints. A faithful nested occurrence model may require a schema evolution. Do not flatten nested source assembly nodes into fake joints or force every source occurrence into an unrelated grounded body to fit the current schema.
 
-Schema v2 currently has flat components plus rigid bodies, frames and joints. A faithful nested occurrence model may require a schema evolution. Do not flatten a nested source assembly into fake joints or force every imported occurrence into an unrelated grounded body to fit the current schema.
+STEP source mates and constraints are not imported by this bridge. They remain unresolved metadata until a separate, explicit, validated mate adapter exists.
 
 ## Acceptance gate
 
-The implementation is approved only after all fixtures pass round-trip identity, hierarchy, placement, repeated-instance, unit-conversion and information-loss tests. A file picker accepting STEP is not the acceptance criterion.
+The implementation is approved only after the fixtures pass identity, hierarchy, placement, repeated-instance, multi-solid, unit-conversion, information-loss and resource-limit tests.
 
-Until then, the STEP importer must keep emitting its explicit geometry-only fidelity warning.
+Until then, the STEP importer must keep emitting its explicit geometry-only fidelity warning. The current desktop review flow may continue to stage flat mesh parts, but it must not advertise a reconstructed mechanical assembly.
