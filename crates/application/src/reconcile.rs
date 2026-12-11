@@ -309,42 +309,36 @@ fn world_transforms(
         .collect();
     let mut resolved = HashMap::with_capacity(assembly.occurrences.len());
 
-    fn resolve(
-        source_id: &str,
-        occurrences: &HashMap<&str, &mecha_import::ImportedOccurrence>,
-        resolved: &mut HashMap<String, Transform>,
-        active: &mut HashSet<String>,
-    ) -> Result<Transform, ReconciliationError> {
-        if let Some(transform) = resolved.get(source_id) {
-            return Ok(transform.clone());
+    // Resolve chains iteratively. Imported source files can contain deeply
+    // nested assemblies; avoid making source-controlled depth consume the Rust
+    // call stack. Memoized ancestors make repeated branches linear in total
+    // occurrence count rather than repeatedly composing the same parent path.
+    for occurrence in &assembly.occurrences {
+        if resolved.contains_key(&occurrence.source_id) {
+            continue;
         }
-        if !active.insert(source_id.to_owned()) {
-            return Err(ReconciliationError::PreviewMismatch(format!(
-                "occurrence hierarchy cycle at {source_id}"
-            )));
+
+        let mut chain = Vec::new();
+        let mut current_id = Some(occurrence.source_id.as_str());
+        let mut world = Transform::identity();
+        while let Some(source_id) = current_id {
+            if let Some(existing) = resolved.get(source_id) {
+                world = existing.clone();
+                break;
+            }
+            let current = occurrences
+                .get(source_id)
+                .expect("assembly validation guarantees occurrence references exist");
+            chain.push(*current);
+            current_id = current.parent_occurrence_id.as_deref();
         }
-        let occurrence = occurrences
-            .get(source_id)
-            .expect("assembly validation guarantees occurrence references exist");
-        let world = if let Some(parent_id) = occurrence.parent_occurrence_id.as_deref() {
-            let parent = resolve(parent_id, occurrences, resolved, active)?;
-            compose_rigid(&parent, &occurrence.transform, source_id)?
-        } else {
-            compose_rigid(&Transform::identity(), &occurrence.transform, source_id)?
-        };
-        active.remove(source_id);
-        resolved.insert(source_id.to_owned(), world.clone());
-        Ok(world)
+
+        for node in chain.into_iter().rev() {
+            world = compose_rigid(&world, &node.transform, &node.source_id)?;
+            resolved.insert(node.source_id.clone(), world.clone());
+        }
     }
 
-    for occurrence in &assembly.occurrences {
-        let _ = resolve(
-            &occurrence.source_id,
-            &occurrences,
-            &mut resolved,
-            &mut HashSet::new(),
-        )?;
-    }
     Ok(resolved)
 }
 
