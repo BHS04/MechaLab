@@ -166,33 +166,32 @@ Expose reviewed document queries, import-preview operations, validation and kine
 
 ## 10. Delivery order and acceptance gates
 
-1. Complete and test schema v2 persistence and current OBJ/STL/glTF/GLB plus optional STEP import.
-2. Verify STEP assembly hierarchy/placement preservation with representative files; record actual kernel limitations.
-3. Add round-trip fixtures for STEP and a FreeCAD adapter package with explicit provenance and a companion assembly manifest.
-4. Add 3MF and IGES after format-specific test corpora exist; build DXF as a separate sketch/profile workstream.
-5. Add mating-frame residual diagnostics and visual frame inspection.
-6. Add a bounded planar loop-constraint solver and compare it against analytical four-bar fixtures through toggle positions.
-7. Add joint drivers, motion timeline, velocity and acceleration analysis.
-8. Expand MCP/tool contracts only as the corresponding deterministic services become stable.
+1. Maintain schema-v3 migration, CAD source-object persistence, and Save/Save As round-trip tests alongside the established schema-v2 engineering records.
+2. Expand STEP XCAF fixtures beyond the currently CI-tested single-part and repeated-part subset: nested repeated subassemblies, multiple roots, multi-solid definitions, non-millimeter units, and malformed/oversized documents.
+3. Decide and implement the next project-model step: promote selected source CAD nodes into native editable component/subassembly relationships without changing the existing world-space transform contract accidentally.
+4. Add source color/appearance channels, complete source-unit/schema reporting, and only those source mate semantics that have explicit, testable mappings.
+5. Add 3MF and IGES after format-specific test corpora exist; build DXF as a separate sketch/profile workstream. Add a FreeCAD adapter only with explicit provenance and a companion assembly manifest.
+6. Add mating-frame residual diagnostics and visual frame inspection.
+7. Add a bounded planar loop-constraint solver and compare it against analytical four-bar fixtures through toggle positions.
+8. Add joint drivers, motion timeline, velocity and acceleration analysis.
+9. Expand MCP/tool contracts only as the corresponding deterministic services become stable.
 
-A format is not considered supported because a file picker accepts its extension. It is supported only when representative fixtures, explicit information-loss reporting, resource-limit tests, malformed-file tests, and documented build/runtime dependencies pass.
+A format is not considered supported because a file picker accepts its extension. It is supported only when representative fixtures, explicit information-loss reporting, resource-limit tests, malformed-file tests, and documented build/runtime dependencies pass. The current STEP bridge is an optional, CI-tested subset—not an assertion of complete AP203/AP214/AP242 assembly fidelity.
 
-## 11. Import reconciliation preview
+## 11. Import reconciliation and persisted CAD provenance
 
 The application layer exposes a non-mutating reconciliation preview between an incoming `ImportResult` / `ImportedAssembly` and a validated project snapshot.
 
 - A byte-identical mesh SHA-256 is shown only as a candidate signal. It is not treated as source occurrence identity.
 - Candidate matches are never applied automatically. A unique candidate still requires an explicit user mapping; duplicate candidates are shown as ambiguous.
-- The caller must explicitly choose to keep a component, update its placement, replace its geometry, or add a new component. The preview itself does not execute document commands or write project data.
-- Unmatched geometry is unresolved by default because it could be either a new component or a changed existing component.
+- Each geometry-bearing part occurrence must be explicitly added or mapped to an existing component. Assembly-only occurrences are automatically represented as provenance-only hierarchy nodes and do not create components or rigid bodies.
+- Parent-child relationships and repeated source occurrences are preserved in the CAD import graph. A part occurrence may be nested, and its component's world pose is composed from the original root-to-leaf local transform chain.
+- Component transforms remain world-space for existing renderer, assembly and kinematics consumers. The source CAD graph retains the original local-to-parent transforms and is not silently flattened into a fake native assembly tree.
 - No component removal is inferred or planned. Absence from an import is not sufficient evidence that the user intended deletion.
-- The current project schema does not persist CAD occurrence IDs or component-parent links. Accordingly, nested occurrences are reported as not representable and cannot be planned as root components. They must not be silently flattened.
 - Names, array order, centroids, and spatial proximity are not matching keys.
 
-The application now exposes `apply_reconciliation_preview` as the commit path. It revalidates the project snapshot fingerprint, source digest, assembly-to-part references, and planned actions; rejects unresolved entries; stages immutable source/mesh objects; and submits one expected-revision `DocumentSession` command batch. Geometry replacement is undoable and restores the previous asset record when the old geometry becomes unreferenced. The staged objects are returned only after a successful document commit and are persisted later through the existing manifest-last project save contract.
+The application exposes `apply_reconciliation_preview` as the commit path. It revalidates the project snapshot fingerprint, source digest, mesh payloads, assembly-to-part references, composed world transforms and reviewed actions. It creates one schema-v3 CAD source record, links mapped components to exact source occurrence IDs, stages the original CAD source and required mesh objects, and submits the project changes through one expected-revision `DocumentSession` command batch. Undo/redo includes the CAD import graph and component provenance links; the source and mesh bytes use the existing manifest-last sidecar save contract.
 
-The current desktop "Import 3D Geometry" entry point constructs a temporary flat-root description from the importer's returned mesh parts and opens a review window. Each row defaults to "add as new" but can instead be explicitly mapped to an existing component. The preview displays the proposed Keep, Update placement, Replace geometry, or Add action. Duplicate mappings and other invalid decisions leave Apply disabled; cancelling the window leaves the project unchanged. Apply submits the reviewed choices through the same one-batch service. Document-level editing commands are locked while this review is open.
+The desktop "Review imported CAD structure" window displays hierarchy depth, parent names, local and world placements, and each proposed action. Assembly-only nodes are labelled as source-hierarchy records with no rigid body. Part rows let the user add a new component or explicitly map an existing component. Duplicate component mappings and invalid decisions block Apply; cancelling leaves the project unchanged. Document-level editing commands remain locked while the review is open.
 
-This desktop adapter operates only on the importer's returned mesh parts as flat roots. It does not reconstruct STEP product hierarchy, occurrence identity, mates, or nested subassemblies; importer warnings remain authoritative. Future CAD adapters can submit a real `ImportedAssembly` plus reviewed mapping decisions to the same service once exact geometry correlation is proven.
-
-Persistent source-identity metadata and lossless parent-child component relationships remain separate schema work. The apply service intentionally rejects nested occurrences until the project model can preserve them without flattening.
+Schema v3 persists CAD definitions, occurrences and component-to-source-occurrence links as **source provenance**. It does not yet create a first-class editable parent-child relationship between engineering components, and it does not import source mates, colors or parametric B-rep history. See [ADR-0014](../architecture/ADR-0014-persisted-cad-import-hierarchy.md) and the [schema-v3 contract](PROJECT_SCHEMA_V3.md).
