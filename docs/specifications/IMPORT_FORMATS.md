@@ -24,7 +24,7 @@ On Arch Linux, install the distribution's Open CASCADE package (commonly \`openc
 
     cargo run -p mechalab-desktop --features step-import
 
-The helper can use system Open CASCADE 7.6+ or the crate's bundled Open CASCADE build (which needs CMake and a C++ compiler and is slower on the first build). The helper reads the XCAF document length scale to meters and applies it once to local mesh vertices and occurrence translations. If no XCAF document unit is available, the importer falls back to the explicit unit selection; it never guesses units from bounding-box size. Source up axis remains an explicit import setting.
+The helper can use system Open CASCADE 7.6+ or the crate's bundled Open CASCADE build (which needs CMake and a C++ compiler and is slower on the first build). It records source representation unit names from `STEPControl_Reader::FileUnits()` separately from the internal XCAF document scale returned by `XCAFDoc_DocumentTool::GetLengthUnit()`. The importer applies the internal document scale exactly once to local mesh vertices and occurrence translations, while the `LengthUnit` provenance field describes the source STEP declaration where it can be represented. When a source file uses multiple distinct or unknown units, a single `LengthUnit` is not fabricated; the names and diagnostics are retained. If the internal document scale is unavailable, an explicit import unit selection is required. The importer never guesses units from bounding-box size. Source up axis remains an explicit import setting.
 
 The standard build includes STEP in the picker but responds with an explicit message that the optional STEP reader is not included. The standard build can still import STL, OBJ, glTF, and GLB.
 
@@ -38,11 +38,11 @@ DXF is a 2D exchange format and needs a separate sketch/profile importer; this 3
 
 ## 3. Units and coordinate conversion
 
-OBJ and STL require explicit length-unit and source up-axis selection. STEP uses the transferred XCAF document length scale when available and falls back to an explicit source-unit selection only when that unit is unavailable. MechaLab supports meters, millimeters, centimeters, inches, and feet. The effective unit and source up axis are recorded in asset provenance.
+OBJ and STL require explicit length-unit and source up-axis selection. STEP records source file length-unit declarations separately from the internal OCCT transfer unit. MechaLab supports meters, millimeters, centimeters, inches, and feet in the source-unit provenance enum. Mesh vertices and occurrence translations are normalized using the internal XCAF document scale, not by reapplying the source-unit factor. If the file declares multiple different length units, source-unit provenance is `Unknown` and the declared names are retained in import diagnostics.
 
 glTF/GLB uses meters and Y-up by specification. The importer applies scene-node transforms and converts coordinates to the MechaLab right-handed +Z-up convention. The import dialog does not override glTF metadata.
 
-Unknown units are a blocking error for OBJ and STL, and for STEP only when the XCAF document does not expose a usable unit and the user has not selected an explicit override. The importer never infers units from object size.
+Unknown units are a blocking error for OBJ and STL, and for STEP only when the XCAF document does not expose a usable internal transfer scale and the user has not selected an explicit override. The importer never infers units from object size.
 
 ## 4. Assembly behavior
 
