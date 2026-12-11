@@ -472,11 +472,12 @@ fn load_step(
     if parts.is_empty() {
         return Err(ImportError::NoGeometry);
     }
-    let warnings = if skipped > 0 {
-        vec![format!("{skipped} STEP solid(s) could not be tessellated.")]
-    } else {
-        Vec::new()
-    };
+    let mut warnings = vec![
+        "STEP fidelity limitation: this tessellation backend returns each solid as triangles already placed in assembly coordinates. The current importer stores those triangles as separate geometry parts with identity component transforms; it does not preserve the source product hierarchy, occurrence identities, local instance transforms, mates, or colors. Do not interpret the resulting bodies as a reconstructed editable assembly.".to_owned(),
+    ];
+    if skipped > 0 {
+        warnings.push(format!("{skipped} STEP solid(s) could not be tessellated."));
+    }
     Ok((parts, warnings))
 }
 
