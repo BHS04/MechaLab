@@ -463,7 +463,7 @@ fn load_step(
             let positions = mesh.positions;
             let indices: Vec<u32> = (0..positions.len() as u32).collect();
             if let Ok(part) = make_part(
-                format!("STEP solid {}", parts.len() + 1),
+                format!("STEP part {}", parts.len() + 1),
                 positions,
                 indices,
                 scale,
@@ -479,7 +479,7 @@ fn load_step(
         return Err(ImportError::NoGeometry);
     }
     let mut warnings = vec![
-        "STEP fidelity limitation: this tessellation backend returns each solid as triangles already placed in assembly coordinates. The current importer stores those triangles as separate geometry parts with identity component transforms; it does not preserve the source product hierarchy, occurrence identities, local instance transforms, mates, or colors. Do not interpret the resulting bodies as a reconstructed editable assembly.".to_owned(),
+        "STEP fidelity limitation: the current tridi-step API returns one mesh per unique XCAF part-shape record, but bakes every occurrence placement of that definition into the returned vertices. A part shape may contain multiple solids. The API does not expose the definition ID, occurrence IDs, parent links, or local instance transforms to MechaLab, so the importer cannot reconstruct source assembly hierarchy or reuse local geometry safely. Source mates and colors are also not retained. Do not interpret the resulting bodies as a reconstructed editable assembly.".to_owned(),
     ];
     if skipped > 0 {
         warnings.push(format!("{skipped} STEP solid(s) could not be tessellated."));
