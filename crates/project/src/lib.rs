@@ -938,7 +938,7 @@ mod tests {
         let project_id = Uuid::new_v4();
         let component_id = Uuid::new_v4();
         let json = format!(
-            r#"{\"format\":\"mechalab-project\",\"schema_version\":2,\"project_id\":\"{project_id}\",\"name\":\"Legacy v2\",\"created_at_unix_ms\":2,\"components\":[{{\"id\":\"{component_id}\",\"name\":\"Base\",\"kind\":\"placeholder\",\"transform\":{{\"position_m\":[0,0,0],\"rotation_xyzw\":[0,0,0,1],\"scale\":[1,1,1]}},\"geometry_asset_id\":null}}],\"geometry_assets\":[],\"bodies\":[],\"reference_frames\":[],\"joints\":[]}}"#
+            r#"{{"format":"mechalab-project","schema_version":2,"project_id":"{project_id}","name":"Legacy v2","created_at_unix_ms":2,"components":[{{"id":"{component_id}","name":"Base","kind":"placeholder","transform":{{"position_m":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}},"geometry_asset_id":null}}],"geometry_assets":[],"bodies":[],"reference_frames":[],"joints":[]}}"#
         );
         let project = deserialize_project(&json).expect("migrate v2");
         assert_eq!(project.schema_version, 3);
@@ -1171,10 +1171,7 @@ mod tests {
         };
         let mut component = Component::imported_part("Part", asset.id, Transform::identity());
         let cad_import_id = Uuid::new_v4();
-        component.source_occurrence = Some(ComponentSourceOccurrence {
-            cad_import_id,
-            occurrence_source_id: "part-1".to_owned(),
-        });
+        component.source_occurrence = None;
         let mut cad_import = CadImport {
             id: cad_import_id,
             source_file_name: "part.step".to_owned(),
@@ -1186,25 +1183,40 @@ mod tests {
             importer: "mecha-import".to_owned(),
             importer_version: "test".to_owned(),
             warnings: Vec::new(),
-            definitions: vec![CadDefinition {
-                source_id: "part-def".to_owned(),
-                name: "Part".to_owned(),
-                kind: CadDefinitionKind::Part,
-                geometry_sha256: Some(mesh.sha256.clone()),
-            }],
+            definitions: vec![
+                CadDefinition {
+                    source_id: "assembly-def".to_owned(),
+                    name: "Assembly".to_owned(),
+                    kind: CadDefinitionKind::Assembly,
+                    geometry_sha256: None,
+                },
+                CadDefinition {
+                    source_id: "part-def".to_owned(),
+                    name: "Part".to_owned(),
+                    kind: CadDefinitionKind::Part,
+                    geometry_sha256: Some(mesh.sha256.clone()),
+                },
+            ],
             occurrences: vec![
                 CadOccurrence {
-                    source_id: "part-1".to_owned(),
-                    definition_id: "part-def".to_owned(),
-                    parent_occurrence_id: Some("part-2".to_owned()),
-                    name: "Part 1".to_owned(),
+                    source_id: "assembly-1".to_owned(),
+                    definition_id: "assembly-def".to_owned(),
+                    parent_occurrence_id: Some("assembly-2".to_owned()),
+                    name: "Assembly 1".to_owned(),
                     transform_local_to_parent: Transform::identity(),
                 },
                 CadOccurrence {
-                    source_id: "part-2".to_owned(),
+                    source_id: "assembly-2".to_owned(),
+                    definition_id: "assembly-def".to_owned(),
+                    parent_occurrence_id: Some("assembly-1".to_owned()),
+                    name: "Assembly 2".to_owned(),
+                    transform_local_to_parent: Transform::identity(),
+                },
+                CadOccurrence {
+                    source_id: "part-1".to_owned(),
                     definition_id: "part-def".to_owned(),
-                    parent_occurrence_id: Some("part-1".to_owned()),
-                    name: "Part 2".to_owned(),
+                    parent_occurrence_id: None,
+                    name: "Part 1".to_owned(),
                     transform_local_to_parent: Transform::identity(),
                 },
             ],
@@ -1224,6 +1236,10 @@ mod tests {
 
         cad_import.occurrences.truncate(1);
         cad_import.occurrences[0].parent_occurrence_id = None;
+        project.components[0].source_occurrence = Some(ComponentSourceOccurrence {
+            cad_import_id,
+            occurrence_source_id: "part-1".to_owned(),
+        });
         project.cad_imports[0] = cad_import;
         project.components[0]
             .source_occurrence
