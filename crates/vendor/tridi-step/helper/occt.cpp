@@ -16,6 +16,9 @@
 #include <Standard_Failure.hxx>
 #include <Standard_Version.hxx>
 #include <TDF_ChildIterator.hxx>
+#include <TDF_Tool.hxx>
+#include <TDataStd_Name.hxx>
+#include <TCollection_AsciiString.hxx>
 #include <TDF_LabelSequence.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp_Explorer.hxx>
@@ -270,7 +273,7 @@ extern "C" int tridi_step_tessellate(const char *path, int coarse, const uint64_
     try {
         STEPCAFControl_Reader reader;
         reader.SetColorMode(true);
-        reader.SetNameMode(false);
+        reader.SetNameMode(true);
         reader.SetLayerMode(false);
         if (reader.ReadFile(path) != IFSelect_RetDone) {
             return NOT_STEP;
@@ -352,4 +355,503 @@ extern "C" int tridi_step_tessellate(const char *path, int coarse, const uint64_
         return WRITE;
     }
     return any ? OK : NO_SOLID;
+}
+
+
+// ---------------------- MechaLab XCAF hierarchy bridge ----------------------
+// This path stays inside the same XCAF document as the STEP reader. Definition
+// geometry is tessellated in definition-local coordinates; occurrences retain
+// their independent parent path and local placement.
+
+#include <XCAFDoc_LengthUnit.hxx>
+#include <sstream>
+#include <string>
+#include <set>
+#include <cstring>
+
+namespace {
+
+using ByteWriter = int (*)(void *, const void *, size_t);
+
+struct XcafDefinitionRecord {
+    TDF_Label label;
+    std::string id;
+    std::string name;
+    bool assembly = false;
+    std::string geometry_record_id;
+};
+
+struct XcafOccurrenceRecord {
+    std::string id;
+    std::string definition_id;
+    std::string parent_id;
+    std::string name;
+    gp_Trsf local_transform;
+    bool has_parent = false;
+};
+
+struct XcafGeometryRecord {
+    std::string record_id;
+    std::string definition_id;
+    uint64_t vertex_count = 0;
+    uint64_t index_count = 0;
+    std::vector<uint8_t> bytes;
+};
+
+struct XcafBuild {
+    Handle(XCAFDoc_ShapeTool) shapes;
+    Handle(XCAFDoc_ColorTool) colors;
+    std::vector<XcafDefinitionRecord> definitions;
+    std::vector<XcafOccurrenceRecord> occurrences;
+    std::vector<XcafGeometryRecord> geometry;
+    std::unordered_map<std::string, size_t> definition_index;
+    std::vector<std::string> diagnostics;
+    size_t max_occurrences = 1000000;
+    size_t max_depth = 512;
+};
+
+std::string label_entry(const TDF_Label &label) {
+    TCollection_AsciiString entry;
+    TDF_Tool::Entry(label, entry);
+    return entry.ToCString();
+}
+
+std::string label_name(const TDF_Label &label) {
+    Handle(TDataStd_Name) attribute;
+    if (label.FindAttribute(TDataStd_Name::GetID(), attribute)) {
+        TCollection_AsciiString text(attribute->Get(), '?');
+        if (!text.IsEmpty()) {
+            return text.ToCString();
+        }
+    }
+    return label_entry(label);
+}
+
+std::string definition_id(const TDF_Label &label) {
+    return "definition:" + label_entry(label);
+}
+
+std::string json_escape(const std::string &value) {
+    std::ostringstream out;
+    for (unsigned char ch : value) {
+        switch (ch) {
+        case '"': out << "\\\""; break;
+        case '\\': out << "\\\\"; break;
+        case '\b': out << "\\b"; break;
+        case '\f': out << "\\f"; break;
+        case '\n': out << "\\n"; break;
+        case '\r': out << "\\r"; break;
+        case '\t': out << "\\t"; break;
+        default:
+            if (ch < 0x20) {
+                const char hex[] = "0123456789abcdef";
+                out << "\\u00" << hex[(ch >> 4) & 0x0f] << hex[ch & 0x0f];
+            } else {
+                out << static_cast<char>(ch);
+            }
+        }
+    }
+    return out.str();
+}
+
+size_t ensure_definition(XcafBuild &build, const TDF_Label &label) {
+    const std::string id = definition_id(label);
+    auto found = build.definition_index.find(id);
+    if (found != build.definition_index.end()) {
+        return found->second;
+    }
+    if (build.definitions.size() >= build.max_occurrences) {
+        throw std::runtime_error("STEP definition count exceeds configured limit");
+    }
+    XcafDefinitionRecord definition;
+    definition.label = label;
+    definition.id = id;
+    definition.name = label_name(label);
+    definition.assembly = XCAFDoc_ShapeTool::IsAssembly(label);
+    const size_t index = build.definitions.size();
+    build.definitions.push_back(std::move(definition));
+    build.definition_index.emplace(id, index);
+    return index;
+}
+
+void walk_xcaf_occurrence(
+    XcafBuild &build,
+    const TDF_Label &definition_label,
+    const std::string &occurrence_id,
+    const std::string &parent_id,
+    bool has_parent,
+    const gp_Trsf &local_transform,
+    size_t depth,
+    std::set<std::string> &active_definitions) {
+    if (depth > build.max_depth) {
+        throw std::runtime_error("STEP occurrence hierarchy exceeds configured depth");
+    }
+    if (build.occurrences.size() >= build.max_occurrences) {
+        throw std::runtime_error("STEP occurrence count exceeds configured limit");
+    }
+
+    const size_t def_index = ensure_definition(build, definition_label);
+    const std::string def_id = build.definitions[def_index].id;
+    const std::string name = build.definitions[def_index].name;
+    build.occurrences.push_back({
+        occurrence_id,
+        def_id,
+        parent_id,
+        name,
+        local_transform,
+        has_parent,
+    });
+
+    if (!build.definitions[def_index].assembly) {
+        return;
+    }
+    if (!active_definitions.insert(def_id).second) {
+        throw std::runtime_error("cyclic STEP assembly definition reference");
+    }
+
+    TDF_LabelSequence components;
+    XCAFDoc_ShapeTool::GetComponents(definition_label, components);
+    for (const TDF_Label &component_label : components) {
+        TDF_Label referred_definition;
+        if (!XCAFDoc_ShapeTool::GetReferredShape(component_label, referred_definition)) {
+            build.diagnostics.push_back("component_reference_unresolved:" + label_entry(component_label));
+            continue;
+        }
+        const std::string child_id = occurrence_id + "/" + label_entry(component_label);
+        walk_xcaf_occurrence(
+            build,
+            referred_definition,
+            child_id,
+            occurrence_id,
+            true,
+            XCAFDoc_ShapeTool::GetLocation(component_label).Transformation(),
+            depth + 1,
+            active_definitions);
+    }
+    active_definitions.erase(def_id);
+}
+
+void append_u32_le(std::vector<uint8_t> &bytes, uint32_t value) {
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        bytes.push_back(static_cast<uint8_t>((value >> shift) & 0xffU));
+    }
+}
+
+void append_u64_le(std::vector<uint8_t> &bytes, uint64_t value) {
+    for (unsigned shift = 0; shift < 64; shift += 8) {
+        bytes.push_back(static_cast<uint8_t>((value >> shift) & 0xffULL));
+    }
+}
+
+void append_f32_le(std::vector<uint8_t> &bytes, float value) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    append_u32_le(bytes, bits);
+}
+
+std::vector<uint8_t> make_mesh_payload(const Mesh &mesh_data, uint64_t &vertices, uint64_t &indices) {
+    if (mesh_data.v.empty() || mesh_data.v.size() % FLOATS != 0) {
+        return {};
+    }
+    vertices = static_cast<uint64_t>(mesh_data.v.size() / FLOATS);
+    indices = vertices;
+    if (vertices == 0 || vertices > 20000000 || indices % 3 != 0 || indices > 60000000) {
+        throw std::runtime_error("STEP definition tessellation exceeds mesh limits");
+    }
+    std::vector<uint8_t> bytes;
+    const uint64_t payload_bytes = 24ULL + vertices * 12ULL + indices * 4ULL;
+    if (payload_bytes > 512ULL * 1024ULL * 1024ULL) {
+        throw std::runtime_error("STEP definition mesh exceeds payload limit");
+    }
+    bytes.reserve(static_cast<size_t>(payload_bytes));
+    const char magic[] = "MLMESH01";
+    bytes.insert(bytes.end(), magic, magic + 8);
+    append_u64_le(bytes, vertices);
+    append_u64_le(bytes, indices);
+    for (size_t i = 0; i < mesh_data.v.size(); i += FLOATS) {
+        for (size_t axis = 0; axis < 3; ++axis) {
+            const float value = mesh_data.v[i + axis];
+            if (!std::isfinite(value)) {
+                throw std::runtime_error("STEP mesh contains a non-finite vertex");
+            }
+            append_f32_le(bytes, value);
+        }
+    }
+    for (uint64_t index = 0; index < indices; ++index) {
+        append_u32_le(bytes, static_cast<uint32_t>(index));
+    }
+    return bytes;
+}
+
+void tessellate_definitions(XcafBuild &build) {
+    Healing defaults;
+#if OCC_VERSION_HEX >= 0x070900
+    auto params = defaults.GetDefaultShapeFixParameters();
+    auto flags = defaults.GetDefaultShapeProcessFlags();
+#endif
+    for (auto &definition : build.definitions) {
+        if (definition.assembly) {
+            continue;
+        }
+        TopoDS_Shape shape = XCAFDoc_ShapeTool::GetShape(definition.label);
+        if (shape.IsNull()) {
+            build.diagnostics.push_back("definition_has_no_shape:" + definition.id);
+            continue;
+        }
+        Part part;
+        part.shape = shape;
+        part.own = color_of(build.colors, definition.label);
+        sub_colors(build.colors, definition.label, part);
+        try {
+#if OCC_VERSION_HEX >= 0x070900
+            XSAlgo_ShapeProcessor healer(params);
+            part.shape = healer.ProcessShape(part.shape, flags, Message_ProgressRange());
+            follow(healer.GetContext(), part);
+#endif
+            Mesh mesh_data = mesh(part, false);
+            uint64_t vertex_count = 0;
+            uint64_t index_count = 0;
+            auto payload = make_mesh_payload(mesh_data, vertex_count, index_count);
+            if (payload.empty()) {
+                build.diagnostics.push_back("definition_tessellation_empty:" + definition.id);
+                continue;
+            }
+            XcafGeometryRecord record;
+            record.record_id = "mesh:" + definition.id;
+            record.definition_id = definition.id;
+            record.vertex_count = vertex_count;
+            record.index_count = index_count;
+            record.bytes = std::move(payload);
+            definition.geometry_record_id = record.record_id;
+            build.geometry.push_back(std::move(record));
+        } catch (const Standard_Failure &failure) {
+            build.diagnostics.push_back("definition_tessellation_failed:" + definition.id + ":" + failure.GetMessageString());
+        }
+    }
+}
+
+std::array<double, 16> matrix_values(const gp_Trsf &transform) {
+    return {
+        transform.Value(1, 1), transform.Value(1, 2), transform.Value(1, 3), transform.Value(1, 4),
+        transform.Value(2, 1), transform.Value(2, 2), transform.Value(2, 3), transform.Value(2, 4),
+        transform.Value(3, 1), transform.Value(3, 2), transform.Value(3, 3), transform.Value(3, 4),
+        0.0, 0.0, 0.0, 1.0
+    };
+}
+
+std::string build_manifest(
+    const XcafBuild &build,
+    const std::string &source_sha256,
+    bool has_length_unit,
+    double meters_per_unit) {
+    std::ostringstream json;
+    json << "{";
+    json << "\"protocol_version\":1,";
+    json << "\"source_document_sha256\":\"" << json_escape(source_sha256) << "\",";
+    json << "\"backend\":{\"occt_version\":\""
+         << OCC_VERSION_MAJOR << "." << OCC_VERSION_MINOR << "." << OCC_VERSION_MAINTENANCE
+         << "\",\"helper_version\":\"mechalab-xcaf-1\"},";
+    json << "\"step_schema\":null,";
+    json << "\"file_length_units\":[";
+    if (has_length_unit) {
+        json << "{\"name\":\"occt_document_unit\",\"meters_per_unit\":" << meters_per_unit << "}";
+    }
+    json << "],";
+    json << "\"document_length_unit\":\"" << (has_length_unit ? "occt_document_unit" : "unknown") << "\",";
+    json << "\"coordinate_convention\":\"occt_right_handed_xyz\",";
+    json << "\"definitions\":[";
+    for (size_t i = 0; i < build.definitions.size(); ++i) {
+        if (i) json << ",";
+        const auto &definition = build.definitions[i];
+        json << "{";
+        json << "\"source_id\":\"" << json_escape(definition.id) << "\",";
+        json << "\"name\":\"" << json_escape(definition.name) << "\",";
+        json << "\"kind\":\"" << (definition.assembly ? "assembly" : "part") << "\",";
+        json << "\"geometry_record_id\":";
+        if (definition.geometry_record_id.empty()) json << "null";
+        else json << "\"" << json_escape(definition.geometry_record_id) << "\"";
+        json << ",\"appearance_status\":\"not_supported\",";
+        json << "\"source_label\":\"" << json_escape(label_entry(definition.label)) << "\"";
+        json << "}";
+    }
+    json << "],";
+    json << "\"occurrences\":[";
+    for (size_t i = 0; i < build.occurrences.size(); ++i) {
+        if (i) json << ",";
+        const auto &occurrence = build.occurrences[i];
+        const auto matrix = matrix_values(occurrence.local_transform);
+        json << "{";
+        json << "\"source_id\":\"" << json_escape(occurrence.id) << "\",";
+        json << "\"definition_id\":\"" << json_escape(occurrence.definition_id) << "\",";
+        json << "\"parent_occurrence_id\":";
+        if (occurrence.has_parent) json << "\"" << json_escape(occurrence.parent_id) << "\"";
+        else json << "null";
+        json << ",\"name\":\"" << json_escape(occurrence.name) << "\",";
+        json << "\"transform_local_to_parent\":[";
+        for (size_t row = 0; row < 4; ++row) {
+            if (row) json << ",";
+            json << "[";
+            for (size_t col = 0; col < 4; ++col) {
+                if (col) json << ",";
+                json << matrix[row * 4 + col];
+            }
+            json << "]";
+        }
+        json << "],\"placement_status\":\"resolved\"}";
+    }
+    json << "],";
+    json << "\"diagnostics\":[";
+    bool first = true;
+    if (!has_length_unit) {
+        json << "{\"code\":\"length_unit_not_available\",\"message\":\"Open CASCADE did not expose a document length unit; an explicit user unit selection remains required.\"}";
+        first = false;
+    }
+    if (!build.geometry.empty()) {
+        if (!first) json << ",";
+        json << "{\"code\":\"appearance_not_retained\",\"message\":\"The first XCAF bridge mesh payload does not preserve face or instance colors.\"}";
+        first = false;
+    }
+    for (const auto &diagnostic : build.diagnostics) {
+        if (!first) json << ",";
+        json << "{\"code\":\"adapter_diagnostic\",\"message\":\"" << json_escape(diagnostic) << "\"}";
+        first = false;
+    }
+    json << "],";
+    json << "\"geometry_records\":[";
+    for (size_t i = 0; i < build.geometry.size(); ++i) {
+        if (i) json << ",";
+        const auto &record = build.geometry[i];
+        json << "{";
+        json << "\"record_id\":\"" << json_escape(record.record_id) << "\",";
+        json << "\"definition_id\":\"" << json_escape(record.definition_id) << "\",";
+        json << "\"mesh_encoding\":\"MLMESH01\",";
+        json << "\"vertex_count\":" << record.vertex_count << ",";
+        json << "\"index_count\":" << record.index_count << ",";
+        json << "\"payload_byte_length\":" << record.bytes.size();
+        json << "}";
+    }
+    json << "]";
+    json << "}";
+    return json.str();
+}
+
+int write_all(void *context, ByteWriter writer, const void *data, size_t length) {
+    return writer(context, data, length) == 0 ? 0 : 1;
+}
+
+int write_u32(void *context, ByteWriter writer, uint32_t value) {
+    uint8_t bytes[4] = {
+        static_cast<uint8_t>(value & 0xffU),
+        static_cast<uint8_t>((value >> 8) & 0xffU),
+        static_cast<uint8_t>((value >> 16) & 0xffU),
+        static_cast<uint8_t>((value >> 24) & 0xffU)
+    };
+    return write_all(context, writer, bytes, sizeof(bytes));
+}
+
+int write_u64(void *context, ByteWriter writer, uint64_t value) {
+    uint8_t bytes[8];
+    for (unsigned shift = 0; shift < 64; shift += 8) {
+        bytes[shift / 8] = static_cast<uint8_t>((value >> shift) & 0xffULL);
+    }
+    return write_all(context, writer, bytes, sizeof(bytes));
+}
+
+} // namespace
+
+extern "C" int tridi_step_xcaf_bundle(
+    const char *path,
+    const char *source_sha256,
+    void *context,
+    ByteWriter writer) {
+    if (path == nullptr || source_sha256 == nullptr || writer == nullptr) {
+        return WRITE;
+    }
+
+    XcafBuild build;
+    bool has_length_unit = false;
+    double meters_per_unit = 1.0;
+    try {
+        STEPCAFControl_Reader reader;
+        reader.SetColorMode(true);
+        reader.SetNameMode(true);
+        reader.SetLayerMode(false);
+        if (reader.ReadFile(path) != IFSelect_RetDone) {
+            return NOT_STEP;
+        }
+#if OCC_VERSION_HEX >= 0x070900
+        reader.SetShapeProcessFlags(ShapeProcess::OperationsFlags());
+        reader.ChangeReader().SetShapeProcessFlags(ShapeProcess::OperationsFlags());
+#endif
+        Handle(TDocStd_Document) doc;
+        XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", doc);
+        if (!reader.Transfer(doc)) {
+            return NO_SOLID;
+        }
+        build.shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+        build.colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+        has_length_unit = XCAFDoc_DocumentTool::GetLengthUnit(doc, meters_per_unit);
+        TDF_LabelSequence roots;
+        build.shapes->GetFreeShapes(roots);
+        if (roots.IsEmpty()) {
+            return NO_SOLID;
+        }
+        std::set<std::string> active_definitions;
+        for (const TDF_Label &root : roots) {
+            const std::string root_occurrence_id = "occurrence:" + label_entry(root);
+            walk_xcaf_occurrence(
+                build,
+                root,
+                root_occurrence_id,
+                "",
+                false,
+                XCAFDoc_ShapeTool::GetLocation(root).Transformation(),
+                0,
+                active_definitions);
+        }
+        tessellate_definitions(build);
+    } catch (const Standard_Failure &failure) {
+        std::fprintf(stderr, "STEP/XCAF transfer failed: %s\n", failure.GetMessageString());
+        return NOT_STEP;
+    } catch (const std::exception &failure) {
+        std::fprintf(stderr, "STEP/XCAF bridge failed: %s\n", failure.what());
+        return NO_SOLID;
+    } catch (...) {
+        std::fprintf(stderr, "STEP/XCAF bridge failed with an unknown error\n");
+        return NO_SOLID;
+    }
+
+    if (build.geometry.empty()) {
+        return NO_SOLID;
+    }
+    const std::string manifest = build_manifest(build, source_sha256, has_length_unit, meters_per_unit);
+    if (manifest.size() > 64ULL * 1024ULL * 1024ULL) {
+        return NO_SOLID;
+    }
+    const char magic[] = "MLXCAF01";
+    if (write_all(context, writer, magic, 8)
+        || write_u32(context, writer, 1)
+        || write_u64(context, writer, static_cast<uint64_t>(manifest.size()))
+        || write_all(context, writer, manifest.data(), manifest.size())
+        || write_u32(context, writer, static_cast<uint32_t>(build.geometry.size()))) {
+        return WRITE;
+    }
+    uint64_t total_bytes = static_cast<uint64_t>(manifest.size());
+    for (const auto &record : build.geometry) {
+        if (record.record_id.empty() || record.record_id.size() > 4096
+            || record.bytes.size() > 512ULL * 1024ULL * 1024ULL) {
+            return NO_SOLID;
+        }
+        total_bytes += static_cast<uint64_t>(record.record_id.size() + record.bytes.size());
+        if (total_bytes > 1024ULL * 1024ULL * 1024ULL) {
+            return NO_SOLID;
+        }
+        if (write_u32(context, writer, static_cast<uint32_t>(record.record_id.size()))
+            || write_all(context, writer, record.record_id.data(), record.record_id.size())
+            || write_u64(context, writer, static_cast<uint64_t>(record.bytes.size()))
+            || write_all(context, writer, record.bytes.data(), record.bytes.size())) {
+            return WRITE;
+        }
+    }
+    return OK;
 }
