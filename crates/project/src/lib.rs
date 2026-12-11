@@ -1,12 +1,13 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, GeometryAsset, PROJECT_FORMAT, ProjectDocument, Transform,
+    CURRENT_SCHEMA_VERSION, CadDefinitionKind, GeometryAsset, PROJECT_FORMAT, ProjectDocument,
+    Transform,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::Write,
@@ -158,19 +159,96 @@ fn migrate_v1_value(mut value: Value) -> Result<Value, ProjectError> {
             ));
         }
         item.insert("geometry_asset_id".to_owned(), Value::Null);
+        item.insert("source_occurrence".to_owned(), Value::Null);
     }
 
     object.insert(
         "schema_version".to_owned(),
         Value::from(CURRENT_SCHEMA_VERSION),
     );
-    for field in ["geometry_assets", "bodies", "reference_frames", "joints"] {
+    for field in [
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+        "cad_imports",
+    ] {
         object.insert(field.to_owned(), Value::Array(Vec::new()));
     }
     Ok(value)
 }
 
-/// Parse schema v1/v2 data and return a schema-v2 in-memory project.
+fn migrate_v2_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 2 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    const PROJECT_FIELDS: &[&str] = &[
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+    ];
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS.contains(&key.as_str()))
+    {
+        return Err(ProjectError::InvalidProject(
+            "schema v2 contains an unknown field".to_owned(),
+        ));
+    }
+
+    let components = object
+        .get_mut("components")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| ProjectError::InvalidProject("components must be an array".to_owned()))?;
+    for component in components {
+        let item = component.as_object_mut().ok_or_else(|| {
+            ProjectError::InvalidProject("component must be an object".to_owned())
+        })?;
+        const COMPONENT_FIELDS: &[&str] = &[
+            "id",
+            "name",
+            "kind",
+            "transform",
+            "geometry_asset_id",
+        ];
+        if item
+            .keys()
+            .any(|key| !COMPONENT_FIELDS.contains(&key.as_str()))
+        {
+            return Err(ProjectError::InvalidProject(
+                "schema v2 component contains an unknown field".to_owned(),
+            ));
+        }
+        item.insert("source_occurrence".to_owned(), Value::Null);
+    }
+
+    object.insert(
+        "schema_version".to_owned(),
+        Value::from(CURRENT_SCHEMA_VERSION),
+    );
+    object.insert("cad_imports".to_owned(), Value::Array(Vec::new()));
+    Ok(value)
+}
+
+/// Parse schema v1/v2/v3 data and return a schema-v3 in-memory project.
 pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
     let value: Value = serde_json::from_str(contents)?;
     let version = value
@@ -179,7 +257,8 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         .ok_or_else(|| ProjectError::InvalidProject("missing schema_version".to_owned()))?;
     let value = match version {
         1 => migrate_v1_value(value)?,
-        2 => value,
+        2 => migrate_v2_value(value)?,
+        3 => value,
         other => {
             return Err(ProjectError::UnsupportedSchema {
                 found: u32::try_from(other).unwrap_or(u32::MAX),
@@ -279,6 +358,200 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             return Err(ProjectError::InvalidProject(format!(
                 "asset {} is unreferenced",
                 asset.id
+            )));
+        }
+    }
+
+    let mut cad_imports_by_id = HashMap::with_capacity(project.cad_imports.len());
+    for cad_import in &project.cad_imports {
+        validate_name(&cad_import.source_file_name, "CAD source filename")?;
+        validate_name(&cad_import.importer, "CAD importer")?;
+        validate_name(&cad_import.importer_version, "CAD importer version")?;
+        if cad_import.source_file_name == "."
+            || cad_import.source_file_name == ".."
+            || cad_import.source_file_name.contains('/')
+            || cad_import.source_file_name.contains('\\')
+            || cad_import.source_file_name.chars().any(char::is_control)
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "CAD import {} has an unsafe source filename",
+                cad_import.id
+            )));
+        }
+        insert_id(&mut ids, cad_import.id)?;
+        if !is_sha256(&cad_import.source_sha256) || cad_import.source_byte_length == 0 {
+            return Err(ProjectError::InvalidProject(format!(
+                "CAD import {} has invalid source object metadata",
+                cad_import.id
+            )));
+        }
+
+        let mut definitions = HashMap::with_capacity(cad_import.definitions.len());
+        for definition in &cad_import.definitions {
+            if definition.source_id.trim().is_empty() {
+                return Err(ProjectError::InvalidProject(format!(
+                    "CAD import {} contains an empty definition ID",
+                    cad_import.id
+                )));
+            }
+            validate_name(&definition.name, "CAD definition")?;
+            if definitions
+                .insert(definition.source_id.as_str(), definition)
+                .is_some()
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "CAD import {} has duplicate definition ID {}",
+                    cad_import.id, definition.source_id
+                )));
+            }
+            if definition
+                .geometry_sha256
+                .as_ref()
+                .is_some_and(|digest| !is_sha256(digest))
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "CAD definition {} has an invalid geometry hash",
+                    definition.source_id
+                )));
+            }
+            if definition.kind == CadDefinitionKind::Assembly
+                && definition.geometry_sha256.is_some()
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "CAD assembly definition {} unexpectedly references a part mesh",
+                    definition.source_id
+                )));
+            }
+        }
+
+        let mut occurrences = HashMap::with_capacity(cad_import.occurrences.len());
+        for occurrence in &cad_import.occurrences {
+            if occurrence.source_id.trim().is_empty() {
+                return Err(ProjectError::InvalidProject(format!(
+                    "CAD import {} contains an empty occurrence ID",
+                    cad_import.id
+                )));
+            }
+            validate_name(&occurrence.name, "CAD occurrence")?;
+            validate_transform(
+                &occurrence.transform_local_to_parent,
+                &format!("CAD occurrence {}", occurrence.source_id),
+            )?;
+            if !definitions.contains_key(occurrence.definition_id.as_str()) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "CAD occurrence {} references missing definition {}",
+                    occurrence.source_id, occurrence.definition_id
+                )));
+            }
+            if occurrence.parent_occurrence_id.as_deref() == Some(occurrence.source_id.as_str()) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "CAD occurrence {} is its own parent",
+                    occurrence.source_id
+                )));
+            }
+            if occurrences
+                .insert(occurrence.source_id.as_str(), occurrence)
+                .is_some()
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "CAD import {} has duplicate occurrence ID {}",
+                    cad_import.id, occurrence.source_id
+                )));
+            }
+        }
+
+        for occurrence in &cad_import.occurrences {
+            if let Some(parent_id) = occurrence.parent_occurrence_id.as_deref() {
+                let parent = occurrences.get(parent_id).ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "CAD occurrence {} references missing parent {}",
+                        occurrence.source_id, parent_id
+                    ))
+                })?;
+                let parent_definition = definitions
+                    .get(parent.definition_id.as_str())
+                    .expect("validated parent occurrence definition exists");
+                if parent_definition.kind != CadDefinitionKind::Assembly {
+                    return Err(ProjectError::InvalidProject(format!(
+                        "CAD occurrence {} has a non-assembly parent {}",
+                        occurrence.source_id, parent_id
+                    )));
+                }
+            }
+        }
+
+        let mut complete = HashSet::with_capacity(occurrences.len());
+        for occurrence in &cad_import.occurrences {
+            let mut active = HashSet::new();
+            let mut current = Some(occurrence.source_id.as_str());
+            while let Some(source_id) = current {
+                if complete.contains(source_id) {
+                    break;
+                }
+                if !active.insert(source_id) {
+                    return Err(ProjectError::InvalidProject(format!(
+                        "CAD import {} contains a hierarchy cycle at {}",
+                        cad_import.id, source_id
+                    )));
+                }
+                current = occurrences
+                    .get(source_id)
+                    .and_then(|node| node.parent_occurrence_id.as_deref());
+            }
+            complete.extend(active);
+        }
+
+        cad_imports_by_id.insert(cad_import.id, (cad_import, definitions, occurrences));
+    }
+
+    let mut linked_occurrences = HashSet::new();
+    for component in &project.components {
+        let Some(source_ref) = &component.source_occurrence else {
+            continue;
+        };
+        let (cad_import, definitions, occurrences) = cad_imports_by_id
+            .get(&source_ref.cad_import_id)
+            .ok_or_else(|| {
+                ProjectError::InvalidProject(format!(
+                    "component {} references missing CAD import {}",
+                    component.id, source_ref.cad_import_id
+                ))
+            })?;
+        let occurrence = occurrences
+            .get(source_ref.occurrence_source_id.as_str())
+            .ok_or_else(|| {
+                ProjectError::InvalidProject(format!(
+                    "component {} references missing CAD occurrence {}",
+                    component.id, source_ref.occurrence_source_id
+                ))
+            })?;
+        let definition = definitions
+            .get(occurrence.definition_id.as_str())
+            .expect("validated CAD occurrence definition exists");
+        let geometry_asset_id = component.geometry_asset_id.ok_or_else(|| {
+            ProjectError::InvalidProject(format!(
+                "component {} links to CAD provenance but has no geometry asset",
+                component.id
+            ))
+        })?;
+        let geometry_asset = project
+            .geometry_assets
+            .iter()
+            .find(|asset| asset.id == geometry_asset_id)
+            .expect("component geometry references were validated above");
+        if definition.kind != CadDefinitionKind::Part
+            || definition.geometry_sha256.as_deref()
+                != Some(geometry_asset.mesh_sha256.as_str())
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "component {} geometry does not match its linked CAD occurrence definition",
+                component.id
+            )));
+        }
+        if !linked_occurrences.insert((cad_import.id, source_ref.occurrence_source_id.as_str())) {
+            return Err(ProjectError::InvalidProject(format!(
+                "CAD occurrence {} is linked to more than one component",
+                source_ref.occurrence_source_id
             )));
         }
     }
@@ -479,6 +752,13 @@ fn verify_project_objects(path: &Path, project: &ProjectDocument) -> Result<(), 
         verify_object(&store, source_sha256, *source_byte_length)?;
         verify_object(&store, mesh_sha256, *mesh_byte_length)?;
     }
+    for cad_import in &project.cad_imports {
+        verify_object(
+            &store,
+            &cad_import.source_sha256,
+            cad_import.source_byte_length,
+        )?;
+    }
     Ok(())
 }
 
@@ -531,6 +811,22 @@ pub fn save_project_with_assets_from(
                         },
                     )?;
                 }
+            }
+        }
+        for cad_import in &project.cad_imports {
+            let digest = &cad_import.source_sha256;
+            let destination = object_path(&store, digest);
+            if !destination.exists() {
+                verify_object(&source_store, digest, cad_import.source_byte_length)?;
+                let bytes = fs::read(object_path(&source_store, digest))
+                    .map_err(|source| io_error(&object_path(&source_store, digest), source))?;
+                write_object(
+                    &store,
+                    &AssetObject {
+                        sha256: digest.clone(),
+                        bytes,
+                    },
+                )?;
             }
         }
     }
