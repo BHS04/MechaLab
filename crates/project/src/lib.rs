@@ -682,7 +682,8 @@ mod tests {
         assert_eq!(load_project(&path).expect("load assets"), project);
 
         let object = object_path(&asset_store_path(&path), &asset.source_sha256);
-        fs::write(&object, b"tampered").expect("tamper");
+        fs::write(&object, vec![b'x'; asset.source_byte_length as usize])
+            .expect("tamper with same-length content");
         assert!(matches!(
             load_project(&path),
             Err(ProjectError::AssetHashMismatch { .. })
