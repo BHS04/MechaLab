@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph while keeping v1 migration deterministic.
@@ -26,6 +26,10 @@ pub struct ProjectDocument {
     pub reference_frames: Vec<ReferenceFrame>,
     #[serde(default)]
     pub joints: Vec<AssemblyJoint>,
+    /// Source CAD structure and occurrence provenance, independent of the
+    /// currently flat engineering component/body graph.
+    #[serde(default)]
+    pub cad_imports: Vec<CadImport>,
 }
 
 impl ProjectDocument {
@@ -55,6 +59,7 @@ impl ProjectDocument {
             bodies: Vec::new(),
             reference_frames: Vec::new(),
             joints: Vec::new(),
+            cad_imports: Vec::new(),
         }
     }
 }
@@ -70,6 +75,10 @@ pub struct Component {
     pub transform: Transform,
     #[serde(default)]
     pub geometry_asset_id: Option<Uuid>,
+    /// Optional provenance link to the source CAD occurrence represented by
+    /// this component. Component transforms remain world-space.
+    #[serde(default)]
+    pub source_occurrence: Option<ComponentSourceOccurrence>,
 }
 
 impl Component {
@@ -81,6 +90,7 @@ impl Component {
             kind: ComponentKind::Placeholder,
             transform: Transform::identity(),
             geometry_asset_id: None,
+            source_occurrence: None,
         }
     }
 
@@ -96,6 +106,7 @@ impl Component {
             kind: ComponentKind::Part,
             transform,
             geometry_asset_id: Some(geometry_asset_id),
+            source_occurrence: None,
         }
     }
 }
@@ -139,6 +150,67 @@ pub enum GeometryFormat {
     Obj,
     Gltf,
     Glb,
+}
+
+/// Source-side CAD import record. The original document bytes are kept
+/// as an immutable content-addressed sidecar object, referenced by SHA-256.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CadImport {
+    pub id: Uuid,
+    pub source_file_name: String,
+    pub source_format: GeometryFormat,
+    pub source_sha256: String,
+    pub source_byte_length: u64,
+    pub source_unit: LengthUnit,
+    pub source_up_axis: UpAxis,
+    pub importer: String,
+    pub importer_version: String,
+    pub warnings: Vec<String>,
+    pub definitions: Vec<CadDefinition>,
+    pub occurrences: Vec<CadOccurrence>,
+}
+
+/// A reusable source CAD definition. A definition may be referenced by many
+/// occurrences. The mesh hash, when present, identifies the exact local mesh
+/// emitted from that definition by the importer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CadDefinition {
+    pub source_id: String,
+    pub name: String,
+    pub kind: CadDefinitionKind,
+    #[serde(default)]
+    pub geometry_sha256: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CadDefinitionKind {
+    Part,
+    Assembly,
+}
+
+/// One placed use of a CAD definition. Its transform is local to its parent
+/// occurrence; root transforms are relative to the project world frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CadOccurrence {
+    pub source_id: String,
+    pub definition_id: String,
+    #[serde(default)]
+    pub parent_occurrence_id: Option<String>,
+    pub name: String,
+    pub transform_local_to_parent: Transform,
+}
+
+/// Component-to-source-occurrence provenance. Source IDs are scoped to the
+/// referenced CadImport and are not persistent engineering UUIDs.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentSourceOccurrence {
+    pub cad_import_id: Uuid,
+    pub occurrence_source_id: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -302,6 +374,7 @@ mod tests {
         assert!(project.bodies.is_empty());
         assert!(project.reference_frames.is_empty());
         assert!(project.joints.is_empty());
+        assert!(project.cad_imports.is_empty());
     }
 
     #[test]
