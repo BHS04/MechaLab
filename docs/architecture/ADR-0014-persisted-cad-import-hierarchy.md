@@ -1,10 +1,10 @@
 # ADR-0014 — Persisted CAD Import Hierarchy
 
-**Status:** Accepted for the first hierarchy-persistence increment on `work/step-xcaf-helper`. Schema-v3 implementation is in progress.
+**Status:** Accepted and implemented as the first hierarchy-persistence increment on `work/step-xcaf-helper`; current CI validation is in progress. This is source-provenance persistence, not native editable subassembly support.
 
 ## Context
 
-The STEP XCAF adapter now returns reusable definitions, distinct placed occurrences, parent links, and local-to-parent transforms. The import staging types validate this graph. The current project schema v2 stores only a flat component list. It cannot persist nested source hierarchy, and the existing renderer and assembly workbench interpret `Component.transform` as a world-space transform.
+The STEP XCAF adapter returns reusable definitions, distinct placed occurrences, parent links, and local-to-parent transforms. The import staging types validate this graph. Before this decision, schema v2 stored only a flat component list. Schema v3 now adds a separate CAD provenance graph, while the existing renderer and assembly workbench continue to interpret `Component.transform` as a world-space transform.
 
 Changing every existing component transform to local-to-parent coordinates in one migration would silently change the meaning of all existing projects and require immediate changes to every renderer, selection, solver, command, and export consumer.
 
