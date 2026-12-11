@@ -537,16 +537,59 @@ fn occurrence_transform(
     meters_per_unit: f64,
     up: UpAxis,
 ) -> Result<Transform, ImportError> {
+    if matrix.iter().flatten().any(|value| !value.is_finite()) {
+        return Err(ImportError::InvalidModel(
+            "STEP occurrence matrix contains non-finite values".to_owned(),
+        ));
+    }
+    const RIGID_TOLERANCE: f64 = 1.0e-8;
+    if matrix[3][0].abs() > RIGID_TOLERANCE
+        || matrix[3][1].abs() > RIGID_TOLERANCE
+        || matrix[3][2].abs() > RIGID_TOLERANCE
+        || (matrix[3][3] - 1.0).abs() > RIGID_TOLERANCE
+    {
+        return Err(ImportError::InvalidModel(
+            "STEP occurrence matrix is not affine".to_owned(),
+        ));
+    }
+    let source_rotation = [
+        [matrix[0][0], matrix[0][1], matrix[0][2]],
+        [matrix[1][0], matrix[1][1], matrix[1][2]],
+        [matrix[2][0], matrix[2][1], matrix[2][2]],
+    ];
+    for row in 0..3 {
+        for column in 0..3 {
+            let dot = (0..3)
+                .map(|axis| source_rotation[axis][row] * source_rotation[axis][column])
+                .sum::<f64>();
+            let expected = f64::from(row == column);
+            if (dot - expected).abs() > RIGID_TOLERANCE {
+                return Err(ImportError::InvalidModel(
+                    "STEP occurrence matrix contains scale or shear".to_owned(),
+                ));
+            }
+        }
+    }
+    let determinant = source_rotation[0][0]
+        * (source_rotation[1][1] * source_rotation[2][2]
+            - source_rotation[1][2] * source_rotation[2][1])
+        - source_rotation[0][1]
+            * (source_rotation[1][0] * source_rotation[2][2]
+                - source_rotation[1][2] * source_rotation[2][0])
+        + source_rotation[0][2]
+            * (source_rotation[1][0] * source_rotation[2][1]
+                - source_rotation[1][1] * source_rotation[2][0]);
+    if (determinant - 1.0).abs() > RIGID_TOLERANCE {
+        return Err(ImportError::InvalidModel(
+            "STEP occurrence matrix is not a proper right-handed rotation".to_owned(),
+        ));
+    }
+
     let basis = source_to_mecha_basis(up);
     let basis_inverse = [
         [basis[0][0], basis[1][0], basis[2][0]],
         [basis[0][1], basis[1][1], basis[2][1]],
         [basis[0][2], basis[1][2], basis[2][2]],
-    ];
-    let source_rotation = [
-        [matrix[0][0], matrix[0][1], matrix[0][2]],
-        [matrix[1][0], matrix[1][1], matrix[1][2]],
-        [matrix[2][0], matrix[2][1], matrix[2][2]],
     ];
     let rotation = multiply_rotation(multiply_rotation(basis, source_rotation), basis_inverse);
     let source_position = [
