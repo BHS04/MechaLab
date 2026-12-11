@@ -365,6 +365,7 @@ extern "C" int tridi_step_tessellate(const char *path, int coarse, const uint64_
 
 #include <XCAFDoc_LengthUnit.hxx>
 #include <sstream>
+#include <iomanip>
 #include <string>
 #include <set>
 #include <cstring>
@@ -657,6 +658,7 @@ std::string build_manifest(
     bool has_length_unit,
     double meters_per_unit) {
     std::ostringstream json;
+    json << std::setprecision(17);
     json << "{";
     json << "\"protocol_version\":1,";
     json << "\"source_document_sha256\":\"" << json_escape(source_sha256) << "\",";
