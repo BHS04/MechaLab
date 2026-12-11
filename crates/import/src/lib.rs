@@ -798,9 +798,7 @@ fn load_step(
             source_id: definition.source_id.clone(),
             name: definition.name.clone(),
             kind: match definition.kind {
-                step_xcaf_protocol::StepXcafDefinitionKind::Assembly => {
-                    CadDefinitionKind::Assembly
-                }
+                step_xcaf_protocol::StepXcafDefinitionKind::Assembly => CadDefinitionKind::Assembly,
                 step_xcaf_protocol::StepXcafDefinitionKind::Part => CadDefinitionKind::Part,
             },
             geometry_part_index: definition
