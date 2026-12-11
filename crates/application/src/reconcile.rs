@@ -1813,8 +1813,11 @@ mod tests {
     #[test]
     fn repeated_nested_subassembly_instances_keep_distinct_children_and_share_definition_mesh() {
         let empty_project = ProjectDocument::new("Repeated nested subassemblies");
-        let (_, mut import, mut assembly) =
-            fixture(b"reused gear mesh", b"repeated subassembly source", Transform::identity());
+        let (_, mut import, mut assembly) = fixture(
+            b"reused gear mesh",
+            b"repeated subassembly source",
+            Transform::identity(),
+        );
 
         assembly.definitions = vec![
             ImportedDefinition {
@@ -1895,7 +1898,9 @@ mod tests {
                 },
             },
         ];
-        assembly.validate(import.parts.len()).expect("valid reused assembly graph");
+        assembly
+            .validate(import.parts.len())
+            .expect("valid reused assembly graph");
         import.assembly = Some(assembly.clone());
 
         let decisions = vec![
@@ -1913,9 +1918,7 @@ mod tests {
 
         assert!(reviewed.entries[..3].iter().all(|entry| {
             entry.disposition
-                == ReconciliationDisposition::Planned(
-                    ReconciliationAction::PreserveHierarchyNode,
-                )
+                == ReconciliationDisposition::Planned(ReconciliationAction::PreserveHierarchyNode)
         }));
         assert_eq!(
             reviewed.entries[3].disposition,
@@ -1942,7 +1945,9 @@ mod tests {
         let applied = apply(&mut session, 0, &import, &assembly, &reviewed)
             .expect("apply repeated nested occurrences atomically");
         let document = session.document();
-        let cad_import_id = applied.cad_import_id.expect("CAD source record was created");
+        let cad_import_id = applied
+            .cad_import_id
+            .expect("CAD source record was created");
         assert_eq!(document.cad_imports.len(), 1);
         assert_eq!(document.cad_imports[0].definitions.len(), 3);
         assert_eq!(document.cad_imports[0].occurrences.len(), 5);
@@ -1964,8 +1969,14 @@ mod tests {
                     .as_ref()
                     .expect("each component retains its source occurrence");
                 assert_eq!(source.cad_import_id, cad_import_id);
-                assert_eq!(component.geometry_asset_id, document.components[0].geometry_asset_id);
-                (source.occurrence_source_id.as_str(), component.transform.position_m)
+                assert_eq!(
+                    component.geometry_asset_id,
+                    document.components[0].geometry_asset_id
+                );
+                (
+                    source.occurrence_source_id.as_str(),
+                    component.transform.position_m,
+                )
             })
             .collect();
         linked_occurrences.sort_by(|left, right| left.0.cmp(right.0));
@@ -1984,9 +1995,11 @@ mod tests {
             .collect();
         assert_eq!(source_children.len(), 2);
         assert_ne!(source_children[0].source_id, source_children[1].source_id);
-        assert!(source_children
-            .iter()
-            .all(|occurrence| occurrence.definition_id == "definition:gearbox"));
+        assert!(
+            source_children
+                .iter()
+                .all(|occurrence| occurrence.definition_id == "definition:gearbox")
+        );
         let child_parts: Vec<_> = document.cad_imports[0]
             .occurrences
             .iter()
@@ -1999,20 +2012,15 @@ mod tests {
                 .iter()
                 .map(|occurrence| occurrence.parent_occurrence_id.as_deref())
                 .collect::<HashSet<_>>(),
-            HashSet::from([
-                Some("root/gearbox-A"),
-                Some("root/gearbox-B"),
-            ])
+            HashSet::from([Some("root/gearbox-A"), Some("root/gearbox-B"),])
         );
 
-        let path = std::env::temp_dir()
-            .join(format!("mechalab-reused-subassemblies-{}.json", Uuid::new_v4()));
-        mecha_project::save_project_with_assets(
-            &path,
-            document,
-            &applied.staged_asset_objects,
-        )
-        .expect("persist repeated nested subassemblies");
+        let path = std::env::temp_dir().join(format!(
+            "mechalab-reused-subassemblies-{}.json",
+            Uuid::new_v4()
+        ));
+        mecha_project::save_project_with_assets(&path, document, &applied.staged_asset_objects)
+            .expect("persist repeated nested subassemblies");
         assert_eq!(
             mecha_project::load_project(&path).expect("reopen repeated nested subassemblies"),
             *document
