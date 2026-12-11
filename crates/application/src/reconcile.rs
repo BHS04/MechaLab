@@ -1494,11 +1494,14 @@ mod tests {
 
     #[test]
     fn flat_placement_update_preserves_existing_cad_source_provenance() {
-        let (mut project, mut import, assembly) =
-            fixture(b"same mesh", b"new flat source", Transform {
+        let (mut project, mut import, assembly) = fixture(
+            b"same mesh",
+            b"new flat source",
+            Transform {
                 position_m: [0.25, 0.0, 0.0],
                 ..Transform::identity()
-            });
+            },
+        );
         let existing_mesh_sha256 = project.geometry_assets[0].mesh_sha256.clone();
         let old_cad_source = b"original CAD source";
         let cad_import_id = Uuid::new_v4();
@@ -1568,7 +1571,9 @@ mod tests {
             }
         );
 
-        session.undo(session.revision()).expect("undo flat placement update");
+        session
+            .undo(session.revision())
+            .expect("undo flat placement update");
         assert_eq!(session.document(), &original);
     }
 
