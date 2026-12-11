@@ -2,8 +2,8 @@ use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{DocumentCommand, DocumentSession, DocumentSnapshot};
 use mecha_domain::{Component, ProjectDocument};
 use mecha_kinematics::{
-    AssemblyBranch, AssemblyModel, Body, FourBarDimensions, FourBarSolution, FourBarSolver,
-    Joint, JointKind, KinematicMode, analyze_mobility,
+    AssemblyBranch, AssemblyModel, Body, FourBarDimensions, FourBarSolution, FourBarSolver, Joint,
+    JointKind, KinematicMode, analyze_mobility,
 };
 use mecha_project::{load_project, normalize_project_path, save_project};
 use rfd::FileDialog;
@@ -931,14 +931,26 @@ fn draw_four_bar_preview(
         solution.rocker_pin_m,
         ground_right,
     ];
-    let min_x = points.iter().map(|point| point[0]).fold(f64::INFINITY, f64::min);
-    let max_x = points.iter().map(|point| point[0]).fold(f64::NEG_INFINITY, f64::max);
-    let min_y = points.iter().map(|point| point[1]).fold(f64::INFINITY, f64::min);
-    let max_y = points.iter().map(|point| point[1]).fold(f64::NEG_INFINITY, f64::max);
+    let min_x = points
+        .iter()
+        .map(|point| point[0])
+        .fold(f64::INFINITY, f64::min);
+    let max_x = points
+        .iter()
+        .map(|point| point[0])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let min_y = points
+        .iter()
+        .map(|point| point[1])
+        .fold(f64::INFINITY, f64::min);
+    let max_y = points
+        .iter()
+        .map(|point| point[1])
+        .fold(f64::NEG_INFINITY, f64::max);
     let extent_x = (max_x - min_x).max(dimensions.ground_m * 0.2);
     let extent_y = (max_y - min_y).max(extent_x * 0.25);
-    let scale = ((rect.width() - 48.0) / extent_x as f32)
-        .min((rect.height() - 48.0) / extent_y as f32);
+    let scale =
+        ((rect.width() - 48.0) / extent_x as f32).min((rect.height() - 48.0) / extent_y as f32);
     let center_x = (min_x + max_x) * 0.5;
     let center_y = (min_y + max_y) * 0.5;
 
