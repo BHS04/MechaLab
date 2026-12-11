@@ -35,7 +35,9 @@ mod xcaf;
 
 pub use parent::{Purpose, StepError, StepMesh, StepResult, load};
 #[cfg(feature = "test-fixtures")]
-pub use xcaf::create_nested_assembly_test_fixture;
+pub use xcaf::{
+    create_nested_assembly_test_fixture, create_nested_assembly_test_fixture_with_unit,
+};
 pub use xcaf::load_xcaf_bundle;
 
 // }}}
