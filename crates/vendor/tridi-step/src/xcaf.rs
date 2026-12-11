@@ -20,6 +20,33 @@ const POLL: Duration = Duration::from_millis(200);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_FRAME_BYTES: u64 = 1024 * 1024 * 1024;
 
+#[cfg(feature = "test-fixtures")]
+/// Generate a deterministic STEP/XCAF hierarchy fixture using the same OCCT
+/// runtime and writer family as the production importer.
+///
+/// This is exposed only for MechaLab's opt-in integration-test feature.
+pub fn create_nested_assembly_test_fixture(path: &Path) -> StepResult<()> {
+    let mut command = helper::command().map_err(StepError::Helper)?;
+    command
+        .arg("--write-xcaf-test-fixture")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let output = helper::retry_busy(|| command.output()).map_err(StepError::Spawn)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(StepError::Failed {
+        message: if output.stderr.is_empty() {
+            format!("STEP/XCAF test fixture writer failed ({})", output.status)
+        } else {
+            String::from_utf8_lossy(&output.stderr).trim().to_owned()
+        },
+    })
+}
+
+
 fn source_digest(path: &Path) -> StepResult<String> {
     let mut file = fs::File::open(path).map_err(StepError::Read)?;
     let mut hasher = Sha256::new();
