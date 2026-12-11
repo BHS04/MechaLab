@@ -23,6 +23,7 @@
 
 // ======================================== Sub-modules ======================================== {{{
 
+#[rustfmt::skip]
 mod helper;
 #[rustfmt::skip]
 mod parent;
