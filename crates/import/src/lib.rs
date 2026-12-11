@@ -452,7 +452,6 @@ fn load_gltf(path: &Path) -> Result<(Vec<ImportedPart>, Vec<String>), ImportErro
     Ok((parts, warnings))
 }
 
-
 #[cfg(feature = "step-import")]
 fn map_length_unit(meters_per_unit: f64) -> LengthUnit {
     [
@@ -523,7 +522,11 @@ fn quaternion_from_rotation(rotation: [[f64; 3]; 3]) -> [f64; 4] {
             (rotation[1][0] - rotation[0][1]) / s,
         ]
     };
-    let norm = quaternion.iter().map(|value| value * value).sum::<f64>().sqrt();
+    let norm = quaternion
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
     quaternion.map(|value| value / norm)
 }
 
@@ -544,10 +547,7 @@ fn occurrence_transform(
         [matrix[1][0], matrix[1][1], matrix[1][2]],
         [matrix[2][0], matrix[2][1], matrix[2][2]],
     ];
-    let rotation = multiply_rotation(
-        multiply_rotation(basis, source_rotation),
-        basis_inverse,
-    );
+    let rotation = multiply_rotation(multiply_rotation(basis, source_rotation), basis_inverse);
     let source_position = [
         matrix[0][3] * meters_per_unit,
         matrix[1][3] * meters_per_unit,
@@ -621,9 +621,21 @@ fn normalize_step_mesh(
     output.extend_from_slice(&source[..24]);
     for chunk in source[24..vertex_end].chunks_exact(12) {
         let point = [
-            f32::from_le_bytes(chunk[0..4].try_into().map_err(|_| ImportError::MeshTooLarge)?),
-            f32::from_le_bytes(chunk[4..8].try_into().map_err(|_| ImportError::MeshTooLarge)?),
-            f32::from_le_bytes(chunk[8..12].try_into().map_err(|_| ImportError::MeshTooLarge)?),
+            f32::from_le_bytes(
+                chunk[0..4]
+                    .try_into()
+                    .map_err(|_| ImportError::MeshTooLarge)?,
+            ),
+            f32::from_le_bytes(
+                chunk[4..8]
+                    .try_into()
+                    .map_err(|_| ImportError::MeshTooLarge)?,
+            ),
+            f32::from_le_bytes(
+                chunk[8..12]
+                    .try_into()
+                    .map_err(|_| ImportError::MeshTooLarge)?,
+            ),
         ];
         if point.iter().any(|value| !value.is_finite()) {
             return Err(ImportError::InvalidModel(
@@ -665,7 +677,10 @@ fn load_step(
         .iter()
         .find(|unit| unit.name == bundle.manifest.document_length_unit);
     let (meters_per_unit, source_unit) = if let Some(unit) = document_unit {
-        (unit.meters_per_unit as f32, map_length_unit(unit.meters_per_unit))
+        (
+            unit.meters_per_unit as f32,
+            map_length_unit(unit.meters_per_unit),
+        )
     } else {
         (
             unit_scale(options.source_unit).map_err(|_| ImportError::UnitRequired("STEP"))?,
@@ -686,9 +701,11 @@ fn load_step(
             .geometry_records
             .iter()
             .find(|record| record.record_id == geometry.record_id)
-            .ok_or_else(|| ImportError::InvalidModel(
-                "STEP helper geometry payload has no manifest record".to_owned(),
-            ))?;
+            .ok_or_else(|| {
+                ImportError::InvalidModel(
+                    "STEP helper geometry payload has no manifest record".to_owned(),
+                )
+            })?;
         let definition = bundle
             .manifest
             .definitions
