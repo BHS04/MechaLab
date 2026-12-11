@@ -1760,7 +1760,7 @@ mod tests {
         assert!(applied.cad_import_id.is_some());
         assert_eq!(applied.staged_asset_objects.len(), 2);
 
-        let document = session.document();
+        let document = session.document().clone();
         assert_eq!(document.components.len(), 1);
         assert_eq!(document.bodies.len(), 1);
         assert_eq!(document.reference_frames.len(), 1);
