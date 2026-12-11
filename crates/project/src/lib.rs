@@ -1298,7 +1298,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .occurrence_source_id = "part-1".to_owned();
-        project.cad_imports[0] = cad_import;
+        project.cad_imports[0] = cad_import.clone();
         assert!(matches!(
             validate_project(&project),
             Err(ProjectError::InvalidProject(message)) if message.contains("non-rigid scale")
