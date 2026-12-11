@@ -1,7 +1,7 @@
 //! Bounded decoder for the versioned STEP/XCAF helper protocol.
 //!
-//! This module is an isolated protocol proof of concept. It does not launch an
-//! OCCT helper or change the production STEP importer.
+//! This module decodes and validates the versioned response from the
+//! MechaLab XCAF helper before the STEP adapter constructs an import model.
 
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
