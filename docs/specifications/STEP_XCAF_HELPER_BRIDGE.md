@@ -1,6 +1,6 @@
 # STEP XCAF Helper Bridge Specification
 
-**Status:** Implemented as an optional branch prototype; end-to-end OCCT fixture validation is pending. This document records what the current prototype actually emits and what remains unsupported. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
+**Status:** Implemented and CI-tested for the initial Linux fixture subset on `work/step-xcaf-helper`. CI run [48805798677](https://github.com/BHS04/MechaLab/actions/runs/48805798677) passed the native OCCT helper build, single-part and repeated-part XCAF integration fixtures, protocol decoder tests, Clippy, workspace tests and desktop build. Broader STEP fixture coverage and nested project persistence remain open. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
 
 ## Purpose
 
@@ -125,7 +125,7 @@ MechaLab's ImportedOccurrence stores a local-to-parent rigid transform as positi
 
 - Keep OCCT work in a helper child process. A parser crash or unbounded heal/mesh operation must not crash or permanently block the desktop process.
 - The parent owns the wall-clock deadline, cancellation and child reaping.
-- Apply parse timeout, idle-between-records timeout and total import deadline.
+- The current helper emits one complete response at process completion, so the Rust runner applies a 600-second total deadline rather than an idle-between-records timeout. A user-facing desktop cancellation control is not wired yet.
 - Enforce source-byte, metadata-byte, depth, count, mesh and total-output limits before commit.
 - Reject malformed geometry, non-finite coordinates, invalid indices, duplicate IDs, dangling definition/parent references and cyclic occurrence trees.
 - Do not write project assets from the helper. The application validates the completed import, previews it, then uses the existing revision-checked transaction and manifest-last save path.
@@ -147,7 +147,7 @@ No STEP mates are inferred from geometry, colors or labels. No source constraint
 
 ## Test plan and exit criteria
 
-Before switching the production STEP path:
+Before describing the XCAF bridge as full-fidelity STEP assembly support:
 
 - Unit-test the Rust wire decoder with golden frames, every truncation boundary, invalid lengths, invalid JSON, duplicate IDs and trailing data.
 - Test multiple solids in one definition, repeated part occurrences, nested repeated subassemblies and multiple roots. In the nested repeated-subassembly fixture, assert that the same source child component label produces different occurrence IDs beneath the two parent instances.
