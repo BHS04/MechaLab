@@ -1266,7 +1266,7 @@ mod tests {
             cad_import_id,
             occurrence_source_id: "part-1".to_owned(),
         });
-        project.cad_imports[0] = cad_import;
+        project.cad_imports[0] = cad_import.clone();
         project.components[0]
             .source_occurrence
             .as_mut()
