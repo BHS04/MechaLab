@@ -18,7 +18,7 @@ MechaLab does not require the source CAD application to be installed. Export a n
 
 ### Optional STEP build
 
-The STEP reader uses the MechaLab-maintained \`tridi-step\` helper fork, which calls Open CASCADE in a separate killable process. The XCAF bridge returns one definition-local mesh per geometry-bearing XCAF part definition, plus distinct root/child occurrence records and local-to-parent transforms. Repeated instances share a geometry definition without sharing occurrence identity. A definition mesh may contain multiple solids. The \`MLXCAF01\` response is decoded and validated before it reaches the application. This is an implementation prototype; its CI/fixture acceptance gate is still open. It is opt-in because Open CASCADE is a native system/build dependency and is not installed by the standard Rust build.
+The STEP reader uses the MechaLab-maintained \`tridi-step\` helper fork, which calls Open CASCADE in a separate killable process. The XCAF bridge returns one definition-local mesh per geometry-bearing XCAF part definition, plus distinct root/child occurrence records and local-to-parent transforms. Repeated instances share a geometry definition without sharing occurrence identity. A definition mesh may contain multiple solids. The \`MLXCAF01\` response is decoded and validated before it reaches the application. CI run [48805798677](https://github.com/BHS04/MechaLab/actions/runs/48805798677) passed the native helper build and the current single-part/repeated-part fixture subset. Broader source-format coverage and project-schema support for nested assemblies remain open. It is opt-in because Open CASCADE is a native system/build dependency and is not installed by the standard Rust build.
 
 On Arch Linux, install the distribution's Open CASCADE package (commonly \`opencascade\`). On Debian/Ubuntu, install the Open CASCADE development and runtime packages for data exchange, OCAF, modeling algorithms, modeling data, and foundation libraries. Then build/run the desktop with:
 
@@ -38,11 +38,11 @@ DXF is a 2D exchange format and needs a separate sketch/profile importer; this 3
 
 ## 3. Units and coordinate conversion
 
-OBJ, STL, and STEP require explicit length-unit and source up-axis selection. MechaLab supports meters, millimeters, centimeters, inches, and feet, converted to meters. The selected source unit and source up axis are recorded in asset provenance.
+OBJ and STL require explicit length-unit and source up-axis selection. STEP uses the transferred XCAF document length scale when available and falls back to an explicit source-unit selection only when that unit is unavailable. MechaLab supports meters, millimeters, centimeters, inches, and feet. The effective unit and source up axis are recorded in asset provenance.
 
 glTF/GLB uses meters and Y-up by specification. The importer applies scene-node transforms and converts coordinates to the MechaLab right-handed +Z-up convention. The import dialog does not override glTF metadata.
 
-Unknown units are a blocking error for OBJ, STL, and STEP. The importer never infers units from object size.
+Unknown units are a blocking error for OBJ and STL, and for STEP only when the XCAF document does not expose a usable unit and the user has not selected an explicit override. The importer never infers units from object size.
 
 ## 4. Assembly behavior
 
