@@ -519,7 +519,7 @@ fn validate_geometry_mappings(
     manifest: &StepXcafManifest,
     definitions: &HashMap<&str, &StepXcafDefinition>,
 ) -> Result<(), StepXcafProtocolError> {
-    let mut geometry_ids = HashSet::with_capacity(manifest.geometry_records.len());
+    let mut geometry_by_id = HashMap::with_capacity(manifest.geometry_records.len());
     let mut definitions_with_geometry = HashSet::with_capacity(manifest.geometry_records.len());
     for record in &manifest.geometry_records {
         if record.record_id.trim().is_empty()
@@ -534,7 +534,10 @@ fn validate_geometry_mappings(
                 "geometry record metadata",
             ));
         }
-        if !geometry_ids.insert(record.record_id.as_str()) {
+        if geometry_by_id
+            .insert(record.record_id.as_str(), record)
+            .is_some()
+        {
             return Err(StepXcafProtocolError::DuplicateGeometryRecordId(
                 record.record_id.clone(),
             ));
@@ -557,13 +560,9 @@ fn validate_geometry_mappings(
     }
     for definition in &manifest.definitions {
         if let Some(record_id) = definition.geometry_record_id.as_deref() {
-            let record = manifest
-                .geometry_records
-                .iter()
-                .find(|record| record.record_id == record_id)
-                .ok_or_else(|| {
-                    StepXcafProtocolError::GeometryMappingMismatch(definition.source_id.clone())
-                })?;
+            let record = geometry_by_id.get(record_id).ok_or_else(|| {
+                StepXcafProtocolError::GeometryMappingMismatch(definition.source_id.clone())
+            })?;
             if record.definition_id != definition.source_id {
                 return Err(StepXcafProtocolError::GeometryMappingMismatch(
                     definition.source_id.clone(),
@@ -861,6 +860,31 @@ mod tests {
         assert!(matches!(
             decode_step_xcaf_bundle(&frame, SOURCE_SHA, StepXcafProtocolLimits::default()),
             Err(StepXcafProtocolError::InvalidTransform(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_one_geometry_record_claimed_by_two_definitions() {
+        let mut json = String::from_utf8(manifest_json(SOURCE_SHA, mesh_bytes().len())).unwrap();
+        json = json.replace(
+            "\"source_id\":\"root-def\",\"name\":\"Gearbox\",\"kind\":\"assembly\",\"geometry_record_id\":null",
+            "\"source_id\":\"root-def\",\"name\":\"Gearbox\",\"kind\":\"assembly\",\"geometry_record_id\":\"mesh-gear\"",
+        );
+        let mesh = mesh_bytes();
+        let mut frame = Vec::new();
+        frame.extend_from_slice(MAGIC);
+        frame.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
+        frame.extend_from_slice(&(json.len() as u64).to_le_bytes());
+        frame.extend_from_slice(json.as_bytes());
+        frame.extend_from_slice(&1_u32.to_le_bytes());
+        frame.extend_from_slice(&(b"mesh-gear".len() as u32).to_le_bytes());
+        frame.extend_from_slice(b"mesh-gear");
+        frame.extend_from_slice(&(mesh.len() as u64).to_le_bytes());
+        frame.extend_from_slice(&mesh);
+
+        assert!(matches!(
+            decode_step_xcaf_bundle(&frame, SOURCE_SHA, StepXcafProtocolLimits::default()),
+            Err(StepXcafProtocolError::GeometryMappingMismatch(_))
         ));
     }
 
