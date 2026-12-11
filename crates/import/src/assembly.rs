@@ -170,6 +170,26 @@ impl ImportedAssembly {
             }
         }
 
+        // Parent links form a forest. Walk each chain with a per-walk set;
+        // source files can contain many occurrences, so memoize completed nodes.
+        let mut complete = HashSet::with_capacity(self.occurrences.len());
+        for occurrence in &self.occurrences {
+            let mut active = HashSet::new();
+            let mut current = Some(occurrence.source_id.as_str());
+            while let Some(id) = current {
+                if complete.contains(id) {
+                    break;
+                }
+                if !active.insert(id) {
+                    return Err(AssemblyValidationError::HierarchyCycle(id.to_owned()));
+                }
+                current = occurrences
+                    .get(id)
+                    .and_then(|node| node.parent_occurrence_id.as_deref());
+            }
+            complete.extend(active);
+        }
+
         let definition_by_id: HashMap<_, _> = self
             .definitions
             .iter()
@@ -213,25 +233,7 @@ impl ImportedAssembly {
             }
         }
 
-        // Parent links form a forest. Walk each chain with a per-walk set;
-        // source files can contain many occurrences, so memoize completed nodes.
-        let mut complete = HashSet::with_capacity(self.occurrences.len());
-        for occurrence in &self.occurrences {
-            let mut active = HashSet::new();
-            let mut current = Some(occurrence.source_id.as_str());
-            while let Some(id) = current {
-                if complete.contains(id) {
-                    break;
-                }
-                if !active.insert(id) {
-                    return Err(AssemblyValidationError::HierarchyCycle(id.to_owned()));
-                }
-                current = occurrences
-                    .get(id)
-                    .and_then(|node| node.parent_occurrence_id.as_deref());
-            }
-            complete.extend(active);
-        }
+
 
         Ok(())
     }
