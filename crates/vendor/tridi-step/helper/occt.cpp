@@ -5,6 +5,8 @@
 
 #include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GeomLProp_SLProps.hxx>
@@ -12,6 +14,7 @@
 #include <Poly_Triangulation.hxx>
 #include <Quantity_Color.hxx>
 #include <STEPCAFControl_Reader.hxx>
+#include <STEPCAFControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Version.hxx>
@@ -19,15 +22,19 @@
 #include <TDF_Tool.hxx>
 #include <TDataStd_Name.hxx>
 #include <TCollection_AsciiString.hxx>
+#include <TCollection_ExtendedString.hxx>
 #include <TDF_LabelSequence.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
 #include <XCAFApp_Application.hxx>
 #include <XCAFDoc_ColorTool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
+#include <gp_Vec.hxx>
+#include <TopLoc_Location.hxx>
 #if OCC_VERSION_HEX >= 0x070900
 #include <ShapeProcess_ShapeContext.hxx>
 #include <XSAlgo_ShapeProcessor.hxx>
@@ -869,4 +876,98 @@ extern "C" int tridi_step_xcaf_bundle(
         }
     }
     return OK;
+}
+
+
+// Test-only fixture generator. It deliberately writes a real STEP/XCAF
+// assembly: one root assembly instantiates the same subassembly twice; that
+// subassembly contains one multi-solid part definition. A second free part
+// provides an independent root shape for multiple-root coverage.
+extern "C" int tridi_step_write_xcaf_test_fixture(const char *path) {
+    if (path == nullptr || *path == '\0') {
+        return USAGE;
+    }
+    try {
+        Handle(TDocStd_Document) document;
+        XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", document);
+        XCAFDoc_DocumentTool::SetLengthUnit(document, 0.001);
+        Handle(XCAFDoc_ShapeTool) shapes =
+            XCAFDoc_DocumentTool::ShapeTool(document->Main());
+
+        TopoDS_Compound gear_shape;
+        BRep_Builder builder;
+        builder.MakeCompound(gear_shape);
+        builder.Add(gear_shape, BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape());
+        builder.Add(
+            gear_shape,
+            BRepPrimAPI_MakeBox(gp_Pnt(20.0, 0.0, 0.0), 10.0, 10.0, 10.0).Shape());
+
+        TDF_Label gear_definition =
+            shapes->AddShape(gear_shape, Standard_False, Standard_False);
+        TDataStd_Name::Set(gear_definition, TCollection_ExtendedString("Two-solid gear"));
+
+        TDF_Label gearbox_definition = shapes->NewShape();
+        TDataStd_Name::Set(
+            gearbox_definition,
+            TCollection_ExtendedString("Reusable gearbox"));
+        gp_Trsf gear_local;
+        gear_local.SetTranslation(gp_Vec(10.0, 0.0, 0.0));
+        TDF_Label gear_component = shapes->AddComponent(
+            gearbox_definition, gear_definition, TopLoc_Location(gear_local));
+        TDataStd_Name::Set(
+            gear_component,
+            TCollection_ExtendedString("Gear instance"));
+
+        TDF_Label machine_definition = shapes->NewShape();
+        TDataStd_Name::Set(
+            machine_definition,
+            TCollection_ExtendedString("Machine root"));
+        gp_Trsf gearbox_a;
+        gearbox_a.SetTranslation(gp_Vec(100.0, 0.0, 0.0));
+        TDF_Label gearbox_component_a = shapes->AddComponent(
+            machine_definition, gearbox_definition, TopLoc_Location(gearbox_a));
+        TDataStd_Name::Set(
+            gearbox_component_a,
+            TCollection_ExtendedString("Gearbox A"));
+
+        gp_Trsf gearbox_b;
+        gearbox_b.SetTranslation(gp_Vec(0.0, 200.0, 0.0));
+        TDF_Label gearbox_component_b = shapes->AddComponent(
+            machine_definition, gearbox_definition, TopLoc_Location(gearbox_b));
+        TDataStd_Name::Set(
+            gearbox_component_b,
+            TCollection_ExtendedString("Gearbox B"));
+
+        TDF_Label loose_definition = shapes->AddShape(
+            BRepPrimAPI_MakeBox(5.0, 5.0, 5.0).Shape(),
+            Standard_False,
+            Standard_False);
+        TDataStd_Name::Set(
+            loose_definition,
+            TCollection_ExtendedString("Independent root part"));
+
+        shapes->UpdateAssemblies();
+
+        STEPCAFControl_Writer writer;
+        writer.SetNameMode(Standard_True);
+        writer.SetColorMode(Standard_True);
+        if (!writer.Transfer(document, STEPControl_AsIs)
+            || writer.Write(path) != IFSelect_RetDone) {
+            std::fprintf(stderr, "could not write generated STEP/XCAF fixture\n");
+            return WRITE;
+        }
+        return OK;
+    } catch (const Standard_Failure &failure) {
+        std::fprintf(
+            stderr,
+            "STEP/XCAF fixture generation failed: %s\n",
+            failure.GetMessageString());
+        return NO_SOLID;
+    } catch (const std::exception &failure) {
+        std::fprintf(stderr, "STEP/XCAF fixture generation failed: %s\n", failure.what());
+        return NO_SOLID;
+    } catch (...) {
+        std::fprintf(stderr, "STEP/XCAF fixture generation failed with an unknown error\n");
+        return NO_SOLID;
+    }
 }
