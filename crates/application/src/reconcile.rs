@@ -956,6 +956,7 @@ mod tests {
             definitions: vec![ImportedDefinition {
                 source_id: "definition-1".to_owned(),
                 name: "Incoming part".to_owned(),
+                kind: CadDefinitionKind::Part,
                 geometry_part_index: Some(0),
             }],
             occurrences: vec![ImportedOccurrence {
