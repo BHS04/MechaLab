@@ -458,8 +458,7 @@ mod tests {
 
     #[test]
     fn explicit_mapping_with_identical_geometry_and_placement_is_keep() {
-        let (project, import, assembly) =
-            fixture(b"same mesh", b"source", Transform::identity());
+        let (project, import, assembly) = fixture(b"same mesh", b"source", Transform::identity());
         let result = preview(
             &project,
             &import,
@@ -486,7 +485,9 @@ mod tests {
             &project,
             &import,
             &assembly,
-            &decision(ReconciliationTarget::ExistingComponent(project.components[0].id)),
+            &decision(ReconciliationTarget::ExistingComponent(
+                project.components[0].id,
+            )),
         )
         .unwrap();
         assert_eq!(
@@ -506,7 +507,9 @@ mod tests {
             &project,
             &import,
             &assembly,
-            &decision(ReconciliationTarget::ExistingComponent(project.components[0].id)),
+            &decision(ReconciliationTarget::ExistingComponent(
+                project.components[0].id,
+            )),
         )
         .unwrap();
         assert_eq!(
@@ -589,8 +592,7 @@ mod tests {
 
     #[test]
     fn duplicate_decisions_and_duplicate_component_targets_are_rejected() {
-        let (project, import, assembly) =
-            fixture(b"same mesh", b"source", Transform::identity());
+        let (project, import, assembly) = fixture(b"same mesh", b"source", Transform::identity());
         let duplicate = vec![
             decision(ReconciliationTarget::AddAsNew)[0].clone(),
             decision(ReconciliationTarget::AddAsNew)[0].clone(),
@@ -633,7 +635,9 @@ mod tests {
             &project,
             &import,
             &assembly,
-            &decision(ReconciliationTarget::ExistingComponent(project.components[0].id)),
+            &decision(ReconciliationTarget::ExistingComponent(
+                project.components[0].id,
+            )),
         )
         .unwrap();
         assert_eq!(
