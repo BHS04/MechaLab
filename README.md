@@ -53,7 +53,9 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Decision register](docs/architecture/DECISIONS.md) — accepted decisions and open questions.
 - [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — long-term components, ports, units, and identity.
 - [Native project schema v1](docs/specifications/PROJECT_SCHEMA_V1.md) — historical v1 contract and migration source.
-- [Native project schema v2](docs/specifications/PROJECT_SCHEMA_V2.md) — current geometry, assembly, and sidecar persistence contract.
+- [Native project schema v3](docs/specifications/PROJECT_SCHEMA_V3.md) — current geometry, assembly, CAD source hierarchy, and sidecar persistence contract.
+- [Native project schema v2](docs/specifications/PROJECT_SCHEMA_V2.md) — historical v2 geometry, body, frame, and joint contract.
+- [STEP XCAF helper bridge](docs/specifications/STEP_XCAF_HELPER_BRIDGE.md) — native helper protocol, verified fixtures, and current STEP fidelity boundaries.
 - [Geometry import formats](docs/specifications/IMPORT_FORMATS.md) — supported interchange formats, unit rules, and limitations.
 - [Document commands](docs/specifications/DOCUMENT_COMMANDS.md) — revision checks, atomic mutation, undo/redo, and savepoints.
 - [Kinematics](docs/specifications/KINEMATICS.md) — deterministic mobility analysis and planar four-bar position solving.
@@ -73,10 +75,10 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Capability | Status |
 |---|---|
 | Repository and architecture baseline | Initialized |
-| Desktop shell and project lifecycle | Native dialogs, schema v2 migration, revisioned commands, undo/redo, geometry sidecar storage, interchange import workers, assembly/joint workbench, and four-bar kinematics; latest v2/import CI verification is underway |
+| Desktop shell and project lifecycle | Native dialogs, schema v1/v2→v3 migrations, revisioned commands, undo/redo, geometry and CAD-source sidecars, STEP XCAF hierarchy review/provenance, assembly/joint workbench, and four-bar kinematics; native editable subassembly hierarchy remains future work |
 | 3D viewport and geometry import | Viewport is still a placeholder; OBJ/STL/glTF/GLB import is implemented, STEP is an optional Open CASCADE feature, and imported parts are stored as triangle meshes |
 | Parametric CAD authoring | Research / later phase |
-| Assembly and kinematic solver | V2 persisted bodies, reference frames, six ideal joint types, Assembly Workbench, nominal mobility analysis, and four-bar solver; no general 3D constraint solver or driven-motion timeline yet |
+| Assembly and kinematic solver | Schema v2 engineering bodies, frames, six ideal joint types, and schema v3 CAD source provenance; Assembly Workbench, nominal mobility analysis, and four-bar solver; no native editable subassembly graph, general 3D constraint solver, or driven-motion timeline yet |
 | Rigid-body physics | Not started |
 | Motor and actuator models | Not started |
 | KiCad / PCB integration | Not started |
