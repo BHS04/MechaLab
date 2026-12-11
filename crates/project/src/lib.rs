@@ -883,8 +883,9 @@ pub fn load_project(path: &Path) -> Result<ProjectDocument, ProjectError> {
 mod tests {
     use super::*;
     use mecha_domain::{
-        AssemblyBody, AssemblyJoint, Component, GeometryAsset, GeometryFormat, JointType,
-        LengthUnit, ReferenceFrame, UpAxis,
+        AssemblyBody, AssemblyJoint, CadDefinition, CadDefinitionKind, CadImport, CadOccurrence,
+        Component, ComponentSourceOccurrence, GeometryAsset, GeometryFormat, JointType, LengthUnit,
+        ReferenceFrame, UpAxis,
     };
 
     fn temp_path() -> PathBuf {
@@ -915,18 +916,36 @@ mod tests {
     }
 
     #[test]
-    fn v1_migration_preserves_ids_and_adds_empty_v2_records() {
+    fn v1_migration_preserves_ids_and_adds_empty_v3_records() {
         let project_id = Uuid::new_v4();
         let component_id = Uuid::new_v4();
         let json = format!(
             r#"{{"format":"mechalab-project","schema_version":1,"project_id":"{project_id}","name":"Legacy","created_at_unix_ms":1,"components":[{{"id":"{component_id}","name":"Base","kind":"placeholder","transform":{{"position_m":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}}}}]}}"#
         );
         let project = deserialize_project(&json).expect("migrate v1");
-        assert_eq!(project.schema_version, 2);
+        assert_eq!(project.schema_version, 3);
         assert_eq!(project.project_id, project_id);
         assert_eq!(project.components[0].id, component_id);
         assert!(project.bodies.is_empty());
         assert!(project.geometry_assets.is_empty());
+        assert!(project.cad_imports.is_empty());
+        assert_eq!(project.components[0].source_occurrence, None);
+    }
+
+
+    #[test]
+    fn v2_migration_adds_empty_cad_import_registry_without_changing_component_ids() {
+        let project_id = Uuid::new_v4();
+        let component_id = Uuid::new_v4();
+        let json = format!(
+            r#"{\"format\":\"mechalab-project\",\"schema_version\":2,\"project_id\":\"{project_id}\",\"name\":\"Legacy v2\",\"created_at_unix_ms\":2,\"components\":[{{\"id\":\"{component_id}\",\"name\":\"Base\",\"kind\":\"placeholder\",\"transform\":{{\"position_m\":[0,0,0],\"rotation_xyzw\":[0,0,0,1],\"scale\":[1,1,1]}},\"geometry_asset_id\":null}}],\"geometry_assets\":[],\"bodies\":[],\"reference_frames\":[],\"joints\":[]}}"#
+        );
+        let project = deserialize_project(&json).expect("migrate v2");
+        assert_eq!(project.schema_version, 3);
+        assert_eq!(project.project_id, project_id);
+        assert_eq!(project.components[0].id, component_id);
+        assert_eq!(project.components[0].source_occurrence, None);
+        assert!(project.cad_imports.is_empty());
     }
 
     #[test]
@@ -1015,7 +1034,207 @@ mod tests {
     fn v1_starter_project_migrates() {
         let contents = include_str!("../../../examples/desktop-foundation/sample-project.json");
         let project = deserialize_project(contents).expect("migrate starter");
-        assert_eq!(project.schema_version, 2);
+        assert_eq!(project.schema_version, 3);
         assert_eq!(project.name, "Starter Rover");
     }
+
+    #[test]
+    fn cad_import_hierarchy_and_component_links_round_trip() {
+        let path = temp_path();
+        let source = AssetObject::from_bytes(b"step source bytes".to_vec());
+        let mesh = AssetObject::from_bytes(b"local mesh bytes".to_vec());
+        let asset = GeometryAsset {
+            id: Uuid::new_v4(),
+            name: "Gear".to_owned(),
+            source_file_name: "gearbox.step".to_owned(),
+            source_format: GeometryFormat::Step,
+            source_sha256: source.sha256.clone(),
+            source_byte_length: source.bytes.len() as u64,
+            mesh_sha256: mesh.sha256.clone(),
+            mesh_byte_length: mesh.bytes.len() as u64,
+            vertex_count: 3,
+            index_count: 3,
+            source_unit: LengthUnit::Millimeter,
+            source_up_axis: UpAxis::Z,
+            importer: "mecha-import".to_owned(),
+            importer_version: "test".to_owned(),
+            warnings: Vec::new(),
+        };
+        let cad_import_id = Uuid::new_v4();
+        let mut component = Component::imported_part("Gear", asset.id, Transform::identity());
+        component.source_occurrence = Some(ComponentSourceOccurrence {
+            cad_import_id,
+            occurrence_source_id: "root/gear-instance".to_owned(),
+        });
+        let cad_import = CadImport {
+            id: cad_import_id,
+            source_file_name: "gearbox.step".to_owned(),
+            source_format: GeometryFormat::Step,
+            source_sha256: source.sha256.clone(),
+            source_byte_length: source.bytes.len() as u64,
+            source_unit: LengthUnit::Millimeter,
+            source_up_axis: UpAxis::Z,
+            importer: "mecha-import".to_owned(),
+            importer_version: "test".to_owned(),
+            warnings: vec!["Source mates are not imported".to_owned()],
+            definitions: vec![
+                CadDefinition {
+                    source_id: "assembly:root".to_owned(),
+                    name: "Gearbox".to_owned(),
+                    kind: CadDefinitionKind::Assembly,
+                    geometry_sha256: None,
+                },
+                CadDefinition {
+                    source_id: "definition:gear".to_owned(),
+                    name: "Gear".to_owned(),
+                    kind: CadDefinitionKind::Part,
+                    geometry_sha256: Some(mesh.sha256.clone()),
+                },
+            ],
+            occurrences: vec![
+                CadOccurrence {
+                    source_id: "root".to_owned(),
+                    definition_id: "assembly:root".to_owned(),
+                    parent_occurrence_id: None,
+                    name: "Gearbox".to_owned(),
+                    transform_local_to_parent: Transform::identity(),
+                },
+                CadOccurrence {
+                    source_id: "root/gear-instance".to_owned(),
+                    definition_id: "definition:gear".to_owned(),
+                    parent_occurrence_id: Some("root".to_owned()),
+                    name: "Gear instance".to_owned(),
+                    transform_local_to_parent: Transform {
+                        position_m: [0.01, 0.0, 0.0],
+                        ..Transform::identity()
+                    },
+                },
+            ],
+        };
+
+        let mut project = ProjectDocument::new("CAD hierarchy");
+        let body = AssemblyBody::new("Gear body", component.id, true);
+        project.components.push(component);
+        project.geometry_assets.push(asset);
+        project.bodies.push(body.clone());
+        project
+            .reference_frames
+            .push(ReferenceFrame::new("Origin", body.id, Transform::identity()));
+        project.cad_imports.push(cad_import);
+        let objects = vec![source, mesh];
+
+        save_project_with_assets(&path, &project, &objects).expect("save source hierarchy");
+        let loaded = load_project(&path).expect("reopen source hierarchy");
+        assert_eq!(loaded, project);
+        assert_eq!(loaded.cad_imports[0].occurrences.len(), 2);
+        assert_eq!(
+            loaded.components[0]
+                .source_occurrence
+                .as_ref()
+                .expect("component source link")
+                .occurrence_source_id,
+            "root/gear-instance"
+        );
+
+        let copy = temp_path();
+        save_project_with_assets_from(&copy, &loaded, &[], Some(&path))
+            .expect("Save As copies CAD source and geometry objects");
+        assert_eq!(load_project(&copy).expect("load Save As copy"), loaded);
+
+        for project_path in [&path, &copy] {
+            fs::remove_file(project_path).unwrap();
+            let _ = fs::remove_dir_all(asset_store_path(project_path));
+        }
+    }
+
+    #[test]
+    fn cad_import_hierarchy_cycles_and_bad_component_links_are_rejected() {
+        let source = AssetObject::from_bytes(b"step source".to_vec());
+        let mesh = AssetObject::from_bytes(b"mesh".to_vec());
+        let mut project = ProjectDocument::new("Invalid CAD hierarchy");
+        let asset = GeometryAsset {
+            id: Uuid::new_v4(),
+            name: "Part".to_owned(),
+            source_file_name: "part.step".to_owned(),
+            source_format: GeometryFormat::Step,
+            source_sha256: source.sha256.clone(),
+            source_byte_length: source.bytes.len() as u64,
+            mesh_sha256: mesh.sha256.clone(),
+            mesh_byte_length: mesh.bytes.len() as u64,
+            vertex_count: 3,
+            index_count: 3,
+            source_unit: LengthUnit::Millimeter,
+            source_up_axis: UpAxis::Z,
+            importer: "mecha-import".to_owned(),
+            importer_version: "test".to_owned(),
+            warnings: Vec::new(),
+        };
+        let mut component = Component::imported_part("Part", asset.id, Transform::identity());
+        let cad_import_id = Uuid::new_v4();
+        component.source_occurrence = Some(ComponentSourceOccurrence {
+            cad_import_id,
+            occurrence_source_id: "part-1".to_owned(),
+        });
+        let mut cad_import = CadImport {
+            id: cad_import_id,
+            source_file_name: "part.step".to_owned(),
+            source_format: GeometryFormat::Step,
+            source_sha256: source.sha256.clone(),
+            source_byte_length: source.bytes.len() as u64,
+            source_unit: LengthUnit::Millimeter,
+            source_up_axis: UpAxis::Z,
+            importer: "mecha-import".to_owned(),
+            importer_version: "test".to_owned(),
+            warnings: Vec::new(),
+            definitions: vec![CadDefinition {
+                source_id: "part-def".to_owned(),
+                name: "Part".to_owned(),
+                kind: CadDefinitionKind::Part,
+                geometry_sha256: Some(mesh.sha256.clone()),
+            }],
+            occurrences: vec![
+                CadOccurrence {
+                    source_id: "part-1".to_owned(),
+                    definition_id: "part-def".to_owned(),
+                    parent_occurrence_id: Some("part-2".to_owned()),
+                    name: "Part 1".to_owned(),
+                    transform_local_to_parent: Transform::identity(),
+                },
+                CadOccurrence {
+                    source_id: "part-2".to_owned(),
+                    definition_id: "part-def".to_owned(),
+                    parent_occurrence_id: Some("part-1".to_owned()),
+                    name: "Part 2".to_owned(),
+                    transform_local_to_parent: Transform::identity(),
+                },
+            ],
+        };
+        let body = AssemblyBody::new("Part", component.id, true);
+        project.components.push(component);
+        project.geometry_assets.push(asset);
+        project.bodies.push(body.clone());
+        project
+            .reference_frames
+            .push(ReferenceFrame::new("Origin", body.id, Transform::identity()));
+        project.cad_imports.push(cad_import.clone());
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message)) if message.contains("cycle")
+        ));
+
+        cad_import.occurrences.truncate(1);
+        cad_import.occurrences[0].parent_occurrence_id = None;
+        project.cad_imports[0] = cad_import;
+        project.components[0]
+            .source_occurrence
+            .as_mut()
+            .unwrap()
+            .occurrence_source_id = "missing".to_owned();
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message)) if message.contains("missing CAD occurrence")
+        ));
+    }
+
+
 }
