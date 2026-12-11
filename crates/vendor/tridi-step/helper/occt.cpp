@@ -885,14 +885,15 @@ constexpr int XCAF_FIXTURE_USAGE = 64;
 // assembly: one root assembly instantiates the same subassembly twice; that
 // subassembly contains one multi-solid part definition. A second free part
 // provides an independent root shape for multiple-root coverage.
-extern "C" int tridi_step_write_xcaf_test_fixture(const char *path) {
-    if (path == nullptr || *path == '\0') {
+extern "C" int tridi_step_write_xcaf_test_fixture(const char *path, double meters_per_unit) {
+    if (path == nullptr || *path == '\0' || !std::isfinite(meters_per_unit)
+        || meters_per_unit <= 0.0) {
         return XCAF_FIXTURE_USAGE;
     }
     try {
         Handle(TDocStd_Document) document;
         XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", document);
-        XCAFDoc_DocumentTool::SetLengthUnit(document, 0.001);
+        XCAFDoc_DocumentTool::SetLengthUnit(document, meters_per_unit);
         Handle(XCAFDoc_ShapeTool) shapes =
             XCAFDoc_DocumentTool::ShapeTool(document->Main());
 
