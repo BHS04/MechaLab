@@ -290,6 +290,14 @@ fn generated_centimeter_step_fixture_converts_mesh_and_occurrence_units_once() {
     let _ = std::fs::remove_file(&path);
 
     assert_eq!(result.source_unit, LengthUnit::Centimeter);
+    assert!(result.warnings.iter().any(|warning| {
+        warning.contains("Declared STEP length units:")
+            && warning.to_ascii_lowercase().contains("centi")
+    }));
+    assert!(result.warnings.iter().any(|warning| {
+        warning.contains("STEP transfer document unit:")
+            && warning.contains("0.001")
+    }));
     let assembly = result.assembly.expect("STEP contains an XCAF hierarchy");
     let gear_definition = assembly
         .definitions
