@@ -17,6 +17,10 @@ use thiserror::Error;
 use uuid::Uuid;
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_CAD_IMPORTS: usize = 4096;
+const MAX_CAD_DEFINITIONS_PER_IMPORT: usize = 100_000;
+const MAX_CAD_OCCURRENCES_PER_IMPORT: usize = 1_000_000;
+const MAX_CAD_OCCURRENCE_DEPTH: usize = 512;
 
 #[derive(Debug, Error)]
 pub enum ProjectError {
@@ -356,6 +360,11 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         }
     }
 
+    if project.cad_imports.len() > MAX_CAD_IMPORTS {
+        return Err(ProjectError::InvalidProject(format!(
+            "project exceeds the {MAX_CAD_IMPORTS} CAD import limit"
+        )));
+    }
     let mut cad_imports_by_id = HashMap::with_capacity(project.cad_imports.len());
     for cad_import in &project.cad_imports {
         validate_name(&cad_import.source_file_name, "CAD source filename")?;
@@ -376,6 +385,14 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         if cad_import.definitions.is_empty() || cad_import.occurrences.is_empty() {
             return Err(ProjectError::InvalidProject(format!(
                 "CAD import {} has no definition/occurrence hierarchy",
+                cad_import.id
+            )));
+        }
+        if cad_import.definitions.len() > MAX_CAD_DEFINITIONS_PER_IMPORT
+            || cad_import.occurrences.len() > MAX_CAD_OCCURRENCES_PER_IMPORT
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "CAD import {} exceeds the definition or occurrence resource limit",
                 cad_import.id
             )));
         }
@@ -495,6 +512,7 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         for occurrence in &cad_import.occurrences {
             let mut active = HashSet::new();
             let mut current = Some(occurrence.source_id.as_str());
+            let mut depth = 0_usize;
             while let Some(source_id) = current {
                 if complete.contains(source_id) {
                     break;
@@ -503,6 +521,13 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                     return Err(ProjectError::InvalidProject(format!(
                         "CAD import {} contains a hierarchy cycle at {}",
                         cad_import.id, source_id
+                    )));
+                }
+                depth += 1;
+                if depth > MAX_CAD_OCCURRENCE_DEPTH {
+                    return Err(ProjectError::InvalidProject(format!(
+                        "CAD import {} exceeds the maximum hierarchy depth of {}",
+                        cad_import.id, MAX_CAD_OCCURRENCE_DEPTH
                     )));
                 }
                 current = occurrences
