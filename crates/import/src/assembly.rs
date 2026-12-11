@@ -80,8 +80,8 @@ pub enum AssemblyValidationError {
     NonFiniteTransform(String),
     #[error("occurrence {0} has a zero or non-normalized rotation quaternion")]
     InvalidRotation(String),
-    #[error("occurrence {0} has a zero scale component")]
-    ZeroScale(String),
+    #[error("occurrence {0} has a non-positive scale component")]
+    NonPositiveScale(String),
 }
 
 impl ImportedAssembly {
@@ -195,8 +195,10 @@ fn validate_transform(
             occurrence_id.to_owned(),
         ));
     }
-    if transform.scale.contains(&0.0) {
-        return Err(AssemblyValidationError::ZeroScale(occurrence_id.to_owned()));
+    if transform.scale.iter().any(|scale| *scale <= 0.0) {
+        return Err(AssemblyValidationError::NonPositiveScale(
+            occurrence_id.to_owned(),
+        ));
     }
     Ok(())
 }
@@ -323,12 +325,18 @@ mod tests {
     }
 
     #[test]
-    fn zero_scale_is_rejected() {
+    fn non_positive_scale_is_rejected() {
         let mut assembly = valid_assembly();
         assembly.occurrences[0].transform.scale[1] = 0.0;
         assert!(matches!(
             assembly.validate(1),
-            Err(AssemblyValidationError::ZeroScale(_))
+            Err(AssemblyValidationError::NonPositiveScale(_))
+        ));
+
+        assembly.occurrences[0].transform.scale[1] = -1.0;
+        assert!(matches!(
+            assembly.validate(1),
+            Err(AssemblyValidationError::NonPositiveScale(_))
         ));
     }
 }
