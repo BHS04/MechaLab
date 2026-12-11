@@ -29,11 +29,11 @@ The preferred implementation is to extend or maintain a MechaLab-compatible fork
 
 The existing `stepq` proof of concept remains useful as an independent Part 21 metadata cross-check and parser fixture generator. It is not the production source of occurrence-to-geometry correlation.
 
-The MechaLab branch now vendors the `tridi-step` helper under `crates/vendor/tridi-step`, preserving its embedded, killable process and OCCT build detection. A new `--xcaf` helper mode emits a versioned `MLXCAF01` frame with unique XCAF definitions, path-qualified occurrences, local transforms, document-unit scale and one local-coordinate `MLMESH01` mesh per geometry-bearing definition. The Rust side checks the source digest before and after extraction, bounds the helper response, decodes/validates the manifest, and builds the existing `ImportedAssembly` staging model. The existing geometry-only API remains available within the vendored crate.
+The MechaLab branch vendors the `tridi-step` helper under `crates/vendor/tridi-step`, preserving its embedded, killable process and OCCT build detection. A new `--xcaf` helper mode emits a versioned `MLXCAF01` frame with unique XCAF definitions, path-qualified occurrences, local transforms, source STEP unit declarations, a distinct internal OCCT document-unit scale, and one local-coordinate `MLMESH01` mesh per geometry-bearing definition. The source units come from `STEPControl_Reader::FileUnits()`; the post-transfer internal scale comes from `XCAFDoc_DocumentTool::GetLengthUnit()`. The Rust adapter uses the internal scale for geometry and placement conversion and source declarations for import provenance. The Rust side checks the source digest before and after extraction, bounds the helper response, decodes/validates the manifest, and builds the existing `ImportedAssembly` staging model. The existing geometry-only API remains available within the vendored crate.
 
 The optional `step-import` path now uses this XCAF prototype rather than the flattened public `tridi-step::load` callback. The desktop review consumes the actual source assembly tree. On 2026-12-11, CI run [48805798677](https://github.com/BHS04/MechaLab/actions/runs/48805798677) passed formatting, Clippy, workspace tests, the existing `stepq` proof of concept, the native Open CASCADE helper build, both XCAF integration fixtures, the wire decoder tests, and the desktop binary check on the supported Linux CI image. The end-to-end fixtures currently cover a millimeter-unit single-part file and a repeated part instance with distinct placements, including a 90-degree rotation and a check that definition geometry stays local.
 
-This validates the implemented subset, not the full STEP acceptance matrix. Nested subassemblies, multiple solids in one part definition, multiple free-shape roots, non-millimeter units, AP203/AP214/AP242 diversity, and malformed placement/resource stress fixtures remain untested. Schema v3 now persists the source CAD definition/occurrence graph and links geometry-bearing part occurrences to engineering components. The existing engineering component/body list remains flat: assembly-only source nodes are provenance records, not native subassembly bodies or editable component groups. Face/instance appearance is not retained, source mates are not imported, and AP schema detection is not implemented. Therefore the branch does not yet satisfy the full assembly-import acceptance gate.
+This validates the implemented subset, not the full STEP acceptance matrix. Generated coverage now exercises nested repeated subassemblies, multiple solids in one part definition, multiple free-shape roots, and a centimeter source file transferred into a millimeter OCCT document; AP203/AP214/AP242 diversity, mixed-unit source representations, imperial units, and malformed placement/resource stress fixtures remain open. Schema v3 now persists the source CAD definition/occurrence graph and links geometry-bearing part occurrences to engineering components. The existing engineering component/body list remains flat: assembly-only source nodes are provenance records, not native subassembly bodies or editable component groups. Face/instance appearance is not retained, source mates are not imported, and AP schema detection is not implemented. Therefore the branch does not yet satisfy the full assembly-import acceptance gate.
 
 ## Required bridge behavior
 
@@ -54,7 +54,7 @@ The helper wire format must be versioned and length-delimited. It must reject un
 
 ## Units and transforms
 
-The bridge must establish the actual OCCT document/system length unit and file unit metadata. Do not use bounding-box heuristics. The current explicit source-unit selection must not be removed until tests prove how the STEP reader scales geometry and placements for files whose declared units differ.
+The bridge must retain source representation units and the OCCT document/system unit as separate values. `STEPControl_Reader::FileUnits()` reports source unit names; `XCAFDoc_DocumentTool::GetLengthUnit()` reports the transferred document scale. Do not substitute one for the other or use bounding-box heuristics. Geometry and placement conversion must use only the document scale after STEP transfer.
 
 The contract to MechaLab is:
 - Geometry vertices are local to the source definition.
@@ -88,7 +88,7 @@ Acceptance tests must prove:
 3. Root placements are preserved.
 4. Multiple solids belonging to one part definition remain one exact definition-to-geometry mapping.
 5. Every geometry-bearing definition maps to one local mesh record produced from that same XCAF label.
-6. Units are detected/overridden explicitly and converted exactly once.
+6. Source STEP unit declarations are retained separately from the internal OCCT transfer unit; geometry and placement values are converted exactly once using the transferred document scale.
 7. Color and name retention is either demonstrated or reported as lost.
 8. Deep/cyclic structures, huge occurrence expansion, malformed geometry and oversized files fail safely with bounded work.
 
@@ -102,6 +102,6 @@ STEP source mates and constraints are not imported by this bridge. They remain u
 
 ## Acceptance gate
 
-The implemented subset has passed CI for the single-part and repeated-part fixtures listed above. Full acceptance remains open until the additional fixture matrix passes identity, hierarchy, placement, repeated-instance, multi-solid, unit-conversion, information-loss and resource-limit tests.
+The implemented subset has passed CI for the single-part and repeated-part fixtures listed above. Full acceptance remains open until the additional fixture matrix passes identity, hierarchy, placement, repeated-instance, multi-solid, source-vs-transfer unit handling, information-loss and resource-limit tests.
 
 The branch now persists source STEP definition/occurrence structure and component-to-occurrence links in schema v3. Nested part occurrences can be applied after explicit user decisions, with local transforms retained in provenance and composed world transforms stored on components. Assembly-only nodes remain provenance-only. This is not a native editable subassembly model. Do not claim that STEP mates, face/instance appearance, parametric B-rep, or complete source-unit declarations are preserved. The production acceptance gate remains open until the required fixture matrix, broader OCCT-version testing and native-assembly design pass.
