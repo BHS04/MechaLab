@@ -399,6 +399,7 @@ pub fn build_reconciliation_preview(
         .map(|part| sha256_hex(&part.mesh_bytes))
         .collect();
 
+    let world_by_occurrence = world_transforms(assembly)?;
     let mut selected_components = HashSet::new();
     let mut entries = Vec::with_capacity(assembly.occurrences.len());
 
@@ -427,15 +428,20 @@ pub fn build_reconciliation_preview(
             })
             .unwrap_or_default();
 
-        let disposition = if let Some(target) = decisions_by_occurrence.get(&occurrence.source_id) {
-            if occurrence.parent_occurrence_id.is_some() {
-                return Err(ReconciliationError::NestedOccurrenceNotRepresentable(
-                    occurrence.source_id.clone(),
-                ));
-            }
-            let part_index = geometry_part_index.ok_or_else(|| {
-                ReconciliationError::NoGeometryForDecision(occurrence.source_id.clone())
-            })?;
+        let incoming_transform = world_by_occurrence
+            .get(&occurrence.source_id)
+            .expect("validated occurrence has a composed world transform");
+        let display_name = if occurrence.name.trim().is_empty() {
+            definition.name.clone()
+        } else {
+            occurrence.name.clone()
+        };
+        let disposition = if definition.kind == CadDefinitionKind::Assembly {
+            ReconciliationDisposition::Planned(ReconciliationAction::PreserveHierarchyNode)
+        } else if geometry_part_index.is_none() {
+            ReconciliationDisposition::Unresolved(UnresolvedReason::NoDirectGeometry)
+        } else if let Some(target) = decisions_by_occurrence.get(&occurrence.source_id) {
+            let part_index = geometry_part_index.expect("geometry presence checked above");
             match target {
                 ReconciliationTarget::AddAsNew => {
                     ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
@@ -457,7 +463,7 @@ pub fn build_reconciliation_preview(
                         .map(|asset| asset.mesh_sha256.as_str());
                     let geometry_unchanged = existing_mesh_sha256 == incoming_mesh_sha256;
                     let placement_unchanged =
-                        transforms_close(&component.transform, &occurrence.transform, tolerance);
+                        transforms_close(&component.transform, incoming_transform, tolerance);
 
                     let action = if geometry_unchanged && placement_unchanged {
                         ReconciliationAction::Keep {
@@ -477,10 +483,6 @@ pub fn build_reconciliation_preview(
                     ReconciliationDisposition::Planned(action)
                 }
             }
-        } else if geometry_part_index.is_none() {
-            ReconciliationDisposition::Unresolved(UnresolvedReason::NoDirectGeometry)
-        } else if occurrence.parent_occurrence_id.is_some() {
-            ReconciliationDisposition::Unresolved(UnresolvedReason::NestedHierarchyNotRepresentable)
         } else {
             let reason = match exact_geometry_candidates.len() {
                 0 => UnresolvedReason::NoExactGeometryCandidate,
@@ -493,10 +495,11 @@ pub fn build_reconciliation_preview(
         entries.push(ReconciliationEntry {
             occurrence_id: occurrence.source_id.clone(),
             definition_id: occurrence.definition_id.clone(),
-            display_name: definition.name.clone(),
+            display_name,
             parent_occurrence_id: occurrence.parent_occurrence_id.clone(),
             geometry_part_index,
-            incoming_transform: occurrence.transform.clone(),
+            source_local_transform: occurrence.transform.clone(),
+            incoming_transform: incoming_transform.clone(),
             exact_geometry_candidates,
             disposition,
         });
