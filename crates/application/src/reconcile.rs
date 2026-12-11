@@ -7,8 +7,8 @@
 //! plan edits to nested occurrences that cannot be represented losslessly.
 
 use mecha_domain::{Component, GeometryAsset, ProjectDocument, Transform};
-use mecha_import::{sha256_hex, AssemblyValidationError, ImportResult, ImportedAssembly};
-use mecha_project::{validate_project, ProjectError};
+use mecha_import::{AssemblyValidationError, ImportResult, ImportedAssembly, sha256_hex};
+use mecha_project::{ProjectError, validate_project};
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use uuid::Uuid;
@@ -66,13 +66,9 @@ pub enum ReconciliationTarget {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReconciliationAction {
     /// The selected component already has this exact mesh and placement.
-    Keep {
-        component_id: Uuid,
-    },
+    Keep { component_id: Uuid },
     /// Geometry is byte-identical; only placement needs to be updated.
-    UpdatePlacement {
-        component_id: Uuid,
-    },
+    UpdatePlacement { component_id: Uuid },
     /// The user explicitly mapped this occurrence, but its mesh has changed.
     ReplaceGeometry {
         component_id: Uuid,
@@ -80,9 +76,7 @@ pub enum ReconciliationAction {
         placement_changed: bool,
     },
     /// The user explicitly chose to add a new component.
-    AddComponent {
-        geometry_part_index: usize,
-    },
+    AddComponent { geometry_part_index: usize },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -243,8 +237,8 @@ pub fn build_reconciliation_preview(
     for occurrence in &assembly.occurrences {
         let definition = definition_by_id[occurrence.definition_id.as_str()];
         let geometry_part_index = definition.geometry_part_index;
-        let incoming_mesh_sha256 = geometry_part_index
-            .map(|index| sha256_hex(&import.parts[index].mesh_bytes));
+        let incoming_mesh_sha256 =
+            geometry_part_index.map(|index| sha256_hex(&import.parts[index].mesh_bytes));
 
         let exact_geometry_candidates = incoming_mesh_sha256
             .as_ref()
@@ -263,8 +257,8 @@ pub fn build_reconciliation_preview(
             })
             .unwrap_or_default();
 
-        let disposition = if let Some(target) = decisions_by_occurrence
-            .get(occurrence.source_id.as_str())
+        let disposition = if let Some(target) =
+            decisions_by_occurrence.get(occurrence.source_id.as_str())
         {
             if occurrence.parent_occurrence_id.is_some() {
                 return Err(ReconciliationError::NestedOccurrenceNotRepresentable(
@@ -275,11 +269,11 @@ pub fn build_reconciliation_preview(
                 ReconciliationError::NoGeometryForDecision(occurrence.source_id.clone())
             })?;
             match target {
-                ReconciliationTarget::AddAsNew => ReconciliationDisposition::Planned(
-                    ReconciliationAction::AddComponent {
+                ReconciliationTarget::AddAsNew => {
+                    ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
                         geometry_part_index: part_index,
-                    },
-                ),
+                    })
+                }
                 ReconciliationTarget::ExistingComponent(component_id) => {
                     let component = component_by_id
                         .get(component_id)
@@ -293,8 +287,8 @@ pub fn build_reconciliation_preview(
                         .geometry_asset_id
                         .and_then(|asset_id| asset_by_id.get(&asset_id))
                         .map(|asset| asset.mesh_sha256.as_str());
-                    let geometry_unchanged = existing_mesh_sha256
-                        == incoming_mesh_sha256.as_deref();
+                    let geometry_unchanged =
+                        existing_mesh_sha256 == incoming_mesh_sha256.as_deref();
                     let placement_unchanged =
                         transforms_close(&component.transform, &occurrence.transform, tolerance);
 
@@ -319,9 +313,7 @@ pub fn build_reconciliation_preview(
         } else if geometry_part_index.is_none() {
             ReconciliationDisposition::Unresolved(UnresolvedReason::NoDirectGeometry)
         } else if occurrence.parent_occurrence_id.is_some() {
-            ReconciliationDisposition::Unresolved(
-                UnresolvedReason::NestedHierarchyNotRepresentable,
-            )
+            ReconciliationDisposition::Unresolved(UnresolvedReason::NestedHierarchyNotRepresentable)
         } else {
             let reason = match exact_geometry_candidates.len() {
                 0 => UnresolvedReason::NoExactGeometryCandidate,
@@ -356,7 +348,11 @@ mod tests {
     use mecha_domain::{GeometryFormat, LengthUnit, UpAxis};
     use mecha_import::{ImportedDefinition, ImportedOccurrence, ImportedPart};
 
-    fn fixture(mesh_bytes: &[u8], source_bytes: &[u8], transform: Transform) -> (ProjectDocument, ImportResult, ImportedAssembly) {
+    fn fixture(
+        mesh_bytes: &[u8],
+        source_bytes: &[u8],
+        transform: Transform,
+    ) -> (ProjectDocument, ImportResult, ImportedAssembly) {
         let source_sha256 = sha256_hex(source_bytes);
         let mesh_sha256 = sha256_hex(mesh_bytes);
         let mut project = ProjectDocument::new("Reconciliation test");
@@ -441,16 +437,16 @@ mod tests {
 
     #[test]
     fn unique_exact_geometry_is_only_a_candidate_until_user_confirms() {
-        let (project, import, assembly) =
-            fixture(b"same mesh", b"source", Transform::identity());
+        let (project, import, assembly) = fixture(b"same mesh", b"source", Transform::identity());
         let result = preview(&project, &import, &assembly, &[]).unwrap();
         assert_eq!(
             result.entries[0].disposition,
-            ReconciliationDisposition::Unresolved(
-                UnresolvedReason::ConfirmUniqueGeometryCandidate
-            )
+            ReconciliationDisposition::Unresolved(UnresolvedReason::ConfirmUniqueGeometryCandidate)
         );
-        assert_eq!(result.entries[0].exact_geometry_candidates, vec![project.components[0].id]);
+        assert_eq!(
+            result.entries[0].exact_geometry_candidates,
+            vec![project.components[0].id]
+        );
     }
 
     #[test]
@@ -461,7 +457,9 @@ mod tests {
             &project,
             &import,
             &assembly,
-            &decision(ReconciliationTarget::ExistingComponent(project.components[0].id)),
+            &decision(ReconciliationTarget::ExistingComponent(
+                project.components[0].id,
+            )),
         )
         .unwrap();
         assert_eq!(
@@ -516,8 +514,7 @@ mod tests {
 
     #[test]
     fn add_is_only_planned_after_an_explicit_user_choice() {
-        let (project, import, assembly) =
-            fixture(b"new mesh", b"source", Transform::identity());
+        let (project, import, assembly) = fixture(b"new mesh", b"source", Transform::identity());
         let before = project.clone();
         let result = preview(
             &project,
@@ -548,9 +545,7 @@ mod tests {
         let result = preview(&project, &import, &assembly, &[]).unwrap();
         assert_eq!(
             result.entries[0].disposition,
-            ReconciliationDisposition::Unresolved(
-                UnresolvedReason::AmbiguousGeometryCandidates
-            )
+            ReconciliationDisposition::Unresolved(UnresolvedReason::AmbiguousGeometryCandidates)
         );
         assert_eq!(result.entries[0].exact_geometry_candidates.len(), 2);
     }
@@ -644,8 +639,7 @@ mod tests {
 
     #[test]
     fn no_automatic_remove_action_exists() {
-        let (project, import, assembly) =
-            fixture(b"unmatched", b"source", Transform::identity());
+        let (project, import, assembly) = fixture(b"unmatched", b"source", Transform::identity());
         let result = preview(&project, &import, &assembly, &[]).unwrap();
         assert!(matches!(
             result.entries[0].disposition,
