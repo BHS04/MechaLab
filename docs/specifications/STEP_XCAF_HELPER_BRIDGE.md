@@ -26,7 +26,7 @@ The bridge should preserve the same traversal and helper-process isolation, whil
 
 ## Data contract
 
-The helper returns a source-document manifest plus one mesh record for each geometry-bearing definition.
+The helper returns a source-document manifest plus one mesh record for each geometry-bearing definition. The helper must enable XCAF name transfer (`STEPCAFControl_Reader::SetNameMode(true)`) before document transfer; the current upstream helper disables it, so source names cannot be assumed to survive without this change.
 
 ### Manifest
 
@@ -44,7 +44,7 @@ The manifest contains:
 - diagnostics: skipped/unresolved labels, unsupported data and warning codes.
 - geometry_records: exact mapping from a definition ID to one mesh-record ID.
 
-IDs are opaque strings scoped to this source fingerprint. A candidate encoding is the XCAF label entry path, prefixed by an ID namespace (definition: or occurrence:). IDs are not persistent application identities.
+IDs are opaque strings scoped to this source fingerprint. Definition IDs can use the XCAF definition label entry path with a definition namespace. Occurrence IDs must encode the complete instantiation path, not just the component label entry: an assembly definition reused twice shares the same child component labels, but those children are distinct occurrences under each parent instance. Derive an occurrence ID from the root free-shape label plus the ordered component-label path, using an unambiguous length-prefixed encoding or a collision-resistant hash of that canonical path. The source component-label path may also be retained separately for diagnostics. IDs are not persistent application identities.
 
 ### Definition record
 
@@ -70,7 +70,7 @@ An occurrence record contains:
 - transform_local_to_parent: a rigid transform represented by an explicitly documented 4x4 matrix convention.
 - placement_status: resolved or unresolved.
 
-One definition may be referenced by any number of distinct occurrences. Occurrence identity must not be collapsed when the referenced geometry is identical.
+One definition may be referenced by any number of distinct occurrences. A nested subassembly used twice creates distinct child occurrence IDs for each instantiated path, even though the XCAF child component label inside the reusable subassembly definition is the same label. Occurrence identity must not be collapsed when the referenced geometry or component label is identical.
 
 The source root is represented as an occurrence with no parent. Its root placement must not be silently replaced with identity.
 
@@ -150,7 +150,7 @@ No STEP mates are inferred from geometry, colors or labels. No source constraint
 Before switching the production STEP path:
 
 - Unit-test the Rust wire decoder with golden frames, every truncation boundary, invalid lengths, invalid JSON, duplicate IDs and trailing data.
-- Test multiple solids in one definition, repeated part occurrences, nested repeated subassemblies and multiple roots.
+- Test multiple solids in one definition, repeated part occurrences, nested repeated subassemblies and multiple roots. In the nested repeated-subassembly fixture, assert that the same source child component label produces different occurrence IDs beneath the two parent instances.
 - Verify the local geometry mesh bounds independently from the placed assembly bounds.
 - Verify local-to-parent transforms and composed world transforms against known expected coordinates, including rotations and nested placements.
 - Verify source-unit handling with millimeter and non-millimeter fixtures and prove conversion occurs once.
