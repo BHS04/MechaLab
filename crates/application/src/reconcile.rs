@@ -979,11 +979,9 @@ pub fn apply_reconciliation_preview(
     let mut grounded_available = project.bodies.is_empty();
 
     for entry in &preview.entries {
-        let source_occurrence = cad_import_id.map(|cad_import_id| {
-            ComponentSourceOccurrence {
-                cad_import_id,
-                occurrence_source_id: entry.occurrence_id.clone(),
-            }
+        let source_occurrence = cad_import_id.map(|cad_import_id| ComponentSourceOccurrence {
+            cad_import_id,
+            occurrence_source_id: entry.occurrence_id.clone(),
         });
         match &entry.disposition {
             ReconciliationDisposition::Planned(ReconciliationAction::PreserveHierarchyNode) => {}
