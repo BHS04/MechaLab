@@ -137,7 +137,7 @@ fn encode_mesh(positions: &[[f32; 3]], indices: &[u32]) -> Result<Vec<u8>, Impor
         || indices.is_empty()
         || positions.len() > MAX_MESH_VERTICES
         || indices.len() > MAX_MESH_INDICES
-        || indices.len() % 3 != 0
+        || !indices.len().is_multiple_of(3)
         || indices
             .iter()
             .any(|index| *index as usize >= positions.len())
@@ -204,12 +204,14 @@ fn load_obj(
 
     let mut parts = Vec::new();
     for (index, model) in models.into_iter().enumerate() {
-        let positions: Vec<[f32; 3]> = model
-            .mesh
-            .positions
-            .chunks_exact(3)
-            .map(|xyz| [xyz[0], xyz[1], xyz[2]])
-            .collect();
+        let (position_chunks, position_remainder) =
+            model.mesh.positions.as_slice().as_chunks::<3>();
+        if !position_remainder.is_empty() {
+            return Err(ImportError::InvalidModel(
+                "OBJ vertex coordinate array is not a multiple of three".to_owned(),
+            ));
+        }
+        let positions: Vec<[f32; 3]> = position_chunks.to_vec();
         if positions.is_empty() || model.mesh.indices.is_empty() {
             continue;
         }
@@ -339,7 +341,7 @@ fn triangle_indices(mode: gltf::mesh::Mode, input: &[u32]) -> Option<Vec<u32>> {
     let mut output = Vec::new();
     match mode {
         gltf::mesh::Mode::Triangles => {
-            if input.len() % 3 != 0 {
+            if !input.len().is_multiple_of(3) {
                 return None;
             }
             output.extend_from_slice(input);
