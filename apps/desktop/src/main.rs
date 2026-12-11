@@ -1,8 +1,7 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{
-    DocumentCommand, DocumentSession, DocumentSnapshot, OccurrenceDecision,
-    ReconciliationTarget, ReconciliationTolerance, apply_reconciliation_preview,
-    build_reconciliation_preview,
+    DocumentCommand, DocumentSession, DocumentSnapshot, OccurrenceDecision, ReconciliationTarget,
+    ReconciliationTolerance, apply_reconciliation_preview, build_reconciliation_preview,
 };
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, JointType, LengthUnit, ProjectDocument, ReferenceFrame,
@@ -528,10 +527,15 @@ impl MechaLabApp {
             &source_file_name,
         ) {
             Ok(applied) => {
-                self.staged_asset_objects.extend(applied.staged_asset_objects);
+                self.staged_asset_objects
+                    .extend(applied.staged_asset_objects);
                 self.selected_component = applied.added_component_ids.first().copied();
                 let warning_count = result.warnings.len()
-                    + result.parts.iter().map(|part| part.warnings.len()).sum::<usize>();
+                    + result
+                        .parts
+                        .iter()
+                        .map(|part| part.warnings.len())
+                        .sum::<usize>();
                 self.status = format!(
                     "Imported {} flat geometry part(s) from {}. {} warning(s). Geometry assets are staged; save the project to persist them.",
                     part_count, source_file_name, warning_count,
