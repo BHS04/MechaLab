@@ -1220,9 +1220,11 @@ mod tests {
         project.components.push(component);
         project.geometry_assets.push(asset);
         project.bodies.push(body.clone());
-        project
-            .reference_frames
-            .push(ReferenceFrame::new("Origin", body.id, Transform::identity()));
+        project.reference_frames.push(ReferenceFrame::new(
+            "Origin",
+            body.id,
+            Transform::identity(),
+        ));
         project.cad_imports.push(cad_import.clone());
         assert!(matches!(
             validate_project(&project),
