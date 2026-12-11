@@ -1,0 +1,133 @@
+//! MechaLab extension for receiving the XCAF definition/occurrence bridge.
+//!
+//! The Open CASCADE reader runs in the same killable helper process as the
+//! existing tridi-step tessellator. The response is a bounded binary frame;
+//! semantic validation belongs to the MechaLab import adapter.
+
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+    process::{Child, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use crate::{helper, StepError, StepResult};
+
+const POLL: Duration = Duration::from_millis(200);
+const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
+const MAX_FRAME_BYTES: u64 = 1024 * 1024 * 1024;
+
+struct Reaped(Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// Runs the XCAF extraction mode and returns its complete versioned frame.
+///
+/// The source digest is passed to the helper and is checked again by the
+/// MechaLab decoder against the original bytes. The helper process is killed
+/// on cancellation, timeout or an oversized frame.
+pub fn load_xcaf_bundle(
+    path: &Path,
+    source_sha256: &str,
+    stop: &dyn Fn() -> bool,
+) -> StepResult<Vec<u8>> {
+    fs::File::open(path).map_err(StepError::Read)?;
+    if source_sha256.len() != 64 || !source_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(StepError::Failed {
+            message: "invalid source SHA-256 supplied to STEP/XCAF helper".to_owned(),
+        });
+    }
+
+    let mut command = helper::command().map_err(StepError::Helper)?;
+    command
+        .arg(path)
+        .arg("--xcaf")
+        .arg(source_sha256)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let child = helper::retry_busy(|| command.spawn()).map_err(StepError::Spawn)?;
+    let mut child = Reaped(child);
+    let stdout = child
+        .0
+        .stdout
+        .take()
+        .ok_or_else(|| StepError::Spawn(io::Error::other("STEP/XCAF helper has no stdout pipe")))?;
+    let mut stderr = child
+        .0
+        .stderr
+        .take()
+        .ok_or_else(|| StepError::Spawn(io::Error::other("STEP/XCAF helper has no stderr pipe")))?;
+
+    let output_reader = thread::spawn(move || {
+        let mut limited = stdout.take(MAX_FRAME_BYTES + 1);
+        let mut bytes = Vec::new();
+        limited.read_to_end(&mut bytes)?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FRAME_BYTES {
+            return Err(io::Error::other("STEP/XCAF helper output exceeds 1 GiB"));
+        }
+        Ok(bytes)
+    });
+    let error_reader = thread::spawn(move || {
+        let mut message = String::new();
+        let _ = stderr.read_to_string(&mut message);
+        message
+    });
+
+    let started = Instant::now();
+    let status = loop {
+        if stop() {
+            let _ = child.0.kill();
+            let _ = child.0.wait();
+            let _ = output_reader.join();
+            let _ = error_reader.join();
+            return Err(StepError::Cancelled);
+        }
+        if started.elapsed() >= TOTAL_TIMEOUT {
+            let _ = child.0.kill();
+            let _ = child.0.wait();
+            let _ = output_reader.join();
+            let _ = error_reader.join();
+            return Err(StepError::Timeout {
+                secs: TOTAL_TIMEOUT.as_secs(),
+            });
+        }
+        match child.0.try_wait().map_err(StepError::Spawn)? {
+            Some(status) => break status,
+            None => thread::sleep(POLL),
+        }
+    };
+
+    let stderr_message = error_reader.join().unwrap_or_else(|_| {
+        "STEP/XCAF helper stderr reader panicked".to_owned()
+    });
+    let frame = output_reader
+        .join()
+        .map_err(|_| StepError::Failed {
+            message: "STEP/XCAF helper stdout reader panicked".to_owned(),
+        })?
+        .map_err(StepError::Read)?;
+
+    match status.code() {
+        Some(0) => Ok(frame),
+        Some(1) => Err(StepError::NotStep),
+        Some(2) => Err(StepError::NoSolid),
+        _ => Err(StepError::Failed {
+            message: if stderr_message.trim().is_empty() {
+                format!("STEP/XCAF helper failed ({status})")
+            } else {
+                stderr_message.trim().to_owned()
+            },
+        }),
+    }
+}
