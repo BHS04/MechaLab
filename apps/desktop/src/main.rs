@@ -1,6 +1,7 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{
-    DocumentCommand, DocumentSession, DocumentSnapshot, OccurrenceDecision, ReconciliationTarget,
+    DocumentCommand, DocumentSession, DocumentSnapshot, OccurrenceDecision, ReconciliationAction,
+    ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
     ReconciliationTolerance, apply_reconciliation_preview, build_reconciliation_preview,
 };
 use mecha_domain::{
@@ -59,6 +60,15 @@ enum UnsavedDialogChoice {
     Cancel,
 }
 
+struct PendingReconciliationReview {
+    path: PathBuf,
+    import: ImportResult,
+    assembly: ImportedAssembly,
+    decisions: Vec<OccurrenceDecision>,
+    preview: ReconciliationPreview,
+    error: Option<String>,
+}
+
 struct MechaLabApp {
     session: DocumentSession,
     project_name_input: String,
@@ -79,6 +89,7 @@ struct MechaLabApp {
     pending_import_path: Option<PathBuf>,
     import_unit: LengthUnit,
     import_up_axis: UpAxis,
+    pending_reconciliation: Option<PendingReconciliationReview>,
     show_assembly_workbench: bool,
     assembly_component_id: Option<Uuid>,
     assembly_frame_body_id: Option<Uuid>,
@@ -120,6 +131,7 @@ impl Default for MechaLabApp {
             pending_import_path: None,
             import_unit: LengthUnit::Unknown,
             import_up_axis: UpAxis::Z,
+            pending_reconciliation: None,
             show_assembly_workbench: false,
             assembly_component_id: None,
             assembly_frame_body_id: None,
@@ -459,12 +471,6 @@ impl MechaLabApp {
             return;
         }
 
-        let part_count = result.parts.len();
-        let source_file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "imported-model".to_owned());
-
         // The current UI importer exposes independent mesh parts, not a
         // lossless source CAD assembly graph. Represent only those importer
         // outputs as flat roots; never invent nested STEP product structure.
@@ -517,36 +523,245 @@ impl MechaLabApp {
             }
         };
 
+        let part_count = result.parts.len();
+        self.pending_reconciliation = Some(PendingReconciliationReview {
+            path,
+            import: result,
+            assembly,
+            decisions,
+            preview: reviewed,
+            error: None,
+        });
+        self.status = format!(
+            "Review {part_count} flat geometry part(s). Nothing has been changed yet."
+        );
+    }
+
+    fn refresh_reconciliation_preview(&mut self) {
+        let Some(pending) = self.pending_reconciliation.as_mut() else {
+            return;
+        };
+        match build_reconciliation_preview(
+            self.session.document(),
+            &pending.import,
+            &pending.assembly,
+            &pending.decisions,
+            pending.preview.tolerance,
+        ) {
+            Ok(preview) => {
+                pending.preview = preview;
+                pending.error = None;
+            }
+            Err(error) => pending.error = Some(error.to_string()),
+        }
+    }
+
+    fn apply_pending_reconciliation(&mut self) {
+        let Some(mut pending) = self.pending_reconciliation.take() else {
+            return;
+        };
+        let source_file_name = pending
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "imported-model".to_owned());
         let expected_revision = self.session.revision();
+
         match apply_reconciliation_preview(
             &mut self.session,
             expected_revision,
-            &result,
-            &assembly,
-            &reviewed,
+            &pending.import,
+            &pending.assembly,
+            &pending.preview,
             &source_file_name,
         ) {
             Ok(applied) => {
                 self.staged_asset_objects
                     .extend(applied.staged_asset_objects);
                 self.selected_component = applied.added_component_ids.first().copied();
-                let warning_count = result.warnings.len()
-                    + result
+                let warning_count = pending.import.warnings.len()
+                    + pending
+                        .import
                         .parts
                         .iter()
                         .map(|part| part.warnings.len())
                         .sum::<usize>();
                 self.status = format!(
-                    "Imported {} flat geometry part(s) from {}. {} warning(s). Geometry assets are staged; save the project to persist them.",
-                    part_count, source_file_name, warning_count,
+                    "Applied import review: {} added, {} updated, {} warning(s). Save the project to persist geometry assets.",
+                    applied.added_component_ids.len(),
+                    applied.updated_component_ids.len(),
+                    warning_count,
                 );
                 if !applied.receipt.changed {
-                    self.status = "The import did not change the active project.".to_owned();
+                    self.status = "The reviewed import did not change the active project.".to_owned();
                 }
             }
             Err(error) => {
-                self.status = format!("Import transaction rejected; project unchanged: {error}");
+                pending.error = Some(error.to_string());
+                self.status = format!("Import review not applied: {error}");
+                self.pending_reconciliation = Some(pending);
             }
+        }
+    }
+
+    fn draw_reconciliation_review(&mut self, ctx: &egui::Context) {
+        if self.pending_reconciliation.is_none() {
+            return;
+        }
+
+        let components = self.session.document().components.clone();
+        let mut open = true;
+        let mut decisions_changed = false;
+        let mut request_apply = false;
+        let mut cancel = false;
+
+        egui::Window::new("Review imported geometry")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(760.0)
+            .show(ctx, |ui| {
+                let Some(pending) = self.pending_reconciliation.as_mut() else {
+                    return;
+                };
+                ui.label(format!(
+                    "Source: {}",
+                    pending
+                        .path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                ));
+                ui.weak(format!(
+                    "{} occurrence(s). The preview is read-only until Apply is pressed.",
+                    pending.preview.entries.len()
+                ));
+                ui.separator();
+
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        for (index, decision) in pending.decisions.iter_mut().enumerate() {
+                            let Some(entry) = pending.preview.entries.get(index) else {
+                                continue;
+                            };
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.strong(&entry.display_name);
+                                    ui.weak(format!(
+                                        "Geometry part {}",
+                                        entry
+                                            .geometry_part_index
+                                            .map(|part| (part + 1).to_string())
+                                            .unwrap_or_else(|| "none".to_owned())
+                                    ));
+                                });
+                                let selected_text = match decision.target {
+                                    ReconciliationTarget::AddAsNew => "Add as new".to_owned(),
+                                    ReconciliationTarget::ExistingComponent(component_id) => {
+                                        components
+                                            .iter()
+                                            .find(|component| component.id == component_id)
+                                            .map(|component| format!("Map to: {}", component.name))
+                                            .unwrap_or_else(|| {
+                                                "Mapped component no longer exists".to_owned()
+                                            })
+                                    }
+                                };
+                                egui::ComboBox::from_id_salt((
+                                    "reconciliation-target",
+                                    decision.occurrence_id.as_str(),
+                                ))
+                                .selected_text(selected_text)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_value(
+                                            &mut decision.target,
+                                            ReconciliationTarget::AddAsNew,
+                                            "Add as new component",
+                                        )
+                                        .changed()
+                                    {
+                                        decisions_changed = true;
+                                    }
+                                    for component in &components {
+                                        let label = format!("Map to: {}", component.name);
+                                        if ui
+                                            .selectable_value(
+                                                &mut decision.target,
+                                                ReconciliationTarget::ExistingComponent(
+                                                    component.id,
+                                                ),
+                                                label,
+                                            )
+                                            .changed()
+                                        {
+                                            decisions_changed = true;
+                                        }
+                                    }
+                                });
+
+                                let disposition = match &entry.disposition {
+                                    ReconciliationDisposition::Unresolved(reason) => {
+                                        format!("Unresolved: {reason:?}")
+                                    }
+                                    ReconciliationDisposition::Planned(
+                                        ReconciliationAction::Keep { .. },
+                                    ) => "No change (same geometry and placement)".to_owned(),
+                                    ReconciliationDisposition::Planned(
+                                        ReconciliationAction::UpdatePlacement { .. },
+                                    ) => "Update placement only".to_owned(),
+                                    ReconciliationDisposition::Planned(
+                                        ReconciliationAction::ReplaceGeometry { .. },
+                                    ) => "Replace geometry".to_owned(),
+                                    ReconciliationDisposition::Planned(
+                                        ReconciliationAction::AddComponent { .. },
+                                    ) => "Add new component".to_owned(),
+                                };
+                                ui.small(format!(
+                                    "Proposed action: {disposition}. Exact mesh candidates: {}.",
+                                    entry.exact_geometry_candidates.len()
+                                ));
+                            });
+                        }
+                    });
+
+                if let Some(error) = &pending.error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                } else if pending.preview.has_unresolved_entries() {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        "Resolve every unresolved occurrence before applying this import.",
+                    );
+                } else {
+                    ui.weak("Applying will create one undoable document transaction.");
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            pending.error.is_none() && !pending.preview.has_unresolved_entries(),
+                            egui::Button::new("Apply reviewed import"),
+                        )
+                        .clicked()
+                    {
+                        request_apply = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if decisions_changed {
+            self.refresh_reconciliation_preview();
+        }
+        if cancel || !open {
+            self.pending_reconciliation = None;
+            self.status = "Import review cancelled. The project was not changed.".to_owned();
+        } else if request_apply {
+            self.apply_pending_reconciliation();
         }
     }
 
@@ -1502,6 +1717,7 @@ impl eframe::App for MechaLabApp {
         self.collect_task_results();
 
         let ctx = root.ctx().clone();
+        let document_locked = self.busy || self.pending_reconciliation.is_some();
         if self.busy {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
@@ -1513,37 +1729,37 @@ impl eframe::App for MechaLabApp {
 
                 ui.label("New project name");
                 ui.add_enabled(
-                    !self.busy,
+                    !document_locked,
                     egui::TextEdit::singleline(&mut self.project_name_input).desired_width(150.0),
                 );
 
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("New"))
+                    .add_enabled(!document_locked, egui::Button::new("New"))
                     .clicked()
                 {
                     self.request_document_action(PendingDocumentAction::NewProject);
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Open"))
+                    .add_enabled(!document_locked, egui::Button::new("Open"))
                     .clicked()
                 {
                     self.request_document_action(PendingDocumentAction::OpenProject);
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Save"))
+                    .add_enabled(!document_locked, egui::Button::new("Save"))
                     .clicked()
                 {
                     self.save_current_project();
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Save As"))
+                    .add_enabled(!document_locked, egui::Button::new("Save As"))
                     .clicked()
                 {
                     self.choose_save_as_file();
                 }
                 if ui
                     .add_enabled(
-                        !self.busy && self.session.can_undo(),
+                        !document_locked && self.session.can_undo(),
                         egui::Button::new("Undo"),
                     )
                     .clicked()
@@ -1552,7 +1768,7 @@ impl eframe::App for MechaLabApp {
                 }
                 if ui
                     .add_enabled(
-                        !self.busy && self.session.can_redo(),
+                        !document_locked && self.session.can_redo(),
                         egui::Button::new("Redo"),
                     )
                     .clicked()
@@ -1560,25 +1776,25 @@ impl eframe::App for MechaLabApp {
                     self.redo_document_command();
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Add component"))
+                    .add_enabled(!document_locked, egui::Button::new("Add component"))
                     .clicked()
                 {
                     self.add_placeholder();
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Import model"))
+                    .add_enabled(!document_locked, egui::Button::new("Import model"))
                     .clicked()
                 {
                     self.choose_import_file();
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Kinematics"))
+                    .add_enabled(!document_locked, egui::Button::new("Kinematics"))
                     .clicked()
                 {
                     self.show_kinematics_workbench = true;
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Assembly"))
+                    .add_enabled(!document_locked, egui::Button::new("Assembly"))
                     .clicked()
                 {
                     self.show_assembly_workbench = true;
@@ -1697,6 +1913,7 @@ impl eframe::App for MechaLabApp {
 
         self.draw_unsaved_changes_dialog(&ctx);
         self.draw_import_settings(&ctx);
+        self.draw_reconciliation_review(&ctx);
         self.draw_assembly_workbench(&ctx);
         self.draw_kinematics_workbench(&ctx);
     }
