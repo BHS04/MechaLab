@@ -230,6 +230,13 @@ pub fn build_reconciliation_preview(
         .iter()
         .map(|definition| (definition.source_id.as_str(), definition))
         .collect();
+    // A definition can have many occurrences; hash each imported geometry
+    // part once rather than re-hashing the full mesh for every placement.
+    let part_mesh_sha256: Vec<String> = import
+        .parts
+        .iter()
+        .map(|part| sha256_hex(&part.mesh_bytes))
+        .collect();
 
     let mut selected_components = HashSet::new();
     let mut entries = Vec::with_capacity(assembly.occurrences.len());
@@ -288,7 +295,7 @@ pub fn build_reconciliation_preview(
                         .and_then(|asset_id| asset_by_id.get(&asset_id))
                         .map(|asset| asset.mesh_sha256.as_str());
                     let geometry_unchanged =
-                        existing_mesh_sha256 == incoming_mesh_sha256.as_deref();
+                        existing_mesh_sha256 == incoming_mesh_sha256;
                     let placement_unchanged =
                         transforms_close(&component.transform, &occurrence.transform, tolerance);
 
