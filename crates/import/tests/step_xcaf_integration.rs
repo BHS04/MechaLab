@@ -49,7 +49,9 @@ fn mesh_bounds(mesh: &[u8]) -> ([f32; 3], [f32; 3]) {
 #[test]
 fn single_part_fixture_returns_definition_local_geometry_and_root_occurrence() {
     let result = import("cube.step");
-    let assembly = result.assembly.expect("STEP import returns source assembly");
+    let assembly = result
+        .assembly
+        .expect("STEP import returns source assembly");
 
     assert_eq!(result.source_unit, LengthUnit::Millimeter);
     assert_eq!(result.parts.len(), 1);
@@ -102,6 +104,13 @@ fn repeated_step_part_uses_share_geometry_but_keep_distinct_occurrence_paths() {
     positions.sort_by(f64::total_cmp);
     assert!((positions[0] - 0.0).abs() < 1.0e-8);
     assert!((positions[1] - 0.01).abs() < 1.0e-6);
+    let rotated = children
+        .iter()
+        .find(|occurrence| occurrence.transform.position_m[0] > 0.005)
+        .expect("translated second occurrence exists");
+    let half_sqrt_two = 0.5_f64.sqrt();
+    assert!((rotated.transform.rotation_xyzw[2].abs() - half_sqrt_two).abs() < 1.0e-6);
+    assert!((rotated.transform.rotation_xyzw[3].abs() - half_sqrt_two).abs() < 1.0e-6);
 
     assembly
         .validate(result.parts.len())
