@@ -122,3 +122,18 @@ This is the first in-memory command/history layer, not a complete transaction en
 - No general application-service query API or change-event subscription yet.
 
 These limitations remain explicit. They must be addressed before MechaLab claims safe concurrent editing, persistent undo history, or cross-subsystem atomic transactions.
+
+### Geometry replacement command
+
+The application command set includes `SetComponentGeometry`. It replaces a component record's geometry reference and placement in the same undoable transaction. When the previous asset becomes unreferenced, the command removes its registry record and stores it in the inverse command; undo restores the old component and asset. A replacement may share one newly staged asset with other imported occurrences, with the asset record registered only once per batch.
+
+### Reconciliation apply service
+
+`apply_reconciliation_preview` accepts only a preview tied to the exact canonical project snapshot used to create it. It verifies the source digest, canonical mesh payload headers/counts/finite vertices/index bounds, source-to-occurrence correspondence, and each planned action before constructing commands.
+
+- Any unresolved occurrence rejects the whole apply operation; partial assembly imports are not implicit.
+- Keep entries create no command; placement updates, geometry replacements and new root components become document commands.
+- New source/mesh objects are content-addressed and returned to the caller only after `DocumentSession::execute_batch` succeeds.
+- The command batch uses the caller's expected revision. Stale revisions reject without document mutation or returning staged objects.
+- New root components receive rigid bodies and origin frames. The first new body is grounded only when the project currently has no grounded body; subsequent new bodies are ungrounded.
+- The caller adds returned objects to its pending-save buffer and persists them with the corresponding document snapshot. The application service does not write files or bypass the project's manifest-last save contract.
