@@ -10,9 +10,7 @@ use stepq::{
 };
 
 fn file_with(data: &str) -> String {
-    format!(
-        "ISO-10303-21;HEADER;FILE_SCHEMA(('AP214'));ENDSEC;DATA;{data}ENDSEC;END-ISO-10303-21;"
-    )
+    format!("ISO-10303-21;HEADER;FILE_SCHEMA(('AP214'));ENDSEC;DATA;{data}ENDSEC;END-ISO-10303-21;")
 }
 
 #[test]
