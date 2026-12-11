@@ -907,8 +907,8 @@ mod tests {
     use super::*;
     use mecha_domain::{
         AssemblyBody, AssemblyJoint, CadDefinition, CadDefinitionKind, CadImport, CadOccurrence,
-        Component, ComponentSourceOccurrence, GeometryAsset, GeometryFormat, JointType, LengthUnit,
-        ReferenceFrame, UpAxis,
+        Component, ComponentKind, ComponentSourceOccurrence, GeometryAsset, GeometryFormat,
+        JointType, LengthUnit, ReferenceFrame, UpAxis,
     };
 
     fn temp_path() -> PathBuf {
@@ -1302,6 +1302,22 @@ mod tests {
         assert!(matches!(
             validate_project(&project),
             Err(ProjectError::InvalidProject(message)) if message.contains("non-rigid scale")
+        ));
+
+        cad_import.occurrences[0].transform_local_to_parent = Transform::identity();
+        project.cad_imports[0] = cad_import.clone();
+        project.components[0].kind = ComponentKind::Placeholder;
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message)) if message.contains("not a part component")
+        ));
+
+        project.components[0].kind = ComponentKind::Part;
+        cad_import.occurrences.clear();
+        project.cad_imports[0] = cad_import;
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message)) if message.contains("no definition/occurrence hierarchy")
         ));
     }
 }
