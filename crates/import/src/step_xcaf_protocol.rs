@@ -828,7 +828,10 @@ mod tests {
     #[test]
     fn rejects_invalid_parent_and_non_rigid_transform() {
         let mut json = String::from_utf8(manifest_json(SOURCE_SHA, mesh_bytes().len())).unwrap();
-        json = json.replace("\"parent_occurrence_id\":\"root-occ\"", "\"parent_occurrence_id\":\"missing\"");
+        json = json.replace(
+            "\"parent_occurrence_id\":\"root-occ\"",
+            "\"parent_occurrence_id\":\"missing\"",
+        );
         let mut frame = wire(SOURCE_SHA);
         let old_manifest = manifest_json(SOURCE_SHA, mesh_bytes().len());
         let offset = 20;
