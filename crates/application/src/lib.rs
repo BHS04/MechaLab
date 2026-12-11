@@ -4,6 +4,14 @@
 //! than mutating project records directly. A session is the single in-memory
 //! writer for one open project document.
 
+pub mod reconcile;
+pub use reconcile::{
+    build_reconciliation_preview, OccurrenceDecision, ReconciliationAction,
+    ReconciliationDisposition, ReconciliationEntry, ReconciliationError,
+    ReconciliationPreview, ReconciliationTarget, ReconciliationTolerance,
+    UnresolvedReason,
+};
+
 use mecha_domain::{
     AssemblyBody, AssemblyJoint, Component, GeometryAsset, ProjectDocument, ReferenceFrame,
     Transform,
