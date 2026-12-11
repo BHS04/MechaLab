@@ -1334,35 +1334,68 @@ mod tests {
     }
 
     #[test]
-    fn nested_occurrences_are_never_flattened_into_root_components() {
-        let (project, import, mut assembly) =
+    fn nested_occurrences_preserve_assembly_nodes_and_allow_part_mapping() {
+        let (project, mut import, mut assembly) =
             fixture(b"same mesh", b"source", Transform::identity());
+        assembly.definitions.push(ImportedDefinition {
+            source_id: "assembly-definition".to_owned(),
+            name: "Gearbox".to_owned(),
+            kind: CadDefinitionKind::Assembly,
+            geometry_part_index: None,
+        });
         assembly.occurrences[0].parent_occurrence_id = Some("parent-occurrence".to_owned());
         assembly.occurrences.push(ImportedOccurrence {
             source_id: "parent-occurrence".to_owned(),
-            definition_id: "definition-1".to_owned(),
+            definition_id: "assembly-definition".to_owned(),
+            name: "Gearbox instance".to_owned(),
             parent_occurrence_id: None,
-            transform: Transform::identity(),
+            transform: Transform {
+                position_m: [1.0, 0.0, 0.0],
+                rotation_xyzw: [0.0, 0.0, std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2],
+                ..Transform::identity()
+            },
         });
+        assembly.occurrences[0].transform.position_m = [2.0, 0.0, 0.0];
         assembly.occurrences.swap(0, 1);
+        import.assembly = Some(assembly.clone());
+
         let result = preview(&project, &import, &assembly, &[]).unwrap();
+        assert_eq!(
+            result.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::PreserveHierarchyNode)
+        );
         assert_eq!(
             result.entries[1].disposition,
             ReconciliationDisposition::Unresolved(
-                UnresolvedReason::NestedHierarchyNotRepresentable
+                UnresolvedReason::ConfirmUniqueGeometryCandidate
             )
         );
+        assert!((result.entries[1].source_local_transform.position_m[0] - 2.0).abs() < 1.0e-12);
+        assert!((result.entries[1].incoming_transform.position_m[0] - 1.0).abs() < 1.0e-12);
+        assert!((result.entries[1].incoming_transform.position_m[1] - 2.0).abs() < 1.0e-12);
+        let z = result.entries[1].incoming_transform.rotation_xyzw[2].abs();
+        let w = result.entries[1].incoming_transform.rotation_xyzw[3].abs();
+        assert!((z - std::f64::consts::FRAC_1_SQRT_2).abs() < 1.0e-12);
+        assert!((w - std::f64::consts::FRAC_1_SQRT_2).abs() < 1.0e-12);
+
+        let mapped = preview(
+            &project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .unwrap();
+        assert_eq!(
+            mapped.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::PreserveHierarchyNode)
+        );
         assert!(matches!(
-            preview(
-                &project,
-                &import,
-                &assembly,
-                &decision(ReconciliationTarget::AddAsNew)
-            ),
-            Err(ReconciliationError::NestedOccurrenceNotRepresentable(_))
+            mapped.entries[1].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
+                geometry_part_index: 0
+            })
         ));
     }
-
     #[test]
     fn duplicate_decisions_and_duplicate_component_targets_are_rejected() {
         let (project, import, assembly) = fixture(b"same mesh", b"source", Transform::identity());
