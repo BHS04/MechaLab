@@ -10,7 +10,7 @@ MechaLab does not require the source CAD application to be installed. Export a n
 
 | Format | Default build | Imported content | Important limitations |
 |---|---|---|---|
-| STEP (.step, .stp) | Optional \`step-import\` feature | Each STEP solid becomes a component; source file preserved; OCCT tessellation returns assembly-placed triangles | Requires a Linux build with the optional Open CASCADE-backed feature. The first output is a triangle mesh, not editable B-rep or source feature history. |
+| STEP (.step, .stp) | Optional \`step-import\` feature | XCAF definitions map to reusable local-coordinate mesh parts; distinct root/child occurrences and local placements are returned in \`ImportResult.assembly\` | Requires the optional Open CASCADE-backed feature. The hierarchy is available in the import review, but schema v2 cannot yet persist nested component parents. Face/instance colors, source mates, parametric history and exact B-rep are not retained. |
 | STL (.stl) | Yes | ASCII or binary triangle mesh, one part | User must select length unit and source up axis. STL does not provide standard units, assembly hierarchy, materials, or feature history. |
 | OBJ (.obj) | Yes | Each parsed OBJ object/group mesh becomes a component | User must select length unit and source up axis. MTL material libraries and textures are not imported in this first slice. |
 | glTF (.gltf) | Yes | Mesh primitives from default scene (or first scene); node transforms baked into mesh vertices | Uses glTF's meter and Y-up convention. Source hierarchy, skins, animations, and materials are not retained as editable data. External resources are restricted to the selected model directory. |
@@ -18,7 +18,7 @@ MechaLab does not require the source CAD application to be installed. Export a n
 
 ### Optional STEP build
 
-The STEP reader uses \`tridi-step\`, which calls an Open CASCADE helper and returns one triangulated mesh per solid with assembly placement baked in. It is opt-in because Open CASCADE is a native system/build dependency and is not installed by the standard Rust build.
+The STEP reader uses the MechaLab-maintained \`tridi-step\` helper fork, which calls Open CASCADE in a separate killable process. The XCAF bridge returns one definition-local mesh per geometry-bearing XCAF part definition, plus distinct root/child occurrence records and local-to-parent transforms. Repeated instances share a geometry definition without sharing occurrence identity. A definition mesh may contain multiple solids. The \`MLXCAF01\` response is decoded and validated before it reaches the application. This is an implementation prototype; its CI/fixture acceptance gate is still open. It is opt-in because Open CASCADE is a native system/build dependency and is not installed by the standard Rust build.
 
 On Arch Linux, install the distribution's Open CASCADE package (commonly \`opencascade\`). On Debian/Ubuntu, install the Open CASCADE development and runtime packages for data exchange, OCAF, modeling algorithms, modeling data, and foundation libraries. Then build/run the desktop with:
 
