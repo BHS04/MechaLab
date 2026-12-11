@@ -36,9 +36,8 @@ fn mesh_bounds(mesh: &[u8]) -> ([f32; 3], [f32; 3]) {
         let offset = 24 + vertex * 12;
         for axis in 0..3 {
             let start = offset + axis * 4;
-            let value = f32::from_le_bytes(
-                mesh[start..start + 4].try_into().expect("mesh vertex"),
-            );
+            let value =
+                f32::from_le_bytes(mesh[start..start + 4].try_into().expect("mesh vertex"));
             minimum[axis] = minimum[axis].min(value);
             maximum[axis] = maximum[axis].max(value);
         }
@@ -59,7 +58,10 @@ fn single_part_fixture_returns_definition_local_geometry_and_root_occurrence() {
     assert_eq!(assembly.occurrences.len(), 1);
     assert_eq!(assembly.definitions[0].geometry_part_index, Some(0));
     assert_eq!(assembly.occurrences[0].parent_occurrence_id, None);
-    assert_eq!(result.parts[0].transform, mecha_domain::Transform::identity());
+    assert_eq!(
+        result.parts[0].transform,
+        mecha_domain::Transform::identity()
+    );
     assembly
         .validate(result.parts.len())
         .expect("root occurrence and local mesh references are valid");
@@ -68,7 +70,9 @@ fn single_part_fixture_returns_definition_local_geometry_and_root_occurrence() {
 #[test]
 fn repeated_step_part_uses_share_geometry_but_keep_distinct_occurrence_paths() {
     let result = import("assembly.step");
-    let assembly = result.assembly.expect("STEP import returns source assembly");
+    let assembly = result
+        .assembly
+        .expect("STEP import returns source assembly");
 
     assert_eq!(result.parts.len(), 1);
     assert_eq!(assembly.definitions.len(), 2);
