@@ -1,8 +1,8 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{DocumentCommand, DocumentSession, DocumentSnapshot};
 use mecha_domain::{
-    AssemblyBody, Component, GeometryAsset, JointType, LengthUnit, ProjectDocument,
-    ReferenceFrame, Transform, UpAxis,
+    AssemblyBody, Component, GeometryAsset, JointType, LengthUnit, ProjectDocument, ReferenceFrame,
+    Transform, UpAxis,
 };
 use mecha_import::{ImportOptions, ImportResult, import_file};
 use mecha_kinematics::{
@@ -957,12 +957,24 @@ impl MechaLabApp {
     }
 
     fn create_body_for_component(&mut self, component_id: Uuid) {
-        let Some(component) = self.session.document().components.iter()
-            .find(|component| component.id == component_id).cloned() else {
+        let Some(component) = self
+            .session
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == component_id)
+            .cloned()
+        else {
             self.status = "Selected component no longer exists.".to_owned();
             return;
         };
-        if self.session.document().bodies.iter().any(|body| body.component_id == component_id) {
+        if self
+            .session
+            .document()
+            .bodies
+            .iter()
+            .any(|body| body.component_id == component_id)
+        {
             self.status = "This component already has a rigid body.".to_owned();
             return;
         }
@@ -986,14 +998,21 @@ impl MechaLabApp {
     }
 
     fn set_grounded_body(&mut self, body_id: Uuid) {
-        let commands = self.session.document().bodies.iter()
+        let commands = self
+            .session
+            .document()
+            .bodies
+            .iter()
             .filter(|body| body.grounded != (body.id == body_id))
             .map(|body| DocumentCommand::SetAssemblyBodyGrounded {
                 body_id: body.id,
                 grounded: body.id == body_id,
             })
             .collect::<Vec<_>>();
-        match self.session.execute_batch(commands, self.session.revision()) {
+        match self
+            .session
+            .execute_batch(commands, self.session.revision())
+        {
             Ok(_) => self.status = "Grounded body updated.".to_owned(),
             Err(error) => self.status = format!("Could not change grounded body: {error}"),
         }

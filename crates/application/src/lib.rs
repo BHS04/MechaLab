@@ -808,33 +808,51 @@ mod tests {
         let mut session = new_session();
         let first = Component::placeholder("Base");
         let second = Component::placeholder("Link");
-        session.execute_batch(
-            vec![
-                DocumentCommand::AddComponent { component: first.clone(), index: None },
-                DocumentCommand::AddComponent { component: second.clone(), index: None },
-                DocumentCommand::AddAssemblyBody {
-                    body: AssemblyBody::new("Base body", first.id, true),
-                },
-                DocumentCommand::AddAssemblyBody {
-                    body: AssemblyBody::new("Link body", second.id, false),
-                },
-            ],
-            session.revision(),
-        ).expect("two-body assembly");
+        session
+            .execute_batch(
+                vec![
+                    DocumentCommand::AddComponent {
+                        component: first.clone(),
+                        index: None,
+                    },
+                    DocumentCommand::AddComponent {
+                        component: second.clone(),
+                        index: None,
+                    },
+                    DocumentCommand::AddAssemblyBody {
+                        body: AssemblyBody::new("Base body", first.id, true),
+                    },
+                    DocumentCommand::AddAssemblyBody {
+                        body: AssemblyBody::new("Link body", second.id, false),
+                    },
+                ],
+                session.revision(),
+            )
+            .expect("two-body assembly");
 
         let base_id = session.document().bodies[0].id;
         let link_id = session.document().bodies[1].id;
-        session.execute_batch(
-            vec![
-                DocumentCommand::SetAssemblyBodyGrounded { body_id: base_id, grounded: false },
-                DocumentCommand::SetAssemblyBodyGrounded { body_id: link_id, grounded: true },
-            ],
-            session.revision(),
-        ).expect("switch grounding in one transaction");
+        session
+            .execute_batch(
+                vec![
+                    DocumentCommand::SetAssemblyBodyGrounded {
+                        body_id: base_id,
+                        grounded: false,
+                    },
+                    DocumentCommand::SetAssemblyBodyGrounded {
+                        body_id: link_id,
+                        grounded: true,
+                    },
+                ],
+                session.revision(),
+            )
+            .expect("switch grounding in one transaction");
         assert!(!session.document().bodies[0].grounded);
         assert!(session.document().bodies[1].grounded);
 
-        session.undo(session.revision()).expect("grounding change should undo");
+        session
+            .undo(session.revision())
+            .expect("grounding change should undo");
         assert!(session.document().bodies[0].grounded);
         assert!(!session.document().bodies[1].grounded);
     }
