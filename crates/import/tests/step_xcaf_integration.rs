@@ -241,6 +241,10 @@ fn generated_nested_repeated_multi_solid_multi_root_step_fixture_roundtrips() {
             .all(|(actual, expected)| (actual - expected).abs() < 1.0e-6)
     }));
 
+    // The compound definition contains two separate box solids. Each
+    // triangulates to at least 12 triangles; a single box would be smaller.
+    assert!(result.parts[gear_part_index].vertex_count >= 72);
+    assert!(result.parts[gear_part_index].index_count >= 72);
     let (minimum, maximum) = mesh_bounds(&result.parts[gear_part_index].mesh_bytes);
     assert!((minimum[0] - 0.0).abs() < 1.0e-6);
     assert!((maximum[0] - 0.03).abs() < 1.0e-6);
