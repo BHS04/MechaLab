@@ -155,7 +155,7 @@ impl MechaLabApp {
     }
 
     fn request_document_action(&mut self, action: PendingDocumentAction) {
-        if self.busy {
+        if self.busy || self.pending_reconciliation.is_some() {
             return;
         }
 
@@ -524,6 +524,8 @@ impl MechaLabApp {
         };
 
         let part_count = result.parts.len();
+        self.show_assembly_workbench = false;
+        self.show_kinematics_workbench = false;
         self.pending_reconciliation = Some(PendingReconciliationReview {
             path,
             import: result,
@@ -577,7 +579,12 @@ impl MechaLabApp {
             Ok(applied) => {
                 self.staged_asset_objects
                     .extend(applied.staged_asset_objects);
-                self.selected_component = applied.added_component_ids.first().copied();
+                self.selected_component = applied
+                    .added_component_ids
+                    .first()
+                    .or_else(|| applied.updated_component_ids.first())
+                    .copied()
+                    .or(self.selected_component);
                 let warning_count = pending.import.warnings.len()
                     + pending
                         .import
@@ -685,7 +692,11 @@ impl MechaLabApp {
                                         decisions_changed = true;
                                     }
                                     for component in &components {
-                                        let label = format!("Map to: {}", component.name);
+                                        let label = format!(
+                                            "Map to: {} ({})",
+                                            component.name,
+                                            component.id.to_string().chars().take(8).collect::<String>()
+                                        );
                                         if ui
                                             .selectable_value(
                                                 &mut decision.target,
