@@ -719,7 +719,15 @@ impl MechaLabApp {
                                             components
                                                 .iter()
                                                 .find(|component| component.id == component_id)
-                                                .map(|component| format!("Map to: {}", component.name))
+                                                .map(|component| {
+                                                    let short_id = component
+                                                        .id
+                                                        .to_string()
+                                                        .chars()
+                                                        .take(8)
+                                                        .collect::<String>();
+                                                    format!("Map to: {} ({short_id})", component.name)
+                                                })
                                                 .unwrap_or_else(|| {
                                                     "Mapped component no longer exists".to_owned()
                                                 })
