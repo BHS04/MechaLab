@@ -694,13 +694,21 @@ fn load_step(
             .definitions
             .iter()
             .find(|definition| definition.source_id == record.definition_id)
-            .ok_or_else(|| ImportError::InvalidModel(
-                "STEP geometry record references an unknown definition".to_owned(),
-            ))?;
-        let (mesh_bytes, vertex_count, index_count) =
-            normalize_step_mesh(&geometry.mesh_bytes, meters_per_unit, options.source_up_axis)?;
+            .ok_or_else(|| {
+                ImportError::InvalidModel(
+                    "STEP geometry record references an unknown definition".to_owned(),
+                )
+            })?;
+        let (mesh_bytes, vertex_count, index_count) = normalize_step_mesh(
+            &geometry.mesh_bytes,
+            meters_per_unit,
+            options.source_up_axis,
+        )?;
         let index = parts.len();
-        if geometry_index.insert(geometry.record_id.clone(), index).is_some() {
+        if geometry_index
+            .insert(geometry.record_id.clone(), index)
+            .is_some()
+        {
             return Err(ImportError::InvalidModel(
                 "STEP helper returned duplicate geometry record IDs".to_owned(),
             ));
@@ -759,10 +767,10 @@ fn load_step(
     let mut warnings = vec![
         format!(
             "STEP XCAF backend: OCCT {}, helper {}.",
-            bundle.manifest.backend.occt_version,
-            bundle.manifest.backend.helper_version
+            bundle.manifest.backend.occt_version, bundle.manifest.backend.helper_version
         ),
-        "Source CAD mates/constraints are not imported and no kinematic joints are inferred.".to_owned(),
+        "Source CAD mates/constraints are not imported and no kinematic joints are inferred."
+            .to_owned(),
     ];
     if document_unit.is_none() {
         warnings.push(
@@ -816,7 +824,8 @@ pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, 
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let (format, source_unit, source_up_axis, parts, warnings, assembly) = match extension.as_str() {
+    let (format, source_unit, source_up_axis, parts, warnings, assembly) = match extension.as_str()
+    {
         "obj" => (
             GeometryFormat::Obj,
             options.source_unit,
