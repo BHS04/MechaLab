@@ -1493,6 +1493,86 @@ mod tests {
     }
 
     #[test]
+    fn flat_placement_update_preserves_existing_cad_source_provenance() {
+        let (mut project, mut import, assembly) =
+            fixture(b"same mesh", b"new flat source", Transform {
+                position_m: [0.25, 0.0, 0.0],
+                ..Transform::identity()
+            });
+        let existing_mesh_sha256 = project.geometry_assets[0].mesh_sha256.clone();
+        let old_cad_source = b"original CAD source";
+        let cad_import_id = Uuid::new_v4();
+        project.components[0].source_occurrence = Some(ComponentSourceOccurrence {
+            cad_import_id,
+            occurrence_source_id: "old-root/part-1".to_owned(),
+        });
+        project.cad_imports.push(CadImport {
+            id: cad_import_id,
+            source_file_name: "original.step".to_owned(),
+            source_format: GeometryFormat::Step,
+            source_sha256: sha256_hex(old_cad_source),
+            source_byte_length: old_cad_source.len() as u64,
+            source_unit: LengthUnit::Millimeter,
+            source_up_axis: UpAxis::Z,
+            importer: "mecha-import".to_owned(),
+            importer_version: "previous".to_owned(),
+            warnings: Vec::new(),
+            definitions: vec![CadDefinition {
+                source_id: "old-part-definition".to_owned(),
+                name: "Original part".to_owned(),
+                kind: CadDefinitionKind::Part,
+                geometry_sha256: Some(existing_mesh_sha256),
+            }],
+            occurrences: vec![CadOccurrence {
+                source_id: "old-root/part-1".to_owned(),
+                definition_id: "old-part-definition".to_owned(),
+                parent_occurrence_id: None,
+                name: "Original part occurrence".to_owned(),
+                transform_local_to_parent: Transform::identity(),
+            }],
+        });
+
+        // This geometry-only import contains no new CAD occurrence graph.
+        // Its placement update must not erase the component's existing
+        // source-CAD link.
+        import.format = GeometryFormat::Obj;
+        import.assembly = None;
+        let component_id = project.components[0].id;
+        let reviewed = preview(
+            &project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::ExistingComponent(component_id)),
+        )
+        .expect("flat geometry preview builds");
+        assert!(matches!(
+            reviewed.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::UpdatePlacement { .. })
+        ));
+
+        let original = project.clone();
+        let mut session = DocumentSession::new_clean(project).unwrap();
+        let result = apply(&mut session, 0, &import, &assembly, &reviewed)
+            .expect("flat placement update applies");
+        assert_eq!(result.cad_import_id, None);
+        assert_eq!(session.document().cad_imports.len(), 1);
+        assert_eq!(
+            session.document().components[0].source_occurrence,
+            original.components[0].source_occurrence
+        );
+        assert_eq!(
+            session.document().components[0].transform,
+            Transform {
+                position_m: [0.25, 0.0, 0.0],
+                ..Transform::identity()
+            }
+        );
+
+        session.undo(session.revision()).expect("undo flat placement update");
+        assert_eq!(session.document(), &original);
+    }
+
+    #[test]
     fn add_commit_stages_assets_and_creates_grounded_body_and_origin_frame() {
         let empty_project = ProjectDocument::new("Empty import target");
         let (_, import, assembly) = fixture(b"new mesh", b"source bytes", Transform::identity());
