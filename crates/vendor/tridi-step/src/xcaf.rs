@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{helper, StepError, StepResult};
+use crate::{StepError, StepResult, helper};
 use sha2::{Digest, Sha256};
 
 const POLL: Duration = Duration::from_millis(200);
@@ -75,16 +75,14 @@ pub fn load_xcaf_bundle(
 
     let child = helper::retry_busy(|| command.spawn()).map_err(StepError::Spawn)?;
     let mut child = Reaped(child);
-    let stdout = child
-        .0
-        .stdout
-        .take()
-        .ok_or_else(|| StepError::Spawn(io::Error::other("STEP/XCAF helper has no stdout pipe")))?;
-    let mut stderr = child
-        .0
-        .stderr
-        .take()
-        .ok_or_else(|| StepError::Spawn(io::Error::other("STEP/XCAF helper has no stderr pipe")))?;
+    let stdout =
+        child.0.stdout.take().ok_or_else(|| {
+            StepError::Spawn(io::Error::other("STEP/XCAF helper has no stdout pipe"))
+        })?;
+    let mut stderr =
+        child.0.stderr.take().ok_or_else(|| {
+            StepError::Spawn(io::Error::other("STEP/XCAF helper has no stderr pipe"))
+        })?;
 
     let output_reader = thread::spawn(move || {
         let mut limited = stdout.take(MAX_FRAME_BYTES + 1);
@@ -125,9 +123,9 @@ pub fn load_xcaf_bundle(
         }
     };
 
-    let stderr_message = error_reader.join().unwrap_or_else(|_| {
-        "STEP/XCAF helper stderr reader panicked".to_owned()
-    });
+    let stderr_message = error_reader
+        .join()
+        .unwrap_or_else(|_| "STEP/XCAF helper stderr reader panicked".to_owned());
     let frame = output_reader
         .join()
         .map_err(|_| StepError::Failed {
