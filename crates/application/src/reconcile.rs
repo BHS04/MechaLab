@@ -1931,7 +1931,7 @@ mod tests {
         );
         assert_eq!(
             reviewed.entries[3].incoming_transform.position_m,
-            [0.0, 0.0, 0.0]
+            [0.0, 1.0, 0.0]
         );
         assert_eq!(
             reviewed.entries[4].incoming_transform.position_m,
@@ -1972,7 +1972,7 @@ mod tests {
         assert_eq!(
             linked_occurrences,
             vec![
-                ("root/gearbox-A/gear", [0.0, 0.0, 0.0]),
+                ("root/gearbox-A/gear", [0.0, 1.0, 0.0]),
                 ("root/gearbox-B/gear", [-2.0, 0.0, 0.0]),
             ]
         );
