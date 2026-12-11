@@ -1,6 +1,6 @@
 # ADR-0013 — STEP Assembly Structure and Geometry Correlation
 
-**Status:** Direction accepted; XCAF helper prototype implemented on `work/step-xcaf-helper`; fixture acceptance and project-schema integration remain open.
+**Status:** XCAF helper implemented and initial fixture subset CI-tested; schema-v3 CAD provenance persistence and nested world-transform reconciliation are implemented on `work/step-xcaf-helper`. Full STEP fixture acceptance and native editable assembly semantics remain open.
 
 ## Context
 
@@ -33,7 +33,7 @@ The MechaLab branch now vendors the `tridi-step` helper under `crates/vendor/tri
 
 The optional `step-import` path now uses this XCAF prototype rather than the flattened public `tridi-step::load` callback. The desktop review consumes the actual source assembly tree. On 2026-12-11, CI run [48805798677](https://github.com/BHS04/MechaLab/actions/runs/48805798677) passed formatting, Clippy, workspace tests, the existing `stepq` proof of concept, the native Open CASCADE helper build, both XCAF integration fixtures, the wire decoder tests, and the desktop binary check on the supported Linux CI image. The end-to-end fixtures currently cover a millimeter-unit single-part file and a repeated part instance with distinct placements, including a 90-degree rotation and a check that definition geometry stays local.
 
-This validates the implemented subset, not the full STEP acceptance matrix. Nested subassemblies, multiple solids in one part definition, multiple free-shape roots, non-millimeter units, AP203/AP214/AP242 diversity, and malformed placement/resource stress fixtures remain untested. The current project schema cannot persist nested occurrence parents; face/instance appearance is not retained, source mates are not imported, and AP schema detection is not implemented. Therefore the branch does not yet satisfy the full assembly-import acceptance gate.
+This validates the implemented subset, not the full STEP acceptance matrix. Nested subassemblies, multiple solids in one part definition, multiple free-shape roots, non-millimeter units, AP203/AP214/AP242 diversity, and malformed placement/resource stress fixtures remain untested. Schema v3 now persists the source CAD definition/occurrence graph and links geometry-bearing part occurrences to engineering components. The existing engineering component/body list remains flat: assembly-only source nodes are provenance records, not native subassembly bodies or editable component groups. Face/instance appearance is not retained, source mates are not imported, and AP schema detection is not implemented. Therefore the branch does not yet satisfy the full assembly-import acceptance gate.
 
 ## Required bridge behavior
 
@@ -94,9 +94,9 @@ Acceptance tests must prove:
 
 ## MechaLab document mapping
 
-The current `ImportedAssembly` staging model already represents reusable definitions, individual occurrences and local-to-parent transforms. Its `geometry_part_index` must be assigned from the helper's explicit definition-to-mesh reference, never inferred from array order.
+The `ImportedAssembly` staging model represents reusable definitions, individual occurrences and local-to-parent transforms. Its `geometry_part_index` is assigned from the helper's explicit definition-to-mesh reference, never inferred from array order.
 
-Schema v2 still has flat components, rigid bodies, frames and joints. A faithful nested occurrence model may require a schema evolution. Do not flatten nested source assembly nodes into fake joints or force every source occurrence into an unrelated grounded body to fit the current schema.
+Schema v3 adds a CAD provenance graph (`CadImport`, `CadDefinition`, and `CadOccurrence`) while retaining the existing flat engineering component/body model. Each mapped part occurrence links to one component, whose transform is the composed world transform; the original local-to-parent transforms remain in the source graph. Assembly-only occurrences do not create rigid bodies. This preserves and traces the source hierarchy without claiming native editable subassembly semantics. See [ADR-0014](ADR-0014-persisted-cad-import-hierarchy.md).
 
 STEP source mates and constraints are not imported by this bridge. They remain unresolved metadata until a separate, explicit, validated mate adapter exists.
 
@@ -104,4 +104,4 @@ STEP source mates and constraints are not imported by this bridge. They remain u
 
 The implemented subset has passed CI for the single-part and repeated-part fixtures listed above. Full acceptance remains open until the additional fixture matrix passes identity, hierarchy, placement, repeated-instance, multi-solid, unit-conversion, information-loss and resource-limit tests.
 
-The branch prototype returns STEP definition/occurrence structure to the import review and must identify its fidelity limitations. Nested assembly application remains blocked by schema v2; review is not the same as project persistence. Do not claim that STEP mates, face/instance appearance, parametric B-rep, or complete source-unit declarations are preserved. The production acceptance gate remains open until the required fixture matrix and schema changes pass.
+The branch now persists source STEP definition/occurrence structure and component-to-occurrence links in schema v3. Nested part occurrences can be applied after explicit user decisions, with local transforms retained in provenance and composed world transforms stored on components. Assembly-only nodes remain provenance-only. This is not a native editable subassembly model. Do not claim that STEP mates, face/instance appearance, parametric B-rep, or complete source-unit declarations are preserved. The production acceptance gate remains open until the required fixture matrix, broader OCCT-version testing and native-assembly design pass.
