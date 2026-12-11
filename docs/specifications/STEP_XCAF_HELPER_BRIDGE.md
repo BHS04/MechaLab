@@ -36,8 +36,8 @@ The current prototype manifest contains:
 - source_document_sha256: hash of the exact original STEP bytes supplied to the helper.
 - backend: OCCT version, helper build ID and adapter version.
 - step_schema: currently null; exact AP203/AP214/AP242 schema detection is not implemented.
-- file_length_units: currently one OCCT document-unit record and its scale factor to meters, when XCAF exposes it. This is the transferred document unit, not a complete list of every source unit declaration.
-- document_length_unit: the OCCT document-unit record name, or `unknown` if unavailable.
+- file_length_units: the distinct length-unit names reported by `STEPControl_Reader::FileUnits()` for source shape representations, with a known meters-per-unit factor where the unit name can be mapped safely. Unknown conversion-based units are retained by name with a null factor. This is source-file metadata.
+- document_length_unit and `document_meters_per_unit`: the internal OCCT document unit and its meters-per-unit scale after STEP transfer. This is the scale used to normalize XCAF geometry and placements; it is distinct from the source file units.
 - coordinate_convention: source right-handed basis and explicit axis-conversion policy.
 - definitions: all referenced XCAF definitions, including assembly-only definitions.
 - occurrences: one row per placed use, including root uses.
@@ -111,9 +111,9 @@ The protocol version and magic are independent of MLMESH01, which versions the m
 
 ## Coordinate and unit policy
 
-The helper must expose the unit actually used by OCCT after STEP transfer. The parent must not infer units from model extents.
+The helper exposes both source representation units through `STEPControl_Reader::FileUnits()` and the internal transfer unit through `XCAFDoc_DocumentTool::GetLengthUnit()`. The two values must never be conflated. The parent must not infer units from model extents.
 
-The current adapter reads the transferred XCAF document length scale through `XCAFDoc_DocumentTool::GetLengthUnit`. It applies that scale once to definition-local mesh vertices and once to occurrence translations. The generated XCAF fixture now runs with both millimeter and centimeter document units. The centimeter test verifies that the local two-solid mesh bounds become 0.3 m × 0.1 m × 0.1 m and that a 10 cm occurrence offset becomes 0.1 m. The current manifest reports the transferred OCCT document unit, not a complete inventory of every unit declaration in the source Part 21 file. Mixed-unit source files and non-metric imperial units remain required before broader unit-fidelity claims.
+The current adapter reads the source file's declared length-unit names through `STEPControl_Reader::FileUnits()` before transfer, and separately reads the transferred XCAF document scale through `XCAFDoc_DocumentTool::GetLengthUnit()`. The source unit enum comes from the STEP file declarations. The internal document scale is applied once to definition-local mesh vertices and occurrence translations. For the generated centimeter fixture, OCCT transfers the source data into a millimeter document: the manifest must therefore report a source `CENTI_METRE` unit factor of 0.01 m/unit and a separate internal document scale of 0.001 m/unit. The integration test checks that the imported local two-solid mesh spans 0.3 m × 0.1 m × 0.1 m and that the 10 cm occurrence offset becomes 0.1 m. Multiple distinct source length units are preserved by name; if they cannot be represented as one project-level `LengthUnit`, the import metadata uses `Unknown` rather than inventing a single unit.
 
 The adapter converts definition-local vertices and occurrence translations into meters once. Rotation is converted with the selected source-axis mapping; no scale is inferred from STEP geometry. The matrix convention must state row/column layout, vector convention, handedness and multiplication order. Transform matrices must be finite, affine and rigid within the documented tolerance. Non-rigid matrices are rejected or classified unresolved.
 
