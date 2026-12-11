@@ -6,6 +6,9 @@
 
 pub mod assembly;
 
+#[cfg(feature = "step-xcaf-protocol-poc")]
+pub mod step_xcaf_protocol;
+
 pub use assembly::{
     AssemblyValidationError, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
 };
