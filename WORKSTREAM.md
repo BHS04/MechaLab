@@ -3,7 +3,7 @@
 **Branch:** `work/desktop-foundation`  
 **Primary owner:** Desktop / application-core maintainer (assign explicitly in GitHub)  
 **Priority:** P0 — foundational  
-**Status:** Desktop shell, strict native project schema v1, revisioned document command/session layer, initial deterministic kinematics crate, and geometry asset/import architecture contract are implemented on this branch. Kinematics and documentation changes are awaiting branch CI. Native GUI/dialog behavior has not been manually exercised.
+**Status:** Desktop shell, strict native project schema v1, revisioned document command/session layer, initial deterministic kinematics crate, and geometry asset/import architecture contract are implemented on this branch. The current kinematics implementation passed formatting, Clippy, all workspace library tests (41 total), and desktop compilation in both push and PR CI. Native GUI/dialog behavior has not been manually exercised.
 
 ## Mission
 
@@ -12,7 +12,7 @@ Create the smallest reliable native desktop shell and project lifecycle that all
 ## Current implementation
 
 The first implementation slice contains:
-- A Rust workspace with `mecha-domain`, `mecha-project`, and `mechalab-desktop`.
+- A Rust workspace with `mecha-domain`, `mecha-project`, `mecha-application`, `mecha-kinematics`, and `mechalab-desktop`.
 - A native egui/eframe 0.38 desktop shell using the current `App::ui` API.
 - A strict single-file JSON project schema v1 with project UUID identity, schema version, creation timestamp, and flat component records.
 - Project validation for format/schema, global duplicate IDs, blank names, unknown fields, non-finite transforms, quaternion normalization, and positive scales.
@@ -25,7 +25,7 @@ The first implementation slice contains:
 - New/open/save/save-as UI actions using native RFD file dialogs, unsaved-change protection, placeholder component insertion, component list, properties panel, and viewport placeholder.
 - Ubuntu GitHub Actions workflow for formatting, Clippy, project-library tests, and desktop cargo check.
 
-This is a foundation only. It does not yet contain a CAD renderer, assembly solver, plugin loader, or physics engine. Native file dialogs and project file I/O run on background workers. Larger-project streaming and cancellation remain future work.
+This is a foundation only. It does not yet contain a CAD renderer, general assembly constraint solver, plugin loader, or physics engine. The kinematics crate currently provides nominal mobility analysis and a planar four-bar position solver only; the desktop has no persisted assembly editor. Native file dialogs and project file I/O run on background workers. Larger-project streaming and cancellation remain future work.
 
 ## Remaining scope
 
@@ -54,8 +54,7 @@ This is a foundation only. It does not yet contain a CAD renderer, assembly solv
 
 ## Acceptance criteria
 
-- [x] Existing desktop/application foundation checks passed in GitHub Actions ([PR run #48667335315](https://github.com/BHS04/MechaLab/actions/runs/48667335315)).
-- [ ] Re-run the same format, Clippy, workspace library-test, and desktop-check gates after adding the kinematics crate.
+- [x] Full current kinematics implementation passed format, Clippy with warnings denied, workspace library tests (41 passed), and desktop compilation in GitHub Actions ([PR run #48735654760](https://github.com/BHS04/MechaLab/actions/runs/48735654760); [push run #48735649131](https://github.com/BHS04/MechaLab/actions/runs/48735649131)).
 - [ ] App launches on the Ubuntu reference machine.
 - [ ] Create/save/close/reopen desktop flow passes an integration test.
 - [x] Native project Open/Save/Save As dialogs are integrated through the XDG Desktop Portal backend.
