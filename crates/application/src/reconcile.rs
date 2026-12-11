@@ -678,18 +678,28 @@ fn validate_preview_for_apply(
         .iter()
         .map(|definition| (definition.source_id.as_str(), definition))
         .collect();
+    let world_by_occurrence = world_transforms(assembly)?;
     let mut selected_components = HashSet::new();
 
     for (entry, occurrence) in preview.entries.iter().zip(&assembly.occurrences) {
         let definition = definitions_by_id
             .get(occurrence.definition_id.as_str())
             .expect("assembly validation guarantees referenced definitions exist");
+        let expected_display_name = if occurrence.name.trim().is_empty() {
+            definition.name.as_str()
+        } else {
+            occurrence.name.as_str()
+        };
+        let expected_world_transform = world_by_occurrence
+            .get(&occurrence.source_id)
+            .expect("validated occurrence has a composed world transform");
         if entry.occurrence_id != occurrence.source_id
             || entry.definition_id != occurrence.definition_id
             || entry.parent_occurrence_id != occurrence.parent_occurrence_id
             || entry.geometry_part_index != definition.geometry_part_index
-            || entry.display_name != definition.name
-            || entry.incoming_transform != occurrence.transform
+            || entry.display_name != expected_display_name
+            || entry.source_local_transform != occurrence.transform
+            || entry.incoming_transform != *expected_world_transform
         {
             return Err(ReconciliationError::PreviewMismatch(format!(
                 "occurrence {} metadata was changed after preview",
@@ -699,6 +709,14 @@ fn validate_preview_for_apply(
 
         let part_index = definition.geometry_part_index;
         match &entry.disposition {
+            ReconciliationDisposition::Planned(ReconciliationAction::PreserveHierarchyNode) => {
+                if definition.kind != CadDefinitionKind::Assembly || part_index.is_some() {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "hierarchy-only action for {} is not an assembly definition",
+                        occurrence.source_id
+                    )));
+                }
+            }
             ReconciliationDisposition::Unresolved(reason) => {
                 return Err(ReconciliationError::UnresolvedPreview(format!(
                     "{} ({reason:?})",
@@ -708,11 +726,11 @@ fn validate_preview_for_apply(
             ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
                 geometry_part_index,
             }) => {
-                if occurrence.parent_occurrence_id.is_some()
+                if definition.kind != CadDefinitionKind::Part
                     || part_index != Some(*geometry_part_index)
                 {
                     return Err(ReconciliationError::PreviewMismatch(format!(
-                        "add action for {} does not map to a root geometry occurrence",
+                        "add action for {} does not map to a part definition",
                         occurrence.source_id
                     )));
                 }
@@ -721,11 +739,9 @@ fn validate_preview_for_apply(
                 let component = components_by_id
                     .get(component_id)
                     .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
-                if occurrence.parent_occurrence_id.is_some()
-                    || !selected_components.insert(*component_id)
-                {
+                if !selected_components.insert(*component_id) {
                     return Err(ReconciliationError::PreviewMismatch(format!(
-                        "component {component_id} is mapped more than once or through a nested occurrence"
+                        "component {component_id} is mapped more than once"
                     )));
                 }
                 let incoming_index = part_index.ok_or_else(|| {
@@ -741,7 +757,7 @@ fn validate_preview_for_apply(
                 if existing_hash != Some(incoming_hash.as_str())
                     || !transforms_close(
                         &component.transform,
-                        &occurrence.transform,
+                        &entry.incoming_transform,
                         preview.tolerance,
                     )
                 {
@@ -777,7 +793,7 @@ fn validate_preview_for_apply(
                 if existing_hash != Some(incoming_hash.as_str())
                     || transforms_close(
                         &component.transform,
-                        &occurrence.transform,
+                        &entry.incoming_transform,
                         preview.tolerance,
                     )
                 {
@@ -796,11 +812,10 @@ fn validate_preview_for_apply(
                     .get(component_id)
                     .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
                 if occurrence.parent_occurrence_id.is_some()
-                    || !selected_components.insert(*component_id)
                     || part_index != Some(*geometry_part_index)
                 {
                     return Err(ReconciliationError::PreviewMismatch(format!(
-                        "geometry replacement for {} is not a unique root occurrence mapping",
+                        "geometry replacement for {} is not a unique part occurrence mapping",
                         occurrence.source_id
                     )));
                 }
@@ -812,7 +827,7 @@ fn validate_preview_for_apply(
                 let actually_changed = existing_hash != Some(incoming_hash.as_str());
                 let actually_moved = !transforms_close(
                     &component.transform,
-                    &occurrence.transform,
+                    &entry.incoming_transform,
                     preview.tolerance,
                 );
                 if !actually_changed || *placement_changed != actually_moved {
