@@ -1396,5 +1396,4 @@ mod tests {
                 if message.contains("maximum hierarchy depth")
         ));
     }
-
 }
