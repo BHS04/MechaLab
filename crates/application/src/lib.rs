@@ -8,7 +8,8 @@ pub mod reconcile;
 pub use reconcile::{
     OccurrenceDecision, ReconciliationAction, ReconciliationDisposition, ReconciliationEntry,
     ReconciliationError, ReconciliationPreview, ReconciliationTarget, ReconciliationTolerance,
-    UnresolvedReason, build_reconciliation_preview,
+    ReconciliationApplyResult, UnresolvedReason, apply_reconciliation_preview,
+    build_reconciliation_preview,
 };
 
 use mecha_domain::{
