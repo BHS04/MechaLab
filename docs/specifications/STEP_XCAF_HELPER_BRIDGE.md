@@ -1,6 +1,6 @@
 # STEP XCAF Helper Bridge Specification
 
-**Status:** Implementation design; not yet implemented. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
+**Status:** Implemented as an optional branch prototype; end-to-end OCCT fixture validation is pending. This document records what the current prototype actually emits and what remains unsupported. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
 
 ## Purpose
 
@@ -22,7 +22,7 @@ The current tridi-step C++ helper:
 
 The private wire protocol sends a temporary part ID and a flattened geometry payload. The Rust parent discards the part ID before calling the public closure. Parent links, occurrence labels and local transforms never leave the helper.
 
-The bridge should preserve the same traversal and helper-process isolation, while changing the wire payload to return the source structure and definition-local geometry separately.
+The branch prototype preserves the same XCAF traversal and helper-process isolation. It adds a `--xcaf` helper mode and an `MLXCAF01` response containing the definition records, full occurrence paths, local placements and definition-local geometry. The existing geometry-only helper mode remains available to other `tridi-step` callers.
 
 ## Data contract
 
@@ -30,21 +30,21 @@ The helper returns a source-document manifest plus one mesh record for each geom
 
 ### Manifest
 
-The manifest contains:
+The current prototype manifest contains:
 
 - protocol_version: integer version, currently proposed as 1.
 - source_document_sha256: hash of the exact original STEP bytes supplied to the helper.
 - backend: OCCT version, helper build ID and adapter version.
-- step_schema: detected AP203/AP214/AP242 identifier, if available.
-- file_length_units: source unit names and conversion factors read from the STEP document.
-- document_length_unit: OCCT document/system unit used for transferred shapes.
+- step_schema: currently null; exact AP203/AP214/AP242 schema detection is not implemented.
+- file_length_units: currently one OCCT document-unit record and its scale factor to meters, when XCAF exposes it. This is the transferred document unit, not a complete list of every source unit declaration.
+- document_length_unit: the OCCT document-unit record name, or `unknown` if unavailable.
 - coordinate_convention: source right-handed basis and explicit axis-conversion policy.
 - definitions: all referenced XCAF definitions, including assembly-only definitions.
 - occurrences: one row per placed use, including root uses.
 - diagnostics: skipped/unresolved labels, unsupported data and warning codes.
 - geometry_records: exact mapping from a definition ID to one mesh-record ID.
 
-IDs are opaque strings scoped to this source fingerprint. Definition IDs can use the XCAF definition label entry path with a definition namespace. Occurrence IDs must encode the complete instantiation path, not just the component label entry: an assembly definition reused twice shares the same child component labels, but those children are distinct occurrences under each parent instance. Derive an occurrence ID from the root free-shape label plus the ordered component-label path, using an unambiguous length-prefixed encoding or a collision-resistant hash of that canonical path. The source component-label path may also be retained separately for diagnostics. IDs are not persistent application identities.
+IDs are opaque strings scoped to this source fingerprint. The current implementation uses `definition:` plus the definition label entry path. Occurrence IDs use the root free-shape label plus the complete ordered component-label path, separated by `/`; therefore repeated subassembly instances produce different child occurrence IDs even though the child label is shared. IDs are not persistent application identities.
 
 ### Definition record
 
@@ -141,7 +141,7 @@ The Rust adapter converts the manifest into the existing staging types:
 - The ImportedAssembly is validated against the geometry-part count before returning.
 - The source SHA-256 is recomputed from the exact original file bytes and must match the helper manifest.
 
-The existing desktop apply service currently rejects nested occurrences because schema v2 cannot persist parent-child component relationships. The new importer must not bypass that protection. It may return a valid nested ImportedAssembly for review/testing, but applying it to the project remains blocked until a project-schema migration and corresponding undoable commands support hierarchy.
+The importer now returns `ImportResult.assembly = Some(ImportedAssembly)` for STEP, with one `ImportedDefinition` per XCAF definition, one `ImportedOccurrence` per placed use, and an exact geometry-part index from the helper's geometry-record reference. Definition meshes have identity part transforms; placements remain on occurrences. The desktop review window uses this source tree instead of synthesizing flat roots. The application apply service still rejects nested occurrences because schema v2 cannot persist parent-child component relationships. The desktop must keep Apply disabled for such a preview; schema migration and undoable hierarchy commands are still required.
 
 No STEP mates are inferred from geometry, colors or labels. No source constraint is converted into a joint without a separately specified mapping and validation.
 
@@ -159,4 +159,4 @@ Before switching the production STEP path:
 - Verify timeout, cancellation, child crash, malformed input and each resource bound.
 - Run all fixture tests with the exact CI OCCT version and at least one supported system Open CASCADE installation.
 
-The old geometry-only path remains the production fallback until every exit criterion passes.
+The STEP feature currently calls the XCAF bridge prototype. It must not be described as accepted assembly import until the integration fixtures pass on the supported OCCT build and the outstanding schema/appearance/mate limitations are addressed. The original geometry-only helper protocol remains in the vendored crate, but MechaLab has not yet added an automatic fallback if the XCAF helper fails.
