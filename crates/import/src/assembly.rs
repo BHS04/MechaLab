@@ -4,7 +4,7 @@
 //! indices refer to the corresponding `ImportResult.parts` entry. This model
 //! intentionally carries no inferred mates or kinematic joints.
 
-use mecha_domain::Transform;
+use mecha_domain::{CadDefinitionKind, Transform};
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
@@ -14,6 +14,7 @@ pub struct ImportedDefinition {
     /// Stable identifier assigned by the source format/document.
     pub source_id: String,
     pub name: String,
+    pub kind: CadDefinitionKind,
     /// Index into the import result's parts, when this definition has geometry.
     /// Subassembly definitions normally have no direct geometry.
     pub geometry_part_index: Option<usize>,
@@ -62,11 +63,20 @@ pub enum AssemblyValidationError {
         occurrence_id: String,
         definition_id: String,
     },
+    #[error("assembly definition {0} unexpectedly maps to a direct geometry part")]
+    AssemblyHasDirectGeometry(String),
     #[error("definition {definition_id} references missing geometry part index {part_index}")]
     GeometryPartOutOfRange {
         definition_id: String,
         part_index: usize,
     },
+    #[error("occurrence {occurrence_id} has a parent {parent_id} that is not an assembly")]
+    ParentIsNotAssembly {
+        occurrence_id: String,
+        parent_id: String,
+    },
+    #[error("part occurrence {0} cannot contain child occurrences")]
+    PartHasChildren(String),
     #[error("occurrence {occurrence_id} references missing parent occurrence {parent_id}")]
     MissingParent {
         occurrence_id: String,
@@ -98,6 +108,13 @@ impl ImportedAssembly {
             }
             if !definitions.insert(definition.source_id.as_str()) {
                 return Err(AssemblyValidationError::DuplicateDefinitionId(
+                    definition.source_id.clone(),
+                ));
+            }
+            if definition.kind == CadDefinitionKind::Assembly
+                && definition.geometry_part_index.is_some()
+            {
+                return Err(AssemblyValidationError::AssemblyHasDirectGeometry(
                     definition.source_id.clone(),
                 ));
             }
@@ -138,14 +155,46 @@ impl ImportedAssembly {
             }
         }
 
+        let definition_by_id: HashMap<_, _> = self
+            .definitions
+            .iter()
+            .map(|definition| (definition.source_id.as_str(), definition))
+            .collect();
         for occurrence in &self.occurrences {
-            if let Some(parent_id) = occurrence.parent_occurrence_id.as_deref()
-                && !occurrences.contains_key(parent_id)
+            if let Some(parent_id) = occurrence.parent_occurrence_id.as_deref() {
+                let parent = occurrences.get(parent_id).ok_or_else(|| {
+                    AssemblyValidationError::MissingParent {
+                        occurrence_id: occurrence.source_id.clone(),
+                        parent_id: parent_id.to_owned(),
+                    }
+                })?;
+                let parent_definition = definition_by_id
+                    .get(parent.definition_id.as_str())
+                    .expect("validated parent definition exists");
+                if parent_definition.kind != CadDefinitionKind::Assembly {
+                    return Err(AssemblyValidationError::ParentIsNotAssembly {
+                        occurrence_id: occurrence.source_id.clone(),
+                        parent_id: parent_id.to_owned(),
+                    });
+                }
+            }
+        }
+
+        let parent_ids: HashSet<_> = self
+            .occurrences
+            .iter()
+            .filter_map(|occurrence| occurrence.parent_occurrence_id.as_deref())
+            .collect();
+        for occurrence in &self.occurrences {
+            let definition = definition_by_id
+                .get(occurrence.definition_id.as_str())
+                .expect("validated definition exists");
+            if definition.kind == CadDefinitionKind::Part
+                && parent_ids.contains(occurrence.source_id.as_str())
             {
-                return Err(AssemblyValidationError::MissingParent {
-                    occurrence_id: occurrence.source_id.clone(),
-                    parent_id: parent_id.to_owned(),
-                });
+                return Err(AssemblyValidationError::PartHasChildren(
+                    occurrence.source_id.clone(),
+                ));
             }
         }
 
@@ -228,11 +277,13 @@ mod tests {
                 ImportedDefinition {
                     source_id: "subassembly-def".to_owned(),
                     name: "Gearbox".to_owned(),
+                    kind: CadDefinitionKind::Assembly,
                     geometry_part_index: None,
                 },
                 ImportedDefinition {
                     source_id: "gear-def".to_owned(),
                     name: "Gear".to_owned(),
+                    kind: CadDefinitionKind::Part,
                     geometry_part_index: Some(0),
                 },
             ],
