@@ -1379,6 +1379,9 @@ mod tests {
             occurrences,
         });
 
+        // Reverse the records so parent entries appear after their children;
+        // depth validation must not depend on source record ordering.
+        project.cad_imports[0].occurrences.reverse();
         validate_project(&project).expect("the configured maximum hierarchy depth is accepted");
         project.cad_imports[0].occurrences.push(CadOccurrence {
             source_id: format!("assembly-{MAX_CAD_OCCURRENCE_DEPTH}"),
