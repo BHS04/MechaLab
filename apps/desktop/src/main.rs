@@ -482,6 +482,7 @@ impl MechaLabApp {
                 .map(|(index, part)| ImportedDefinition {
                     source_id: format!("flat-part:{index}"),
                     name: part.name.clone(),
+                    kind: CadDefinitionKind::Part,
                     geometry_part_index: Some(index),
                 })
                 .collect();
