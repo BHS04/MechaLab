@@ -96,9 +96,9 @@ int main(int argc, char **argv) {
         if (argc == 4) {
             char *end = nullptr;
             meters_per_unit = std::strtod(argv[3], &end);
-            if (end == argv[3] || *end != '\\0' || !std::isfinite(meters_per_unit)
+            if (end == argv[3] || *end != '\0' || !std::isfinite(meters_per_unit)
                 || meters_per_unit <= 0.0) {
-                std::fputs("tridi-step-helper: invalid fixture unit scale\\n", stderr);
+                std::fputs("tridi-step-helper: invalid fixture unit scale\n", stderr);
                 return USAGE;
             }
         }
@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
     if (argc < 2) {
         std::fputs(
             "usage: tridi-step-helper PATH [--coarse] [--only ID,...] "
-            "| PATH --xcaf SOURCE_SHA256 | --write-xcaf-test-fixture PATH\n",
+            "| PATH --xcaf SOURCE_SHA256 | --write-xcaf-test-fixture PATH [METERS_PER_UNIT]\n",
             stderr);
         return USAGE;
     }
