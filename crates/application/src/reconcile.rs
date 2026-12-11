@@ -8,9 +8,9 @@
 
 use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
 use mecha_domain::{
-    AssemblyBody, CadDefinition, CadDefinitionKind, CadImport, CadOccurrence,
-    Component, ComponentKind, ComponentSourceOccurrence, GeometryAsset, ProjectDocument,
-    ReferenceFrame, Transform,
+    AssemblyBody, CadDefinition, CadDefinitionKind, CadImport, CadOccurrence, Component,
+    ComponentKind, ComponentSourceOccurrence, GeometryAsset, ProjectDocument, ReferenceFrame,
+    Transform,
 };
 use mecha_import::{AssemblyValidationError, ImportResult, ImportedAssembly, sha256_hex};
 use mecha_project::{AssetObject, ProjectError, validate_project};
@@ -173,7 +173,9 @@ pub enum ReconciliationError {
     UnknownOccurrence(String),
     #[error("occurrence {0} has no directly correlated geometry part")]
     NoGeometryForDecision(String),
-    #[error("occurrence {0} uses non-rigid scaling that cannot be represented losslessly in the project component transform")]
+    #[error(
+        "occurrence {0} uses non-rigid scaling that cannot be represented losslessly in the project component transform"
+    )]
     NonRigidHierarchyTransform(String),
     #[error("project component {0} does not exist")]
     ComponentNotFound(Uuid),
@@ -213,7 +215,6 @@ pub(super) fn transforms_close(
     let angular_difference = 2.0 * dot.acos();
     angular_difference <= tolerance.angular_rad
 }
-
 
 fn quaternion_multiply(left: [f64; 4], right: [f64; 4]) -> [f64; 4] {
     let [x1, y1, z1, w1] = left;
@@ -274,8 +275,15 @@ fn compose_rigid(
         parent.position_m[2] + translated[2],
     ];
     let mut rotation_xyzw = quaternion_multiply(parent.rotation_xyzw, local.rotation_xyzw);
-    let norm = rotation_xyzw.iter().map(|value| value * value).sum::<f64>().sqrt();
-    if !norm.is_finite() || norm <= f64::EPSILON || position_m.iter().any(|value| !value.is_finite()) {
+    let norm = rotation_xyzw
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    if !norm.is_finite()
+        || norm <= f64::EPSILON
+        || position_m.iter().any(|value| !value.is_finite())
+    {
         return Err(ReconciliationError::NonRigidHierarchyTransform(
             occurrence_id.to_owned(),
         ));
