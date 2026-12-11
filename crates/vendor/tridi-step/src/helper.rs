@@ -85,8 +85,16 @@ fn place() -> io::Result<Place> {
     // the temp dir is everyone's: only a directory of ours alone will do
     let shared = env::temp_dir().join(format!("tridi-{}", uid()));
     let mut last = io::Error::other("no cache or temp dir");
-    for (dir, private) in cache.map(|c| (c, false)).into_iter().chain([(shared, true)]) {
-        let ready = if private { private_dir(&dir, uid()) } else { Ok(()) };
+    for (dir, private) in cache
+        .map(|c| (c, false))
+        .into_iter()
+        .chain([(shared, true)])
+    {
+        let ready = if private {
+            private_dir(&dir, uid())
+        } else {
+            Ok(())
+        };
         match ready.and_then(|()| cache_copy(&dir)) {
             Ok(p) if runs(&p)? => {
                 debug!("the helper runs from {}", p.display());
@@ -153,7 +161,11 @@ fn cache_copy(dir: &Path) -> io::Result<PathBuf> {
     )]
     let _ = fs::remove_file(&tmp);
     // O_EXCL: never through a link someone else put there
-    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o700).open(&tmp)?;
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&tmp)?;
     f.write_all(HELPER)?;
     // closed before it runs, or exec says ETXTBSY
     drop(f);
@@ -172,7 +184,10 @@ fn private_dir(dir: &Path, uid: u32) -> io::Result<()> {
     }
     let m = fs::symlink_metadata(dir)?;
     if !m.file_type().is_dir() || m.uid() != uid || m.mode() & 0o7777 != 0o700 {
-        return Err(io::Error::other(format!("{} isn't a directory of ours alone", dir.display())));
+        return Err(io::Error::other(format!(
+            "{} isn't a directory of ours alone",
+            dir.display()
+        )));
     }
     Ok(())
 }
@@ -191,8 +206,13 @@ fn runs(exe: &Path) -> io::Result<bool> {
         return Ok(false);
     };
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if out.status.code() == Some(NO_LIBRARY) || stderr.contains("error while loading shared libraries") {
-        let line = stderr.lines().next().unwrap_or("the shared libraries are missing");
+    if out.status.code() == Some(NO_LIBRARY)
+        || stderr.contains("error while loading shared libraries")
+    {
+        let line = stderr
+            .lines()
+            .next()
+            .unwrap_or("the shared libraries are missing");
         return Err(io::Error::other(format!("cannot load OpenCASCADE: {line}")));
     }
     Ok(out.status.code() == Some(USAGE))
