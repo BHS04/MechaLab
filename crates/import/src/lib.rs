@@ -770,6 +770,7 @@ fn load_step(
         occurrences.push(ImportedOccurrence {
             source_id: occurrence.source_id.clone(),
             definition_id: occurrence.definition_id.clone(),
+            name: occurrence.name.clone(),
             parent_occurrence_id: occurrence.parent_occurrence_id.clone(),
             transform: occurrence_transform(
                 occurrence.transform_local_to_parent,
