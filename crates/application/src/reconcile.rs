@@ -637,6 +637,7 @@ pub struct ReconciliationApplyResult {
     pub staged_asset_objects: Vec<AssetObject>,
     pub added_component_ids: Vec<Uuid>,
     pub updated_component_ids: Vec<Uuid>,
+    pub cad_import_id: Option<Uuid>,
 }
 
 fn validate_preview_for_apply(
@@ -655,6 +656,13 @@ fn validate_preview_for_apply(
     {
         return Err(ReconciliationError::PreviewMismatch(
             "source document fingerprint does not match".to_owned(),
+        ));
+    }
+    if import.format == mecha_domain::GeometryFormat::Step
+        && import.assembly.as_ref() != Some(assembly)
+    {
+        return Err(ReconciliationError::PreviewMismatch(
+            "STEP import result does not contain this exact source assembly".to_owned(),
         ));
     }
     if preview.entries.len() != assembly.occurrences.len() {
@@ -874,7 +882,9 @@ pub fn apply_reconciliation_preview(
                 required_part_indices.insert(*geometry_part_index);
             }
             ReconciliationDisposition::Planned(
-                ReconciliationAction::Keep { .. } | ReconciliationAction::UpdatePlacement { .. },
+                ReconciliationAction::Keep { .. }
+                | ReconciliationAction::UpdatePlacement { .. }
+                | ReconciliationAction::PreserveHierarchyNode,
             ) => {}
             ReconciliationDisposition::Unresolved(_) => {
                 unreachable!("validate_preview_for_apply rejects unresolved entries")
@@ -882,9 +892,50 @@ pub fn apply_reconciliation_preview(
         }
     }
 
+    let cad_import = if import.assembly.is_some() {
+        Some(CadImport {
+            id: Uuid::new_v4(),
+            source_file_name: source_file_name.trim().to_owned(),
+            source_format: import.format,
+            source_sha256: import.source_sha256.clone(),
+            source_byte_length: import.source_bytes.len() as u64,
+            source_unit: import.source_unit,
+            source_up_axis: import.source_up_axis,
+            importer: import.importer.clone(),
+            importer_version: import.importer_version.clone(),
+            warnings: import.warnings.clone(),
+            definitions: assembly
+                .definitions
+                .iter()
+                .map(|definition| CadDefinition {
+                    source_id: definition.source_id.clone(),
+                    name: definition.name.clone(),
+                    kind: definition.kind,
+                    geometry_sha256: definition
+                        .geometry_part_index
+                        .map(|index| sha256_hex(&import.parts[index].mesh_bytes)),
+                })
+                .collect(),
+            occurrences: assembly
+                .occurrences
+                .iter()
+                .map(|occurrence| CadOccurrence {
+                    source_id: occurrence.source_id.clone(),
+                    definition_id: occurrence.definition_id.clone(),
+                    parent_occurrence_id: occurrence.parent_occurrence_id.clone(),
+                    name: occurrence.name.clone(),
+                    transform_local_to_parent: occurrence.transform.clone(),
+                })
+                .collect(),
+        })
+    } else {
+        None
+    };
+    let cad_import_id = cad_import.as_ref().map(|record| record.id);
+
     let mut assets_by_part = HashMap::with_capacity(required_part_indices.len());
     let mut objects_by_hash = std::collections::BTreeMap::new();
-    if !required_part_indices.is_empty() {
+    if cad_import.is_some() || !required_part_indices.is_empty() {
         let source_object = AssetObject::from_bytes(import.source_bytes.clone());
         objects_by_hash.insert(source_object.sha256.clone(), source_object);
     }
@@ -918,19 +969,43 @@ pub fn apply_reconciliation_preview(
 
     let mut registered_parts = HashSet::new();
     let mut commands = Vec::new();
+    if let Some(cad_import) = &cad_import {
+        commands.push(DocumentCommand::AddCadImport {
+            cad_import: Box::new(cad_import.clone()),
+        });
+    }
     let mut added_component_ids = Vec::new();
     let mut updated_component_ids = Vec::new();
     let mut grounded_available = project.bodies.is_empty();
 
     for entry in &preview.entries {
+        let source_occurrence = cad_import_id.map(|cad_import_id| {
+            ComponentSourceOccurrence {
+                cad_import_id,
+                occurrence_source_id: entry.occurrence_id.clone(),
+            }
+        });
         match &entry.disposition {
-            ReconciliationDisposition::Planned(ReconciliationAction::Keep { .. }) => {}
+            ReconciliationDisposition::Planned(ReconciliationAction::PreserveHierarchyNode) => {}
+            ReconciliationDisposition::Planned(ReconciliationAction::Keep { component_id }) => {
+                if let Some(source_occurrence) = source_occurrence {
+                    commands.push(DocumentCommand::SetComponentSourceOccurrence {
+                        component_id: *component_id,
+                        source_occurrence: Some(source_occurrence),
+                    });
+                    updated_component_ids.push(*component_id);
+                }
+            }
             ReconciliationDisposition::Planned(ReconciliationAction::UpdatePlacement {
                 component_id,
             }) => {
                 commands.push(DocumentCommand::SetComponentTransform {
                     component_id: *component_id,
                     transform: entry.incoming_transform.clone(),
+                });
+                commands.push(DocumentCommand::SetComponentSourceOccurrence {
+                    component_id: *component_id,
+                    source_occurrence,
                 });
                 updated_component_ids.push(*component_id);
             }
@@ -950,6 +1025,7 @@ pub fn apply_reconciliation_preview(
                     .expect("required geometry assets are staged");
                 component.kind = ComponentKind::Part;
                 component.geometry_asset_id = Some(asset.id);
+                component.source_occurrence = source_occurrence;
                 component.transform = entry.incoming_transform.clone();
                 let asset_record = if registered_parts.insert(*geometry_part_index) {
                     Some(Box::new(asset.clone()))
@@ -979,11 +1055,12 @@ pub fn apply_reconciliation_preview(
                 } else {
                     entry.display_name.trim().to_owned()
                 };
-                let component = Component::imported_part(
+                let mut component = Component::imported_part(
                     component_name.clone(),
                     asset.id,
                     entry.incoming_transform.clone(),
                 );
+                component.source_occurrence = source_occurrence;
                 let body = AssemblyBody::new(
                     format!("{component_name} body"),
                     component.id,
@@ -1005,13 +1082,13 @@ pub fn apply_reconciliation_preview(
             }
         }
     }
-
     let receipt = session.execute_batch(commands, expected_revision)?;
     Ok(ReconciliationApplyResult {
         receipt,
         staged_asset_objects: objects_by_hash.into_values().collect(),
         added_component_ids,
         updated_component_ids,
+        cad_import_id,
     })
 }
 
