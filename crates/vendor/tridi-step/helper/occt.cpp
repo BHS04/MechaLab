@@ -15,6 +15,7 @@
 #include <Quantity_Color.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
+#include <StepData_StepModel.hxx>
 #include <STEPControl_Reader.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Version.hxx>
@@ -1050,6 +1051,17 @@ extern "C" int tridi_step_write_xcaf_test_fixture(const char *path, double meter
         STEPCAFControl_Writer writer;
         writer.SetNameMode(Standard_True);
         writer.SetColorMode(Standard_True);
+        // The XCAF document's local unit controls how source geometry is
+        // interpreted, but STEP's write unit is a separate model setting.
+        // Explicitly set it so a requested centimeter fixture is not silently
+        // emitted as millimeters by OCCT's default global WriteUnit setting.
+        auto step_model = occ::down_cast<StepData_StepModel>(
+            writer.ChangeWriter().WS()->Model());
+        if (step_model.IsNull()) {
+            std::fprintf(stderr, "could not access generated STEP model\n");
+            return WRITE;
+        }
+        step_model->SetWriteLengthUnit(meters_per_unit * 1000.0);
         if (!writer.Transfer(document, STEPControl_AsIs)
             || writer.Write(path) != IFSelect_RetDone) {
             std::fprintf(stderr, "could not write generated STEP/XCAF fixture\n");
