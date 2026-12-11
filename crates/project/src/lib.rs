@@ -380,6 +380,13 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             )));
         }
 
+        if cad_import.definitions.is_empty() || cad_import.occurrences.is_empty() {
+            return Err(ProjectError::InvalidProject(format!(
+                "CAD import {} has no definition or occurrence records",
+                cad_import.id
+            )));
+        }
+
         let mut definitions = HashMap::with_capacity(cad_import.definitions.len());
         for definition in &cad_import.definitions {
             if definition.source_id.trim().is_empty() {
@@ -431,6 +438,17 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 &occurrence.transform_local_to_parent,
                 &format!("CAD occurrence {}", occurrence.source_id),
             )?;
+            if occurrence
+                .transform_local_to_parent
+                .scale
+                .iter()
+                .any(|scale| (*scale - 1.0).abs() > 1.0e-9)
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "CAD occurrence {} has a non-rigid scale",
+                    occurrence.source_id
+                )));
+            }
             if !definitions.contains_key(occurrence.definition_id.as_str()) {
                 return Err(ProjectError::InvalidProject(format!(
                     "CAD occurrence {} references missing definition {}",
