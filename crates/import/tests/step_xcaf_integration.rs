@@ -129,7 +129,6 @@ fn repeated_step_part_uses_share_geometry_but_keep_distinct_occurrence_paths() {
     }
 }
 
-
 #[cfg(feature = "step-test-fixtures")]
 #[test]
 fn generated_nested_repeated_multi_solid_multi_root_step_fixture_roundtrips() {
@@ -259,8 +258,5 @@ fn generated_nested_repeated_multi_solid_multi_root_step_fixture_roundtrips() {
         .expect("independent part definition exists");
     assert_eq!(loose_definition.kind, CadDefinitionKind::Part);
     assert!(loose_definition.geometry_part_index.is_some());
-    assert_ne!(
-        loose_definition.geometry_part_index,
-        Some(gear_part_index)
-    );
+    assert_ne!(loose_definition.geometry_part_index, Some(gear_part_index));
 }
