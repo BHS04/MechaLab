@@ -193,20 +193,20 @@ pub fn build_reconciliation_preview(
     tolerance.validate()?;
     assembly.validate(import.parts.len())?;
 
-    let occurrence_ids: HashSet<&str> = assembly
+    let occurrence_ids: HashSet<String> = assembly
         .occurrences
         .iter()
-        .map(|occurrence| occurrence.source_id.as_str())
+        .map(|occurrence| occurrence.source_id.clone())
         .collect();
     let mut decisions_by_occurrence = HashMap::with_capacity(decisions.len());
     for decision in decisions {
-        if !occurrence_ids.contains(decision.occurrence_id.as_str()) {
+        if !occurrence_ids.contains(&decision.occurrence_id) {
             return Err(ReconciliationError::UnknownOccurrence(
                 decision.occurrence_id.clone(),
             ));
         }
         if decisions_by_occurrence
-            .insert(decision.occurrence_id.as_str(), decision.target)
+            .insert(decision.occurrence_id.clone(), decision.target)
             .is_some()
         {
             return Err(ReconciliationError::DuplicateDecision(
@@ -225,10 +225,10 @@ pub fn build_reconciliation_preview(
         .iter()
         .map(|asset| (asset.id, asset))
         .collect();
-    let definition_by_id: HashMap<&str, _> = assembly
+    let definition_by_id: HashMap<String, _> = assembly
         .definitions
         .iter()
-        .map(|definition| (definition.source_id.as_str(), definition))
+        .map(|definition| (definition.source_id.clone(), definition))
         .collect();
     // A definition can have many occurrences; hash each imported geometry
     // part once rather than re-hashing the full mesh for every placement.
@@ -242,7 +242,9 @@ pub fn build_reconciliation_preview(
     let mut entries = Vec::with_capacity(assembly.occurrences.len());
 
     for occurrence in &assembly.occurrences {
-        let definition = definition_by_id[occurrence.definition_id.as_str()];
+        let definition = definition_by_id
+            .get(&occurrence.definition_id)
+            .expect("assembly validation guarantees referenced definitions exist");
         let geometry_part_index = definition.geometry_part_index;
         let incoming_mesh_sha256 =
             geometry_part_index.map(|index| part_mesh_sha256[index].as_str());
@@ -265,7 +267,7 @@ pub fn build_reconciliation_preview(
             .unwrap_or_default();
 
         let disposition = if let Some(target) =
-            decisions_by_occurrence.get(occurrence.source_id.as_str())
+            decisions_by_occurrence.get(&occurrence.source_id)
         {
             if occurrence.parent_occurrence_id.is_some() {
                 return Err(ReconciliationError::NestedOccurrenceNotRepresentable(
