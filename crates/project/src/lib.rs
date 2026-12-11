@@ -508,13 +508,17 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             }
         }
 
-        let mut complete = HashSet::with_capacity(occurrences.len());
+        let mut depths: HashMap<&str, usize> = HashMap::with_capacity(occurrences.len());
         for occurrence in &cad_import.occurrences {
+            // Resolve each parent chain iteratively. Memoized node depths keep
+            // validation linear even when children appear before their parents.
+            let mut path = Vec::new();
             let mut active = HashSet::new();
             let mut current = Some(occurrence.source_id.as_str());
             let mut depth = 0_usize;
             while let Some(source_id) = current {
-                if complete.contains(source_id) {
+                if let Some(known_depth) = depths.get(source_id) {
+                    depth = *known_depth;
                     break;
                 }
                 if !active.insert(source_id) {
@@ -523,6 +527,12 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                         cad_import.id, source_id
                     )));
                 }
+                path.push(source_id);
+                current = occurrences
+                    .get(source_id)
+                    .and_then(|node| node.parent_occurrence_id.as_deref());
+            }
+            for source_id in path.into_iter().rev() {
                 depth += 1;
                 if depth > MAX_CAD_OCCURRENCE_DEPTH {
                     return Err(ProjectError::InvalidProject(format!(
@@ -530,11 +540,8 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                         cad_import.id, MAX_CAD_OCCURRENCE_DEPTH
                     )));
                 }
-                current = occurrences
-                    .get(source_id)
-                    .and_then(|node| node.parent_occurrence_id.as_deref());
+                depths.insert(source_id, depth);
             }
-            complete.extend(active);
         }
 
         cad_imports_by_id.insert(cad_import.id, (cad_import, definitions, occurrences));
