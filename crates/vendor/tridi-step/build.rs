@@ -23,6 +23,7 @@ const LIBS: &[&str] = &[
     "TKTopAlgo",
     "TKShHealing",
     "TKMesh",
+    "TKPrim",
     "TKXSBase",
     "TKLCAF",
     "TKCAF",
@@ -48,7 +49,6 @@ const STATIC_EXTRA: &[&str] = &[
     "TKHLR",
     "TKBool",
     "TKBO",
-    "TKPrim",
 ];
 
 /// The OpenCASCADE the helper is built against: its headers, and the
