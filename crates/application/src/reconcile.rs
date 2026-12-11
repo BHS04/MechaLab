@@ -447,15 +447,18 @@ fn validate_mesh_payload(part: &mecha_import::ImportedPart) -> bool {
     }
 
     let vertex_end = 24 + vertex_bytes;
-    if bytes[24..vertex_end]
-        .chunks_exact(4)
-        .any(|chunk| !f32::from_le_bytes(chunk.try_into().expect("fixed float slice")).is_finite())
+    let vertex_chunks = bytes[24..vertex_end].as_chunks::<4>().0;
+    if vertex_chunks
+        .iter()
+        .any(|chunk| !f32::from_le_bytes(**chunk).is_finite())
     {
         return false;
     }
-    if bytes[vertex_end..].chunks_exact(4).any(|chunk| {
-        u32::from_le_bytes(chunk.try_into().expect("fixed index slice")) as u64 >= vertex_count
-    }) {
+    let index_chunks = bytes[vertex_end..].as_chunks::<4>().0;
+    if index_chunks
+        .iter()
+        .any(|chunk| u32::from_le_bytes(**chunk) as u64 >= vertex_count)
+    {
         return false;
     }
 
