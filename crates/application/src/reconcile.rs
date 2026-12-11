@@ -773,11 +773,9 @@ fn validate_preview_for_apply(
                 let component = components_by_id
                     .get(component_id)
                     .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
-                if occurrence.parent_occurrence_id.is_some()
-                    || !selected_components.insert(*component_id)
-                {
+                if !selected_components.insert(*component_id) {
                     return Err(ReconciliationError::PreviewMismatch(format!(
-                        "component {component_id} is mapped more than once or through a nested occurrence"
+                        "component {component_id} is mapped more than once"
                     )));
                 }
                 let incoming_index = part_index.ok_or_else(|| {
@@ -811,7 +809,7 @@ fn validate_preview_for_apply(
                 let component = components_by_id
                     .get(component_id)
                     .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
-                if occurrence.parent_occurrence_id.is_some()
+                if !selected_components.insert(*component_id)
                     || part_index != Some(*geometry_part_index)
                 {
                     return Err(ReconciliationError::PreviewMismatch(format!(
