@@ -4,7 +4,10 @@
 //! Readers never write into the project. They return an import result that the
 //! application validates, previews, and commits as one command transaction.
 
-use mecha_domain::{GeometryFormat, LengthUnit, Transform, UpAxis};
+pub mod assembly;
+
+pub use assembly::{\n    AssemblyValidationError, ImportedAssembly, ImportedDefinition, ImportedOccurrence,\n};
+\nuse mecha_domain::{GeometryFormat, LengthUnit, Transform, UpAxis};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
