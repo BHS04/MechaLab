@@ -85,10 +85,29 @@ pub fn load_xcaf_bundle(
         })?;
 
     let output_reader = thread::spawn(move || {
-        let mut limited = stdout.take(MAX_FRAME_BYTES + 1);
         let mut bytes = Vec::new();
-        limited.read_to_end(&mut bytes)?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FRAME_BYTES {
+        let mut buffer = [0_u8; 64 * 1024];
+        let mut exceeded_limit = false;
+        loop {
+            let count = stdout.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            if exceeded_limit {
+                continue;
+            }
+            let next_length = bytes
+                .len()
+                .checked_add(count)
+                .ok_or_else(|| io::Error::other("STEP/XCAF helper output length overflow"))?;
+            if u64::try_from(next_length).unwrap_or(u64::MAX) > MAX_FRAME_BYTES {
+                bytes.clear();
+                exceeded_limit = true;
+            } else {
+                bytes.extend_from_slice(&buffer[..count]);
+            }
+        }
+        if exceeded_limit {
             return Err(io::Error::other("STEP/XCAF helper output exceeds 1 GiB"));
         }
         Ok(bytes)
