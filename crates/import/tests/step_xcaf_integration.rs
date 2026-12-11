@@ -265,7 +265,6 @@ fn generated_nested_repeated_multi_solid_multi_root_step_fixture_roundtrips() {
     assert_ne!(loose_definition.geometry_part_index, Some(gear_part_index));
 }
 
-
 #[cfg(feature = "step-test-fixtures")]
 #[test]
 fn generated_centimeter_step_fixture_converts_mesh_and_occurrence_units_once() {
