@@ -465,7 +465,8 @@ pub fn build_reconciliation_preview(
                         .geometry_asset_id
                         .and_then(|asset_id| asset_by_id.get(&asset_id))
                         .map(|asset| asset.mesh_sha256.as_str());
-                    let geometry_unchanged = existing_mesh_sha256 == incoming_mesh_sha256;
+                    let geometry_unchanged = component.kind == ComponentKind::Part
+                        && existing_mesh_sha256 == incoming_mesh_sha256;
                     let placement_unchanged =
                         transforms_close(&component.transform, incoming_transform, tolerance);
 
@@ -766,7 +767,8 @@ fn validate_preview_for_apply(
                     .geometry_asset_id
                     .and_then(|asset_id| assets_by_id.get(&asset_id))
                     .map(|asset| asset.mesh_sha256.as_str());
-                if existing_hash != Some(incoming_hash.as_str())
+                if component.kind != ComponentKind::Part
+                    || existing_hash != Some(incoming_hash.as_str())
                     || !transforms_close(
                         &component.transform,
                         &entry.incoming_transform,
@@ -800,7 +802,8 @@ fn validate_preview_for_apply(
                     .geometry_asset_id
                     .and_then(|asset_id| assets_by_id.get(&asset_id))
                     .map(|asset| asset.mesh_sha256.as_str());
-                if existing_hash != Some(incoming_hash.as_str())
+                if component.kind != ComponentKind::Part
+                    || existing_hash != Some(incoming_hash.as_str())
                     || transforms_close(
                         &component.transform,
                         &entry.incoming_transform,
@@ -834,7 +837,9 @@ fn validate_preview_for_apply(
                     .geometry_asset_id
                     .and_then(|asset_id| assets_by_id.get(&asset_id))
                     .map(|asset| asset.mesh_sha256.as_str());
-                let actually_changed = existing_hash != Some(incoming_hash.as_str());
+                let actually_changed =
+                    component.kind != ComponentKind::Part
+                        || existing_hash != Some(incoming_hash.as_str());
                 let actually_moved = !transforms_close(
                     &component.transform,
                     &entry.incoming_transform,
@@ -1649,6 +1654,39 @@ mod tests {
             .undo(session.revision())
             .expect("replacement should restore the previous component and asset");
         assert_eq!(session.document(), &original);
+    }
+
+    #[test]
+    fn mapping_geometry_bearing_reference_retypes_it_as_a_part_and_undo_restores_kind() {
+        let (mut project, import, assembly) =
+            fixture(b"same mesh", b"source bytes", Transform::identity());
+        let original = project.components[0].clone();
+        project.components[0].kind = ComponentKind::Reference;
+        let reviewed = preview(
+            &project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::ExistingComponent(original.id)),
+        )
+        .expect("reference component can be explicitly mapped");
+        assert!(matches!(
+            reviewed.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry {
+                placement_changed: false,
+                ..
+            })
+        ));
+
+        let mut session = DocumentSession::new_clean(project.clone()).unwrap();
+        let applied = apply(&mut session, 0, &import, &assembly, &reviewed)
+            .expect("explicit mapping retypes the component transactionally");
+        assert_eq!(session.document().components[0].kind, ComponentKind::Part);
+        assert_eq!(session.document().components[0].id, original.id);
+
+        session.undo(1).expect("undo restores original component kind");
+        assert_eq!(session.document(), &project);
+        assert_eq!(project.components[0].kind, ComponentKind::Reference);
+        assert_eq!(applied.updated_component_ids, vec![original.id]);
     }
 
     #[test]
