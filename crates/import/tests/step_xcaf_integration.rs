@@ -289,7 +289,12 @@ fn generated_centimeter_step_fixture_converts_mesh_and_occurrence_units_once() {
     .expect("centimeter STEP file imports through production XCAF path");
     let _ = std::fs::remove_file(&path);
 
-    assert_eq!(result.source_unit, LengthUnit::Centimeter);
+    assert_eq!(
+        result.source_unit,
+        LengthUnit::Centimeter,
+        "source unit mismatch; importer warnings: {:?}",
+        result.warnings
+    );
     assert!(result.warnings.iter().any(|warning| {
         warning.contains("Declared STEP length units:")
             && warning.to_ascii_lowercase().contains("centi")
