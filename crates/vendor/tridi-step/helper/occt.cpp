@@ -424,7 +424,7 @@ std::string label_entry(const TDF_Label &label) {
 std::string label_name(const TDF_Label &label) {
     Handle(TDataStd_Name) attribute;
     if (label.FindAttribute(TDataStd_Name::GetID(), attribute)) {
-        TCollection_AsciiString text(attribute->Get(), '?');
+        TCollection_AsciiString text(attribute->Get());
         if (!text.IsEmpty()) {
             return text.ToCString();
         }
