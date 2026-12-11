@@ -879,13 +879,15 @@ extern "C" int tridi_step_xcaf_bundle(
 }
 
 
+constexpr int XCAF_FIXTURE_USAGE = 64;
+
 // Test-only fixture generator. It deliberately writes a real STEP/XCAF
 // assembly: one root assembly instantiates the same subassembly twice; that
 // subassembly contains one multi-solid part definition. A second free part
 // provides an independent root shape for multiple-root coverage.
 extern "C" int tridi_step_write_xcaf_test_fixture(const char *path) {
     if (path == nullptr || *path == '\0') {
-        return USAGE;
+        return XCAF_FIXTURE_USAGE;
     }
     try {
         Handle(TDocStd_Document) document;
