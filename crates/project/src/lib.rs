@@ -925,7 +925,6 @@ mod tests {
         assert_eq!(project.components[0].source_occurrence, None);
     }
 
-
     #[test]
     fn v2_migration_adds_empty_cad_import_registry_without_changing_component_ids() {
         let project_id = Uuid::new_v4();
