@@ -2,8 +2,8 @@ use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval, OccurrenceDecision,
     ReconciliationAction, ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
-    ReconciliationTolerance, apply_reconciliation_preview,
-    apply_reconciliation_preview_with_lineage, build_reconciliation_preview,
+    ReconciliationTolerance, apply_reconciliation_preview_with_lineage,
+    build_reconciliation_preview,
 };
 use mecha_domain::{
     AssemblyBody, Component, ImportIdentityStability, JointType, LengthUnit, ProjectDocument,
