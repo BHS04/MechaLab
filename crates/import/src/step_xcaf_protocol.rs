@@ -603,10 +603,41 @@ pub fn import_step_xcaf_with_helper(
     limits: StepXcafProtocolLimits,
 ) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
     let expected_source_sha256 = crate::sha256_hex(&source_bytes);
+    let source_path_digest = source_path_digest(source_path)?;
+    if source_path_digest != expected_source_sha256 {
+        return Err(StepXcafImportError::SourceFileMismatch);
+    }
+
     let frame =
         run_step_xcaf_helper_with_limits(executable, source_path, timeout, limits)?;
+
+    // Detect replacement/edit during helper execution. The helper's manifest
+    // digest is also checked by the decoder and adapter below.
+    if source_path_digest(source_path)? != expected_source_sha256 {
+        return Err(StepXcafImportError::SourceFileMismatch);
+    }
     let bundle = decode_step_xcaf_bundle(&frame, &expected_source_sha256, limits)?;
     import_step_xcaf_bundle(bundle, source_bytes, source_file_name, limits)
+}
+
+fn source_path_digest(path: &std::path::Path) -> Result<String, StepXcafImportError> {
+    let bytes = std::fs::read(path).map_err(|error| {
+        StepXcafImportError::Process(StepXcafProcessError::SourceFile {
+            path: path.display().to_string(),
+            message: error.to_string(),
+        })
+    })?;
+    if bytes.is_empty() {
+        return Err(StepXcafImportError::EmptySource);
+    }
+    if bytes.len() as u64 > crate::MAX_SOURCE_BYTES {
+        return Err(StepXcafImportError::Import(
+            crate::ImportError::SourceTooLarge {
+                limit: crate::MAX_SOURCE_BYTES,
+            },
+        ));
+    }
+    Ok(crate::sha256_hex(&bytes))
 }
 
 /// Adapter error after the bounded XCAF frame has been decoded.
@@ -626,6 +657,8 @@ pub enum StepXcafImportError {
     UnsupportedCoordinateConvention(String),
     #[error("STEP/XCAF source bytes do not match the manifest fingerprint")]
     SourceDigestMismatch,
+    #[error("STEP source file changed after the application staged its source bytes")]
+    SourceFileMismatch,
     #[error("STEP/XCAF source file is empty")]
     EmptySource,
     #[error("STEP/XCAF source filename must be a non-empty basename: {0}")]
@@ -1482,6 +1515,70 @@ mod tests {
             Err(StepXcafProcessError::EmptySource)
         ));
         std::fs::remove_file(helper).unwrap();
+        std::fs::remove_file(source).unwrap();
+    }
+
+    #[test]
+    fn protocol_output_limit_includes_fixed_and_per_record_frame_headers() {
+        let limits = StepXcafProtocolLimits {
+            max_total_payload_bytes: 1000,
+            max_geometry_records: 3,
+            ..StepXcafProtocolLimits::default()
+        };
+        assert_eq!(limits.max_frame_bytes(), Some(1060));
+        assert_eq!(StepXcafProtocolLimits::default().max_frame_bytes(), Some(
+            2 * 1024 * 1024 * 1024 + 24 + 12 * 100_000
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn high_level_helper_import_verifies_the_source_file_and_adapts_one_bundle() {
+        let source_bytes = b"exact source file staged by application".to_vec();
+        let source = temporary_source(&source_bytes);
+        let source_digest = crate::sha256_hex(&source_bytes);
+        let frame_bytes = wire(&source_digest);
+        let frame_path = temporary_source(&frame_bytes);
+        let helper_script = format!(
+            "#!/bin/sh\n[ \"$1\" = \"--input\" ] || exit 2\ncat \"{}\"\n",
+            frame_path.display()
+        );
+        let helper = temporary_helper(&helper_script);
+
+        let (import, assembly) = import_step_xcaf_with_helper(
+            &helper,
+            &source,
+            source_bytes.clone(),
+            "gearbox.step",
+            std::time::Duration::from_secs(2),
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("helper frame should decode and adapt");
+
+        assert_eq!(import.source_bytes, source_bytes);
+        assert_eq!(import.source_sha256, source_digest);
+        assert_eq!(assembly.definitions.len(), 2);
+        assert_eq!(assembly.occurrences.len(), 3);
+
+        std::fs::remove_file(helper).unwrap();
+        std::fs::remove_file(frame_path).unwrap();
+        std::fs::remove_file(source).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn high_level_helper_import_rejects_source_bytes_that_differ_from_source_path() {
+        let source = temporary_source(b"file content");
+        let error = import_step_xcaf_with_helper(
+            std::path::Path::new("/does/not/exist"),
+            &source,
+            b"different staged content".to_vec(),
+            "gearbox.step",
+            std::time::Duration::from_secs(2),
+            StepXcafProtocolLimits::default(),
+        )
+        .expect_err("source digest mismatch must fail before launching helper");
+        assert!(matches!(error, StepXcafImportError::SourceFileMismatch));
         std::fs::remove_file(source).unwrap();
     }
 
