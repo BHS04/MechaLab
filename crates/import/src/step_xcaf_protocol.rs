@@ -1982,6 +1982,66 @@ mod tests {
 
     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
     #[test]
+    fn bundled_native_helper_preserves_a_real_step_assembly_with_reused_part_geometry() {
+        use std::process::Command;
+
+        const HELPER_BYTES: &[u8] = include_bytes!(env!("MECHALAB_STEP_XCAF_HELPER"));
+        let helper = StagedStepHelper::create(HELPER_BYTES).expect("stage native helper");
+        let source = temporary_source(b"fixture placeholder");
+        std::fs::remove_file(&source).expect("remove placeholder before STEP fixture write");
+
+        let status = Command::new(&helper.path)
+            .arg("--write-test-fixture")
+            .arg(&source)
+            .status()
+            .expect("launch OCCT fixture writer");
+        assert!(status.success(), "OCCT STEP fixture writer exited with {status}");
+
+        let source_bytes = std::fs::read(&source).expect("read generated STEP fixture");
+        assert!(!source_bytes.is_empty());
+        let (import, assembly) = import_step_xcaf_with_bundled_helper(
+            &source,
+            source_bytes.clone(),
+            "reused-part-assembly.step",
+            std::time::Duration::from_secs(30),
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("native helper should import its generated STEP assembly");
+
+        assert_eq!(import.source_bytes, source_bytes);
+        assert_eq!(import.format, mecha_domain::GeometryFormat::Step);
+        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
+        assert_eq!(import.parts.len(), 1);
+        assert!(import.parts[0].vertex_count >= 36);
+        assert_eq!(assembly.definitions.len(), 2);
+        assert_eq!(assembly.occurrences.len(), 3);
+
+        let child_occurrences: Vec<_> = assembly
+            .occurrences
+            .iter()
+            .filter(|occurrence| occurrence.parent_occurrence_id.is_some())
+            .collect();
+        assert_eq!(child_occurrences.len(), 2);
+        assert_eq!(
+            child_occurrences[0].definition_id,
+            child_occurrences[1].definition_id
+        );
+        assert_ne!(
+            child_occurrences[0].source_id,
+            child_occurrences[1].source_id
+        );
+        let x_positions: Vec<f64> = child_occurrences
+            .iter()
+            .map(|occurrence| occurrence.transform.position_m[0])
+            .collect();
+        assert!(x_positions.iter().any(|x| (x - 0.02).abs() < 1.0e-8));
+        assert!(x_positions.iter().any(|x| (x + 0.02).abs() < 1.0e-8));
+
+        std::fs::remove_file(source).expect("remove generated STEP fixture");
+    }
+
+    #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+    #[test]
     fn bundled_native_helper_builds_launches_and_reports_invalid_step_input() {
         let source_bytes = b"this is not a STEP exchange file".to_vec();
         let source = temporary_source(&source_bytes);
