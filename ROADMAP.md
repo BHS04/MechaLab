@@ -44,7 +44,8 @@ Achievements:
 - [x] Desktop component insertion and Undo/Redo use the application command path rather than mutating document records directly.
 - [x] Add the lineage-aware reconciliation apply service and atomic import approval path.
 - [x] Connect the desktop preview to explicit create-new/update-existing lineage selection, source identity policy disclosure, and approval controls.
-- [ ] Add complete removal/dependency preview and approval; keep removals disabled until dependency impacts can be represented safely.
+- [x] Add explicit non-destructive import-ownership detachment with dependency counts, checkbox approval, and backend protection for components, geometry, bodies, frames, and joints.
+- [ ] Implement source-complete destructive CAD removal planning separately, with dependency migration/retargeting and explicit delete confirmation; current detachment must never be interpreted as CAD deletion.
 - [ ] Expand the application services with domain queries, change notifications, and transaction participants as geometry, assembly, and simulation operations arrive.
 - [ ] CI runs formatting, linting, and tests.
 
