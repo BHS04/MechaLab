@@ -1172,7 +1172,7 @@ mod tests {
     fn v1_starter_project_migrates() {
         let contents = include_str!("../../../examples/desktop-foundation/sample-project.json");
         let project = deserialize_project(contents).expect("migrate starter");
-        assert_eq!(project.schema_version, 4);
+        assert_eq!(project.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(project.name, "Starter Rover");
     }
 }
