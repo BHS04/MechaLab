@@ -2073,8 +2073,7 @@ mod tests {
         assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
         assert!(
             import.source_file_length_units.iter().any(|unit| {
-                unit.name.contains("MILLI")
-                    && (unit.meters_per_unit - 0.001).abs() < 1.0e-12
+                unit.name.contains("MILLI") && (unit.meters_per_unit - 0.001).abs() < 1.0e-12
             }),
             "native helper must preserve original file-unit contexts: {:?}",
             import.source_file_length_units
