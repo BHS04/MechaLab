@@ -1001,8 +1001,7 @@ fn apply_command(
                         lineage.id
                     ))
                 })?;
-            let previous =
-                std::mem::replace(&mut document.import_lineages[index], lineage.clone());
+            let previous = std::mem::replace(&mut document.import_lineages[index], lineage.clone());
             let mut affected_ids = import_lineage_affected_ids(&previous);
             for id in import_lineage_affected_ids(&lineage) {
                 if !affected_ids.contains(&id) {
@@ -1247,9 +1246,13 @@ mod tests {
         assert!(update.changed);
         assert_eq!(session.document().import_lineages, vec![second]);
 
-        session.undo(session.revision()).expect("update should undo");
+        session
+            .undo(session.revision())
+            .expect("update should undo");
         assert_eq!(session.document().import_lineages, vec![first.clone()]);
-        session.redo(session.revision()).expect("update should redo");
+        session
+            .redo(session.revision())
+            .expect("update should redo");
         assert_eq!(session.document().import_lineages[0].approved_revision, 2);
 
         session
@@ -1261,7 +1264,9 @@ mod tests {
         assert!(session.document().import_lineages.is_empty());
         assert_eq!(session.document().components.len(), 1);
 
-        session.undo(session.revision()).expect("detach should undo");
+        session
+            .undo(session.revision())
+            .expect("detach should undo");
         assert_eq!(session.document().import_lineages[0].id, lineage_id);
         assert_eq!(session.document().components.len(), 1);
     }
@@ -1271,7 +1276,9 @@ mod tests {
         let mut session = new_session();
         let component = Component::placeholder("Unregistered target");
         let mut lineage = test_import_lineage(Uuid::new_v4());
-        lineage.mappings.retain(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence);
+        lineage
+            .mappings
+            .retain(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence);
         let before = session.document().clone();
 
         let error = session
