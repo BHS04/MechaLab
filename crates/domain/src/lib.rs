@@ -209,6 +209,10 @@ pub enum ImportEntityKind {
 pub struct ImportIdentityMapping {
     pub source_id: String,
     pub entity_kind: ImportEntityKind,
+    /// For an occurrence, the reusable definition source ID it instantiates.
+    /// Definitions themselves must leave this unset.
+    #[serde(default)]
+    pub definition_source_id: Option<String>,
     #[serde(default)]
     pub component_id: Option<Uuid>,
     #[serde(default)]
