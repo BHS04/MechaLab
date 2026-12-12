@@ -1,14 +1,14 @@
-//! Bounded decoder for the versioned STEP/XCAF helper protocol.
+//! Bounded decoder for the versioned OCCT/XCAF STEP and IGES helper protocol.
 //!
-//! This module is an isolated protocol proof of concept. It does not launch an
-//! OCCT helper or change the production STEP importer.
+//! The protocol supports STEP and IGES XCAF manifests. Native helper execution
+//! remains opt-in and does not replace the legacy geometry-only STEP reader.
 
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
 const MAGIC: &[u8; 8] = b"MLXCAF01";
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 const MESH_MAGIC: &[u8; 8] = b"MLMESH01";
 const MESH_HEADER_BYTES: usize = 24;
 
@@ -69,6 +69,7 @@ pub struct StepXcafGeometryPayload {
 #[serde(deny_unknown_fields)]
 pub struct StepXcafManifest {
     pub protocol_version: u32,
+    pub source_format: XcafSourceFormat,
     pub source_document_sha256: String,
     pub backend: StepXcafBackend,
     pub step_schema: Option<String>,
@@ -93,6 +94,13 @@ pub struct StepXcafBackend {
 pub struct StepXcafFileUnit {
     pub name: String,
     pub meters_per_unit: f64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum XcafSourceFormat {
+    Step,
+    Iges,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
@@ -1287,7 +1295,10 @@ pub fn import_step_xcaf_bundle(
         manifest.protocol_version, manifest.backend.occt_version, manifest.backend.helper_version
     );
     let import = crate::ImportResult {
-        format: GeometryFormat::Step,
+        format: match manifest.source_format {
+            XcafSourceFormat::Step => GeometryFormat::Step,
+            XcafSourceFormat::Iges => GeometryFormat::Iges,
+        },
         source_bytes,
         source_sha256,
         source_unit,
@@ -1300,7 +1311,7 @@ pub fn import_step_xcaf_bundle(
             })
             .collect(),
         source_up_axis: UpAxis::Z,
-        importer: "mecha-step-xcaf".to_owned(),
+        importer: "mecha-occt-xcaf".to_owned(),
         importer_version,
         warnings,
         parts,
