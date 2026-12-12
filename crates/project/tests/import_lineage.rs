@@ -349,7 +349,7 @@ fn excessive_source_file_length_unit_contexts_are_rejected() {
 
 #[test]
 fn schema_v4_migration_rejects_unexpected_v5_unit_metadata() {
-    let mut project = project_with_lineage();
+    let project = project_with_lineage();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
     value["schema_version"] = serde_json::Value::from(4);
     assert!(matches!(
