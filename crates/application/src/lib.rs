@@ -568,15 +568,45 @@ pub fn commit_import_approval(
                     ))
                     .into());
                 }
-                if commands.iter().any(|command| {
-                    matches!(
-                        command,
-                        DocumentCommand::RemoveComponent { component_id: removed }
-                            if removed == component_id
-                    )
-                }) {
+                let body_ids: HashSet<Uuid> = session
+                    .document()
+                    .bodies
+                    .iter()
+                    .filter(|body| body.component_id == *component_id)
+                    .map(|body| body.id)
+                    .collect();
+                let frame_ids: HashSet<Uuid> = session
+                    .document()
+                    .reference_frames
+                    .iter()
+                    .filter(|frame| body_ids.contains(&frame.body_id))
+                    .map(|frame| frame.id)
+                    .collect();
+                let joint_ids: HashSet<Uuid> = session
+                    .document()
+                    .joints
+                    .iter()
+                    .filter(|joint| {
+                        body_ids.contains(&joint.body_a_id)
+                            || body_ids.contains(&joint.body_b_id)
+                    })
+                    .map(|joint| joint.id)
+                    .collect();
+                let removes_detached_dependency = commands.iter().any(|command| match command {
+                    DocumentCommand::RemoveComponent { component_id: removed }
+                    | DocumentCommand::RemoveImportedGeometry { component_id: removed } => {
+                        removed == component_id
+                    }
+                    DocumentCommand::RemoveAssemblyBody { body_id } => body_ids.contains(body_id),
+                    DocumentCommand::RemoveReferenceFrame { frame_id } => {
+                        frame_ids.contains(frame_id)
+                    }
+                    DocumentCommand::RemoveAssemblyJoint { joint_id } => joint_ids.contains(joint_id),
+                    _ => false,
+                });
+                if removes_detached_dependency {
                     return Err(ProjectError::InvalidProject(format!(
-                        "detached component {} must remain in the project",
+                        "detachment of component {} must preserve its component, geometry, bodies, frames, and dependent joints",
                         component_id
                     ))
                     .into());
