@@ -1569,7 +1569,7 @@ mod tests {
         assert!(matches!(
             error,
             SessionError::Project(ProjectError::InvalidProject(message))
-                if message.contains("must preserve its component, geometry, bodies, frames")
+                if message.contains("must not modify its component tree, geometry, bodies, frames")
         ));
         assert_eq!(session.document(), &before);
 
@@ -1584,7 +1584,7 @@ mod tests {
         assert!(matches!(
             error,
             SessionError::Project(ProjectError::InvalidProject(message))
-                if message.contains("must preserve its component, geometry, bodies, frames")
+                if message.contains("must not modify its component tree, geometry, bodies, frames")
         ));
         assert_eq!(session.document(), &before);
 
@@ -1599,7 +1599,7 @@ mod tests {
         assert!(matches!(
             error,
             SessionError::Project(ProjectError::InvalidProject(message))
-                if message.contains("must preserve its component, geometry, bodies, frames")
+                if message.contains("must not modify its component tree, geometry, bodies, frames")
         ));
         assert_eq!(session.document(), &before);
 
@@ -1616,7 +1616,7 @@ mod tests {
         assert!(matches!(
             error,
             SessionError::Project(ProjectError::InvalidProject(message))
-                if message.contains("must preserve its component, geometry, bodies, frames")
+                if message.contains("must not modify its component tree, geometry, bodies, frames")
         ));
         assert_eq!(session.document(), &before);
         assert_eq!(session.revision(), revision);
