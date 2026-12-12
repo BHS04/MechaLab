@@ -1984,6 +1984,30 @@ mod tests {
         std::fs::remove_file(source).unwrap();
     }
 
+    #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+    #[test]
+    fn bundled_native_helper_builds_launches_and_reports_invalid_step_input() {
+        let source_bytes = b"this is not a STEP exchange file".to_vec();
+        let source = temporary_source(&source_bytes);
+        let error = import_step_xcaf_with_bundled_helper(
+            &source,
+            source_bytes,
+            "invalid.step",
+            std::time::Duration::from_secs(20),
+            StepXcafProtocolLimits::default(),
+        )
+        .expect_err("invalid STEP input must be rejected by the native helper");
+
+        assert!(
+            matches!(
+                error,
+                StepXcafImportError::Process(StepXcafProcessError::Failed { .. })
+            ),
+            "unexpected native-helper failure: {error:?}"
+        );
+        std::fs::remove_file(source).unwrap();
+    }
+
     #[test]
     fn protocol_output_limit_includes_fixed_and_per_record_frame_headers() {
         let limits = StepXcafProtocolLimits {
