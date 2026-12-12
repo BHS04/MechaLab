@@ -1859,6 +1859,77 @@ mod tests {
     }
 
     #[test]
+    fn mixed_keep_and_add_occurrences_reuse_one_definition_asset() {
+        let (project, import, mut assembly) =
+            fixture(b"shared definition", b"new source bytes", Transform::identity());
+        let existing_component_id = project.components[0].id;
+        assembly.occurrences.push(ImportedOccurrence {
+            source_id: "occurrence-2".to_owned(),
+            definition_id: "definition-1".to_owned(),
+            parent_occurrence_id: None,
+            transform: Transform {
+                position_m: [0.5, 0.0, 0.0],
+                ..Transform::identity()
+            },
+        });
+        let decisions = vec![
+            OccurrenceDecision {
+                occurrence_id: "occurrence-1".to_owned(),
+                target: ReconciliationTarget::ExistingComponent(existing_component_id),
+            },
+            OccurrenceDecision {
+                occurrence_id: "occurrence-2".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+        ];
+        let reviewed = preview(&project, &import, &assembly, &decisions).unwrap();
+        assert_eq!(
+            reviewed.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::Keep {
+                component_id: existing_component_id,
+            })
+        );
+
+        let mut session = DocumentSession::new_clean(project).unwrap();
+        let lineage_id = Uuid::new_v4();
+        let result = apply_reconciliation_preview_with_lineage(
+            &mut session,
+            0,
+            &import,
+            &assembly,
+            &reviewed,
+            "shared.step",
+            lineage_approval(lineage_id, 10),
+        )
+        .expect("mixed Keep/Add for one source definition should remain coherent");
+
+        assert_eq!(result.added_component_ids.len(), 1);
+        assert_eq!(result.staged_asset_objects.len(), 1);
+        assert_eq!(session.document().components.len(), 2);
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(
+            session.document().components[0].geometry_asset_id,
+            session.document().components[1].geometry_asset_id
+        );
+        let lineage = &session.document().import_lineages[0];
+        let definition = lineage
+            .mappings
+            .iter()
+            .find(|mapping| mapping.entity_kind == ImportEntityKind::Definition)
+            .unwrap();
+        let occurrences: Vec<_> = lineage
+            .mappings
+            .iter()
+            .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
+            .collect();
+        assert_eq!(definition.geometry_asset_id, session.document().components[0].geometry_asset_id);
+        assert_eq!(occurrences.len(), 2);
+        assert!(occurrences.iter().all(|mapping| {
+            mapping.definition_source_id.as_deref() == Some("definition-1")
+        }));
+    }
+
+    #[test]
     fn stale_revision_rejects_apply_without_mutation_or_returning_staged_objects() {
         let empty_project = ProjectDocument::new("Stale preview");
         let (_, import, assembly) = fixture(b"new mesh", b"source bytes", Transform::identity());
