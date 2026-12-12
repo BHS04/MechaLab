@@ -82,7 +82,9 @@ pub enum AssemblyValidationError {
         occurrence_id: String,
         parent_id: String,
     },
-    #[error("occurrence {occurrence_id} has a parent that does not instantiate an assembly definition")]
+    #[error(
+        "occurrence {occurrence_id} has a parent that does not instantiate an assembly definition"
+    )]
     ParentIsNotAssembly { occurrence_id: String },
     #[error("occurrence {0} cannot be its own parent")]
     SelfParent(String),
