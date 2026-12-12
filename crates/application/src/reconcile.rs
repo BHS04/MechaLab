@@ -1737,6 +1737,102 @@ mod tests {
     }
 
     #[test]
+    fn import_detachment_preview_reports_only_unretained_managed_components_and_dependencies() {
+        let mut project = ProjectDocument::new("Detachment preview");
+        let detached_component = Component::placeholder("Detached pin");
+        let retained_component = Component::placeholder("Retained gear");
+        project.components.extend([
+            detached_component.clone(),
+            retained_component.clone(),
+        ]);
+        let detached_body =
+            AssemblyBody::new("Pin body", detached_component.id, true);
+        let retained_body =
+            AssemblyBody::new("Gear body", retained_component.id, false);
+        let detached_frame =
+            ReferenceFrame::new("Pin datum", detached_body.id, Transform::identity());
+        let retained_frame =
+            ReferenceFrame::new("Gear datum", retained_body.id, Transform::identity());
+        let joint = mecha_domain::AssemblyJoint::new(
+            "Pin-to-gear revolute",
+            mecha_domain::JointType::Revolute,
+            detached_body.id,
+            retained_body.id,
+            detached_frame.id,
+            retained_frame.id,
+        );
+        project.bodies.extend([detached_body, retained_body]);
+        project
+            .reference_frames
+            .extend([detached_frame, retained_frame]);
+        project.joints.push(joint);
+
+        let lineage_id = Uuid::new_v4();
+        project.import_lineages.push(ImportLineage {
+            id: lineage_id,
+            name: "Fixture lineage".to_owned(),
+            source_file_name: "fixture.step".to_owned(),
+            source_format: GeometryFormat::Step,
+            source_sha256: "a".repeat(64),
+            source_byte_length: 1024,
+            source_unit: LengthUnit::Millimeter,
+            source_up_axis: UpAxis::Z,
+            source_document_id: Some("fixture-document".to_owned()),
+            importer: "mecha-import".to_owned(),
+            importer_version: "0.1.0".to_owned(),
+            identity_namespace: "fixture-occurrence-path".to_owned(),
+            identity_contract_version: "1".to_owned(),
+            identity_stability: ImportIdentityStability::SnapshotScoped,
+            snapshot_complete: false,
+            approved_revision: 1,
+            approved_at_unix_ms: 1,
+            mappings: vec![
+                ImportIdentityMapping {
+                    source_id: "definition/gear".to_owned(),
+                    entity_kind: ImportEntityKind::Definition,
+                    definition_source_id: None,
+                    component_id: None,
+                    geometry_asset_id: None,
+                },
+                ImportIdentityMapping {
+                    source_id: "occurrence/gear/pin".to_owned(),
+                    entity_kind: ImportEntityKind::Occurrence,
+                    definition_source_id: Some("definition/gear".to_owned()),
+                    component_id: Some(detached_component.id),
+                    geometry_asset_id: None,
+                },
+                ImportIdentityMapping {
+                    source_id: "occurrence/gear/main".to_owned(),
+                    entity_kind: ImportEntityKind::Occurrence,
+                    definition_source_id: Some("definition/gear".to_owned()),
+                    component_id: Some(retained_component.id),
+                    geometry_asset_id: None,
+                },
+            ],
+        });
+
+        let candidates =
+            build_import_detachment_preview(&project, lineage_id, &[retained_component.id]);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].source_occurrence_id, "occurrence/gear/pin");
+        assert_eq!(candidates[0].component_id, detached_component.id);
+        assert_eq!(candidates[0].component_name, "Detached pin");
+        assert_eq!(candidates[0].body_count, 1);
+        assert_eq!(candidates[0].frame_count, 1);
+        assert_eq!(candidates[0].joint_count, 1);
+
+        assert!(
+            build_import_detachment_preview(
+                &project,
+                lineage_id,
+                &[detached_component.id, retained_component.id]
+            )
+            .is_empty()
+        );
+        assert!(build_import_detachment_preview(&project, Uuid::new_v4(), &[]).is_empty());
+    }
+
+    #[test]
     fn lineage_aware_apply_registers_definition_and_distinct_occurrence_mappings_atomically() {
         let empty_project = ProjectDocument::new("Lineage import");
         let (_, import, mut assembly) =
