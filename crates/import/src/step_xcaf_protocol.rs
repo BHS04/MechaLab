@@ -1705,6 +1705,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn helper_timeout_kills_descendants_that_inherit_output_pipes() {
+        let helper = temporary_helper("#!/bin/sh\\nsleep 5 &\\nwait\\n");
+        let source = temporary_source(b"step source bytes");
+        let started = std::time::Instant::now();
+        let result = run_step_xcaf_helper(
+            &helper,
+            &source,
+            std::time::Duration::from_millis(50),
+            128,
+        );
+        let elapsed = started.elapsed();
+
+        assert!(matches!(result, Err(StepXcafProcessError::Timeout { .. })));
+        assert!(
+            elapsed < std::time::Duration::from_millis(750),
+            "process-group cleanup took {elapsed:?}"
+        );
+        std::fs::remove_file(helper).unwrap();
+        std::fs::remove_file(source).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn helper_runner_rejects_empty_source_before_spawning() {
         let helper = temporary_helper("#!/bin/sh\nprintf 'should not run'\n");
         let source = temporary_source(b"");
