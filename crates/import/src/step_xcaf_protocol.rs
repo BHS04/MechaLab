@@ -2179,6 +2179,55 @@ mod tests {
 
     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
     #[test]
+    fn bundled_native_helper_imports_an_independently_authored_freecad_step_part() {
+        const SOURCE: &[u8] =
+            include_bytes!("../tests/fixtures/external/freecad-base-top.step");
+        const HELPER_BYTES: &[u8] = include_bytes!(env!("MECHALAB_STEP_XCAF_HELPER"));
+
+        let source = temporary_source(SOURCE);
+        let source_bytes = SOURCE.to_vec();
+        let (import, assembly) = import_step_xcaf_with_bundled_helper(
+            &source,
+            source_bytes.clone(),
+            "freecad-base-top.step",
+            std::time::Duration::from_secs(30),
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("native helper should read the external FreeCAD-authored STEP fixture");
+
+        assert_eq!(import.source_bytes, source_bytes);
+        assert_eq!(import.source_sha256, crate::sha256_hex(SOURCE));
+        assert_eq!(import.format, mecha_domain::GeometryFormat::Step);
+        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
+        assert!(
+            import
+                .source_file_length_units
+                .iter()
+                .any(|unit| (unit.meters_per_unit - 0.001).abs() < 1.0e-12),
+            "FreeCAD STEP must report a millimeter source unit: {:?}",
+            import.source_file_length_units
+        );
+        assert_eq!(import.parts.len(), 1);
+        assert!(import.parts[0].vertex_count > 0);
+        assert!(import.parts[0].index_count > 0);
+        assert_eq!(assembly.definitions.len(), 1);
+        assert_eq!(assembly.occurrences.len(), 1);
+        assert_eq!(assembly.occurrences[0].parent_occurrence_id, None);
+        assert_eq!(
+            assembly.occurrences[0].definition_id,
+            assembly.definitions[0].source_id
+        );
+        assert_eq!(
+            assembly.definitions[0].kind,
+            crate::ImportedDefinitionKind::Part
+        );
+        assert!(HELPER_BYTES.starts_with(b"\x7fELF"));
+
+        std::fs::remove_file(source).expect("remove external STEP source copy");
+    }
+
+    #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+    #[test]
     fn bundled_native_helper_rejects_a_mismatched_source_digest() {
         const HELPER_BYTES: &[u8] = include_bytes!(env!("MECHALAB_STEP_XCAF_HELPER"));
         let helper = StagedStepHelper::create(HELPER_BYTES).expect("stage native helper");
