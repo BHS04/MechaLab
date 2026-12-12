@@ -2094,6 +2094,34 @@ mod tests {
 
     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
     #[test]
+    fn bundled_native_helper_rejects_a_mismatched_source_digest() {
+        const HELPER_BYTES: &[u8] = include_bytes!(env!("MECHALAB_STEP_XCAF_HELPER"));
+        let helper = StagedStepHelper::create(HELPER_BYTES).expect("stage native helper");
+        let source = temporary_source(b"native digest verification fixture");
+        let wrong_digest = "0".repeat(64);
+
+        let error = run_step_xcaf_helper_with_limits_and_sha256(
+            &helper.path,
+            &source,
+            &wrong_digest,
+            std::time::Duration::from_secs(5),
+            StepXcafProtocolLimits::default(),
+        )
+        .expect_err("native helper must reject a wrong digest before STEP parsing");
+
+        assert!(
+            matches!(
+                error,
+                StepXcafProcessError::Failed { ref stderr, .. }
+                    if stderr.contains("source SHA-256 does not match")
+            ),
+            "unexpected digest-verification failure: {error:?}"
+        );
+        std::fs::remove_file(source).unwrap();
+    }
+
+    #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+    #[test]
     fn bundled_native_helper_builds_launches_and_reports_invalid_step_input() {
         let source_bytes = b"this is not a STEP exchange file".to_vec();
         let source = temporary_source(&source_bytes);
