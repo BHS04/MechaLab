@@ -575,10 +575,9 @@ pub fn commit_import_approval(
                 loop {
                     let previous_len = detached_tree_component_ids.len();
                     for component in &document.components {
-                        if component
-                            .parent_component_id
-                            .is_some_and(|parent_id| detached_tree_component_ids.contains(&parent_id))
-                        {
+                        if component.parent_component_id.is_some_and(|parent_id| {
+                            detached_tree_component_ids.contains(&parent_id)
+                        }) {
                             detached_tree_component_ids.insert(component.id);
                         }
                     }
@@ -615,12 +614,20 @@ pub fn commit_import_approval(
                     DocumentCommand::AddComponent { component, .. } => component
                         .parent_component_id
                         .is_some_and(|parent_id| detached_tree_component_ids.contains(&parent_id)),
-                    DocumentCommand::RemoveComponent { component_id: target }
-                    | DocumentCommand::RemoveImportedGeometry { component_id: target }
-                    | DocumentCommand::RenameComponent { component_id: target, .. }
-                    | DocumentCommand::SetComponentTransform { component_id: target, .. } => {
-                        detached_tree_component_ids.contains(target)
+                    DocumentCommand::RemoveComponent {
+                        component_id: target,
                     }
+                    | DocumentCommand::RemoveImportedGeometry {
+                        component_id: target,
+                    }
+                    | DocumentCommand::RenameComponent {
+                        component_id: target,
+                        ..
+                    }
+                    | DocumentCommand::SetComponentTransform {
+                        component_id: target,
+                        ..
+                    } => detached_tree_component_ids.contains(target)
                     DocumentCommand::SetComponentGeometry { component, .. }
                     | DocumentCommand::ImportGeometry { component, .. } => {
                         detached_tree_component_ids.contains(&component.id)
