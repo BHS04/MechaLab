@@ -342,6 +342,341 @@ pub fn decode_step_xcaf_bundle(
     Ok(StepXcafBundle { manifest, geometry })
 }
 
+/// Adapter error after the bounded XCAF frame has been decoded.
+#[derive(Debug, Error)]
+pub enum StepXcafImportError {
+    #[error(transparent)]
+    Protocol(#[from] StepXcafProtocolError),
+    #[error(transparent)]
+    Import(#[from] crate::ImportError),
+    #[error(transparent)]
+    Assembly(#[from] crate::AssemblyValidationError),
+    #[error("unsupported STEP/XCAF document length unit: {0}")]
+    UnsupportedLengthUnit(String),
+    #[error("STEP/XCAF coordinate convention is not supported: {0}")]
+    UnsupportedCoordinateConvention(String),
+    #[error("STEP/XCAF source bytes do not match the manifest fingerprint")]
+    SourceDigestMismatch,
+    #[error("STEP/XCAF geometry payload is missing or duplicated: {0}")]
+    GeometryPayloadMismatch(String),
+}
+
+/// Convert a validated helper response into MechaLab-local geometry and
+/// format-neutral assembly staging records.
+///
+/// The helper contract is deliberately strict: mesh vertices and occurrence
+/// translations are expressed in `manifest.document_length_unit`, and all
+/// vectors/matrices use a right-handed Z-up coordinate system. Unit conversion
+/// happens here exactly once. The helper must not bake occurrence transforms
+/// into definition-local mesh vertices.
+pub fn import_step_xcaf_bundle(
+    bundle: StepXcafBundle,
+    source_bytes: Vec<u8>,
+    source_file_name: &str,
+    limits: StepXcafProtocolLimits,
+) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
+    use crate::{ImportedDefinition, ImportedOccurrence, make_part, sha256_hex, unit_scale};
+    use mecha_domain::{GeometryFormat, LengthUnit, Transform, UpAxis};
+
+    if source_bytes.is_empty() || source_bytes.len() as u64 > crate::MAX_SOURCE_BYTES {
+        return Err(crate::ImportError::SourceTooLarge {
+            limit: crate::MAX_SOURCE_BYTES,
+        }
+        .into());
+    }
+    let source_sha256 = sha256_hex(&source_bytes);
+    if !source_sha256.eq_ignore_ascii_case(&bundle.manifest.source_document_sha256) {
+        return Err(StepXcafImportError::SourceDigestMismatch);
+    }
+    validate_manifest(&bundle.manifest, &source_sha256, limits)?;
+
+    if bundle.manifest.coordinate_convention != "right_handed_z_up" {
+        return Err(StepXcafImportError::UnsupportedCoordinateConvention(
+            bundle.manifest.coordinate_convention.clone(),
+        ));
+    }
+
+    let (source_unit, meters_per_unit) =
+        parse_document_length_unit(&bundle.manifest.document_length_unit)?;
+    if !bundle
+        .manifest
+        .file_length_units
+        .iter()
+        .any(|unit| (unit.meters_per_unit - meters_per_unit).abs() <= 1.0e-12)
+    {
+        return Err(StepXcafProtocolError::InvalidField(
+            "document length unit is not represented in file length-unit metadata",
+        )
+        .into());
+    }
+    let scale = unit_scale(source_unit)?;
+
+    let records: HashMap<&str, &StepXcafGeometryRecord> = bundle
+        .manifest
+        .geometry_records
+        .iter()
+        .map(|record| (record.record_id.as_str(), record))
+        .collect();
+    if bundle.geometry.len() != records.len() {
+        return Err(StepXcafImportError::GeometryPayloadMismatch(
+            "payload count does not match manifest".to_owned(),
+        ));
+    }
+    let mut payloads = HashMap::with_capacity(bundle.geometry.len());
+    for payload in &bundle.geometry {
+        if payloads.insert(payload.record_id.as_str(), payload).is_some() {
+            return Err(StepXcafImportError::GeometryPayloadMismatch(
+                payload.record_id.clone(),
+            ));
+        }
+        let record = records.get(payload.record_id.as_str()).ok_or_else(|| {
+            StepXcafImportError::GeometryPayloadMismatch(payload.record_id.clone())
+        })?;
+        validate_mesh_payload(&payload.record_id, record, &payload.mesh_bytes)?;
+    }
+
+    let mut parts = Vec::with_capacity(bundle.manifest.geometry_records.len());
+    let mut part_by_record = HashMap::with_capacity(bundle.manifest.geometry_records.len());
+    let mut warnings = vec![
+        "STEP/XCAF import currently produces definition-local display meshes; editable B-rep and parametric feature history are not preserved.".to_owned(),
+        "Source CAD mates and constraints are not imported as MechaLab joints.".to_owned(),
+    ];
+    for diagnostic in &bundle.manifest.diagnostics {
+        warnings.push(format!("{}: {}", diagnostic.code, diagnostic.message));
+    }
+    if let Some(schema) = bundle.manifest.step_schema.as_deref() {
+        warnings.push(format!("Source STEP schema: {schema}."));
+    }
+
+    for definition in &bundle.manifest.definitions {
+        if let Some(record_id) = definition.geometry_record_id.as_deref() {
+            let record = records.get(record_id).ok_or_else(|| {
+                StepXcafImportError::GeometryPayloadMismatch(record_id.to_owned())
+            })?;
+            let payload = payloads.get(record_id).ok_or_else(|| {
+                StepXcafImportError::GeometryPayloadMismatch(record_id.to_owned())
+            })?;
+            let (positions, indices) = decode_mesh_payload(&payload.mesh_bytes)?;
+            let mut part_warnings = Vec::new();
+            match definition.appearance_status {
+                StepXcafAppearanceStatus::Preserved
+                | StepXcafAppearanceStatus::NotPresent => {}
+                StepXcafAppearanceStatus::PartiallyPreserved => {
+                    part_warnings.push(format!(
+                        "Appearance is only partially preserved for source definition {}.",
+                        definition.source_id
+                    ));
+                }
+                StepXcafAppearanceStatus::NotSupported => {
+                    part_warnings.push(format!(
+                        "Appearance is not supported for source definition {}.",
+                        definition.source_id
+                    ));
+                }
+            }
+            let part_index = parts.len();
+            let part = make_part(
+                definition.name.clone(),
+                positions,
+                indices,
+                scale,
+                UpAxis::Z,
+                part_warnings,
+            )?;
+            if record.definition_id != definition.source_id {
+                return Err(StepXcafProtocolError::GeometryMappingMismatch(
+                    record_id.to_owned(),
+                )
+                .into());
+            }
+            parts.push(part);
+            part_by_record.insert(record_id.to_owned(), part_index);
+        }
+    }
+
+    let mut imported_definitions = Vec::with_capacity(bundle.manifest.definitions.len());
+    for definition in &bundle.manifest.definitions {
+        let geometry_part_index = definition
+            .geometry_record_id
+            .as_ref()
+            .and_then(|record_id| part_by_record.get(record_id).copied());
+        imported_definitions.push(ImportedDefinition {
+            source_id: definition.source_id.clone(),
+            name: definition.name.clone(),
+            geometry_part_index,
+        });
+    }
+
+    let mut occurrences = Vec::with_capacity(bundle.manifest.occurrences.len());
+    for occurrence in &bundle.manifest.occurrences {
+        occurrences.push(ImportedOccurrence {
+            source_id: occurrence.source_id.clone(),
+            definition_id: occurrence.definition_id.clone(),
+            parent_occurrence_id: occurrence.parent_occurrence_id.clone(),
+            transform: transform_from_matrix(&occurrence.transform_local_to_parent, meters_per_unit),
+        });
+    }
+
+    let imported_assembly = crate::ImportedAssembly {
+        source_document_id: Some(source_sha256.clone()),
+        definitions: imported_definitions,
+        occurrences,
+    };
+    imported_assembly.validate(parts.len())?;
+
+    let importer_version = format!(
+        "protocol-{}; OCCT {}; helper {}",
+        bundle.manifest.protocol_version,
+        bundle.manifest.backend.occt_version,
+        bundle.manifest.backend.helper_version
+    );
+    let import = crate::ImportResult {
+        format: GeometryFormat::Step,
+        source_bytes,
+        source_sha256,
+        source_unit,
+        source_up_axis: UpAxis::Z,
+        importer: "mecha-step-xcaf".to_owned(),
+        importer_version,
+        warnings,
+        parts,
+    };
+    let _ = source_file_name;
+    let _ = LengthUnit::Unknown;
+    let _ = Transform::identity();
+    Ok((import, imported_assembly))
+}
+
+fn parse_document_length_unit(
+    value: &str,
+) -> Result<(mecha_domain::LengthUnit, f64), StepXcafImportError> {
+    use mecha_domain::LengthUnit;
+    let normalized = value.trim().to_ascii_lowercase().replace('-', "_");
+    match normalized.as_str() {
+        "meter" | "metre" | "meters" | "metres" => Ok((LengthUnit::Meter, 1.0)),
+        "millimeter" | "millimetre" | "millimeters" | "millimetres" => {
+            Ok((LengthUnit::Millimeter, 0.001))
+        }
+        "centimeter" | "centimetre" | "centimeters" | "centimetres" => {
+            Ok((LengthUnit::Centimeter, 0.01))
+        }
+        "inch" | "inches" => Ok((LengthUnit::Inch, 0.0254)),
+        "foot" | "feet" => Ok((LengthUnit::Foot, 0.3048)),
+        _ => Err(StepXcafImportError::UnsupportedLengthUnit(
+            value.to_owned(),
+        )),
+    }
+}
+
+fn decode_mesh_payload(
+    bytes: &[u8],
+) -> Result<(Vec<[f32; 3]>, Vec<u32>), StepXcafImportError> {
+    if bytes.len() < MESH_HEADER_BYTES || bytes.get(..8) != Some(MESH_MAGIC) {
+        return Err(StepXcafProtocolError::InvalidMesh(
+            "mesh payload header".to_owned(),
+        )
+        .into());
+    }
+    let vertex_count = usize::try_from(u64::from_le_bytes(
+        bytes[8..16]
+            .try_into()
+            .map_err(|_| StepXcafProtocolError::InvalidMesh("vertex count".to_owned()))?,
+    ))
+    .map_err(|_| StepXcafProtocolError::InvalidMesh("vertex count".to_owned()))?;
+    let index_count = usize::try_from(u64::from_le_bytes(
+        bytes[16..24]
+            .try_into()
+            .map_err(|_| StepXcafProtocolError::InvalidMesh("index count".to_owned()))?,
+    ))
+    .map_err(|_| StepXcafProtocolError::InvalidMesh("index count".to_owned()))?;
+    let vertex_bytes = vertex_count
+        .checked_mul(12)
+        .ok_or_else(|| StepXcafProtocolError::InvalidMesh("vertex payload length".to_owned()))?;
+    let index_bytes = index_count
+        .checked_mul(4)
+        .ok_or_else(|| StepXcafProtocolError::InvalidMesh("index payload length".to_owned()))?;
+    let expected = MESH_HEADER_BYTES
+        .checked_add(vertex_bytes)
+        .and_then(|length| length.checked_add(index_bytes))
+        .ok_or_else(|| StepXcafProtocolError::InvalidMesh("payload length".to_owned()))?;
+    if bytes.len() != expected {
+        return Err(StepXcafProtocolError::InvalidMesh("payload length".to_owned()).into());
+    }
+
+    let mut positions = Vec::with_capacity(vertex_count);
+    for chunk in bytes[MESH_HEADER_BYTES..MESH_HEADER_BYTES + vertex_bytes].chunks_exact(12) {
+        positions.push([
+            f32::from_le_bytes(chunk[0..4].try_into().expect("fixed-size coordinate")),
+            f32::from_le_bytes(chunk[4..8].try_into().expect("fixed-size coordinate")),
+            f32::from_le_bytes(chunk[8..12].try_into().expect("fixed-size coordinate")),
+        ]);
+    }
+    let mut indices = Vec::with_capacity(index_count);
+    for chunk in bytes[MESH_HEADER_BYTES + vertex_bytes..].chunks_exact(4) {
+        indices.push(u32::from_le_bytes(
+            chunk.try_into().expect("fixed-size triangle index"),
+        ));
+    }
+    Ok((positions, indices))
+}
+
+fn transform_from_matrix(matrix: &[[f64; 4]; 4], meters_per_unit: f64) -> mecha_domain::Transform {
+    let rotation = [
+        [matrix[0][0], matrix[0][1], matrix[0][2]],
+        [matrix[1][0], matrix[1][1], matrix[1][2]],
+        [matrix[2][0], matrix[2][1], matrix[2][2]],
+    ];
+    let quaternion = quaternion_from_rotation_matrix(rotation);
+    mecha_domain::Transform {
+        position_m: [
+            matrix[0][3] * meters_per_unit,
+            matrix[1][3] * meters_per_unit,
+            matrix[2][3] * meters_per_unit,
+        ],
+        rotation_xyzw: quaternion,
+        scale: [1.0, 1.0, 1.0],
+    }
+}
+
+fn quaternion_from_rotation_matrix(matrix: [[f64; 3]; 3]) -> [f64; 4] {
+    let trace = matrix[0][0] + matrix[1][1] + matrix[2][2];
+    let (x, y, z, w) = if trace > 0.0 {
+        let scale = (trace + 1.0).sqrt() * 2.0;
+        (
+            (matrix[2][1] - matrix[1][2]) / scale,
+            (matrix[0][2] - matrix[2][0]) / scale,
+            (matrix[1][0] - matrix[0][1]) / scale,
+            0.25 * scale,
+        )
+    } else if matrix[0][0] > matrix[1][1] && matrix[0][0] > matrix[2][2] {
+        let scale = (1.0 + matrix[0][0] - matrix[1][1] - matrix[2][2]).sqrt() * 2.0;
+        (
+            0.25 * scale,
+            (matrix[0][1] + matrix[1][0]) / scale,
+            (matrix[0][2] + matrix[2][0]) / scale,
+            (matrix[2][1] - matrix[1][2]) / scale,
+        )
+    } else if matrix[1][1] > matrix[2][2] {
+        let scale = (1.0 + matrix[1][1] - matrix[0][0] - matrix[2][2]).sqrt() * 2.0;
+        (
+            (matrix[0][1] + matrix[1][0]) / scale,
+            0.25 * scale,
+            (matrix[1][2] + matrix[2][1]) / scale,
+            (matrix[0][2] - matrix[2][0]) / scale,
+        )
+    } else {
+        let scale = (1.0 + matrix[2][2] - matrix[0][0] - matrix[1][1]).sqrt() * 2.0;
+        (
+            (matrix[0][2] + matrix[2][0]) / scale,
+            (matrix[1][2] + matrix[2][1]) / scale,
+            0.25 * scale,
+            (matrix[1][0] - matrix[0][1]) / scale,
+        )
+    };
+    let norm = (x * x + y * y + z * z + w * w).sqrt();
+    [x / norm, y / norm, z / norm, w / norm]
+}
+
 fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
