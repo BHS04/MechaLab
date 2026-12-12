@@ -522,7 +522,12 @@ pub fn build_reconciliation_preview(
                                 _ => None,
                             };
 
-                        if component.kind != expected_kind {
+                        // A placeholder is an intentional empty native slot. An
+                        // explicit user mapping may bind it to the imported definition;
+                        // the approved action below upgrades it to the source kind.
+                        if component.kind != expected_kind
+                            && component.kind != ComponentKind::Placeholder
+                        {
                             ReconciliationDisposition::Unresolved(
                                 UnresolvedReason::ComponentKindMismatch,
                             )
