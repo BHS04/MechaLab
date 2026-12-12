@@ -1,20 +1,22 @@
 # ADR-0013 — STEP Assembly Structure and Geometry Correlation
 
-**Status:** Accepted architecture; bounded Rust protocol decoder and bundle-to-import adapter implemented as an isolated proof of concept. Open CASCADE helper implementation, production wiring, and real STEP fixture acceptance remain open.
+**Status:** Accepted architecture; opt-in native OCCT/XCAF helper and Rust adapter are implemented, integrated into the desktop review/reconciliation path, and validated by an OCCT-generated STEP assembly round-trip in CI. Switching the default STEP importer, validating external CAD-vendor files, and adding further fidelity (appearance and mates) remain open.
 
 ## Implementation status (2026-12-12)
 
-Implemented in the optional `step-xcaf-protocol-poc` feature:
+Implemented behind the optional `step-xcaf-native-helper` feature (which enables the Rust `step-xcaf-protocol-poc` support):
 
 - A versioned, length-delimited decoder for the helper manifest and geometry frames, with configured resource limits, source digest verification, hierarchy/reference checks, rigid-transform validation, and geometry mapping checks.
 - A Rust-side adapter that converts a decoded bundle into MechaLab `ImportResult` and `ImportedAssembly` values.
+- A native C++ Open CASCADE/XCAF helper that reads STEP into one XCAF document, traverses definitions and occurrences, tessellates local definition geometry once, records local-to-parent placements, and emits the versioned bounded wire protocol.
+- An opt-in desktop import path that feeds the native `ImportedAssembly` graph to the existing reconciliation preview and revision-checked lineage approval service.
 - A bounded process supervisor that starts a configured helper executable directly, passes `--input <source-path>`, caps stdout to the decoder's exact frame budget, drains bounded stderr diagnostics, and terminates the helper process group on timeout/pipe failure so descendants cannot hold pipes open indefinitely. Fake-process tests cover success, output overflow, non-zero exit, timeout, empty input, and inherited-pipe descendants.
 - A private temporary source copy is staged from the exact bytes already held by MechaLab; the helper never receives the mutable user-selected source path. The copy is read-only by default, SHA-256 checked before and after helper execution, and removed automatically on exit. This is integrity checking and process lifecycle control, not a same-user security sandbox: a helper with the same OS account could attempt to change permissions, so untrusted helper binaries must not be run.
 - Definition-local mesh conversion from the declared STEP document unit into meters, and local-to-parent occurrence translation conversion into meters exactly once.
 - Matrix-to-`[x,y,z,w]` quaternion conversion with rigid-transform validation.
 - Synthetic tests for repeated instances sharing one definition mesh, 10 mm local translations, millimeter mesh vertices, identity and 90-degree rotation quaternions, source digest/file-name validation, unsupported coordinate conventions, and inconsistent unit metadata.
 
-This is not yet the production STEP importer. The supervisor can launch a configured helper process using a private, read-only staged source copy with post-execution digest verification, but no MechaLab-compatible OCCT helper executable has been implemented or bundled, and the production `step-import` path remains the existing geometry-only `tridi-step` importer. No real STEP fixture has passed the XCAF adapter gate yet. The helper must return the exact manifest/payload contract described below before the adapter may be wired into production.
+The native helper is available as an opt-in Linux feature and is wired to the desktop importer. CI builds the helper against system OCCT libraries and round-trips an OCCT-generated STEP fixture with a repeated shared part definition. The existing `step-import` feature remains the default geometry-only route; the native helper does not silently replace it. The generated fixture proves the protocol and hierarchy path, but does not establish compatibility with external CAD-vendor STEP files or every supported OCCT release.
 
 ## Context
 
@@ -114,4 +116,4 @@ STEP source mates and constraints are not imported by this bridge. They remain u
 
 The implementation is approved only after the fixtures pass identity, hierarchy, placement, repeated-instance, multi-solid, unit-conversion, information-loss and resource-limit tests.
 
-Until then, the STEP importer must keep emitting its explicit geometry-only fidelity warning. The current desktop review flow may continue to stage flat mesh parts, but it must not advertise a reconstructed mechanical assembly.
+The native XCAF path may preserve definition/occurrence hierarchy and local placements, but it still imports tessellated meshes only. It must not claim editable B-rep/parametric history, preserved appearance, source mates or constraints, or stable source identities across CAD edits.
