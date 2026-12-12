@@ -419,7 +419,7 @@ impl MechaLabApp {
                     .set_title("Import 3D Geometry")
                     .add_filter(
                         "Supported 3D models",
-                        &["step", "stp", "obj", "stl", "gltf", "glb"],
+                        &["step", "stp", "igs", "iges", "obj", "stl", "gltf", "glb"],
                     );
                 if let Some(directory) = current_file
                     .as_ref()
@@ -461,20 +461,22 @@ impl MechaLabApp {
                 let result = {
                     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
                     {
-                        let is_step = path
+                        let is_xcaf = path
                             .extension()
                             .and_then(|extension| extension.to_str())
                             .is_some_and(|extension| {
                                 extension.eq_ignore_ascii_case("step")
                                     || extension.eq_ignore_ascii_case("stp")
+                                    || extension.eq_ignore_ascii_case("igs")
+                                    || extension.eq_ignore_ascii_case("iges")
                             });
-                        if is_step {
+                        if is_xcaf {
                             (|| {
                                 let metadata = std::fs::metadata(&path)
                                     .map_err(|error| error.to_string())?;
                                 if metadata.len() > mecha_import::MAX_SOURCE_BYTES {
                                     return Err(format!(
-                                        "STEP source exceeds the {} byte import limit",
+                                        "CAD source exceeds the {} byte import limit",
                                         mecha_import::MAX_SOURCE_BYTES
                                     ));
                                 }
@@ -483,9 +485,9 @@ impl MechaLabApp {
                                 let source_file_name = path
                                     .file_name()
                                     .and_then(|name| name.to_str())
-                                    .unwrap_or("source.step");
+                                    .unwrap_or("source.cad");
                                 let (import, assembly) =
-                                    mecha_import::step_xcaf_protocol::import_step_xcaf_with_bundled_helper(
+                                    mecha_import::step_xcaf_protocol::import_xcaf_with_bundled_helper(
                                         &path,
                                         source_bytes,
                                         source_file_name,
@@ -1112,14 +1114,14 @@ impl MechaLabApp {
                     .and_then(|extension| extension.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                let native_step_xcaf = cfg!(all(
+                let native_xcaf = cfg!(all(
                     feature = "step-xcaf-native-helper",
                     target_os = "linux"
-                )) && (extension == "step" || extension == "stp");
+                )) && matches!(extension.as_str(), "step" | "stp" | "igs" | "iges");
                 if extension == "gltf" || extension == "glb" {
                     ui.label("glTF/GLB specify meters and Y-up; MechaLab converts this to +Z-up.");
-                } else if native_step_xcaf {
-                    ui.label("Native STEP/XCAF reads the transferred document length unit from the CAD file.");
+                } else if native_xcaf {
+                    ui.label("Native OCCT/XCAF reads the transferred document unit and preserves source-file unit metadata.");
                     ui.label("Current coordinate contract: right-handed +Z-up. Other source-up conventions are not converted yet.");
                 } else {
                     ui.label("Select source units and the source up axis. MechaLab will not guess.");
@@ -1154,7 +1156,7 @@ impl MechaLabApp {
                 ui.separator();
                 ui.weak("Imported source files are preserved. The initial viewport payload is a triangle mesh; editable B-rep and parametric feature history are not yet created.");
                 ui.horizontal(|ui| {
-                    let unit_ready = native_step_xcaf
+                    let unit_ready = native_xcaf
                         || extension == "gltf"
                         || extension == "glb"
                         || self.import_unit != LengthUnit::Unknown;
