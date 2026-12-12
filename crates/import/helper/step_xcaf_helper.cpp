@@ -947,6 +947,8 @@ int write_test_iges_fixture(const std::string& path) {
     return 0;
 }
 
+} // namespace
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--write-test-fixture") {
         return write_test_fixture(argv[2]);
