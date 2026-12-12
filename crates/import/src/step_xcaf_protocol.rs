@@ -342,6 +342,227 @@ pub fn decode_step_xcaf_bundle(
     Ok(StepXcafBundle { manifest, geometry })
 }
 
+/// Failure while launching or supervising the isolated Open CASCADE helper.
+#[derive(Debug, Error)]
+pub enum StepXcafProcessError {
+    #[error("cannot inspect STEP source file {path}: {message}")]
+    SourceFile { path: String, message: String },
+    #[error("STEP/XCAF helper source file is empty")]
+    EmptySource,
+    #[error("STEP/XCAF helper source file exceeds {limit} bytes")]
+    SourceTooLarge { limit: u64 },
+    #[error("failed to spawn STEP/XCAF helper {executable}: {message}")]
+    Spawn { executable: String, message: String },
+    #[error("STEP/XCAF helper did not expose the required output pipes")]
+    PipeUnavailable,
+    #[error("STEP/XCAF helper exceeded its {timeout_ms} ms execution timeout")]
+    Timeout { timeout_ms: u128 },
+    #[error("STEP/XCAF helper stdout exceeded the {limit} byte limit")]
+    OutputTooLarge { limit: usize },
+    #[error("failed to read STEP/XCAF helper stdout: {0}")]
+    StdoutRead(String),
+    #[error("STEP/XCAF helper exited with status {status}: {stderr}")]
+    Failed { status: String, stderr: String },
+}
+
+/// Launch the native helper without a shell and collect one bounded protocol
+/// frame from stdout. The helper contract is:
+///
+/// `<executable> --input <source-path>`
+///
+/// stdout is reserved for the binary MLXCAF protocol frame; diagnostics belong
+/// on stderr. The helper must not daemonize or leave descendants holding the
+/// output pipes open. The caller must still pass the returned bytes to
+/// `decode_step_xcaf_bundle` before trusting any content.
+pub fn run_step_xcaf_helper(
+    executable: &std::path::Path,
+    source_path: &std::path::Path,
+    timeout: std::time::Duration,
+    max_stdout_bytes: usize,
+) -> Result<Vec<u8>, StepXcafProcessError> {
+    use std::{
+        io::Read,
+        process::{Command, Stdio},
+        sync::mpsc,
+        thread,
+        time::Instant,
+    };
+
+    const MAX_STDERR_BYTES: usize = 16 * 1024;
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
+
+    let metadata = std::fs::metadata(source_path).map_err(|error| {
+        StepXcafProcessError::SourceFile {
+            path: source_path.display().to_string(),
+            message: error.to_string(),
+        }
+    })?;
+    if !metadata.is_file() {
+        return Err(StepXcafProcessError::SourceFile {
+            path: source_path.display().to_string(),
+            message: "source is not a regular file".to_owned(),
+        });
+    }
+    if metadata.len() == 0 {
+        return Err(StepXcafProcessError::EmptySource);
+    }
+    if metadata.len() > crate::MAX_SOURCE_BYTES {
+        return Err(StepXcafProcessError::SourceTooLarge {
+            limit: crate::MAX_SOURCE_BYTES,
+        });
+    }
+
+    let mut child = Command::new(executable)
+        .arg("--input")
+        .arg(source_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| StepXcafProcessError::Spawn {
+            executable: executable.display().to_string(),
+            message: error.to_string(),
+        })?;
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (stdout_tx, stdout_rx) = mpsc::sync_channel(1);
+    let (stderr_tx, stderr_rx) = mpsc::sync_channel(1);
+
+    let Some(mut stdout) = stdout else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(StepXcafProcessError::PipeUnavailable);
+    };
+    let Some(mut stderr) = stderr else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(StepXcafProcessError::PipeUnavailable);
+    };
+
+    let stdout_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut buffer = [0_u8; 16 * 1024];
+        let result = loop {
+            match stdout.read(&mut buffer) {
+                Ok(0) => break Ok(bytes),
+                Ok(read) => {
+                    let Some(next_length) = bytes.len().checked_add(read) else {
+                        break Err(StepXcafProcessError::OutputTooLarge {
+                            limit: max_stdout_bytes,
+                        });
+                    };
+                    if next_length > max_stdout_bytes {
+                        break Err(StepXcafProcessError::OutputTooLarge {
+                            limit: max_stdout_bytes,
+                        });
+                    }
+                    bytes.extend_from_slice(&buffer[..read]);
+                }
+                Err(error) => break Err(StepXcafProcessError::StdoutRead(error.to_string())),
+            }
+        };
+        let _ = stdout_tx.send(result);
+    });
+
+    let stderr_reader = thread::spawn(move || {
+        let mut retained = Vec::new();
+        let mut truncated = false;
+        let mut buffer = [0_u8; 4096];
+        loop {
+            match stderr.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    let available = MAX_STDERR_BYTES.saturating_sub(retained.len());
+                    let keep = available.min(read);
+                    retained.extend_from_slice(&buffer[..keep]);
+                    truncated |= keep < read;
+                }
+            }
+        }
+        let mut message = String::from_utf8_lossy(&retained).into_owned();
+        if truncated {
+            message.push_str("\n[stderr truncated]");
+        }
+        let _ = stderr_tx.send(message);
+    });
+
+    let started = Instant::now();
+    let mut status = None;
+    let mut stdout_result = None;
+    let mut timeout_occurred = false;
+
+    while status.is_none() || stdout_result.is_none() {
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(result) => status = result,
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_reader.join();
+                    let _ = stderr_reader.join();
+                    return Err(StepXcafProcessError::Spawn {
+                        executable: executable.display().to_string(),
+                        message: format!("failed while supervising helper: {error}"),
+                    });
+                }
+            }
+        }
+
+        if stdout_result.is_none() {
+            match stdout_rx.try_recv() {
+                Ok(result) => stdout_result = Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    stdout_result = Some(Err(StepXcafProcessError::PipeUnavailable));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if matches!(stdout_result, Some(Err(_))) && status.is_none() {
+            let _ = child.kill();
+            status = child.wait().ok();
+        }
+
+        if status.is_some() && stdout_result.is_some() {
+            break;
+        }
+        if started.elapsed() >= timeout {
+            timeout_occurred = true;
+            let _ = child.kill();
+            status = child.wait().ok();
+            break;
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+
+    if timeout_occurred {
+        // Killing the helper closes its pipes; both reader threads can finish.
+        let _ = stdout_reader.join();
+        let _ = stderr_reader.join();
+        return Err(StepXcafProcessError::Timeout {
+            timeout_ms: timeout.as_millis(),
+        });
+    }
+
+    let stderr_message = stderr_rx
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .unwrap_or_else(|_| "[stderr unavailable]".to_owned());
+    let _ = stdout_reader.join();
+    let _ = stderr_reader.join();
+
+    let output = stdout_result
+        .ok_or(StepXcafProcessError::PipeUnavailable)??;
+    let status = status.ok_or(StepXcafProcessError::PipeUnavailable)?;
+    if !status.success() {
+        return Err(StepXcafProcessError::Failed {
+            status: status.to_string(),
+            stderr: stderr_message,
+        });
+    }
+    Ok(output)
+}
+
 /// Adapter error after the bounded XCAF frame has been decoded.
 #[derive(Debug, Error)]
 pub enum StepXcafImportError {
