@@ -1103,8 +1103,8 @@ mod tests {
                 ],
                 "occurrences":[
                     {{"source_id":"root-occ","definition_id":"root-def","parent_occurrence_id":null,"name":"Gearbox","transform_local_to_parent":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]],"placement_status":"resolved"}},
-                    {{"source_id":"gear-left","definition_id":"gear-def","parent_occurrence_id":"root-occ","name":"Gear left","transform_local_to_parent":[[1.0,0.0,0.0,0.01],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]],"placement_status":"resolved"}},
-                    {{"source_id":"gear-right","definition_id":"gear-def","parent_occurrence_id":"root-occ","name":"Gear right","transform_local_to_parent":[[1.0,0.0,0.0,-0.01],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]],"placement_status":"resolved"}}
+                    {{"source_id":"gear-left","definition_id":"gear-def","parent_occurrence_id":"root-occ","name":"Gear left","transform_local_to_parent":[[1.0,0.0,0.0,10.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]],"placement_status":"resolved"}},
+                    {{"source_id":"gear-right","definition_id":"gear-def","parent_occurrence_id":"root-occ","name":"Gear right","transform_local_to_parent":[[1.0,0.0,0.0,-10.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]],"placement_status":"resolved"}}
                 ],
                 "diagnostics":[],
                 "geometry_records":[{{"record_id":"mesh-gear","definition_id":"gear-def","mesh_encoding":"MLMESH01","vertex_count":3,"index_count":3,"payload_byte_length":{payload_length}}}]
@@ -1129,7 +1129,150 @@ mod tests {
         frame
     }
 
+    fn decoded_bundle_for(source_bytes: &[u8]) -> StepXcafBundle {
+        let digest = crate::sha256_hex(source_bytes);
+        decode_step_xcaf_bundle(
+            &wire(&digest),
+            &digest,
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("fixture should decode")
+    }
+
     const SOURCE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn adapts_definition_local_mesh_and_occurrence_transforms_to_meters_once() {
+        let source_bytes = b"synthetic STEP source for adapter".to_vec();
+        let source_sha256 = crate::sha256_hex(&source_bytes);
+        let bundle = decode_step_xcaf_bundle(
+            &wire(&source_sha256),
+            &source_sha256,
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("fixture should decode");
+
+        let (import, assembly) = import_step_xcaf_bundle(
+            bundle,
+            source_bytes.clone(),
+            "gearbox.step",
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("valid bundle should adapt");
+
+        assert_eq!(import.format, mecha_domain::GeometryFormat::Step);
+        assert_eq!(import.source_bytes, source_bytes);
+        assert_eq!(import.source_sha256, source_sha256);
+        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
+        assert_eq!(import.source_up_axis, mecha_domain::UpAxis::Z);
+        assert_eq!(import.parts.len(), 1);
+        assert_eq!(import.parts[0].vertex_count, 3);
+        assert_eq!(assembly.definitions.len(), 2);
+        assert_eq!(assembly.occurrences.len(), 3);
+        assert_eq!(assembly.definitions[0].geometry_part_index, None);
+        assert_eq!(assembly.definitions[1].geometry_part_index, Some(0));
+
+        // The second mesh vertex is 1 mm in the source definition and must
+        // become 0.001 m in the local mesh exactly once.
+        let mesh = &import.parts[0].mesh_bytes;
+        assert_eq!(&mesh[..8], MESH_MAGIC);
+        let x = f32::from_le_bytes(mesh[36..40].try_into().unwrap());
+        assert!((x - 0.001).abs() < 1.0e-8);
+
+        // The occurrence translations are 10 mm and -10 mm in the STEP
+        // document frame and must become +/-0.01 m exactly once.
+        assert!((assembly.occurrences[1].transform.position_m[0] - 0.01).abs() < 1.0e-12);
+        assert!((assembly.occurrences[2].transform.position_m[0] + 0.01).abs() < 1.0e-12);
+        assert_eq!(
+            assembly.occurrences[1].transform.rotation_xyzw,
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            assembly.occurrences[1].transform.scale,
+            [1.0, 1.0, 1.0]
+        );
+
+        assert_eq!(
+            assembly.occurrences[1].definition_id,
+            assembly.occurrences[2].definition_id
+        );
+        assert_ne!(
+            assembly.occurrences[1].source_id,
+            assembly.occurrences[2].source_id
+        );
+    }
+
+    #[test]
+    fn adapter_rejects_empty_or_path_like_source_file_names() {
+        let source_bytes = b"synthetic STEP source".to_vec();
+        let invalid_names = ["", ".", "..", "../gearbox.step", "/tmp/gearbox.step", "dir\\gearbox.step"];
+        for name in invalid_names {
+            let error = import_step_xcaf_bundle(
+                decoded_bundle_for(&source_bytes),
+                source_bytes.clone(),
+                name,
+                StepXcafProtocolLimits::default(),
+            )
+            .expect_err("source filename must be a basename");
+            assert!(matches!(error, StepXcafImportError::InvalidSourceFileName(_)));
+        }
+    }
+
+    #[test]
+    fn adapter_rejects_empty_source_bytes_and_wrong_source_digest() {
+        let empty_bundle = decoded_bundle_for(b"nonempty");
+        assert!(matches!(
+            import_step_xcaf_bundle(
+                empty_bundle,
+                Vec::new(),
+                "empty.step",
+                StepXcafProtocolLimits::default()
+            ),
+            Err(StepXcafImportError::EmptySource)
+        ));
+
+        let source_bytes = b"original source".to_vec();
+        let bundle = decoded_bundle_for(&source_bytes);
+        assert!(matches!(
+            import_step_xcaf_bundle(
+                bundle,
+                b"different source".to_vec(),
+                "gearbox.step",
+                StepXcafProtocolLimits::default()
+            ),
+            Err(StepXcafImportError::SourceDigestMismatch)
+        ));
+    }
+
+    #[test]
+    fn adapter_rejects_unsupported_coordinate_and_inconsistent_unit_metadata() {
+        let source_bytes = b"synthetic STEP source".to_vec();
+        let mut bundle = decoded_bundle_for(&source_bytes);
+        bundle.manifest.coordinate_convention = "left_handed_y_up".to_owned();
+        assert!(matches!(
+            import_step_xcaf_bundle(
+                bundle,
+                source_bytes.clone(),
+                "gearbox.step",
+                StepXcafProtocolLimits::default()
+            ),
+            Err(StepXcafImportError::UnsupportedCoordinateConvention(_))
+        ));
+
+        let mut bundle = decoded_bundle_for(&source_bytes);
+        bundle.manifest.document_length_unit = "inch".to_owned();
+        assert!(matches!(
+            import_step_xcaf_bundle(
+                bundle,
+                source_bytes,
+                "gearbox.step",
+                StepXcafProtocolLimits::default()
+            ),
+            Err(StepXcafImportError::Protocol(
+                StepXcafProtocolError::InvalidField(_)
+            ))
+        ));
+    }
 
     #[test]
     fn decodes_repeated_instances_sharing_one_definition_geometry() {
