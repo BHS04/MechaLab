@@ -29,8 +29,8 @@ Required metadata:
 | `name` | User-facing label for this import lineage. |
 | `source_file_name` | Basename only; never an absolute or relative path. |
 | `source_format` | STEP, STL, OBJ, glTF, or GLB. |
-| `source_sha256` | SHA-256 of the exact imported source bytes. |
-| `source_byte_length` | Exact source byte length; zero is invalid. |
+| `source_sha256` | SHA-256 of the exact imported source bytes; also the content-addressed sidecar object key for this approved snapshot. |
+| `source_byte_length` | Exact source byte length; zero is invalid and the sidecar object must match it. |
 | `source_unit`, `source_up_axis` | Explicit source interpretation used by the adapter. |
 | `source_document_id` | Optional adapter ID/fingerprint; scope is governed by the identity contract. |
 | `importer`, `importer_version` | Parser identity and version used for the approved snapshot. |
@@ -41,7 +41,7 @@ Required metadata:
 | `approved_at_unix_ms` | Timestamp of the approved snapshot. |
 | `mappings` | Explicit mapping from source definitions/occurrences to MechaLab UUIDs. |
 
-A lineage is created or advanced only by an approved reconciliation transaction. Parsing a file or opening a preview must not change it.
+A lineage is created or advanced only by an approved reconciliation transaction. Parsing a file or opening a preview must not change it. The exact source bytes are published to the content-addressed sidecar store before the manifest commit. Project loading verifies the lineage source object digest and byte length, and Save As copies it to the destination sidecar.
 
 ## 3. Source identity mappings
 
