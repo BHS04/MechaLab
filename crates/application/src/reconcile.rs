@@ -346,33 +346,30 @@ pub fn build_reconciliation_preview(
             .parent_occurrence_id
             .as_deref()
             .and_then(|parent_id| decisions_by_occurrence.get(parent_id).copied());
-        let parent_is_reconciled = occurrence.parent_occurrence_id.is_none()
-            || parent_decision.is_some();
+        let parent_is_reconciled =
+            occurrence.parent_occurrence_id.is_none() || parent_decision.is_some();
 
-        let disposition = if let Some(target) =
-            decisions_by_occurrence.get(&occurrence.source_id)
-        {
+        let disposition = if let Some(target) = decisions_by_occurrence.get(&occurrence.source_id) {
             if !parent_is_reconciled {
-                ReconciliationDisposition::Unresolved(
-                    UnresolvedReason::ParentOccurrenceNotMapped,
-                )
+                ReconciliationDisposition::Unresolved(UnresolvedReason::ParentOccurrenceNotMapped)
             } else {
                 match target {
                     ReconciliationTarget::AddAsNew => {
-                        let parent_is_valid = match (
-                            occurrence.parent_occurrence_id.as_deref(),
-                            parent_decision,
-                        ) {
-                            (None, None) => true,
-                            (Some(_), Some(ReconciliationTarget::AddAsNew)) => true,
-                            (Some(_), Some(ReconciliationTarget::ExistingComponent(parent_id))) => {
-                                let parent = component_by_id
-                                    .get(parent_id)
-                                    .ok_or(ReconciliationError::ComponentNotFound(*parent_id))?;
-                                parent.kind == ComponentKind::Assembly
-                            }
-                            _ => false,
-                        };
+                        let parent_is_valid =
+                            match (occurrence.parent_occurrence_id.as_deref(), parent_decision) {
+                                (None, None) => true,
+                                (Some(_), Some(ReconciliationTarget::AddAsNew)) => true,
+                                (
+                                    Some(_),
+                                    Some(ReconciliationTarget::ExistingComponent(parent_id)),
+                                ) => {
+                                    let parent = component_by_id.get(parent_id).ok_or(
+                                        ReconciliationError::ComponentNotFound(*parent_id),
+                                    )?;
+                                    parent.kind == ComponentKind::Assembly
+                                }
+                                _ => false,
+                            };
                         if !parent_is_valid {
                             ReconciliationDisposition::Unresolved(
                                 UnresolvedReason::ParentComponentNotAssembly,
@@ -384,14 +381,10 @@ pub fn build_reconciliation_preview(
                                 UnresolvedReason::NoDirectGeometry,
                             )
                         } else {
-                            ReconciliationDisposition::Planned(
-                                ReconciliationAction::AddComponent {
-                                    geometry_part_index,
-                                    parent_occurrence_id: occurrence
-                                        .parent_occurrence_id
-                                        .clone(),
-                                },
-                            )
+                            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
+                                geometry_part_index,
+                                parent_occurrence_id: occurrence.parent_occurrence_id.clone(),
+                            })
                         }
                     }
                     ReconciliationTarget::ExistingComponent(component_id) => {
@@ -408,26 +401,27 @@ pub fn build_reconciliation_preview(
                             ImportedDefinitionKind::Part => ComponentKind::Part,
                             ImportedDefinitionKind::Assembly => ComponentKind::Assembly,
                         };
-                        let expected_parent_component_id = match (
-                            occurrence.parent_occurrence_id.as_deref(),
-                            parent_decision,
-                        ) {
-                            (None, None) => Some(None),
-                            (Some(_), Some(ReconciliationTarget::ExistingComponent(parent_id))) => {
-                                let parent = component_by_id
-                                    .get(&parent_id)
-                                    .ok_or(ReconciliationError::ComponentNotFound(parent_id))?;
-                                if parent.kind == ComponentKind::Assembly {
-                                    Some(Some(parent_id))
-                                } else {
-                                    None
+                        let expected_parent_component_id =
+                            match (occurrence.parent_occurrence_id.as_deref(), parent_decision) {
+                                (None, None) => Some(None),
+                                (
+                                    Some(_),
+                                    Some(ReconciliationTarget::ExistingComponent(parent_id)),
+                                ) => {
+                                    let parent = component_by_id
+                                        .get(&parent_id)
+                                        .ok_or(ReconciliationError::ComponentNotFound(parent_id))?;
+                                    if parent.kind == ComponentKind::Assembly {
+                                        Some(Some(parent_id))
+                                    } else {
+                                        None
+                                    }
                                 }
-                            }
-                            // An existing child cannot be reparented implicitly
-                            // beneath a parent that this same import will create.
-                            (Some(_), Some(ReconciliationTarget::AddAsNew)) => None,
-                            _ => None,
-                        };
+                                // An existing child cannot be reparented implicitly
+                                // beneath a parent that this same import will create.
+                                (Some(_), Some(ReconciliationTarget::AddAsNew)) => None,
+                                _ => None,
+                            };
 
                         if component.kind != expected_kind {
                             ReconciliationDisposition::Unresolved(
@@ -439,11 +433,9 @@ pub fn build_reconciliation_preview(
                                     UnresolvedReason::ExistingComponentParentWillBeCreated
                                 }
                                 Some(ReconciliationTarget::ExistingComponent(parent_id))
-                                    if component_by_id
-                                        .get(&parent_id)
-                                        .is_some_and(|parent| {
-                                            parent.kind != ComponentKind::Assembly
-                                        }) =>
+                                    if component_by_id.get(&parent_id).is_some_and(|parent| {
+                                        parent.kind != ComponentKind::Assembly
+                                    }) =>
                                 {
                                     UnresolvedReason::ParentComponentNotAssembly
                                 }
@@ -462,9 +454,7 @@ pub fn build_reconciliation_preview(
                                 .and_then(|asset_id| asset_by_id.get(&asset_id))
                                 .map(|asset| asset.mesh_sha256.as_str());
                             let geometry_unchanged = match incoming_mesh_sha256 {
-                                Some(incoming_hash) => {
-                                    existing_mesh_sha256 == Some(incoming_hash)
-                                }
+                                Some(incoming_hash) => existing_mesh_sha256 == Some(incoming_hash),
                                 None => component.geometry_asset_id.is_none(),
                             };
 
@@ -509,9 +499,7 @@ pub fn build_reconciliation_preview(
                 }
             }
         } else if occurrence.parent_occurrence_id.is_some() && !parent_is_reconciled {
-            ReconciliationDisposition::Unresolved(
-                UnresolvedReason::ParentOccurrenceNotMapped,
-            )
+            ReconciliationDisposition::Unresolved(UnresolvedReason::ParentOccurrenceNotMapped)
         } else if geometry_part_index.is_none() {
             ReconciliationDisposition::Unresolved(UnresolvedReason::NoDirectGeometry)
         } else {
@@ -816,8 +804,11 @@ fn validate_preview_for_apply(
                         "component {component_id} has a different part/assembly kind"
                     )));
                 }
-                let expected_parent =
-                    existing_parent_component_id(occurrence, &entries_by_occurrence, &components_by_id)?;
+                let expected_parent = existing_parent_component_id(
+                    occurrence,
+                    &entries_by_occurrence,
+                    &components_by_id,
+                )?;
                 if component.parent_component_id != expected_parent {
                     return Err(ReconciliationError::PreviewMismatch(format!(
                         "component {component_id} has a different parent than source occurrence {}",
@@ -960,18 +951,23 @@ fn existing_parent_component_id(
     let Some(parent_occurrence_id) = occurrence.parent_occurrence_id.as_deref() else {
         return Ok(None);
     };
-    let parent_entry = entries_by_occurrence.get(parent_occurrence_id).ok_or_else(|| {
-        ReconciliationError::PreviewMismatch(format!(
-            "source occurrence {} has no parent preview entry",
-            occurrence.source_id
-        ))
-    })?;
+    let parent_entry = entries_by_occurrence
+        .get(parent_occurrence_id)
+        .ok_or_else(|| {
+            ReconciliationError::PreviewMismatch(format!(
+                "source occurrence {} has no parent preview entry",
+                occurrence.source_id
+            ))
+        })?;
     let parent_component_id = match &parent_entry.disposition {
         ReconciliationDisposition::Planned(ReconciliationAction::Keep { component_id })
-        | ReconciliationDisposition::Planned(ReconciliationAction::UpdatePlacement { component_id })
-        | ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry { component_id, .. }) => {
-            *component_id
-        }
+        | ReconciliationDisposition::Planned(ReconciliationAction::UpdatePlacement {
+            component_id,
+        })
+        | ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry {
+            component_id,
+            ..
+        }) => *component_id,
         ReconciliationDisposition::Planned(ReconciliationAction::AddComponent { .. }) => {
             return Err(ReconciliationError::PreviewMismatch(format!(
                 "source parent {} is being created, so existing child {} cannot be reused",
