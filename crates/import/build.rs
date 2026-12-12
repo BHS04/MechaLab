@@ -102,7 +102,7 @@ fn main() {
     for library in COMMON_LIBS.iter().chain(step_libraries.iter()) {
         command.arg(format!("-l{library}"));
     }
-    command.arg("-ldl");
+    command.arg("-lcrypto").arg("-ldl");
 
     let status = command
         .status()
