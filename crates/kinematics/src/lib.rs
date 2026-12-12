@@ -456,6 +456,263 @@ impl FourBarSolver {
     }
 }
 
+/// A mating frame pose expressed in one shared, right-handed +Z-up SI world.
+///
+/// The application adapter is responsible for composing a body's world
+/// transform with its body-local reference-frame transform before calling the
+/// validator. Position is in meters and the quaternion is [x, y, z, w].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MatingFramePose {
+    pub position_m: [f64; 3],
+    pub rotation_xyzw: [f64; 4],
+}
+
+impl MatingFramePose {
+    #[must_use]
+    pub const fn new(position_m: [f64; 3], rotation_xyzw: [f64; 4]) -> Self {
+        Self {
+            position_m,
+            rotation_xyzw,
+        }
+    }
+
+    #[must_use]
+    pub const fn identity() -> Self {
+        Self {
+            position_m: [0.0, 0.0, 0.0],
+            rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+/// Absolute acceptance tolerances for mating-frame residuals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MatingFrameTolerance {
+    pub translation_m: f64,
+    pub angle_rad: f64,
+}
+
+impl MatingFrameTolerance {
+    #[must_use]
+    pub const fn new(translation_m: f64, angle_rad: f64) -> Self {
+        Self {
+            translation_m,
+            angle_rad,
+        }
+    }
+
+    fn validate(self) -> Result<(), MatingFrameError> {
+        if !self.translation_m.is_finite()
+            || !self.angle_rad.is_finite()
+            || self.translation_m < 0.0
+            || self.angle_rad < 0.0
+        {
+            return Err(MatingFrameError::InvalidTolerance);
+        }
+        Ok(())
+    }
+}
+
+impl Default for MatingFrameTolerance {
+    fn default() -> Self {
+        Self {
+            translation_m: 1.0e-4,
+            angle_rad: 1.0_f64.to_radians(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MatingFrameViolation {
+    TranslationResidual,
+    AngularResidual,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatingFrameReport {
+    pub joint_kind: JointKind,
+    /// Residual constrained by the joint's permitted translations.
+    /// For fixed/revolute/spherical joints this is the full origin distance;
+    /// for prismatic/cylindrical joints it is the offset perpendicular to the
+    /// common axis.
+    pub translation_residual_m: f64,
+    /// Full relative orientation residual for a fixed joint.
+    pub orientation_residual_rad: Option<f64>,
+    /// Axis-line alignment error for revolute, prismatic and cylindrical
+    /// joints, or deviation from 90 degrees for the universal-joint convention.
+    pub axis_residual_rad: Option<f64>,
+    /// Signed separation along frame A's local +Z axis for prismatic and
+    /// cylindrical joints. This displacement is permitted by those joints.
+    pub translation_along_axis_m: Option<f64>,
+    pub tolerance: MatingFrameTolerance,
+    pub violations: Vec<MatingFrameViolation>,
+}
+
+impl MatingFrameReport {
+    #[must_use]
+    pub fn is_compatible(&self) -> bool {
+        self.violations.is_empty()
+    }
+}
+
+#[derive(Debug, Error, Clone, Copy, Eq, PartialEq)]
+pub enum MatingFrameError {
+    #[error("mating-frame tolerances must be finite and non-negative")]
+    InvalidTolerance,
+    #[error("{frame} mating-frame position contains a non-finite value")]
+    NonFinitePosition { frame: &'static str },
+    #[error("{frame} mating-frame rotation contains a non-finite value")]
+    NonFiniteRotation { frame: &'static str },
+    #[error("{frame} mating-frame quaternion is not unit length")]
+    NonUnitQuaternion { frame: &'static str },
+}
+
+/// Compare two already-composed world-space mating frames against the ideal
+/// geometric requirements of a joint. This function is read-only: it returns
+/// residuals and violations and never moves either frame or mutates a project.
+///
+/// Joint conventions:
+/// - Fixed: origins and full orientations coincide.
+/// - Revolute: origins coincide and local +Z axes are collinear; spin about Z is free.
+/// - Prismatic: local +Z axes are collinear and origins share the same perpendicular
+///   line offset; separation along Z is free.
+/// - Cylindrical: same axis/offset rule as prismatic; axial translation and spin are free.
+/// - Spherical: origins coincide; relative orientation is free.
+/// - Universal: origins coincide and the two local +Z axes are perpendicular.
+///
+/// Axis collinearity accepts parallel or anti-parallel directions because the
+/// axis line is geometrically equivalent. A future source-CAD adapter may apply
+/// source-specific sign conventions when translating motion direction.
+pub fn validate_mating_frames(
+    joint_kind: JointKind,
+    frame_a: MatingFramePose,
+    frame_b: MatingFramePose,
+    tolerance: MatingFrameTolerance,
+) -> Result<MatingFrameReport, MatingFrameError> {
+    tolerance.validate()?;
+    validate_mating_pose("frame A", frame_a)?;
+    validate_mating_pose("frame B", frame_b)?;
+
+    let delta = [
+        frame_b.position_m[0] - frame_a.position_m[0],
+        frame_b.position_m[1] - frame_a.position_m[1],
+        frame_b.position_m[2] - frame_a.position_m[2],
+    ];
+    let axis_a = rotate_vector(frame_a.rotation_xyzw, [0.0, 0.0, 1.0]);
+    let axis_b = rotate_vector(frame_b.rotation_xyzw, [0.0, 0.0, 1.0]);
+    let axis_dot = dot(axis_a, axis_b).abs().clamp(0.0, 1.0);
+    let axis_angle = axis_dot.acos();
+    let orientation_angle = quaternion_angular_distance(
+        frame_a.rotation_xyzw,
+        frame_b.rotation_xyzw,
+    );
+
+    let (translation_residual_m, orientation_residual_rad, axis_residual_rad, axial_offset) =
+        match joint_kind {
+            JointKind::Fixed => (norm(delta), Some(orientation_angle), None, None),
+            JointKind::Revolute => (norm(delta), None, Some(axis_angle), None),
+            JointKind::Prismatic | JointKind::Cylindrical => {
+                let along_axis = dot(delta, axis_a);
+                let perpendicular = subtract(delta, scale(axis_a, along_axis));
+                (norm(perpendicular), None, Some(axis_angle), Some(along_axis))
+            }
+            JointKind::Spherical => (norm(delta), None, None, None),
+            JointKind::Universal => (
+                norm(delta),
+                None,
+                Some((std::f64::consts::FRAC_PI_2 - axis_angle).abs()),
+                None,
+            ),
+        };
+
+    let mut violations = Vec::with_capacity(2);
+    if translation_residual_m > tolerance.translation_m {
+        violations.push(MatingFrameViolation::TranslationResidual);
+    }
+    let angular_residual = orientation_residual_rad.or(axis_residual_rad);
+    if angular_residual.is_some_and(|residual| residual > tolerance.angle_rad) {
+        violations.push(MatingFrameViolation::AngularResidual);
+    }
+
+    Ok(MatingFrameReport {
+        joint_kind,
+        translation_residual_m,
+        orientation_residual_rad,
+        axis_residual_rad,
+        translation_along_axis_m: axial_offset,
+        tolerance,
+        violations,
+    })
+}
+
+fn validate_mating_pose(
+    frame: &'static str,
+    pose: MatingFramePose,
+) -> Result<(), MatingFrameError> {
+    if pose.position_m.iter().any(|value| !value.is_finite()) {
+        return Err(MatingFrameError::NonFinitePosition { frame });
+    }
+    if pose.rotation_xyzw.iter().any(|value| !value.is_finite()) {
+        return Err(MatingFrameError::NonFiniteRotation { frame });
+    }
+    let norm_squared = pose
+        .rotation_xyzw
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>();
+    if (norm_squared - 1.0).abs() > 1.0e-6 {
+        return Err(MatingFrameError::NonUnitQuaternion { frame });
+    }
+    Ok(())
+}
+
+fn quaternion_angular_distance(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let dot = a
+        .iter()
+        .zip(b.iter())
+        .map(|(left, right)| left * right)
+        .sum::<f64>()
+        .abs()
+        .clamp(0.0, 1.0);
+    2.0 * dot.acos()
+}
+
+fn rotate_vector(rotation_xyzw: [f64; 4], vector: [f64; 3]) -> [f64; 3] {
+    let [x, y, z, w] = rotation_xyzw;
+    let u = [x, y, z];
+    let uv = cross(u, vector);
+    let uuv = cross(u, uv);
+    add(vector, add(scale(uv, 2.0 * w), scale(uuv, 2.0)))
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn norm(value: [f64; 3]) -> f64 {
+    dot(value, value).sqrt()
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn subtract(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale(value: [f64; 3], factor: f64) -> [f64; 3] {
+    [value[0] * factor, value[1] * factor, value[2] * factor]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
