@@ -1,7 +1,8 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, GeometryAsset, PROJECT_FORMAT, ProjectDocument, Transform,
+    CURRENT_SCHEMA_VERSION, GeometryAsset, ImportEntityKind, ImportIdentityStability,
+    PROJECT_FORMAT, ProjectDocument, Transform,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -160,17 +161,61 @@ fn migrate_v1_value(mut value: Value) -> Result<Value, ProjectError> {
         item.insert("geometry_asset_id".to_owned(), Value::Null);
     }
 
-    object.insert(
-        "schema_version".to_owned(),
-        Value::from(CURRENT_SCHEMA_VERSION),
-    );
+    object.insert("schema_version".to_owned(), Value::from(2));
     for field in ["geometry_assets", "bodies", "reference_frames", "joints"] {
         object.insert(field.to_owned(), Value::Array(Vec::new()));
     }
     Ok(value)
 }
 
-/// Parse schema v1/v2 data and return a schema-v2 in-memory project.
+
+/// Upgrade the strict schema-v2 manifest to schema v3 without changing any
+/// existing project, component, asset, body, frame, or joint identity.
+fn migrate_v2_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 2 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    const PROJECT_FIELDS_V2: &[&str] = &[
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+    ];
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS_V2.contains(&key.as_str()))
+    {
+        return Err(ProjectError::InvalidProject(
+            "schema v2 contains an unknown field".to_owned(),
+        ));
+    }
+
+    object.insert(
+        "schema_version".to_owned(),
+        Value::from(CURRENT_SCHEMA_VERSION),
+    );
+    object.insert("import_lineages".to_owned(), Value::Array(Vec::new()));
+    Ok(value)
+}
+
+/// Parse schema v1/v2/v3 data and return a current schema-v3 in-memory project.
 pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
     let value: Value = serde_json::from_str(contents)?;
     let version = value
@@ -178,8 +223,9 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         .and_then(Value::as_u64)
         .ok_or_else(|| ProjectError::InvalidProject("missing schema_version".to_owned()))?;
     let value = match version {
-        1 => migrate_v1_value(value)?,
-        2 => value,
+        1 => migrate_v2_value(migrate_v1_value(value)?)?,
+        2 => migrate_v2_value(value)?,
+        3 => value,
         other => {
             return Err(ProjectError::UnsupportedSchema {
                 found: u32::try_from(other).unwrap_or(u32::MAX),
@@ -363,6 +409,124 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 "joint {} has invalid limits",
                 joint.id
             )));
+        }
+    }
+
+    // Import lineage IDs share the project-wide UUID namespace. Occurrence
+    // mappings establish import ownership of components; one component cannot
+    // be silently claimed by two independent source lineages.
+    let mut mapped_component_ids = HashSet::new();
+    for lineage in &project.import_lineages {
+        validate_name(&lineage.name, "import lineage")?;
+        validate_name(&lineage.source_file_name, "import source filename")?;
+        validate_name(&lineage.importer, "importer")?;
+        validate_name(&lineage.importer_version, "importer version")?;
+        validate_name(&lineage.identity_namespace, "identity namespace")?;
+        validate_name(
+            &lineage.identity_contract_version,
+            "identity contract version",
+        )?;
+        if lineage.source_file_name.contains('/')
+            || lineage.source_file_name.contains('\\\\')
+            || lineage.source_file_name == "."
+            || lineage.source_file_name == ".."
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "import lineage {} source filename must be a basename",
+                lineage.id
+            )));
+        }
+        insert_id(&mut ids, lineage.id)?;
+        if !is_sha256(&lineage.source_sha256) || lineage.source_byte_length == 0 {
+            return Err(ProjectError::InvalidProject(format!(
+                "import lineage {} has invalid source snapshot metadata",
+                lineage.id
+            )));
+        }
+        if lineage.approved_revision == 0 || lineage.approved_at_unix_ms == 0 {
+            return Err(ProjectError::InvalidProject(format!(
+                "import lineage {} has no valid approved snapshot revision",
+                lineage.id
+            )));
+        }
+        if lineage
+            .source_document_id
+            .as_ref()
+            .is_some_and(|source_id| source_id.trim().is_empty())
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "import lineage {} has an empty source document ID",
+                lineage.id
+            )));
+        }
+
+        let mut source_keys = HashSet::new();
+        for mapping in &lineage.mappings {
+            if mapping.source_id.trim().is_empty() || mapping.source_id.len() > 4096 {
+                return Err(ProjectError::InvalidProject(format!(
+                    "import lineage {} has an empty or oversized source identity",
+                    lineage.id
+                )));
+            }
+            if !source_keys.insert((mapping.entity_kind, mapping.source_id.as_str())) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "import lineage {} has duplicate {:?} source identity {}",
+                    lineage.id, mapping.entity_kind, mapping.source_id
+                )));
+            }
+
+            match mapping.entity_kind {
+                ImportEntityKind::Definition => {
+                    if mapping.component_id.is_some() {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "definition mapping {} must not target a component",
+                            mapping.source_id
+                        )));
+                    }
+                    if let Some(asset_id) = mapping.geometry_asset_id
+                        && !asset_ids.contains(&asset_id)
+                    {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "definition mapping {} references missing geometry asset {}",
+                            mapping.source_id, asset_id
+                        )));
+                    }
+                }
+                ImportEntityKind::Occurrence => {
+                    let component_id = mapping.component_id.ok_or_else(|| {
+                        ProjectError::InvalidProject(format!(
+                            "occurrence mapping {} has no target component",
+                            mapping.source_id
+                        ))
+                    })?;
+                    if mapping.geometry_asset_id.is_some() {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "occurrence mapping {} must reference geometry through its definition",
+                            mapping.source_id
+                        )));
+                    }
+                    if !component_ids.contains(&component_id) {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "occurrence mapping {} references missing component {}",
+                            mapping.source_id, component_id
+                        )));
+                    }
+                    if !mapped_component_ids.insert(component_id) {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "component {} is claimed by multiple import occurrence mappings",
+                            component_id
+                        )));
+                    }
+                }
+            }
+        }
+
+        // Stable identity is a privileged adapter guarantee, not a heuristic.
+        // The namespace/version pair is mandatory for both stability modes so
+        // that a future adapter revision cannot silently redefine source IDs.
+        match lineage.identity_stability {
+            ImportIdentityStability::SnapshotScoped
+            | ImportIdentityStability::StableAcrossRevisions => {}
         }
     }
     Ok(())
@@ -619,18 +783,39 @@ mod tests {
     }
 
     #[test]
-    fn v1_migration_preserves_ids_and_adds_empty_v2_records() {
+    fn v1_migration_preserves_ids_and_adds_empty_v3_records() {
         let project_id = Uuid::new_v4();
         let component_id = Uuid::new_v4();
         let json = format!(
             r#"{{"format":"mechalab-project","schema_version":1,"project_id":"{project_id}","name":"Legacy","created_at_unix_ms":1,"components":[{{"id":"{component_id}","name":"Base","kind":"placeholder","transform":{{"position_m":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}}}}]}}"#
         );
         let project = deserialize_project(&json).expect("migrate v1");
-        assert_eq!(project.schema_version, 2);
+        assert_eq!(project.schema_version, 3);
         assert_eq!(project.project_id, project_id);
         assert_eq!(project.components[0].id, component_id);
         assert!(project.bodies.is_empty());
         assert!(project.geometry_assets.is_empty());
+        assert!(project.import_lineages.is_empty());
+    }
+
+    #[test]
+    fn v2_migration_adds_empty_lineages_and_preserves_existing_records() {
+        let project_id = Uuid::new_v4();
+        let component_id = Uuid::new_v4();
+        let json = format!(
+            r#\"{{\\\"format\\\":\\\"mechalab-project\\\",\\\"schema_version\\\":2,\\\"project_id\\\":\\\"{project_id}\\\",\\\"name\\\":\\\"V2\\\",\\\"created_at_unix_ms\\\":1,\\\"components\\\":[{{\\\"id\\\":\\\"{component_id}\\\",\\\"name\\\":\\\"Base\\\",\\\"kind\\\":\\\"placeholder\\\",\\\"transform\\\":{{\\\"position_m\\\":[0,0,0],\\\"rotation_xyzw\\\":[0,0,0,1],\\\"scale\\\":[1,1,1]},\\\"geometry_asset_id\\\":null}}],\\\"geometry_assets\\\":[],\\\"bodies\\\":[],\\\"reference_frames\\\":[],\\\"joints\\\":[]}}\"#
+        );
+        let project = deserialize_project(&json).expect(\"migrate v2\");
+        assert_eq!(project.schema_version, 3);
+        assert_eq!(project.project_id, project_id);
+        assert_eq!(project.components[0].id, component_id);
+        assert!(project.import_lineages.is_empty());
+    }
+
+    #[test]
+    fn v2_unknown_field_is_rejected() {
+        let json = r#\"{\\\"format\\\":\\\"mechalab-project\\\",\\\"schema_version\\\":2,\\\"project_id\\\":\\\"00000000-0000-4000-8000-000000000001\\\",\\\"name\\\":\\\"Legacy\\\",\\\"created_at_unix_ms\\\":1,\\\"components\\\":[],\\\"geometry_assets\\\":[],\\\"bodies\\\":[],\\\"reference_frames\\\":[],\\\"joints\\\":[],\\\"future\\\":true}\"#;
+        assert!(deserialize_project(json).is_err());
     }
 
     #[test]
@@ -719,7 +904,7 @@ mod tests {
     fn v1_starter_project_migrates() {
         let contents = include_str!("../../../examples/desktop-foundation/sample-project.json");
         let project = deserialize_project(contents).expect("migrate starter");
-        assert_eq!(project.schema_version, 2);
+        assert_eq!(project.schema_version, 3);
         assert_eq!(project.name, "Starter Rover");
     }
 }
