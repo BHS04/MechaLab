@@ -62,3 +62,6 @@ jobs:
 
       - name: Check desktop binary
         run: cargo check -p mechalab-desktop
+
+      - name: Check desktop with native STEP XCAF helper
+        run: cargo check -p mechalab-desktop --features step-xcaf-native-helper
