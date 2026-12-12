@@ -1256,11 +1256,13 @@ mod tests {
             definitions: vec![ImportedDefinition {
                 source_id: "definition-1".to_owned(),
                 name: "Incoming part".to_owned(),
+                kind: mecha_import::ImportedDefinitionKind::Part,
                 geometry_part_index: Some(0),
             }],
             occurrences: vec![ImportedOccurrence {
                 source_id: "occurrence-1".to_owned(),
                 definition_id: "definition-1".to_owned(),
+                name: "Incoming part".to_owned(),
                 parent_occurrence_id: None,
                 transform,
             }],
@@ -1417,6 +1419,7 @@ mod tests {
         assembly.occurrences.push(ImportedOccurrence {
             source_id: "parent-occurrence".to_owned(),
             definition_id: "definition-1".to_owned(),
+            name: "Parent occurrence".to_owned(),
             parent_occurrence_id: None,
             transform: Transform::identity(),
         });
@@ -1455,6 +1458,7 @@ mod tests {
         two_occurrences.occurrences.push(ImportedOccurrence {
             source_id: "occurrence-2".to_owned(),
             definition_id: "definition-1".to_owned(),
+            name: "Second occurrence".to_owned(),
             parent_occurrence_id: None,
             transform: Transform::identity(),
         });
@@ -1682,6 +1686,7 @@ mod tests {
         assembly.occurrences.push(ImportedOccurrence {
             source_id: "occurrence-2".to_owned(),
             definition_id: "definition-1".to_owned(),
+            name: "Second occurrence".to_owned(),
             parent_occurrence_id: None,
             transform: Transform {
                 position_m: [0.25, 0.0, 0.0],
