@@ -460,8 +460,7 @@ pub fn run_step_xcaf_helper(
         return Err(StepXcafProcessError::PipeUnavailable);
     };
     let Some(mut stderr) = stderr else {
-        let _ = child.kill();
-        let _ = child.wait();
+        terminate_helper_process_group(&mut child);
         return Err(StepXcafProcessError::PipeUnavailable);
     };
 
@@ -515,9 +514,10 @@ pub fn run_step_xcaf_helper(
     let started = Instant::now();
     let mut status = None;
     let mut stdout_result = None;
+    let mut stderr_result = None;
     let mut timeout_occurred = false;
 
-    while status.is_none() || stdout_result.is_none() {
+    while status.is_none() || stdout_result.is_none() || stderr_result.is_none() {
         if status.is_none() {
             match child.try_wait() {
                 Ok(result) => status = result,
@@ -543,12 +543,22 @@ pub fn run_step_xcaf_helper(
             }
         }
 
+        if stderr_result.is_none() {
+            match stderr_rx.try_recv() {
+                Ok(result) => stderr_result = Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    stderr_result = Some("[stderr unavailable]".to_owned());
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
         if matches!(stdout_result, Some(Err(_))) && status.is_none() {
             terminate_helper_process_group(&mut child);
             status = child.try_wait().ok().flatten();
         }
 
-        if status.is_some() && stdout_result.is_some() {
+        if status.is_some() && stdout_result.is_some() && stderr_result.is_some() {
             break;
         }
         if started.elapsed() >= timeout {
@@ -569,13 +579,12 @@ pub fn run_step_xcaf_helper(
         });
     }
 
-    let stderr_message = stderr_rx
-        .recv_timeout(std::time::Duration::from_millis(500))
-        .unwrap_or_else(|_| "[stderr unavailable]".to_owned());
     let _ = stdout_reader.join();
     let _ = stderr_reader.join();
 
     let output = stdout_result.ok_or(StepXcafProcessError::PipeUnavailable)??;
+    let stderr_message =
+        stderr_result.unwrap_or_else(|| "[stderr unavailable]".to_owned());
     let status = status.ok_or(StepXcafProcessError::PipeUnavailable)?;
     if !status.success() {
         return Err(StepXcafProcessError::Failed {
@@ -1719,6 +1728,25 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_millis(750),
             "process-group cleanup took {elapsed:?}"
+        );
+        std::fs::remove_file(helper).unwrap();
+        std::fs::remove_file(source).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_timeout_covers_descendants_holding_only_stderr_open() {
+        let helper = temporary_helper("#!/bin/sh\\nsleep 5 >/dev/null &\\nexit 0\\n");
+        let source = temporary_source(b"step source bytes");
+        let started = std::time::Instant::now();
+        let result =
+            run_step_xcaf_helper(&helper, &source, std::time::Duration::from_millis(50), 128);
+        let elapsed = started.elapsed();
+
+        assert!(matches!(result, Err(StepXcafProcessError::Timeout { .. })));
+        assert!(
+            elapsed < std::time::Duration::from_millis(750),
+            "stderr descendant cleanup took {elapsed:?}"
         );
         std::fs::remove_file(helper).unwrap();
         std::fs::remove_file(source).unwrap();
