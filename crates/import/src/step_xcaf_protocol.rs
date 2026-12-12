@@ -447,7 +447,10 @@ pub fn import_step_xcaf_bundle(
     }
     let mut payloads = HashMap::with_capacity(bundle.geometry.len());
     for payload in &bundle.geometry {
-        if payloads.insert(payload.record_id.as_str(), payload).is_some() {
+        if payloads
+            .insert(payload.record_id.as_str(), payload)
+            .is_some()
+        {
             return Err(StepXcafImportError::GeometryPayloadMismatch(
                 payload.record_id.clone(),
             ));
@@ -482,8 +485,7 @@ pub fn import_step_xcaf_bundle(
             let (positions, indices) = decode_mesh_payload(&payload.mesh_bytes)?;
             let mut part_warnings = Vec::new();
             match definition.appearance_status {
-                StepXcafAppearanceStatus::Preserved
-                | StepXcafAppearanceStatus::NotPresent => {}
+                StepXcafAppearanceStatus::Preserved | StepXcafAppearanceStatus::NotPresent => {}
                 StepXcafAppearanceStatus::PartiallyPreserved => {
                     part_warnings.push(format!(
                         "Appearance is only partially preserved for source definition {}.",
@@ -507,10 +509,9 @@ pub fn import_step_xcaf_bundle(
                 part_warnings,
             )?;
             if record.definition_id != definition.source_id {
-                return Err(StepXcafProtocolError::GeometryMappingMismatch(
-                    record_id.to_owned(),
-                )
-                .into());
+                return Err(
+                    StepXcafProtocolError::GeometryMappingMismatch(record_id.to_owned()).into(),
+                );
             }
             parts.push(part);
             part_by_record.insert(record_id.to_owned(), part_index);
@@ -585,33 +586,24 @@ fn parse_document_length_unit(
         }
         "inch" | "inches" => Ok((LengthUnit::Inch, 0.0254)),
         "foot" | "feet" => Ok((LengthUnit::Foot, 0.3048)),
-        _ => Err(StepXcafImportError::UnsupportedLengthUnit(
-            value.to_owned(),
-        )),
+        _ => Err(StepXcafImportError::UnsupportedLengthUnit(value.to_owned())),
     }
 }
 
-fn decode_mesh_payload(
-    bytes: &[u8],
-) -> Result<(Vec<[f32; 3]>, Vec<u32>), StepXcafImportError> {
+fn decode_mesh_payload(bytes: &[u8]) -> Result<(Vec<[f32; 3]>, Vec<u32>), StepXcafImportError> {
     if bytes.len() < MESH_HEADER_BYTES || bytes.get(..8) != Some(MESH_MAGIC) {
-        return Err(StepXcafProtocolError::InvalidMesh(
-            "mesh payload header".to_owned(),
-        )
-        .into());
+        return Err(StepXcafProtocolError::InvalidMesh("mesh payload header".to_owned()).into());
     }
-    let vertex_count = usize::try_from(u64::from_le_bytes(
-        bytes[8..16]
-            .try_into()
-            .map_err(|_| StepXcafProtocolError::InvalidMesh("vertex count".to_owned()))?,
-    ))
-    .map_err(|_| StepXcafProtocolError::InvalidMesh("vertex count".to_owned()))?;
-    let index_count = usize::try_from(u64::from_le_bytes(
-        bytes[16..24]
-            .try_into()
-            .map_err(|_| StepXcafProtocolError::InvalidMesh("index count".to_owned()))?,
-    ))
-    .map_err(|_| StepXcafProtocolError::InvalidMesh("index count".to_owned()))?;
+    let vertex_count =
+        usize::try_from(u64::from_le_bytes(bytes[8..16].try_into().map_err(
+            |_| StepXcafProtocolError::InvalidMesh("vertex count".to_owned()),
+        )?))
+        .map_err(|_| StepXcafProtocolError::InvalidMesh("vertex count".to_owned()))?;
+    let index_count =
+        usize::try_from(u64::from_le_bytes(bytes[16..24].try_into().map_err(
+            |_| StepXcafProtocolError::InvalidMesh("index count".to_owned()),
+        )?))
+        .map_err(|_| StepXcafProtocolError::InvalidMesh("index count".to_owned()))?;
     let vertex_bytes = vertex_count
         .checked_mul(12)
         .ok_or_else(|| StepXcafProtocolError::InvalidMesh("vertex payload length".to_owned()))?;
@@ -647,11 +639,9 @@ fn decode_mesh_payload(
     }
     let mut indices = Vec::with_capacity(index_count);
     for chunk in bytes[MESH_HEADER_BYTES + vertex_bytes..].chunks_exact(4) {
-        indices.push(u32::from_le_bytes(
-            chunk
-                .try_into()
-                .map_err(|_| StepXcafProtocolError::InvalidMesh("triangle index".to_owned()))?,
-        ));
+        indices.push(u32::from_le_bytes(chunk.try_into().map_err(|_| {
+            StepXcafProtocolError::InvalidMesh("triangle index".to_owned())
+        })?));
     }
     Ok((positions, indices))
 }
@@ -677,9 +667,7 @@ fn transform_from_matrix(
     })
 }
 
-fn quaternion_from_rotation_matrix(
-    matrix: [[f64; 3]; 3],
-) -> Result<[f64; 4], StepXcafImportError> {
+fn quaternion_from_rotation_matrix(matrix: [[f64; 3]; 3]) -> Result<[f64; 4], StepXcafImportError> {
     let trace = matrix[0][0] + matrix[1][1] + matrix[2][2];
     let (x, y, z, w) = if trace > 0.0 {
         let scale = (trace + 1.0).sqrt() * 2.0;
