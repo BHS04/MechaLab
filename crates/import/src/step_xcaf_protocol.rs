@@ -364,6 +364,8 @@ pub enum StepXcafProcessError {
     EmptySource,
     #[error("STEP/XCAF helper source file exceeds {limit} bytes")]
     SourceTooLarge { limit: u64 },
+    #[error("STEP/XCAF helper executable path must be absolute: {0}")]
+    ExecutablePathNotAbsolute(String),
     #[error("failed to spawn STEP/XCAF helper {executable}: {message}")]
     Spawn { executable: String, message: String },
     #[error("STEP/XCAF helper did not expose the required output pipes")]
@@ -405,6 +407,12 @@ pub fn run_step_xcaf_helper(
 
     const MAX_STDERR_BYTES: usize = 16 * 1024;
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
+
+    if !executable.is_absolute() {
+        return Err(StepXcafProcessError::ExecutablePathNotAbsolute(
+            executable.display().to_string(),
+        ));
+    }
 
     let metadata =
         std::fs::metadata(source_path).map_err(|error| StepXcafProcessError::SourceFile {
@@ -1704,6 +1712,24 @@ mod tests {
     }
 
     const SOURCE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_runner_rejects_relative_executable_paths() {
+        let source = temporary_source(b"step source bytes");
+        let error = run_step_xcaf_helper(
+            std::path::Path::new("mecha-step-xcaf"),
+            &source,
+            std::time::Duration::from_secs(2),
+            128,
+        )
+        .expect_err("helper path must be absolute");
+        assert!(matches!(
+            error,
+            StepXcafProcessError::ExecutablePathNotAbsolute(_)
+        ));
+        std::fs::remove_file(source).unwrap();
+    }
 
     #[cfg(unix)]
     #[test]
