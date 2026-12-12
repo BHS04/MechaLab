@@ -487,9 +487,9 @@ pub fn build_reconciliation_preview(
                                     Some(_),
                                     Some(ReconciliationTarget::ExistingComponent(parent_id)),
                                 ) => {
-                                    let parent = component_by_id.get(&parent_id).ok_or(
-                                        ReconciliationError::ComponentNotFound(parent_id),
-                                    )?;
+                                    let parent = component_by_id
+                                        .get(&parent_id)
+                                        .ok_or(ReconciliationError::ComponentNotFound(parent_id))?;
                                     parent.kind == ComponentKind::Assembly
                                 }
                                 _ => false,
