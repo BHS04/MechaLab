@@ -13,11 +13,12 @@ Implemented on `work/desktop-foundation`:
 - Undoable lineage add/update/detach commands and an atomic `commit_import_approval` application service.
 - `apply_reconciliation_preview_with_lineage`, which commits approved CAD component/geometry changes and their source mappings in one revision. It also retains a changed source file when geometry and placement are unchanged, without duplicating the mesh.
 - Desktop review controls that explicitly create a new lineage or select an existing lineage to update; the current flat importer exposes snapshot-scoped identity as a fixed policy and marks the parsed snapshot incomplete.
+- Explicit, non-destructive provenance detachment for previously managed components that are not mapped by the reviewed update. The desktop shows body/frame/joint dependency counts and requires an explicit checkbox; the service rejects batches that remove the component or any of its mechanical dependencies.
 - Tests for migrations, validation, mapping generation, monotonic lineage revision, atomic undo/rollback, source-only updates, sidecar load verification, and Save As.
 
 Still open:
 
-- The desktop currently supports explicit new/existing lineage selection, but it does not yet provide a hierarchical source tree or dependency-aware removal decisions.
+- The desktop currently supports explicit new/existing lineage selection and provenance detachment with dependency counts. It does not yet provide a hierarchical source tree or destructive CAD deletion; detachment does not delete native project data.
 - The preview currently does not produce a complete, user-confirmable removal/dependency plan.
 - Cross-revision stable IDs remain adapter-declared; STEP/XCAF IDs remain snapshot-scoped.
 - Schema v3 does not persist arbitrary nested occurrence parentage. Nested source structures remain blocked from lossy apply.
@@ -40,7 +41,7 @@ Implement import reconciliation as a pure, deterministic planning stage between 
 3. Load the prior approved import snapshot and identity mapping for the selected import lineage.
 4. Build a reconciliation plan without mutating the active project or publishing asset objects.
 5. Present a reviewable preview of added, unchanged, changed, removed, and unresolved/ambiguous records.
-6. Require explicit user approval of the complete plan (including removals and identity resolutions).
+6. Require explicit user approval of the complete plan (including identity resolutions and provenance detachments; destructive CAD deletion is outside the current supported path).
 7. Revalidate the project revision and source snapshot, then commit the approved changes as one revision-checked application transaction / one undo step.
 8. Publish immutable sidecar objects before the manifest commit, following the existing manifest-last persistence contract.
 
