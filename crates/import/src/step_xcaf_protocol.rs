@@ -883,7 +883,7 @@ impl StagedStepHelper {
         use std::{
             fs::{self, OpenOptions},
             io::Write,
-            os::unix::fs::OpenOptionsExt,
+            os::unix::fs::{OpenOptionsExt, PermissionsExt},
             sync::atomic::{AtomicU64, Ordering},
             time::{SystemTime, UNIX_EPOCH},
         };
@@ -2398,7 +2398,10 @@ mod tests {
         assert!(import.parts[0].vertex_count >= 36);
         assert_eq!(assembly.definitions.len(), 1);
         assert_eq!(assembly.occurrences.len(), 1);
-        assert_eq!(assembly.definitions[0].kind, ImportedDefinitionKind::Part);
+        assert_eq!(
+            assembly.definitions[0].kind,
+            crate::ImportedDefinitionKind::Part
+        );
         assert_eq!(assembly.definitions[0].geometry_part_index, Some(0));
         assert!(assembly.definitions[0].name.contains("IGES fixture block"));
 
