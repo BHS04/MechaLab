@@ -608,8 +608,7 @@ pub fn import_step_xcaf_with_helper(
         return Err(StepXcafImportError::SourceFileMismatch);
     }
 
-    let frame =
-        run_step_xcaf_helper_with_limits(executable, source_path, timeout, limits)?;
+    let frame = run_step_xcaf_helper_with_limits(executable, source_path, timeout, limits)?;
 
     // Detect replacement/edit during helper execution. The helper's manifest
     // digest is also checked by the decoder and adapter below.
@@ -1544,9 +1543,10 @@ mod tests {
             ..StepXcafProtocolLimits::default()
         };
         assert_eq!(limits.max_frame_bytes(), Some(1060));
-        assert_eq!(StepXcafProtocolLimits::default().max_frame_bytes(), Some(
-            2 * 1024 * 1024 * 1024 + 24 + 12 * 100_000
-        ));
+        assert_eq!(
+            StepXcafProtocolLimits::default().max_frame_bytes(),
+            Some(2 * 1024 * 1024 * 1024 + 24 + 12 * 100_000)
+        );
     }
 
     #[cfg(unix)]
