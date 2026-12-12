@@ -971,15 +971,13 @@ pub fn import_step_xcaf_bundle(
 
     let (source_unit, meters_per_unit) =
         parse_document_length_unit(&manifest.document_length_unit)?;
-    if !manifest
-        .file_length_units
-        .iter()
-        .any(|unit| (unit.meters_per_unit - meters_per_unit).abs() <= 1.0e-12)
-    {
-        return Err(StepXcafProtocolError::InvalidField(
-            "document length unit is not represented in file length-unit metadata",
-        )
-        .into());
+    // The file's declared source units and OCCT's transferred document
+    // unit are distinct metadata. OCCT may normalize source geometry into a
+    // system/document unit, so these factors are not required to match.
+    if manifest.file_length_units.is_empty() {
+        return Err(
+            StepXcafProtocolError::InvalidField("source file length units").into(),
+        );
     }
     let scale = unit_scale(source_unit)?;
 
@@ -1981,6 +1979,31 @@ mod tests {
     }
 
     #[test]
+    fn adapter_allows_file_unit_and_transferred_document_unit_to_differ() {
+        let source_bytes = b"synthetic STEP source with OCCT-normalized units".to_vec();
+        let mut bundle = decoded_bundle_for(&source_bytes);
+        bundle.manifest.file_length_units = vec![StepXcafFileUnit {
+            name: "INCH".to_owned(),
+            meters_per_unit: 0.0254,
+        }];
+        bundle.manifest.document_length_unit = "millimeter".to_owned();
+
+        let (import, assembly) = import_step_xcaf_bundle(
+            bundle,
+            source_bytes,
+            "inch-source-mm-document.step",
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("file units need not equal OCCT's transferred document unit");
+
+        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
+        assert_eq!(import.parts.len(), 1);
+        let mesh_x = f32::from_le_bytes(import.parts[0].mesh_bytes[36..40].try_into().unwrap());
+        assert!((mesh_x - 0.001).abs() < 1.0e-8);
+        assert!((assembly.occurrences[1].transform.position_m[0] - 0.01).abs() < 1.0e-12);
+    }
+
+    #[test]
     fn adapter_preserves_local_to_parent_rotation_as_xyzw_quaternion() {
         let source_bytes = b"rotated STEP source".to_vec();
         let mut bundle = decoded_bundle_for(&source_bytes);
@@ -2076,7 +2099,19 @@ mod tests {
         ));
 
         let mut bundle = decoded_bundle_for(&source_bytes);
-        bundle.manifest.document_length_unit = "inch".to_owned();
+        bundle.manifest.document_length_unit = "parsec".to_owned();
+        assert!(matches!(
+            import_step_xcaf_bundle(
+                bundle,
+                source_bytes.clone(),
+                "gearbox.step",
+                StepXcafProtocolLimits::default()
+            ),
+            Err(StepXcafImportError::UnsupportedLengthUnit(_))
+        ));
+
+        let mut bundle = decoded_bundle_for(&source_bytes);
+        bundle.manifest.file_length_units[0].meters_per_unit = 0.0;
         assert!(matches!(
             import_step_xcaf_bundle(
                 bundle,
@@ -2085,7 +2120,7 @@ mod tests {
                 StepXcafProtocolLimits::default()
             ),
             Err(StepXcafImportError::Protocol(
-                StepXcafProtocolError::InvalidField(_)
+                StepXcafProtocolError::InvalidField("file length unit")
             ))
         ));
     }
