@@ -2071,6 +2071,14 @@ mod tests {
         assert_eq!(import.source_bytes, source_bytes);
         assert_eq!(import.format, mecha_domain::GeometryFormat::Step);
         assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
+        assert!(
+            import.source_file_length_units.iter().any(|unit| {
+                unit.name.contains("MILLI")
+                    && (unit.meters_per_unit - 0.001).abs() < 1.0e-12
+            }),
+            "native helper must preserve original file-unit contexts: {:?}",
+            import.source_file_length_units
+        );
         assert_eq!(import.parts.len(), 1);
         assert!(import.parts[0].vertex_count >= 36);
         assert_eq!(assembly.definitions.len(), 3);
