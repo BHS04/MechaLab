@@ -947,8 +947,7 @@ pub fn import_step_xcaf_bundle(
 
     let (source_unit, meters_per_unit) =
         parse_document_length_unit(&manifest.document_length_unit)?;
-    if !bundle
-        .manifest
+    if !manifest
         .file_length_units
         .iter()
         .any(|unit| (unit.meters_per_unit - meters_per_unit).abs() <= 1.0e-12)
@@ -960,8 +959,7 @@ pub fn import_step_xcaf_bundle(
     }
     let scale = unit_scale(source_unit)?;
 
-    let records: HashMap<&str, &StepXcafGeometryRecord> = bundle
-        .manifest
+    let records: HashMap<&str, &StepXcafGeometryRecord> = manifest
         .geometry_records
         .iter()
         .map(|record| (record.record_id.as_str(), record))
