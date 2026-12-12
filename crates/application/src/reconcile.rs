@@ -2285,13 +2285,15 @@ mod tests {
 
         // Parent placements remain on the parent instances; child placements
         // remain local to their own reusable subassembly instances.
-        assert_eq!(
-            left_module.transform.position_m[0] + left_part.transform.position_m[0],
-            0.045
+        assert!(
+            (left_module.transform.position_m[0] + left_part.transform.position_m[0] - 0.045)
+                .abs()
+                < 1.0e-12
         );
-        assert_eq!(
-            right_module.transform.position_m[0] + right_part.transform.position_m[0],
-            -0.035
+        assert!(
+            (right_module.transform.position_m[0] + right_part.transform.position_m[0] + 0.035)
+                .abs()
+                < 1.0e-12
         );
 
         session
