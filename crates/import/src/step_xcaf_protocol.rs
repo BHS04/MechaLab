@@ -1344,7 +1344,125 @@ mod tests {
             .expect("fixture should decode")
     }
 
+    #[cfg(unix)]
+    fn temporary_helper(script: &str) -> std::path::PathBuf {
+        use std::{
+            fs,
+            os::unix::fs::PermissionsExt,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("mechalab-xcaf-helper-{nonce}.sh"));
+        fs::write(&path, script).expect("write fake helper");
+        let mut permissions = fs::metadata(&path).expect("helper metadata").permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&path, permissions).expect("make helper executable");
+        path
+    }
+
+    #[cfg(unix)]
+    fn temporary_source(bytes: &[u8]) -> std::path::PathBuf {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("mechalab-xcaf-source-{nonce}.step"));
+        std::fs::write(&path, bytes).expect("write source file");
+        path
+    }
+
     const SOURCE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_runner_passes_source_path_and_captures_bounded_binary_stdout() {
+        let helper = temporary_helper(
+            "#!/bin/sh\n[ \"$1\" = \"--input\" ] || exit 2\n[ -s \"$2\" ] || exit 3\nprintf 'MLXCAF01-fixture'\n",
+        );
+        let source = temporary_source(b"step source bytes");
+        let output = run_step_xcaf_helper(
+            &helper,
+            &source,
+            std::time::Duration::from_secs(2),
+            128,
+        )
+        .expect("helper should return its protocol frame");
+        assert_eq!(output, b"MLXCAF01-fixture");
+        std::fs::remove_file(helper).unwrap();
+        std::fs::remove_file(source).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_runner_rejects_output_over_limit_and_nonzero_exit() {
+        let helper = temporary_helper("#!/bin/sh\nprintf '0123456789'\n");
+        let source = temporary_source(b"step source bytes");
+        assert!(matches!(
+            run_step_xcaf_helper(
+                &helper,
+                &source,
+                std::time::Duration::from_secs(2),
+                4
+            ),
+            Err(StepXcafProcessError::OutputTooLarge { limit: 4 })
+        ));
+        std::fs::remove_file(helper).unwrap();
+
+        let helper = temporary_helper("#!/bin/sh\nprintf 'helper exploded' >&2\nexit 7\n");
+        assert!(matches!(
+            run_step_xcaf_helper(
+                &helper,
+                &source,
+                std::time::Duration::from_secs(2),
+                128
+            ),
+            Err(StepXcafProcessError::Failed { stderr, .. })
+                if stderr.contains("helper exploded")
+        ));
+        std::fs::remove_file(helper).unwrap();
+        std::fs::remove_file(source).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_runner_kills_a_timed_out_process() {
+        let helper = temporary_helper("#!/bin/sh\nsleep 1\nprintf 'too late'\n");
+        let source = temporary_source(b"step source bytes");
+        let result = run_step_xcaf_helper(
+            &helper,
+            &source,
+            std::time::Duration::from_millis(30),
+            128,
+        );
+        assert!(matches!(
+            result,
+            Err(StepXcafProcessError::Timeout { .. })
+        ));
+        std::fs::remove_file(helper).unwrap();
+        std::fs::remove_file(source).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_runner_rejects_empty_source_before_spawning() {
+        let helper = temporary_helper("#!/bin/sh\nprintf 'should not run'\n");
+        let source = temporary_source(b"");
+        assert!(matches!(
+            run_step_xcaf_helper(
+                &helper,
+                &source,
+                std::time::Duration::from_secs(2),
+                128
+            ),
+            Err(StepXcafProcessError::EmptySource)
+        ));
+        std::fs::remove_file(helper).unwrap();
+        std::fs::remove_file(source).unwrap();
+    }
 
     #[test]
     fn adapts_definition_local_mesh_and_occurrence_transforms_to_meters_once() {
