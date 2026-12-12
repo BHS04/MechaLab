@@ -268,14 +268,73 @@ fn migrate_v3_value(mut value: Value) -> Result<Value, ProjectError> {
         component.insert("parent_component_id".to_owned(), Value::Null);
     }
 
-    object.insert(
-        "schema_version".to_owned(),
-        Value::from(CURRENT_SCHEMA_VERSION),
-    );
+    object.insert("schema_version".to_owned(), Value::from(4));
     Ok(value)
 }
 
-/// Parse schema v1/v2/v3/v4 data and return a current schema-v4 in-memory project.
+fn migrate_v4_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 4 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    const PROJECT_FIELDS_V4: &[&str] = &[
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+        "import_lineages",
+    ];
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS_V4.contains(&key.as_str()))
+    {
+        return Err(ProjectError::InvalidProject(
+            "schema v4 contains an unknown field".to_owned(),
+        ));
+    }
+
+    let lineages = object
+        .get_mut("import_lineages")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| {
+            ProjectError::InvalidProject("schema v4 import_lineages must be an array".to_owned())
+        })?;
+    for lineage in lineages {
+        let lineage = lineage.as_object_mut().ok_or_else(|| {
+            ProjectError::InvalidProject("schema v4 import lineage must be an object".to_owned())
+        })?;
+        if lineage.contains_key("source_file_length_units") {
+            return Err(ProjectError::InvalidProject(
+                "schema v4 lineage contains schema-v5 source unit metadata".to_owned(),
+            ));
+        }
+        lineage.insert(
+            "source_file_length_units".to_owned(),
+            Value::Array(Vec::new()),
+        );
+    }
+
+    object.insert("schema_version".to_owned(), Value::from(5));
+    Ok(value)
+}
+
+/// Parse schema v1/v2/v3/v4/v5 data and return a current schema-v5 in-memory project.
 pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
     let value: Value = serde_json::from_str(contents)?;
     let version = value
@@ -283,10 +342,11 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         .and_then(Value::as_u64)
         .ok_or_else(|| ProjectError::InvalidProject("missing schema_version".to_owned()))?;
     let value = match version {
-        1 => migrate_v3_value(migrate_v2_value(migrate_v1_value(value)?)?)?,
-        2 => migrate_v3_value(migrate_v2_value(value)?)?,
-        3 => migrate_v3_value(value)?,
-        4 => value,
+        1 => migrate_v4_value(migrate_v3_value(migrate_v2_value(migrate_v1_value(value)?)?)?)?,
+        2 => migrate_v4_value(migrate_v3_value(migrate_v2_value(value)?)?)?,
+        3 => migrate_v4_value(migrate_v3_value(value)?)?,
+        4 => migrate_v4_value(value)?,
+        5 => value,
         other => {
             return Err(ProjectError::UnsupportedSchema {
                 found: u32::try_from(other).unwrap_or(u32::MAX),
