@@ -361,3 +361,21 @@ fn schema_v4_migration_rejects_unexpected_v5_unit_metadata() {
     ));
 }
 
+
+#[test]
+fn schema_v5_requires_source_file_length_unit_metadata_field() {
+    let project = project_with_lineage();
+    let mut value = serde_json::to_value(&project).expect("serialize current project");
+    value["import_lineages"][0]
+        .as_object_mut()
+        .expect("lineage object")
+        .remove("source_file_length_units");
+
+    assert!(matches!(
+        mecha_project::deserialize_project(
+            &serde_json::to_string(&value).expect("encode incomplete v5 fixture")
+        ),
+        Err(ProjectError::Json(_))
+    ));
+}
+
