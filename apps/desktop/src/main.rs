@@ -678,6 +678,7 @@ impl MechaLabApp {
             identity_namespace: pending.identity_namespace.clone(),
             identity_contract_version: pending.identity_contract_version.clone(),
             identity_stability: ImportIdentityStability::SnapshotScoped,
+            source_file_length_units: pending.import.source_file_length_units.clone(),
             detached_component_ids: pending.detached_component_ids.clone(),
             // XCAF hierarchy and definition reuse are retained, but the helper
             // has not yet proven every source product/occurrence is represented.
