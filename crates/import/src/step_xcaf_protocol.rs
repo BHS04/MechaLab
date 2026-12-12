@@ -603,20 +603,155 @@ pub fn import_step_xcaf_with_helper(
     limits: StepXcafProtocolLimits,
 ) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
     let expected_source_sha256 = crate::sha256_hex(&source_bytes);
-    let source_path_digest = source_path_digest(source_path)?;
-    if source_path_digest != expected_source_sha256 {
+    if source_path_digest(source_path)? != expected_source_sha256 {
         return Err(StepXcafImportError::SourceFileMismatch);
     }
 
-    let frame = run_step_xcaf_helper_with_limits(executable, source_path, timeout, limits)?;
+    // Never hand the mutable user-selected source path to the helper. It gets
+    // a private, temporary copy of the exact bytes already staged by MechaLab.
+    let staged_source = StagedStepSource::create(source_file_name, &source_bytes)?;
+    let frame = run_step_xcaf_helper_with_limits(
+        executable,
+        &staged_source.path,
+        timeout,
+        limits,
+    )?;
 
-    // Detect replacement/edit during helper execution. The helper's manifest
-    // digest is also checked by the decoder and adapter below.
-    if source_path_digest(source_path)? != expected_source_sha256 {
+    // The helper is expected to be read-only. Detect accidental/malicious
+    // mutation of its private snapshot before associating output with it.
+    if source_path_digest(&staged_source.path)? != expected_source_sha256 {
         return Err(StepXcafImportError::SourceFileMismatch);
     }
     let bundle = decode_step_xcaf_bundle(&frame, &expected_source_sha256, limits)?;
     import_step_xcaf_bundle(bundle, source_bytes, source_file_name, limits)
+}
+
+struct StagedStepSource {
+    directory: std::path::PathBuf,
+    path: std::path::PathBuf,
+}
+
+impl StagedStepSource {
+    fn create(
+        source_file_name: &str,
+        source_bytes: &[u8],
+    ) -> Result<Self, StepXcafImportError> {
+        use std::{
+            fs::{self, OpenOptions},
+            io::Write,
+            path::{Component, Path},
+            sync::atomic::{AtomicU64, Ordering},
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+        let source_path = Path::new(source_file_name);
+        if source_file_name.trim().is_empty()
+            || source_file_name == "."
+            || source_file_name == ".."
+            || source_file_name.contains('/')
+            || source_file_name.contains(char::from(92))
+            || !matches!(
+                source_path.components().collect::<Vec<_>>().as_slice(),
+                [Component::Normal(_)]
+            )
+        {
+            return Err(StepXcafImportError::InvalidSourceFileName(
+                source_file_name.to_owned(),
+            ));
+        }
+        if source_bytes.is_empty() {
+            return Err(StepXcafImportError::EmptySource);
+        }
+        if source_bytes.len() as u64 > crate::MAX_SOURCE_BYTES {
+            return Err(StepXcafImportError::Import(
+                crate::ImportError::SourceTooLarge {
+                    limit: crate::MAX_SOURCE_BYTES,
+                },
+            ));
+        }
+
+        let root = std::env::temp_dir();
+        let mut directory = None;
+        for _ in 0..32 {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let sequence = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let candidate = root.join(format!(
+                "mechalab-step-xcaf-{}-{nonce}-{sequence}",
+                std::process::id()
+            ));
+            match fs::create_dir(&candidate) {
+                Ok(()) => {
+                    directory = Some(candidate);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(StepXcafImportError::Process(
+                        StepXcafProcessError::SourceFile {
+                            path: candidate.display().to_string(),
+                            message: error.to_string(),
+                        },
+                    ));
+                }
+            }
+        }
+        let directory = directory.ok_or_else(|| {
+            StepXcafImportError::Process(StepXcafProcessError::SourceFile {
+                path: root.display().to_string(),
+                message: "could not allocate a unique temporary source directory".to_owned(),
+            })
+        })?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(error) = fs::set_permissions(
+                &directory,
+                fs::Permissions::from_mode(0o700),
+            ) {
+                let _ = fs::remove_dir_all(&directory);
+                return Err(StepXcafImportError::Process(
+                    StepXcafProcessError::SourceFile {
+                        path: directory.display().to_string(),
+                        message: error.to_string(),
+                    },
+                ));
+            }
+        }
+
+        let path = directory.join(source_file_name);
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            file.write_all(source_bytes)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            let _ = fs::remove_dir_all(&directory);
+            return Err(StepXcafImportError::Process(
+                StepXcafProcessError::SourceFile {
+                    path: path.display().to_string(),
+                    message: error.to_string(),
+                },
+            ));
+        }
+
+        Ok(Self { directory, path })
+    }
+}
+
+impl Drop for StagedStepSource {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
 }
 
 fn source_path_digest(path: &std::path::Path) -> Result<String, StepXcafImportError> {
