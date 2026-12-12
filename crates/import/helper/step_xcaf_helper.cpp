@@ -11,6 +11,7 @@
 #include <Standard_Version.hxx>
 #include <Standard_Failure.hxx>
 #include <TCollection_AsciiString.hxx>
+#include <TCollection_ExtendedString.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 #include <NCollection_Sequence.hxx>
@@ -35,6 +36,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
+#include <fstream>
+#include <memory>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -46,6 +49,7 @@
 #include <utility>
 #include <vector>
 
+#include <openssl/evp.h>
 #include <unistd.h>
 
 namespace {
@@ -498,6 +502,27 @@ bool write_frame(std::FILE* output, const std::string& manifest, const BuildStat
     if (manifest.size() > MAX_MANIFEST_BYTES || state.geometry.size() > MAX_GEOMETRY_RECORDS) {
         return false;
     }
+
+    // Match the Rust decoder's aggregate payload budget, which includes the
+    // manifest, repeated record IDs, and mesh bytes (but not framing headers).
+    std::size_t total_payload_bytes = manifest.size();
+    for (const auto& geometry : state.geometry) {
+        if (geometry.record_id.empty() ||
+            geometry.record_id.size() > MAX_RECORD_ID_BYTES ||
+            geometry.payload.size() > MAX_MESH_RECORD_BYTES ||
+            geometry.record_id.size() > MAX_TOTAL_PAYLOAD_BYTES - total_payload_bytes) {
+            return false;
+        }
+        total_payload_bytes += geometry.record_id.size();
+        if (geometry.payload.size() > MAX_TOTAL_PAYLOAD_BYTES - total_payload_bytes) {
+            return false;
+        }
+        total_payload_bytes += geometry.payload.size();
+    }
+    if (total_payload_bytes > MAX_TOTAL_PAYLOAD_BYTES) {
+        return false;
+    }
+
     if (!write_bytes(output, "MLXCAF01", 8) ||
         !write_u32(output, PROTOCOL_VERSION) ||
         !write_u64(output, static_cast<std::uint64_t>(manifest.size())) ||
@@ -506,8 +531,7 @@ bool write_frame(std::FILE* output, const std::string& manifest, const BuildStat
         return false;
     }
     for (const auto& geometry : state.geometry) {
-        if (geometry.record_id.size() > MAX_RECORD_ID_BYTES ||
-            !write_u32(output, static_cast<std::uint32_t>(geometry.record_id.size())) ||
+        if (!write_u32(output, static_cast<std::uint32_t>(geometry.record_id.size())) ||
             !write_bytes(output, geometry.record_id.data(), geometry.record_id.size()) ||
             !write_u64(output, static_cast<std::uint64_t>(geometry.payload.size())) ||
             !write_bytes(output, geometry.payload.data(), geometry.payload.size())) {
@@ -515,6 +539,47 @@ bool write_frame(std::FILE* output, const std::string& manifest, const BuildStat
         }
     }
     return std::fflush(output) == 0;
+}
+
+std::optional<std::string> sha256_file(const std::string& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return std::nullopt;
+    }
+
+    using DigestContext = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
+    DigestContext context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1) {
+        return std::nullopt;
+    }
+
+    std::array<unsigned char, 64U * 1024U> buffer{};
+    while (input) {
+        input.read(reinterpret_cast<char*>(buffer.data()),
+                   static_cast<std::streamsize>(buffer.size()));
+        const std::streamsize count = input.gcount();
+        if (count > 0 &&
+            EVP_DigestUpdate(context.get(), buffer.data(), static_cast<std::size_t>(count)) != 1) {
+            return std::nullopt;
+        }
+    }
+    if (!input.eof()) {
+        return std::nullopt;
+    }
+
+    std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
+    unsigned int digest_length = 0;
+    if (EVP_DigestFinal_ex(context.get(), digest.data(), &digest_length) != 1 ||
+        digest_length != 32U) {
+        return std::nullopt;
+    }
+
+    std::ostringstream hex;
+    hex << std::hex << std::setfill('0');
+    for (unsigned int index = 0; index < digest_length; ++index) {
+        hex << std::setw(2) << static_cast<unsigned int>(digest[index]);
+    }
+    return hex.str();
 }
 
 int run_helper(const std::string& input_path, const std::string& source_sha256, std::FILE* wire) {
@@ -662,10 +727,26 @@ int main(int argc, char** argv) {
             return 64;
         }
     }
-    if (input_path.empty() || source_sha256.size() != 64) {
+    if (input_path.empty() || source_sha256.size() != 64 ||
+        !std::all_of(source_sha256.begin(), source_sha256.end(), [](unsigned char value) {
+            return std::isxdigit(value) != 0;
+        })) {
         std::fprintf(stderr, "STEP/XCAF helper: input path and 64-character source SHA-256 are required.\n");
         return 64;
     }
+
+    const auto actual_source_sha256 = sha256_file(input_path);
+    if (!actual_source_sha256) {
+        std::fprintf(stderr, "STEP/XCAF helper: could not hash the source STEP file.\n");
+        return 1;
+    }
+    std::transform(source_sha256.begin(), source_sha256.end(), source_sha256.begin(),
+                   [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+    if (source_sha256 != *actual_source_sha256) {
+        std::fprintf(stderr, "STEP/XCAF helper: source SHA-256 does not match the staged input.\n");
+        return 65;
+    }
+    source_sha256 = *actual_source_sha256;
 
     const int wire_fd = ::dup(STDOUT_FILENO);
     if (wire_fd < 0 || ::dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
