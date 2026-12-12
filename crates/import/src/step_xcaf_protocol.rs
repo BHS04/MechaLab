@@ -2180,8 +2180,7 @@ mod tests {
     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
     #[test]
     fn bundled_native_helper_imports_an_independently_authored_freecad_step_part() {
-        const SOURCE: &[u8] =
-            include_bytes!("../tests/fixtures/external/freecad-base-top.step");
+        const SOURCE: &[u8] = include_bytes!("../tests/fixtures/external/freecad-base-top.step");
         const HELPER_BYTES: &[u8] = include_bytes!(env!("MECHALAB_STEP_XCAF_HELPER"));
 
         let source = temporary_source(SOURCE);
