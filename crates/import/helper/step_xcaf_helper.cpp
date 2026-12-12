@@ -790,6 +790,44 @@ int write_test_fixture(const std::string& path) {
         TopLoc_Location(right_transform));
     TDataStd_Name::Set(right_component, name_with_omega("Right instance ?"));
 
+    // Reuse one subassembly definition twice. Its internal component label is
+    // the same under both placements, but the imported occurrence paths must
+    // remain distinct because each is instantiated beneath a different parent.
+    const TDF_Label reusable_subassembly = shape_tool->NewShape();
+    TDataStd_Name::Set(
+        reusable_subassembly,
+        name_with_omega("Reusable subassembly ?"));
+
+    gp_Trsf inner_part_transform;
+    inner_part_transform.SetTranslation(gp_Vec(5.0, 0.0, 0.0));
+    const TDF_Label inner_part_component = shape_tool->AddComponent(
+        reusable_subassembly,
+        definition,
+        TopLoc_Location(inner_part_transform));
+    TDataStd_Name::Set(
+        inner_part_component,
+        name_with_omega("Shared inner part ?"));
+
+    gp_Trsf left_subassembly_transform;
+    left_subassembly_transform.SetTranslation(gp_Vec(40.0, 0.0, 0.0));
+    const TDF_Label left_subassembly_instance = shape_tool->AddComponent(
+        assembly,
+        reusable_subassembly,
+        TopLoc_Location(left_subassembly_transform));
+    TDataStd_Name::Set(
+        left_subassembly_instance,
+        name_with_omega("Left module ?"));
+
+    gp_Trsf right_subassembly_transform;
+    right_subassembly_transform.SetTranslation(gp_Vec(-40.0, 0.0, 0.0));
+    const TDF_Label right_subassembly_instance = shape_tool->AddComponent(
+        assembly,
+        reusable_subassembly,
+        TopLoc_Location(right_subassembly_transform));
+    TDataStd_Name::Set(
+        right_subassembly_instance,
+        name_with_omega("Right module ?"));
+
     shape_tool->UpdateAssemblies();
     STEPCAFControl_Writer writer;
     writer.SetNameMode(true);
