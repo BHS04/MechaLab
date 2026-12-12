@@ -127,6 +127,37 @@ These limitations remain explicit. They must be addressed before MechaLab claims
 
 The application command set includes `SetComponentGeometry`. It replaces a component record's geometry reference and placement in the same undoable transaction. When the previous asset becomes unreferenced, the command removes its registry record and stores it in the inverse command; undo restores the old component and asset. A replacement may share one newly staged asset with other imported occurrences, with the asset record registered only once per batch.
 
+
+### Import lineage commands and approved reconciliation
+
+The schema-v3 command set also supports source-import provenance:
+
+| Command | Purpose |
+|---|---|
+| `AddImportLineage` | Register a newly approved source snapshot and its explicit source-to-project mappings. |
+| `UpdateImportLineage` | Replace the approved snapshot for an existing lineage. |
+| `RemoveImportLineage` | Detach import provenance without deleting the components, bodies, frames, joints, or geometry assets it references. |
+
+These commands participate in the same candidate-document validation, revision checks, undo/redo and batch atomicity as geometry and assembly commands. Removing a lineage is deliberately not a component deletion operation. A user may detach provenance and continue editing the native engineering records.
+
+For normal reconciliation callers, use the higher-level `commit_import_approval` service rather than constructing lineage commands manually:
+
+```rust
+let expected_revision = session.revision();
+let receipt = commit_import_approval(
+    &mut session,
+    expected_revision,
+    approved_document_commands,
+    approved_lineage,
+)?;
+```
+
+The service checks that a new lineage begins at approval revision 1, or that an existing lineage advances by exactly one revision. It rejects stale revisions and direct lineage mutations smuggled into the supplied command list. The source mappings and all approved component/geometry changes are appended to one batch, so final project validation either accepts the complete import approval or leaves the document and history unchanged.
+
+The lineage validator requires unique source IDs per entity kind within a lineage, existing target components/assets, and exclusive occurrence ownership of each project component. Snapshot-scoped source identifiers are never silently treated as stable across a changed source file. Adapter declarations of cross-revision identity must remain explicit and versioned.
+
+The low-level `UpdateImportLineage` command exists for inverse history operations and controlled application internals. User-facing reconciliation flows must use `commit_import_approval` so monotonic approval revisions cannot be skipped or reused.
+
 ### Reconciliation apply service
 
 `apply_reconciliation_preview` accepts only a preview tied to the exact canonical project snapshot used to create it. It verifies the source digest, canonical mesh payload headers/counts/finite vertices/index bounds, source-to-occurrence correspondence, and each planned action before constructing commands.
