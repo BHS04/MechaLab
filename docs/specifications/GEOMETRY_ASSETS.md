@@ -6,7 +6,7 @@
 
 A component is an engineering occurrence with a stable MechaLab UUID. A geometry asset is immutable source or derived bytes with separate identity and provenance. Multiple components can reuse equivalent content. Component transforms and assembly bodies are not embedded in mesh objects.
 
-V2 GeometryAsset records identify original source bytes and the canonical triangle-mesh object independently. A display mesh is not editable B-rep geometry or parametric feature history.
+V2 GeometryAsset records identify original source bytes and the canonical triangle-mesh object independently. Schema v3 adds import lineage/source identity, schema v4 adds parent-component hierarchy, and schema v5 preserves the original CAD file's complete length-unit contexts. A display mesh is not editable B-rep geometry or parametric feature history.
 
 ## 2. Current storage layout
 
@@ -73,6 +73,6 @@ Not yet implemented:
 
 ## 7. Schema and migration
 
-Schema v1 remains unchanged as a historical contract. V2 adds geometry metadata/references, rigid bodies, body-local reference frames, and joints. Loading v1 preserves project/component UUIDs, inserts null geometry references and empty asset/assembly arrays, then validates as v2. The original v1 file is not rewritten until the user saves.
+Schema v1 and v2 remain unchanged as historical contracts. V2 adds geometry metadata/references, rigid bodies, body-local reference frames, and joints; v3 adds import lineage; v4 adds component parentage; v5 preserves original CAD-file length-unit contexts. Loading v1-v4 migrates sequentially in memory to v5 while preserving existing UUIDs. The source file is not rewritten until the user saves.
 
-See [PROJECT_SCHEMA_V1.md](PROJECT_SCHEMA_V1.md), [PROJECT_SCHEMA_V2.md](PROJECT_SCHEMA_V2.md), and [IMPORT_FORMATS.md](IMPORT_FORMATS.md).
+See [PROJECT_SCHEMA_V1.md](PROJECT_SCHEMA_V1.md), [PROJECT_SCHEMA_V2.md](PROJECT_SCHEMA_V2.md), [PROJECT_SCHEMA_V3.md](PROJECT_SCHEMA_V3.md), [PROJECT_SCHEMA_V4.md](PROJECT_SCHEMA_V4.md), [PROJECT_SCHEMA_V5.md](PROJECT_SCHEMA_V5.md), and [IMPORT_FORMATS.md](IMPORT_FORMATS.md).
