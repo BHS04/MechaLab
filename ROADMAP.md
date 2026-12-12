@@ -17,7 +17,7 @@ Achievements:
 - [ ] Build a minimal egui/eframe + wgpu viewport and record memory/frame-time baselines.
 - [ ] Import and tessellate representative STEP geometry with Truck; document missing/unsupported cases.
 - [x] Define and test the optional Rust-side XCAF helper protocol, import adapter, immutable source staging, and bounded process-group supervisor using synthetic/fake-process fixtures.
-- [x] Implement and build the opt-in Open CASCADE/XCAF helper; CI compiles it and round-trips an OCCT-generated STEP assembly with UTF-8 names, one shared part definition, two distinct occurrences, local placements, and unit conversion.
+- [x] Implement and build the opt-in Open CASCADE/XCAF helper; CI compiles it and round-trips an OCCT-generated STEP assembly with UTF-8 names, a shared part definition, a reusable subassembly instantiated twice, seven distinct occurrence records, nested local placements, a 90-degree rotation, and unit conversion.
 - [ ] Validate externally authored STEP files from multiple CAD systems and supported OCCT installations before switching the default STEP importer; the legacy geometry-only `step-import` path remains available.
 - [ ] Run Rapier body, contact, and joint examples on the reference machine.
 - [ ] Prototype a separate four-bar position-constraint solver; do not assume the physics engine is a CAD assembly solver.
