@@ -108,7 +108,7 @@ Acceptance tests must prove:
 
 The current `ImportedAssembly` staging model already represents reusable definitions, individual occurrences and local-to-parent transforms. Its `geometry_part_index` must be assigned from the helper's explicit definition-to-mesh reference, never inferred from array order.
 
-Schema v2 still has flat components, rigid bodies, frames and joints. A faithful nested occurrence model may require a schema evolution. Do not flatten nested source assembly nodes into fake joints or force every source occurrence into an unrelated grounded body to fit the current schema.
+At the time this decision was made, schema v2 had flat components, rigid bodies, frames and joints. Schema v4 subsequently added parent-component relationships, allowing nested source occurrences to be materialized as parented components. Do not flatten nested source assembly nodes into fake joints or force every source occurrence into an unrelated grounded body. The current limitation is editable B-rep/feature history and source mates, not parent hierarchy.
 
 STEP source mates and constraints are not imported by this bridge. They remain unresolved metadata until a separate, explicit, validated mate adapter exists.
 
