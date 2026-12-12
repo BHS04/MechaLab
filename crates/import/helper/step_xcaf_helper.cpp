@@ -111,13 +111,55 @@ std::string label_entry(const TDF_Label& label) {
     return entry.ToCString();
 }
 
+void append_utf8(std::string& output, std::uint32_t code_point) {
+    if (code_point <= 0x7fU) {
+        output.push_back(static_cast<char>(code_point));
+    } else if (code_point <= 0x7ffU) {
+        output.push_back(static_cast<char>(0xc0U | (code_point >> 6U)));
+        output.push_back(static_cast<char>(0x80U | (code_point & 0x3fU)));
+    } else if (code_point <= 0xffffU) {
+        output.push_back(static_cast<char>(0xe0U | (code_point >> 12U)));
+        output.push_back(static_cast<char>(0x80U | ((code_point >> 6U) & 0x3fU)));
+        output.push_back(static_cast<char>(0x80U | (code_point & 0x3fU)));
+    } else {
+        output.push_back(static_cast<char>(0xf0U | (code_point >> 18U)));
+        output.push_back(static_cast<char>(0x80U | ((code_point >> 12U) & 0x3fU)));
+        output.push_back(static_cast<char>(0x80U | ((code_point >> 6U) & 0x3fU)));
+        output.push_back(static_cast<char>(0x80U | (code_point & 0x3fU)));
+    }
+}
+
+std::string extended_string_to_utf8(const TCollection_ExtendedString& value) {
+    const Standard_ExtString characters = value.ToExtString();
+    const int length = value.Length();
+    std::string result;
+    result.reserve(static_cast<std::size_t>(length) * 3U);
+
+    for (int index = 0; index < length; ++index) {
+        std::uint32_t code_point = static_cast<std::uint16_t>(characters[index]);
+        if (code_point >= 0xd800U && code_point <= 0xdbffU && index + 1 < length) {
+            const std::uint32_t low =
+                static_cast<std::uint16_t>(characters[index + 1]);
+            if (low >= 0xdc00U && low <= 0xdfffU) {
+                code_point = 0x10000U + ((code_point - 0xd800U) << 10U) + (low - 0xdc00U);
+                ++index;
+            } else {
+                code_point = 0xfffdU;
+            }
+        } else if (code_point >= 0xdc00U && code_point <= 0xdfffU) {
+            code_point = 0xfffdU;
+        }
+        append_utf8(result, code_point);
+    }
+    return result;
+}
+
 std::string label_name(const TDF_Label& label) {
     Handle(TDataStd_Name) attribute;
     if (!label.FindAttribute(TDataStd_Name::GetID(), attribute)) {
         return {};
     }
-    TCollection_AsciiString name(attribute->Get(), '?');
-    return name.ToCString();
+    return extended_string_to_utf8(attribute->Get());
 }
 
 std::string display_name(const TDF_Label& label, const std::string& fallback) {
@@ -675,7 +717,7 @@ int write_test_fixture(const std::string& path) {
     TDataStd_Name::Set(definition, TCollection_ExtendedString("Shared box definition"));
 
     const TDF_Label assembly = shape_tool->NewShape();
-    TDataStd_Name::Set(assembly, TCollection_ExtendedString("Fixture assembly"));
+    TDataStd_Name::Set(assembly, TCollection_ExtendedString(u"Fixture assembly Ω"));
 
     gp_Trsf left_transform;
     left_transform.SetTranslation(gp_Vec(20.0, 0.0, 0.0));
@@ -683,7 +725,7 @@ int write_test_fixture(const std::string& path) {
         assembly,
         definition,
         TopLoc_Location(left_transform));
-    TDataStd_Name::Set(left_component, TCollection_ExtendedString("Left instance"));
+    TDataStd_Name::Set(left_component, TCollection_ExtendedString(u"Left instance Ω"));
 
     gp_Trsf right_transform;
     right_transform.SetTranslation(gp_Vec(-20.0, 0.0, 0.0));
@@ -691,7 +733,7 @@ int write_test_fixture(const std::string& path) {
         assembly,
         definition,
         TopLoc_Location(right_transform));
-    TDataStd_Name::Set(right_component, TCollection_ExtendedString("Right instance"));
+    TDataStd_Name::Set(right_component, TCollection_ExtendedString(u"Right instance Ω"));
 
     shape_tool->UpdateAssemblies();
     STEPCAFControl_Writer writer;
