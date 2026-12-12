@@ -1136,7 +1136,7 @@ pub fn import_step_xcaf_bundle(
     // into its own document unit, which is the scale used for mesh/placement
     // coordinates. Keep those two facts separate.
     let source_unit = parse_source_file_length_unit(&manifest.file_length_units)?;
-    let scale = unit_scale(document_unit)?;
+    let scale = meters_per_document_unit;
 
     let records: HashMap<&str, &StepXcafGeometryRecord> = manifest
         .geometry_records
@@ -1308,11 +1308,11 @@ fn parse_source_file_length_unit(
     }
 
     let candidates = [
-        (1.0, LengthUnit::Meter),
-        (0.001, LengthUnit::Millimeter),
-        (0.01, LengthUnit::Centimeter),
-        (0.0254, LengthUnit::Inch),
-        (0.3048, LengthUnit::Foot),
+        (1.0_f64, LengthUnit::Meter),
+        (0.001_f64, LengthUnit::Millimeter),
+        (0.01_f64, LengthUnit::Centimeter),
+        (0.0254_f64, LengthUnit::Inch),
+        (0.3048_f64, LengthUnit::Foot),
     ];
     Ok(candidates
         .into_iter()
