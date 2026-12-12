@@ -930,6 +930,10 @@ impl StagedStepHelper {
                 .open(&path)?;
             file.write_all(bytes)?;
             file.sync_all()?;
+            let mut permissions = file.metadata()?.permissions();
+            permissions.set_readonly(true);
+            file.set_permissions(permissions)?;
+            file.sync_all()?;
             Ok(())
         })();
         if let Err(error) = write_result {
@@ -2020,6 +2024,15 @@ mod tests {
 
         const HELPER_BYTES: &[u8] = include_bytes!(env!("MECHALAB_STEP_XCAF_HELPER"));
         let helper = StagedStepHelper::create(HELPER_BYTES).expect("stage native helper");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&helper.path)
+                .expect("staged helper metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o700, 0o500);
+        }
         let source = temporary_source(b"fixture placeholder");
         std::fs::remove_file(&source).expect("remove placeholder before STEP fixture write");
 
