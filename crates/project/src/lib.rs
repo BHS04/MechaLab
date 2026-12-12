@@ -635,11 +635,7 @@ fn verify_project_objects(path: &Path, project: &ProjectDocument) -> Result<(), 
         verify_object(&store, mesh_sha256, *mesh_byte_length)?;
     }
     for lineage in &project.import_lineages {
-        verify_object(
-            &store,
-            &lineage.source_sha256,
-            lineage.source_byte_length,
-        )?;
+        verify_object(&store, &lineage.source_sha256, lineage.source_byte_length)?;
     }
     Ok(())
 }
