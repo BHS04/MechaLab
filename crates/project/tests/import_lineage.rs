@@ -166,7 +166,7 @@ fn save_as_copies_the_approved_lineage_source_snapshot() {
     project.import_lineages[0].source_sha256 = source_object.sha256.clone();
     project.import_lineages[0].source_byte_length = source_object.bytes.len() as u64;
 
-    save_project_with_assets(&source_path, &project, &[source_object.clone()])
+    save_project_with_assets(&source_path, &project, std::slice::from_ref(&source_object))
         .expect("write source project and lineage source");
     save_project_with_assets_from(&destination_path, &project, &[], Some(&source_path))
         .expect("copy lineage source object during Save As");
