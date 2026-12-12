@@ -1436,6 +1436,70 @@ mod tests {
     }
 
     #[test]
+    fn import_detachment_rejects_removal_of_the_component_or_its_dependencies() {
+        let mut session = new_session();
+        let component = add_component(&mut session, "Detached but preserved");
+        let body = AssemblyBody::new("Preserved body", component.id, true);
+        let frame = ReferenceFrame::new("Preserved frame", body.id, Transform::identity());
+        let setup_revision = session.revision();
+        session
+            .execute_batch(
+                vec![
+                    DocumentCommand::AddAssemblyBody { body: body.clone() },
+                    DocumentCommand::AddReferenceFrame { frame: frame.clone() },
+                ],
+                setup_revision,
+            )
+            .expect("body and frame should be valid");
+
+        let first = test_import_lineage(component.id);
+        let first_revision = session.revision();
+        commit_import_approval(&mut session, first_revision, Vec::new(), first.clone(), &[])
+            .expect("lineage should register");
+
+        let mut updated = first;
+        updated.approved_revision = 2;
+        updated.source_sha256 = "e".repeat(64);
+        updated.source_byte_length = 4096;
+        updated.mappings.retain(|mapping| mapping.entity_kind == ImportEntityKind::Definition);
+
+        let revision = session.revision();
+        let before = session.document().clone();
+        let error = commit_import_approval(
+            &mut session,
+            revision,
+            vec![DocumentCommand::RemoveReferenceFrame { frame_id: frame.id }],
+            updated.clone(),
+            &[component.id],
+        )
+        .expect_err("detach must preserve its mating frame");
+        assert!(matches!(
+            error,
+            SessionError::Project(ProjectError::InvalidProject(message))
+                if message.contains("must preserve its component, geometry, bodies, frames")
+        ));
+        assert_eq!(session.document(), &before);
+
+        let error = commit_import_approval(
+            &mut session,
+            revision,
+            vec![DocumentCommand::RemoveComponent {
+                component_id: component.id,
+            }],
+            updated,
+            &[component.id],
+        )
+        .expect_err("detach must preserve its native component");
+        assert!(matches!(
+            error,
+            SessionError::Project(ProjectError::InvalidProject(message))
+                if message.contains("must preserve its component, geometry, bodies, frames")
+        ));
+        assert_eq!(session.document(), &before);
+        assert_eq!(session.revision(), revision);
+    }
+
+    #[test]
     fn reviewed_import_approval_rejects_stale_or_untrusted_lineage_commands() {
         let mut session = new_session();
         let component = Component::placeholder("Imported link");
