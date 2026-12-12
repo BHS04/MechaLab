@@ -1924,32 +1924,76 @@ mod tests {
     #[cfg(unix)]
     fn temporary_helper(script: &str) -> std::path::PathBuf {
         use std::{
-            fs,
-            os::unix::fs::PermissionsExt,
+            fs::OpenOptions,
+            io::Write,
+            os::unix::fs::OpenOptionsExt,
+            sync::atomic::{AtomicU64, Ordering},
             time::{SystemTime, UNIX_EPOCH},
         };
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock should be after epoch")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("mechalab-xcaf-helper-{nonce}.sh"));
-        fs::write(&path, script).expect("write fake helper");
-        let mut permissions = fs::metadata(&path).expect("helper metadata").permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).expect("make helper executable");
-        path
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir();
+        for _ in 0..100 {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock should be after epoch")
+                .as_nanos();
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let path = root.join(format!(
+                "mechalab-xcaf-helper-{}-{nonce}-{id}.sh",
+                std::process::id()
+            ));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o700)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    file.write_all(script.as_bytes()).expect("write fake helper");
+                    file.sync_all().expect("sync fake helper");
+                    drop(file);
+                    return path;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create fake helper {}: {error}", path.display()),
+            }
+        }
+        panic!("could not allocate a unique fake helper path");
     }
 
     #[cfg(unix)]
     fn temporary_source(bytes: &[u8]) -> std::path::PathBuf {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock should be after epoch")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("mechalab-xcaf-source-{nonce}.step"));
-        std::fs::write(&path, bytes).expect("write source file");
-        path
+        use std::{
+            fs::OpenOptions,
+            io::Write,
+            sync::atomic::{AtomicU64, Ordering},
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir();
+        for _ in 0..100 {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock should be after epoch")
+                .as_nanos();
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let path = root.join(format!(
+                "mechalab-xcaf-source-{}-{nonce}-{id}.step",
+                std::process::id()
+            ));
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    file.write_all(bytes).expect("write source file");
+                    file.sync_all().expect("sync source file");
+                    return path;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create source {}: {error}", path.display()),
+            }
+        }
+        panic!("could not allocate a unique STEP source path");
     }
 
     const SOURCE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -2812,11 +2856,11 @@ mod tests {
         );
 
         let mut frame = wire(SOURCE_SHA);
-        frame[8..12].copy_from_slice(&2_u32.to_le_bytes());
+        frame[8..12].copy_from_slice(&(PROTOCOL_VERSION + 1).to_le_bytes());
         assert_eq!(
             decode_step_xcaf_bundle(&frame, SOURCE_SHA, StepXcafProtocolLimits::default())
                 .unwrap_err(),
-            StepXcafProtocolError::UnsupportedVersion(2)
+            StepXcafProtocolError::UnsupportedVersion(PROTOCOL_VERSION + 1)
         );
 
         assert_eq!(
