@@ -1289,9 +1289,9 @@ fn parse_source_file_length_unit(
 ) -> Result<mecha_domain::LengthUnit, StepXcafImportError> {
     use mecha_domain::LengthUnit;
 
-    let first = units
-        .first()
-        .ok_or(StepXcafProtocolError::InvalidField("source file length units"))?;
+    let first = units.first().ok_or(StepXcafProtocolError::InvalidField(
+        "source file length units",
+    ))?;
     let first_factor = first.meters_per_unit;
     let equivalent = units.iter().all(|unit| {
         let tolerance = 1.0e-12_f64.max(first_factor.abs() * 1.0e-9);
@@ -2312,7 +2312,10 @@ mod tests {
 
         assert_eq!(import.source_unit, mecha_domain::LengthUnit::Unknown);
         assert!(
-            import.warnings.iter().any(|warning| warning.contains("multiple or unsupported length units"))
+            import
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("multiple or unsupported length units"))
         );
         let mesh_x = f32::from_le_bytes(import.parts[0].mesh_bytes[36..40].try_into().unwrap());
         assert!((mesh_x - 0.001).abs() < 1.0e-8);
