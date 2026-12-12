@@ -251,6 +251,15 @@ void append_u64(std::vector<std::uint8_t>& output, std::uint64_t value) {
     }
 }
 
+void overwrite_u64(std::vector<std::uint8_t>& output,
+                   std::size_t offset,
+                   std::uint64_t value) {
+    for (unsigned int shift = 0; shift < 64; shift += 8) {
+        output[offset + shift / 8U] =
+            static_cast<std::uint8_t>((value >> shift) & 0xffU);
+    }
+}
+
 void append_f32(std::vector<std::uint8_t>& output, float value) {
     std::uint32_t bits = 0;
     static_assert(sizeof(bits) == sizeof(value));
@@ -279,8 +288,17 @@ std::optional<GeometryRecord> mesh_definition(const TDF_Label& definition,
         return std::nullopt;
     }
 
-    std::vector<std::array<float, 3>> vertices;
-    std::vector<std::uint32_t> indices;
+    GeometryRecord record;
+    record.record_id = record_id;
+    record.definition_id = definition_id;
+    record.payload.reserve(24);
+    for (char byte : std::string(MESH_MAGIC, 8)) {
+        record.payload.push_back(static_cast<std::uint8_t>(byte));
+    }
+    append_u64(record.payload, 0);
+    append_u64(record.payload, 0);
+
+    std::uint64_t vertex_count = 0;
     for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
         const TopoDS_Face face = TopoDS::Face(explorer.Current());
         TopLoc_Location location;
@@ -302,48 +320,46 @@ std::optional<GeometryRecord> mesh_definition(const TDF_Label& definition,
             const std::array<Standard_Integer, 3> node_indices{a, b, c};
             for (Standard_Integer node_index : node_indices) {
                 const gp_Pnt point = triangulation->Node(node_index).Transformed(transform);
-                if (!std::isfinite(point.X()) || !std::isfinite(point.Y()) || !std::isfinite(point.Z())) {
+                if (!std::isfinite(point.X()) || !std::isfinite(point.Y()) ||
+                    !std::isfinite(point.Z())) {
                     diagnostics.push_back("NON_FINITE_VERTEX:" + definition_id);
                     return std::nullopt;
                 }
-                if (vertices.size() >= MAX_VERTICES_PER_MESH) {
+                if (vertex_count >= MAX_VERTICES_PER_MESH) {
                     diagnostics.push_back("MESH_BYTE_LIMIT:" + definition_id);
                     return std::nullopt;
                 }
-                indices.push_back(static_cast<std::uint32_t>(vertices.size()));
-                vertices.push_back({
-                    static_cast<float>(point.X()),
-                    static_cast<float>(point.Y()),
-                    static_cast<float>(point.Z()),
-                });
+                const float x = static_cast<float>(point.X());
+                const float y = static_cast<float>(point.Y());
+                const float z = static_cast<float>(point.Z());
+                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+                    diagnostics.push_back("VERTEX_OUT_OF_RANGE:" + definition_id);
+                    return std::nullopt;
+                }
+                append_f32(record.payload, x);
+                append_f32(record.payload, y);
+                append_f32(record.payload, z);
+                ++vertex_count;
             }
         }
     }
 
-    if (vertices.empty() || indices.empty() || (indices.size() % 3U) != 0U) {
+    if (vertex_count == 0 || (vertex_count % 3U) != 0U) {
         diagnostics.push_back("NO_TRIANGLES:" + definition_id);
         return std::nullopt;
     }
 
-    GeometryRecord record;
-    record.record_id = record_id;
-    record.definition_id = definition_id;
-    record.vertex_count = static_cast<std::uint64_t>(vertices.size());
-    record.index_count = static_cast<std::uint64_t>(indices.size());
-    record.payload.reserve(24 + vertices.size() * 12 + indices.size() * 4);
-    for (char byte : std::string(MESH_MAGIC, 8)) {
-        record.payload.push_back(static_cast<std::uint8_t>(byte));
+    // This tessellator emits three distinct vertices per triangle, so a
+    // sequential index buffer is sufficient. Generate indices directly into
+    // the final payload instead of holding a second temporary index vector.
+    for (std::uint64_t index = 0; index < vertex_count; ++index) {
+        append_u32(record.payload, static_cast<std::uint32_t>(index));
     }
-    append_u64(record.payload, record.vertex_count);
-    append_u64(record.payload, record.index_count);
-    for (const auto& vertex : vertices) {
-        append_f32(record.payload, vertex[0]);
-        append_f32(record.payload, vertex[1]);
-        append_f32(record.payload, vertex[2]);
-    }
-    for (std::uint32_t index : indices) {
-        append_u32(record.payload, index);
-    }
+    record.vertex_count = vertex_count;
+    record.index_count = vertex_count;
+    overwrite_u64(record.payload, 8, record.vertex_count);
+    overwrite_u64(record.payload, 16, record.index_count);
+
     if (record.payload.size() > MAX_MESH_RECORD_BYTES) {
         diagnostics.push_back("MESH_BYTE_LIMIT:" + definition_id);
         return std::nullopt;
