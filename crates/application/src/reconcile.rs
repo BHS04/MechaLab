@@ -27,7 +27,7 @@ use uuid::Uuid;
 /// The caller must explicitly select an existing lineage ID to update, or a
 /// fresh UUID to create a separate lineage. The service never chooses a
 /// lineage from a filename, display name, or geometry similarity.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ImportLineageApproval {
     pub lineage_id: Uuid,
     pub name: String,
