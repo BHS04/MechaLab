@@ -17,6 +17,7 @@ use mecha_domain::{
     ProjectDocument, ReferenceFrame, Transform,
 };
 use mecha_project::{ProjectError, validate_project};
+use std::collections::HashSet;
 use thiserror::Error;
 use uuid::Uuid;
 
