@@ -542,6 +542,7 @@ impl MechaLabApp {
                 .map(|(index, part)| ImportedDefinition {
                     source_id: format!("flat-part:{index}"),
                     name: part.name.clone(),
+                    kind: mecha_import::ImportedDefinitionKind::Part,
                     geometry_part_index: Some(index),
                 })
                 .collect();
@@ -552,6 +553,7 @@ impl MechaLabApp {
                 .map(|(index, part)| ImportedOccurrence {
                     source_id: format!("flat-occurrence:{index}"),
                     definition_id: format!("flat-part:{index}"),
+                    name: part.name.clone(),
                     parent_occurrence_id: None,
                     transform: part.transform.clone(),
                 })
