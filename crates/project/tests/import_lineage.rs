@@ -155,7 +155,8 @@ fn schema_v3_import_lineage_round_trips_through_manifest_persistence() {
 
 #[test]
 fn save_as_copies_the_approved_lineage_source_snapshot() {
-    let source_path = std::env::temp_dir().join(format!("mechalab-lineage-source-{}.json", Uuid::new_v4()));
+    let source_path =
+        std::env::temp_dir().join(format!("mechalab-lineage-source-{}.json", Uuid::new_v4()));
     let destination_path =
         std::env::temp_dir().join(format!("mechalab-lineage-copy-{}.json", Uuid::new_v4()));
     let mut project = project_with_lineage();
