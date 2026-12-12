@@ -460,6 +460,8 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         }
 
         let mut source_keys = HashSet::new();
+        let mut definition_assets = HashMap::new();
+        let mut occurrence_definitions = Vec::new();
         for mapping in &lineage.mappings {
             if mapping.source_id.trim().is_empty() || mapping.source_id.len() > 4096 {
                 return Err(ProjectError::InvalidProject(format!(
@@ -476,9 +478,9 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
 
             match mapping.entity_kind {
                 ImportEntityKind::Definition => {
-                    if mapping.component_id.is_some() {
+                    if mapping.component_id.is_some() || mapping.definition_source_id.is_some() {
                         return Err(ProjectError::InvalidProject(format!(
-                            "definition mapping {} must not target a component",
+                            "definition mapping {} must not reference a component or parent definition",
                             mapping.source_id
                         )));
                     }
@@ -490,8 +492,19 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                             mapping.source_id, asset_id
                         )));
                     }
+                    definition_assets.insert(mapping.source_id.as_str(), mapping.geometry_asset_id);
                 }
                 ImportEntityKind::Occurrence => {
+                    let definition_source_id = mapping
+                        .definition_source_id
+                        .as_deref()
+                        .filter(|value| !value.trim().is_empty())
+                        .ok_or_else(|| {
+                            ProjectError::InvalidProject(format!(
+                                "occurrence mapping {} has no source definition reference",
+                                mapping.source_id
+                            ))
+                        })?;
                     let component_id = mapping.component_id.ok_or_else(|| {
                         ProjectError::InvalidProject(format!(
                             "occurrence mapping {} has no target component",
@@ -516,10 +529,33 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                             component_id
                         )));
                     }
+                    occurrence_definitions.push((mapping, component_id, definition_source_id));
                 }
             }
         }
     }
+        for (mapping, component_id, definition_source_id) in occurrence_definitions {
+            let definition_asset_id = definition_assets
+                .get(definition_source_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "occurrence mapping {} references missing source definition {}",
+                        mapping.source_id, definition_source_id
+                    ))
+                })?;
+            let component_asset_id = project
+                .components
+                .iter()
+                .find(|component| component.id == component_id)
+                .and_then(|component| component.geometry_asset_id);
+            if component_asset_id != *definition_asset_id {
+                return Err(ProjectError::InvalidProject(format!(
+                    "occurrence mapping {} component geometry does not match source definition {}",
+                    mapping.source_id, definition_source_id
+                )));
+            }
+        }
+
     Ok(())
 }
 
