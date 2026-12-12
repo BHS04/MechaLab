@@ -58,7 +58,7 @@ jobs:
         run: cargo test -p mecha-import --features step-xcaf-protocol-poc
 
       - name: Build and exercise native STEP XCAF helper
-        run: cargo test -p mecha-import --features step-xcaf-native-helper bundled_native_helper_builds_launches_and_reports_invalid_step_input
+        run: cargo test -p mecha-import --features step-xcaf-native-helper bundled_native_helper_
 
       - name: Check desktop binary
         run: cargo check -p mechalab-desktop
