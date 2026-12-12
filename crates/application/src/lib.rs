@@ -1237,6 +1237,7 @@ mod tests {
             source_sha256: "a".repeat(64),
             source_byte_length: 1024,
             source_unit: LengthUnit::Millimeter,
+            source_file_length_units: Vec::new(),
             source_up_axis: UpAxis::Z,
             source_document_id: Some("source-document".to_owned()),
             importer: "mecha-import".to_owned(),
