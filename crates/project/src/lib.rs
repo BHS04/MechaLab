@@ -534,27 +534,25 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             }
         }
     }
-        for (mapping, component_id, definition_source_id) in occurrence_definitions {
-            let definition_asset_id = definition_assets
-                .get(definition_source_id)
-                .ok_or_else(|| {
-                    ProjectError::InvalidProject(format!(
-                        "occurrence mapping {} references missing source definition {}",
-                        mapping.source_id, definition_source_id
-                    ))
-                })?;
-            let component_asset_id = project
-                .components
-                .iter()
-                .find(|component| component.id == component_id)
-                .and_then(|component| component.geometry_asset_id);
-            if component_asset_id != *definition_asset_id {
-                return Err(ProjectError::InvalidProject(format!(
-                    "occurrence mapping {} component geometry does not match source definition {}",
-                    mapping.source_id, definition_source_id
-                )));
-            }
+    for (mapping, component_id, definition_source_id) in occurrence_definitions {
+        let definition_asset_id = definition_assets.get(definition_source_id).ok_or_else(|| {
+            ProjectError::InvalidProject(format!(
+                "occurrence mapping {} references missing source definition {}",
+                mapping.source_id, definition_source_id
+            ))
+        })?;
+        let component_asset_id = project
+            .components
+            .iter()
+            .find(|component| component.id == component_id)
+            .and_then(|component| component.geometry_asset_id);
+        if component_asset_id != *definition_asset_id {
+            return Err(ProjectError::InvalidProject(format!(
+                "occurrence mapping {} component geometry does not match source definition {}",
+                mapping.source_id, definition_source_id
+            )));
         }
+    }
 
     Ok(())
 }
