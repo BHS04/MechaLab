@@ -620,6 +620,9 @@ pub fn import_step_xcaf_with_helper(
 }
 
 fn source_path_digest(path: &std::path::Path) -> Result<String, StepXcafImportError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
     let metadata = std::fs::metadata(path).map_err(|error| {
         StepXcafImportError::Process(StepXcafProcessError::SourceFile {
             path: path.display().to_string(),
@@ -645,16 +648,42 @@ fn source_path_digest(path: &std::path::Path) -> Result<String, StepXcafImportEr
         ));
     }
 
-    let bytes = std::fs::read(path).map_err(|error| {
+    let mut file = std::fs::File::open(path).map_err(|error| {
         StepXcafImportError::Process(StepXcafProcessError::SourceFile {
             path: path.display().to_string(),
             message: error.to_string(),
         })
     })?;
-    if bytes.len() as u64 != metadata.len() {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut bytes_read = 0_u64;
+    loop {
+        let count = file.read(&mut buffer).map_err(|error| {
+            StepXcafImportError::Process(StepXcafProcessError::SourceFile {
+                path: path.display().to_string(),
+                message: error.to_string(),
+            })
+        })?;
+        if count == 0 {
+            break;
+        }
+        bytes_read = bytes_read.saturating_add(count as u64);
+        if bytes_read > crate::MAX_SOURCE_BYTES || bytes_read > metadata.len() {
+            return Err(StepXcafImportError::SourceFileMismatch);
+        }
+        hasher.update(&buffer[..count]);
+    }
+    if bytes_read != metadata.len() {
         return Err(StepXcafImportError::SourceFileMismatch);
     }
-    Ok(crate::sha256_hex(&bytes))
+
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
 }
 
 /// Adapter error after the bounded XCAF frame has been decoded.
