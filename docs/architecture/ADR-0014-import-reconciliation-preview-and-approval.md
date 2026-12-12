@@ -13,7 +13,8 @@ Implemented on `work/desktop-foundation`:
 - Undoable lineage add/update/detach commands and an atomic `commit_import_approval` application service.
 - `apply_reconciliation_preview_with_lineage`, which commits approved CAD component/geometry changes and their source mappings in one revision. It also retains a changed source file when geometry and placement are unchanged, without duplicating the mesh.
 - Desktop review controls that explicitly create a new lineage or select an existing lineage to update; the current flat importer exposes snapshot-scoped identity as a fixed policy and marks the parsed snapshot incomplete.
-- Explicit, non-destructive provenance detachment for previously managed components that are not mapped by the reviewed update. The desktop shows body/frame/joint dependency counts and requires an explicit checkbox; the service rejects batches that remove the component or any of its mechanical dependencies.
+- A pure application query builds deterministic, non-destructive provenance-detachment candidates and reports each component's body/frame/joint dependency counts.
+- Explicit per-component provenance detachment for previously managed components that are not mapped by the reviewed update. The desktop requires a checkbox; the service rejects batches that remove the component or any of its mechanical dependencies.
 - Tests for migrations, validation, mapping generation, monotonic lineage revision, atomic undo/rollback, source-only updates, sidecar load verification, and Save As.
 
 Still open:
