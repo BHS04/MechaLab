@@ -44,7 +44,7 @@ enum ProjectTaskResult {
     ImportPathSelected(Option<PathBuf>),
     Imported {
         path: PathBuf,
-        result: Result<ImportResult, String>,
+        result: Result<(ImportResult, Option<ImportedAssembly>), String>,
     },
 }
 
@@ -456,7 +456,56 @@ impl MechaLabApp {
         let spawn_result = thread::Builder::new()
             .name("mechalab-model-import".to_owned())
             .spawn(move || {
-                let result = import_file(&path, options).map_err(|error| error.to_string());
+                let result = {
+                    #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+                    {
+                        let is_step = path
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .is_some_and(|extension| {
+                                extension.eq_ignore_ascii_case("step")
+                                    || extension.eq_ignore_ascii_case("stp")
+                            });
+                        if is_step {
+                            (|| {
+                                let metadata = std::fs::metadata(&path)
+                                    .map_err(|error| error.to_string())?;
+                                if metadata.len() > mecha_import::MAX_SOURCE_BYTES {
+                                    return Err(format!(
+                                        "STEP source exceeds the {} byte import limit",
+                                        mecha_import::MAX_SOURCE_BYTES
+                                    ));
+                                }
+                                let source_bytes =
+                                    std::fs::read(&path).map_err(|error| error.to_string())?;
+                                let source_file_name = path
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or("source.step");
+                                let (import, assembly) =
+                                    mecha_import::step_xcaf_protocol::import_step_xcaf_with_bundled_helper(
+                                        &path,
+                                        source_bytes,
+                                        source_file_name,
+                                        Duration::from_secs(120),
+                                        mecha_import::step_xcaf_protocol::StepXcafProtocolLimits::default(),
+                                    )
+                                    .map_err(|error| error.to_string())?;
+                                Ok((import, Some(assembly)))
+                            })()
+                        } else {
+                            import_file(&path, options)
+                                .map(|import| (import, None))
+                                .map_err(|error| error.to_string())
+                        }
+                    }
+                    #[cfg(not(all(feature = "step-xcaf-native-helper", target_os = "linux")))]
+                    {
+                        import_file(&path, options)
+                            .map(|import| (import, None))
+                            .map_err(|error| error.to_string())
+                    }
+                };
                 let _ = task_tx.send(ProjectTaskResult::Imported { path, result });
             });
         match spawn_result {
@@ -471,41 +520,48 @@ impl MechaLabApp {
         }
     }
 
-    fn apply_import_result(&mut self, path: PathBuf, result: ImportResult) {
+    fn apply_import_result(
+        &mut self,
+        path: PathBuf,
+        result: ImportResult,
+        source_assembly: Option<ImportedAssembly>,
+    ) {
         if result.parts.is_empty() {
             self.status = "The importer returned no usable geometry.".to_owned();
             return;
         }
 
-        // The current UI importer exposes independent mesh parts, not a
-        // lossless source CAD assembly graph. Represent only those importer
-        // outputs as flat roots; never invent nested STEP product structure.
-        let definitions: Vec<_> = result
-            .parts
-            .iter()
-            .enumerate()
-            .map(|(index, part)| ImportedDefinition {
-                source_id: format!("flat-part:{index}"),
-                name: part.name.clone(),
-                geometry_part_index: Some(index),
-            })
-            .collect();
-        let occurrences: Vec<_> = result
-            .parts
-            .iter()
-            .enumerate()
-            .map(|(index, part)| ImportedOccurrence {
-                source_id: format!("flat-occurrence:{index}"),
-                definition_id: format!("flat-part:{index}"),
-                parent_occurrence_id: None,
-                transform: part.transform.clone(),
-            })
-            .collect();
-        let assembly = ImportedAssembly {
-            source_document_id: Some(format!("flat:{}", result.source_sha256)),
-            definitions,
-            occurrences,
-        };
+        // Interchange formats without a source assembly graph are represented
+        // as flat roots. The native XCAF helper can provide a real definition /
+        // occurrence graph; preserve it unchanged for preview and reconciliation.
+        let assembly = source_assembly.unwrap_or_else(|| {
+            let definitions: Vec<_> = result
+                .parts
+                .iter()
+                .enumerate()
+                .map(|(index, part)| ImportedDefinition {
+                    source_id: format!("flat-part:{index}"),
+                    name: part.name.clone(),
+                    geometry_part_index: Some(index),
+                })
+                .collect();
+            let occurrences: Vec<_> = result
+                .parts
+                .iter()
+                .enumerate()
+                .map(|(index, part)| ImportedOccurrence {
+                    source_id: format!("flat-occurrence:{index}"),
+                    definition_id: format!("flat-part:{index}"),
+                    parent_occurrence_id: None,
+                    transform: part.transform.clone(),
+                })
+                .collect();
+            ImportedAssembly {
+                source_document_id: Some(format!("flat:{}", result.source_sha256)),
+                definitions,
+                occurrences,
+            }
+        });
         let decisions: Vec<_> = assembly
             .occurrences
             .iter()
@@ -530,6 +586,10 @@ impl MechaLabApp {
         };
 
         let part_count = result.parts.len();
+        let assembly_has_hierarchy = assembly
+            .occurrences
+            .iter()
+            .any(|occurrence| occurrence.parent_occurrence_id.is_some());
         self.show_assembly_workbench = false;
         self.show_kinematics_workbench = false;
         let lineage_name = path
@@ -548,8 +608,19 @@ impl MechaLabApp {
             preview: reviewed,
             error: None,
         });
-        self.status =
-            format!("Review {part_count} flat geometry part(s). Nothing has been changed yet.");
+        self.status = if assembly_has_hierarchy {
+            format!(
+                "Review {} native STEP occurrence(s) across {} definition(s). Nothing has been changed yet.",
+                self.pending_reconciliation
+                    .as_ref()
+                    .map_or(0, |pending| pending.assembly.occurrences.len()),
+                self.pending_reconciliation
+                    .as_ref()
+                    .map_or(0, |pending| pending.assembly.definitions.len())
+            )
+        } else {
+            format!("Review {part_count} flat geometry part(s). Nothing has been changed yet.")
+        };
     }
 
     fn refresh_reconciliation_preview(&mut self) {
@@ -1180,7 +1251,9 @@ impl MechaLabApp {
                 Ok(ProjectTaskResult::Imported { path, result }) => {
                     self.busy = false;
                     match result {
-                        Ok(imported) => self.apply_import_result(path, imported),
+                        Ok((imported, assembly)) => {
+                            self.apply_import_result(path, imported, assembly);
+                        },
                         Err(error) => self.status = format!("Geometry import failed: {error}"),
                     }
                 }
