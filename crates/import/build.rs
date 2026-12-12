@@ -22,7 +22,13 @@ const COMMON_LIBS: &[&str] = &[
 ];
 
 const STEP_LIBS_NEW: &[&str] = &["TKDESTEP", "TKDE"];
-const STEP_LIBS_OLD: &[&str] = &["TKSTEP", "TKSTEPBase", "TKSTEPAttr", "TKSTEP209", "TKXDESTEP"];
+const STEP_LIBS_OLD: &[&str] = &[
+    "TKSTEP",
+    "TKSTEPBase",
+    "TKSTEPAttr",
+    "TKSTEP209",
+    "TKXDESTEP",
+];
 
 fn main() {
     println!("cargo:rerun-if-changed=helper/step_xcaf_helper.cpp");
@@ -44,7 +50,10 @@ fn main() {
 
     if env::var_os("DOCS_RS").is_some() {
         fs::write(&executable, []).expect("OUT_DIR is writable");
-        println!("cargo:rustc-env=MECHALAB_STEP_XCAF_HELPER={}", executable.display());
+        println!(
+            "cargo:rustc-env=MECHALAB_STEP_XCAF_HELPER={}",
+            executable.display()
+        );
         return;
     }
 
@@ -101,7 +110,10 @@ fn main() {
         "building the Open CASCADE STEP/XCAF helper failed: {status}"
     );
 
-    println!("cargo:rustc-env=MECHALAB_STEP_XCAF_HELPER={}", executable.display());
+    println!(
+        "cargo:rustc-env=MECHALAB_STEP_XCAF_HELPER={}",
+        executable.display()
+    );
 }
 
 fn has_library(directory: &Path, name: &str) -> bool {
