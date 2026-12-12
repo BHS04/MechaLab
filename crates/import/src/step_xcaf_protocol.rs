@@ -1184,6 +1184,34 @@ mod tests {
     }
 
     #[test]
+    fn adapter_preserves_local_to_parent_rotation_as_xyzw_quaternion() {
+        let source_bytes = b"rotated STEP source".to_vec();
+        let mut bundle = decoded_bundle_for(&source_bytes);
+        bundle.manifest.occurrences[1].transform_local_to_parent = [
+            [0.0, -1.0, 0.0, 10.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+
+        let (_, assembly) = import_step_xcaf_bundle(
+            bundle,
+            source_bytes,
+            "rotated.step",
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("proper rigid rotation should be converted");
+
+        let rotation = assembly.occurrences[1].transform.rotation_xyzw;
+        let half_sqrt = std::f64::consts::FRAC_1_SQRT_2;
+        assert!((rotation[0]).abs() < 1.0e-12);
+        assert!((rotation[1]).abs() < 1.0e-12);
+        assert!((rotation[2] - half_sqrt).abs() < 1.0e-12);
+        assert!((rotation[3] - half_sqrt).abs() < 1.0e-12);
+        assert!((assembly.occurrences[1].transform.position_m[0] - 0.01).abs() < 1.0e-12);
+    }
+
+    #[test]
     fn adapter_rejects_empty_or_path_like_source_file_names() {
         let source_bytes = b"synthetic STEP source".to_vec();
         let invalid_names = [
