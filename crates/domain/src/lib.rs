@@ -146,7 +146,6 @@ pub enum GeometryFormat {
     Glb,
 }
 
-
 /// One approved import snapshot. This is provenance and identity state, not a
 /// replacement for native components, geometry assets, or assembly topology.
 ///
