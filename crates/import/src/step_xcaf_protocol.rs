@@ -609,6 +609,18 @@ fn terminate_helper_process_group(child: &mut std::process::Child) {
             }
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let process_id = child.id().to_string();
+        // taskkill is invoked directly with arguments (never through a shell)
+        // to terminate descendants as well as the helper process.
+        let _ = std::process::Command::new("taskkill.exe")
+            .args(["/PID", process_id.as_str(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
     let _ = child.kill();
 }
 
@@ -655,6 +667,21 @@ pub fn import_step_xcaf_with_helper(
     }
     let bundle = decode_step_xcaf_bundle(&frame, &expected_source_sha256, limits)?;
     import_step_xcaf_bundle(bundle, source_bytes, source_file_name, limits)
+}
+
+fn create_private_source_directory(
+    path: &std::path::Path,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path)
+    }
 }
 
 struct StagedStepSource {
@@ -712,7 +739,7 @@ impl StagedStepSource {
                 "mechalab-step-xcaf-{}-{nonce}-{sequence}",
                 std::process::id()
             ));
-            match fs::create_dir(&candidate) {
+            match create_private_source_directory(&candidate) {
                 Ok(()) => {
                     directory = Some(candidate);
                     break;
@@ -734,20 +761,6 @@ impl StagedStepSource {
                 message: "could not allocate a unique temporary source directory".to_owned(),
             })
         })?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Err(error) = fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)) {
-                let _ = fs::remove_dir_all(&directory);
-                return Err(StepXcafImportError::Process(
-                    StepXcafProcessError::SourceFile {
-                        path: directory.display().to_string(),
-                        message: error.to_string(),
-                    },
-                ));
-            }
-        }
 
         let path = directory.join(source_file_name);
         let write_result = (|| -> std::io::Result<()> {
