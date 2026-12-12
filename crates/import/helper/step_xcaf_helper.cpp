@@ -17,6 +17,7 @@
 #include <TColStd_SequenceOfAsciiString.hxx>
 #include <TDF_LabelSequence.hxx>
 #include <TDataStd_Name.hxx>
+#include <TCollection_ExtendedString.hxx>
 #include <TDF_Tool.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopAbs.hxx>
@@ -24,6 +25,7 @@
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
+#include <gp_Pnt.hxx>
 #include <XCAFApp_Application.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
@@ -200,17 +202,23 @@ std::string json_escape(const std::string& value) {
 }
 
 std::optional<double> source_unit_factor(std::string name) {
-    std::transform(name.begin(), name.end(), name.begin(),
-                   [](unsigned char value) { return static_cast<char>(std::toupper(value)); });
-    if (name == "METRE" || name == "METER" || name == "METRES" || name == "METERS") return 1.0;
-    if (name == "MILLI_METRE" || name == "MILLIMETRE" || name == "MILLIMETER" ||
-        name == "MILLIMETRES" || name == "MILLIMETERS") return 0.001;
-    if (name == "CENTI_METRE" || name == "CENTIMETRE" || name == "CENTIMETER" ||
-        name == "CENTIMETRES" || name == "CENTIMETERS") return 0.01;
-    if (name == "INCH" || name == "INCHES") return 0.0254;
-    if (name == "FOOT" || name == "FEET") return 0.3048;
-    if (name == "MICRO_METRE" || name == "MICROMETRE" || name == "MICROMETER") return 0.000001;
-    if (name == "KILO_METRE" || name == "KILOMETRE" || name == "KILOMETER") return 1000.0;
+    std::string normalized;
+    normalized.reserve(name.size());
+    for (unsigned char value : name) {
+        if (std::isalnum(value)) {
+            normalized.push_back(static_cast<char>(std::toupper(value)));
+        }
+    }
+    if (normalized == "METRE" || normalized == "METER" ||
+        normalized == "METRES" || normalized == "METERS") return 1.0;
+    if (normalized == "MILLIMETRE" || normalized == "MILLIMETER" ||
+        normalized == "MILLIMETRES" || normalized == "MILLIMETERS") return 0.001;
+    if (normalized == "CENTIMETRE" || normalized == "CENTIMETER" ||
+        normalized == "CENTIMETRES" || normalized == "CENTIMETERS") return 0.01;
+    if (normalized == "INCH" || normalized == "INCHES") return 0.0254;
+    if (normalized == "FOOT" || normalized == "FEET") return 0.3048;
+    if (normalized == "MICROMETRE" || normalized == "MICROMETER") return 0.000001;
+    if (normalized == "KILOMETRE" || normalized == "KILOMETER") return 1000.0;
     return std::nullopt;
 }
 
