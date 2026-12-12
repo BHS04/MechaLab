@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph while keeping v1 migration deterministic.
@@ -178,7 +178,14 @@ pub struct ImportLineage {
     pub source_format: GeometryFormat,
     pub source_sha256: String,
     pub source_byte_length: u64,
+    /// Summary unit for the original file when its unit contexts are uniform
+    /// and recognized by MechaLab; Unknown when the source declares multiple or
+    /// unsupported units.
     pub source_unit: LengthUnit,
+    /// Full source-file length-unit contexts reported by the interchange reader.
+    /// This is distinct from any normalized document unit used for tessellation.
+    #[serde(default)]
+    pub source_file_length_units: Vec<SourceFileLengthUnit>,
     pub source_up_axis: UpAxis,
     /// Adapter-provided source document identifier, scoped by the snapshot
     /// unless the identity contract explicitly guarantees stronger stability.
@@ -197,6 +204,18 @@ pub struct ImportLineage {
     pub approved_at_unix_ms: u64,
     #[serde(default)]
     pub mappings: Vec<ImportIdentityMapping>,
+}
+
+/// One length-unit context declared by the original CAD interchange file.
+///
+/// The factor is expressed in meters per source unit. A STEP file may contain
+/// more than one length-unit context; the list is retained for provenance even
+/// when `source_unit` must be summarized as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceFileLengthUnit {
+    pub name: String,
+    pub meters_per_unit: f64,
 }
 
 /// Whether adapter source IDs can be compared across different source files.
