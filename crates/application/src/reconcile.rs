@@ -1741,14 +1741,11 @@ mod tests {
         let mut project = ProjectDocument::new("Detachment preview");
         let detached_component = Component::placeholder("Detached pin");
         let retained_component = Component::placeholder("Retained gear");
-        project.components.extend([
-            detached_component.clone(),
-            retained_component.clone(),
-        ]);
-        let detached_body =
-            AssemblyBody::new("Pin body", detached_component.id, true);
-        let retained_body =
-            AssemblyBody::new("Gear body", retained_component.id, false);
+        project
+            .components
+            .extend([detached_component.clone(), retained_component.clone()]);
+        let detached_body = AssemblyBody::new("Pin body", detached_component.id, true);
+        let retained_body = AssemblyBody::new("Gear body", retained_component.id, false);
         let detached_frame =
             ReferenceFrame::new("Pin datum", detached_body.id, Transform::identity());
         let retained_frame =
