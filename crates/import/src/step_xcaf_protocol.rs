@@ -432,7 +432,23 @@ pub fn run_step_xcaf_helper(
         .arg(source_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        // Do not leak unrelated application credentials or session settings
+        // into the native parser process. Packaged helpers should use their
+        // executable-relative runtime paths for OCCT libraries.
+        .env_clear()
+        .env("LANG", "C")
+        .env("LC_ALL", "C");
+    #[cfg(windows)]
+    {
+        // Windows process creation and DLL lookup require these standard
+        // system paths; all other inherited variables remain scrubbed.
+        for key in ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+    }
 
     // Put the helper and any subprocesses it starts in their own process
     // group. On timeout or pipe failure we can terminate the entire group,
