@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph while keeping v1 migration deterministic.
@@ -72,7 +72,11 @@ pub struct Component {
     pub id: Uuid,
     pub name: String,
     pub kind: ComponentKind,
+    /// Transform relative to the immediate parent component, or project space
+    /// when this is a root component.
     pub transform: Transform,
+    #[serde(default)]
+    pub parent_component_id: Option<Uuid>,
     #[serde(default)]
     pub geometry_asset_id: Option<Uuid>,
 }
@@ -85,6 +89,7 @@ impl Component {
             name: name.into(),
             kind: ComponentKind::Placeholder,
             transform: Transform::identity(),
+            parent_component_id: None,
             geometry_asset_id: None,
         }
     }
@@ -100,7 +105,20 @@ impl Component {
             name: name.into(),
             kind: ComponentKind::Part,
             transform,
+            parent_component_id: None,
             geometry_asset_id: Some(geometry_asset_id),
+        }
+    }
+
+    #[must_use]
+    pub fn assembly(name: impl Into<String>, transform: Transform) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            kind: ComponentKind::Assembly,
+            transform,
+            parent_component_id: None,
+            geometry_asset_id: None,
         }
     }
 }
