@@ -260,8 +260,15 @@ fn schema_v4_lineages_migrate_to_v5_with_empty_source_file_units() {
     assert_eq!(migrated.schema_version, 5);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
-    assert_eq!(migrated.import_lineages[0].id, project.import_lineages[0].id);
-    assert!(migrated.import_lineages[0].source_file_length_units.is_empty());
+    assert_eq!(
+        migrated.import_lineages[0].id,
+        project.import_lineages[0].id
+    );
+    assert!(
+        migrated.import_lineages[0]
+            .source_file_length_units
+            .is_empty()
+    );
 }
 
 #[test]
