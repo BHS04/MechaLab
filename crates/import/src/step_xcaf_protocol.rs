@@ -608,7 +608,7 @@ pub fn import_step_xcaf_with_helper(
     }
 
     // Never hand the mutable user-selected source path to the helper. It gets
-    // a private, temporary copy of the exact bytes already staged by MechaLab.
+    // a private, read-only temporary copy of the exact bytes staged by MechaLab.
     let staged_source = StagedStepSource::create(source_file_name, &source_bytes)?;
     let frame = run_step_xcaf_helper_with_limits(
         executable,
@@ -731,6 +731,10 @@ impl StagedStepSource {
                 .create_new(true)
                 .open(&path)?;
             file.write_all(source_bytes)?;
+            file.sync_all()?;
+            let mut permissions = file.metadata()?.permissions();
+            permissions.set_readonly(true);
+            file.set_permissions(permissions)?;
             file.sync_all()?;
             Ok(())
         })();
@@ -1756,7 +1760,7 @@ mod tests {
         let frame_bytes = wire(&source_digest);
         let frame_path = temporary_source(&frame_bytes);
         let helper_script = format!(
-            "#!/bin/sh\\nprintf 'mutated source' > \"$2\"\\ncat \"{}\"\\n",
+            "#!/bin/sh\\nchmod u+w \"$2\"\\nprintf 'mutated source' > \"$2\"\\ncat \"{}\"\\n",
             frame_path.display()
         );
         let helper = temporary_helper(&helper_script);
