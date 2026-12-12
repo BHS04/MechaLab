@@ -1083,8 +1083,15 @@ impl MechaLabApp {
                     .and_then(|extension| extension.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
+                let native_step_xcaf = cfg!(all(
+                    feature = "step-xcaf-native-helper",
+                    target_os = "linux"
+                )) && (extension == "step" || extension == "stp");
                 if extension == "gltf" || extension == "glb" {
                     ui.label("glTF/GLB specify meters and Y-up; MechaLab converts this to +Z-up.");
+                } else if native_step_xcaf {
+                    ui.label("Native STEP/XCAF reads the transferred document length unit from the CAD file.");
+                    ui.label("Current coordinate contract: right-handed +Z-up. Other source-up conventions are not converted yet.");
                 } else {
                     ui.label("Select source units and the source up axis. MechaLab will not guess.");
                     egui::ComboBox::from_label("Length unit")
@@ -1118,7 +1125,10 @@ impl MechaLabApp {
                 ui.separator();
                 ui.weak("Imported source files are preserved. The initial viewport payload is a triangle mesh; editable B-rep and parametric feature history are not yet created.");
                 ui.horizontal(|ui| {
-                    let unit_ready = extension == "gltf" || extension == "glb" || self.import_unit != LengthUnit::Unknown;
+                    let unit_ready = native_step_xcaf
+                        || extension == "gltf"
+                        || extension == "glb"
+                        || self.import_unit != LengthUnit::Unknown;
                     if ui.add_enabled(unit_ready, egui::Button::new("Import")).clicked() {
                         start_import = true;
                     }
