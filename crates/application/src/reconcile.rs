@@ -31,6 +31,9 @@ pub struct ImportLineageApproval {
     pub identity_namespace: String,
     pub identity_contract_version: String,
     pub identity_stability: ImportIdentityStability,
+    /// Previously managed components explicitly detached from this lineage.
+    /// They remain in the project with all bodies, frames, joints and geometry.
+    pub detached_component_ids: Vec<Uuid>,
     /// False means future imports cannot infer removals from missing records.
     pub snapshot_complete: bool,
     /// Explicit timestamp supplied by the approving application/UI.
@@ -1060,7 +1063,13 @@ fn apply_reconciliation_preview_internal(
             approved_at_unix_ms: approval.approved_at_unix_ms,
             mappings,
         };
-        commit_import_approval(session, expected_revision, commands, lineage)?
+        commit_import_approval(
+            session,
+            expected_revision,
+            commands,
+            lineage,
+            &approval.detached_component_ids,
+        )?
     } else {
         session.execute_batch(commands, expected_revision)?
     };
