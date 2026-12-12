@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph while keeping v1 migration deterministic.
@@ -26,6 +26,10 @@ pub struct ProjectDocument {
     pub reference_frames: Vec<ReferenceFrame>,
     #[serde(default)]
     pub joints: Vec<AssemblyJoint>,
+    /// Approved source-import snapshots and source-to-project identity mappings.
+    /// Added in schema v3; empty for projects that have no managed imports.
+    #[serde(default)]
+    pub import_lineages: Vec<ImportLineage>,
 }
 
 impl ProjectDocument {
@@ -55,6 +59,7 @@ impl ProjectDocument {
             bodies: Vec::new(),
             reference_frames: Vec::new(),
             joints: Vec::new(),
+            import_lineages: Vec::new(),
         }
     }
 }
@@ -139,6 +144,76 @@ pub enum GeometryFormat {
     Obj,
     Gltf,
     Glb,
+}
+
+
+/// One approved import snapshot. This is provenance and identity state, not a
+/// replacement for native components, geometry assets, or assembly topology.
+///
+/// A lineage owns only the source occurrences explicitly mapped to its
+/// components. It never implies ownership of nearby or user-created records.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportLineage {
+    pub id: Uuid,
+    pub name: String,
+    pub source_file_name: String,
+    pub source_format: GeometryFormat,
+    pub source_sha256: String,
+    pub source_byte_length: u64,
+    pub source_unit: LengthUnit,
+    pub source_up_axis: UpAxis,
+    /// Adapter-provided source document identifier, scoped by the snapshot
+    /// unless the identity contract explicitly guarantees stronger stability.
+    #[serde(default)]
+    pub source_document_id: Option<String>,
+    pub importer: String,
+    pub importer_version: String,
+    /// Namespaces the meaning and uniqueness scope of every source_id below.
+    pub identity_namespace: String,
+    pub identity_contract_version: String,
+    pub identity_stability: ImportIdentityStability,
+    /// False means absent records cannot safely be classified as removals.
+    pub snapshot_complete: bool,
+    /// Monotonic approval counter within this lineage, starting at one.
+    pub approved_revision: u64,
+    pub approved_at_unix_ms: u64,
+    #[serde(default)]
+    pub mappings: Vec<ImportIdentityMapping>,
+}
+
+/// Whether adapter source IDs can be compared across different source files.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportIdentityStability {
+    /// The ID is meaningful only inside this exact source snapshot.
+    SnapshotScoped,
+    /// The adapter contract guarantees that the ID survives source revisions.
+    StableAcrossRevisions,
+}
+
+/// Kind of source entity represented by an import identity mapping.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportEntityKind {
+    Definition,
+    Occurrence,
+}
+
+/// Maps an adapter source ID to one native MechaLab identity.
+///
+/// Definitions may map to geometry assets (or have no geometry when they are
+/// subassembly containers). Occurrences must map to a unique project component.
+/// Source IDs are deliberately not used as native UUIDs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportIdentityMapping {
+    pub source_id: String,
+    pub entity_kind: ImportEntityKind,
+    #[serde(default)]
+    pub component_id: Option<Uuid>,
+    #[serde(default)]
+    pub geometry_asset_id: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -302,6 +377,7 @@ mod tests {
         assert!(project.bodies.is_empty());
         assert!(project.reference_frames.is_empty());
         assert!(project.joints.is_empty());
+        assert!(project.import_lineages.is_empty());
     }
 
     #[test]
