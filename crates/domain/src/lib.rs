@@ -184,7 +184,6 @@ pub struct ImportLineage {
     pub source_unit: LengthUnit,
     /// Full source-file length-unit contexts reported by the interchange reader.
     /// This is distinct from any normalized document unit used for tessellation.
-    #[serde(default)]
     pub source_file_length_units: Vec<SourceFileLengthUnit>,
     pub source_up_axis: UpAxis,
     /// Adapter-provided source document identifier, scoped by the snapshot
