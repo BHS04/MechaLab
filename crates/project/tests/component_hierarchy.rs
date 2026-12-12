@@ -51,7 +51,7 @@ fn component_hierarchy_rejects_non_assembly_parent() {
 #[test]
 fn component_hierarchy_rejects_self_parenting_and_multi_node_cycles() {
     let mut self_parented_project = ProjectDocument::new("Self parent");
-    let mut self_parented = Component::assembly("Self");
+    let mut self_parented = Component::assembly("Self", Transform::identity());
     self_parented.parent_component_id = Some(self_parented.id);
     self_parented_project.components.push(self_parented);
     assert!(matches!(
@@ -61,8 +61,8 @@ fn component_hierarchy_rejects_self_parenting_and_multi_node_cycles() {
     ));
 
     let mut cyclic_project = ProjectDocument::new("Cycle");
-    let mut first = Component::assembly("First");
-    let mut second = Component::assembly("Second");
+    let mut first = Component::assembly("First", Transform::identity());
+    let mut second = Component::assembly("Second", Transform::identity());
     first.parent_component_id = Some(second.id);
     second.parent_component_id = Some(first.id);
     cyclic_project.components.extend([first, second]);
@@ -81,7 +81,7 @@ fn schema_v4_serializes_parent_component_identity() {
     let mut child = Component::placeholder("Child");
     child.parent_component_id = Some(root.id);
     project.components.extend([root.clone(), child]);
-    let serialized = mecha_project::serialize_project(&project).expect("serialize v4");
+    let serialized = serde_json::to_string_pretty(&project).expect("serialize v4");
     let reloaded = mecha_project::deserialize_project(&serialized).expect("reload v4");
 
     assert_eq!(reloaded, project);
