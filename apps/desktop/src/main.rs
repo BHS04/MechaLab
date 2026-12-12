@@ -3,7 +3,7 @@ use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval, OccurrenceDecision,
     ReconciliationAction, ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
     ReconciliationTolerance, apply_reconciliation_preview_with_lineage,
-    build_reconciliation_preview,
+    build_import_detachment_preview, build_reconciliation_preview,
 };
 use mecha_domain::{
     AssemblyBody, Component, ImportEntityKind, ImportIdentityStability, JointType, LengthUnit,
@@ -745,25 +745,14 @@ impl MechaLabApp {
                         ReconciliationTarget::AddAsNew => None,
                     })
                     .collect();
-                let detachment_candidates: Vec<(String, Uuid)> = pending
+                let detachment_candidates = pending
                     .lineage_id
-                    .and_then(|lineage_id| {
-                        existing_lineages.iter().find(|lineage| lineage.id == lineage_id)
-                    })
-                    .map(|lineage| {
-                        lineage
-                            .mappings
-                            .iter()
-                            .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
-                            .filter_map(|mapping| {
-                                mapping
-                                    .component_id
-                                    .map(|component_id| (mapping.source_id.clone(), component_id))
-                            })
-                            .filter(|(_, component_id)| {
-                                !selected_component_ids.contains(component_id)
-                            })
-                            .collect()
+                    .map(|lineage_id| {
+                        build_import_detachment_preview(
+                            &document,
+                            lineage_id,
+                            &selected_component_ids,
+                        )
                     })
                     .unwrap_or_default();
 
@@ -772,66 +761,47 @@ impl MechaLabApp {
                         ui.strong("Previously managed components absent from this mapping");
                         ui.label("This flat preview is incomplete: an absent occurrence is not proof that the CAD source deleted it. Inspect the source before approving a detachment.");
                         ui.label("Detachment removes only source ownership; it keeps the component, geometry, rigid body, frames, joints, and user edits.");
-                        for (source_id, component_id) in &detachment_candidates {
-                            let Some(component) = document
-                                .components
-                                .iter()
-                                .find(|component| component.id == *component_id)
-                            else {
-                                ui.colored_label(
-                                    Color32::LIGHT_RED,
-                                    format!("Cannot detach missing component {component_id} ({source_id})."),
-                                );
-                                continue;
-                            };
-                            let body_ids: Vec<Uuid> = document
-                                .bodies
-                                .iter()
-                                .filter(|body| body.component_id == *component_id)
-                                .map(|body| body.id)
-                                .collect();
-                            let frame_count = document
-                                .reference_frames
-                                .iter()
-                                .filter(|frame| body_ids.contains(&frame.body_id))
-                                .count();
-                            let joint_count = document
-                                .joints
-                                .iter()
-                                .filter(|joint| {
-                                    body_ids.contains(&joint.body_a_id)
-                                        || body_ids.contains(&joint.body_b_id)
-                                })
-                                .count();
-                            let mut checked =
-                                pending.detached_component_ids.contains(component_id);
+                        for candidate in &detachment_candidates {
+                            let mut checked = pending
+                                .detached_component_ids
+                                .contains(&candidate.component_id);
                             let label = format!(
                                 "Detach {} [{}] — {} body, {} frame, {} joint(s)",
-                                component.name,
-                                &component_id.to_string()[..8],
-                                body_ids.len(),
-                                frame_count,
-                                joint_count
+                                candidate.component_name,
+                                &candidate.component_id.to_string()[..8],
+                                candidate.body_count,
+                                candidate.frame_count,
+                                candidate.joint_count
                             );
                             if ui.checkbox(&mut checked, label).changed() {
                                 if checked {
-                                    if !pending.detached_component_ids.contains(component_id) {
-                                        pending.detached_component_ids.push(*component_id);
+                                    if !pending
+                                        .detached_component_ids
+                                        .contains(&candidate.component_id)
+                                    {
+                                        pending
+                                            .detached_component_ids
+                                            .push(candidate.component_id);
                                     }
                                 } else {
                                     pending
                                         .detached_component_ids
-                                        .retain(|id| id != component_id);
+                                        .retain(|id| *id != candidate.component_id);
                                 }
                                 pending.error = None;
                             }
-                            ui.small(format!("Source occurrence: {source_id}"));
+                            ui.small(format!(
+                                "Source occurrence: {}",
+                                candidate.source_occurrence_id
+                            ));
                         }
-                        let all_detachments_approved = detachment_candidates
-                            .iter()
-                            .all(|(_, component_id)| {
-                                pending.detached_component_ids.contains(component_id)
-                            });
+                        let all_detachments_approved = detachment_candidates.iter().all(
+                            |candidate| {
+                                pending
+                                    .detached_component_ids
+                                    .contains(&candidate.component_id)
+                            },
+                        );
                         if all_detachments_approved {
                             ui.colored_label(
                                 Color32::LIGHT_GREEN,
@@ -964,8 +934,10 @@ impl MechaLabApp {
                             pending.error.is_none()
                                 && !pending.preview.has_unresolved_entries()
                                 && !pending.lineage_name.trim().is_empty()
-                                && detachment_candidates.iter().all(|(_, component_id)| {
-                                    pending.detached_component_ids.contains(component_id)
+                                && detachment_candidates.iter().all(|candidate| {
+                                    pending
+                                        .detached_component_ids
+                                        .contains(&candidate.component_id)
                                 }),
                             egui::Button::new("Apply reviewed import"),
                         )
