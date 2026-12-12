@@ -805,14 +805,25 @@ fn apply_reconciliation_preview_internal(
     }
 
     let mut assets_by_part = HashMap::with_capacity(required_part_indices.len());
+    let mut new_asset_parts = HashSet::new();
     let mut objects_by_hash = std::collections::BTreeMap::new();
-    if !required_part_indices.is_empty() || lineage_approval.is_some() {
-        let source_object = AssetObject::from_bytes(import.source_bytes.clone());
-        objects_by_hash.insert(source_object.sha256.clone(), source_object);
-    }
     for part_index in &required_part_indices {
         let part = &import.parts[*part_index];
         let mesh_object = AssetObject::from_bytes(part.mesh_bytes.clone());
+
+        // Exact content reuse is safe: the content-addressed mesh bytes and
+        // count metadata must agree. This prevents an Add/Keep pair for two
+        // occurrences of one definition from creating parallel asset IDs.
+        if let Some(existing) = project.geometry_assets.iter().find(|asset| {
+            asset.mesh_sha256 == mesh_object.sha256
+                && asset.mesh_byte_length == mesh_object.bytes.len() as u64
+                && asset.vertex_count == part.vertex_count
+                && asset.index_count == part.index_count
+        }) {
+            assets_by_part.insert(*part_index, existing.clone());
+            continue;
+        }
+
         let mut warnings = import.warnings.clone();
         warnings.extend(part.warnings.clone());
         let asset = GeometryAsset {
@@ -835,7 +846,12 @@ fn apply_reconciliation_preview_internal(
         objects_by_hash
             .entry(mesh_object.sha256.clone())
             .or_insert(mesh_object);
+        new_asset_parts.insert(*part_index);
         assets_by_part.insert(*part_index, asset);
+    }
+    if !new_asset_parts.is_empty() || lineage_approval.is_some() {
+        let source_object = AssetObject::from_bytes(import.source_bytes.clone());
+        objects_by_hash.insert(source_object.sha256.clone(), source_object);
     }
 
     let mut registered_parts = HashSet::new();
@@ -890,7 +906,13 @@ fn apply_reconciliation_preview_internal(
                 component.kind = ComponentKind::Part;
                 component.geometry_asset_id = Some(asset.id);
                 component.transform = entry.incoming_transform.clone();
-                let asset_record = if registered_parts.insert(*geometry_part_index) {
+                let asset_record = if project
+                    .geometry_assets
+                    .iter()
+                    .any(|existing| existing.id == asset.id)
+                {
+                    None
+                } else if registered_parts.insert(*geometry_part_index) {
                     Some(Box::new(asset.clone()))
                 } else {
                     None
@@ -909,7 +931,13 @@ fn apply_reconciliation_preview_internal(
                 let asset = assets_by_part
                     .get(geometry_part_index)
                     .expect("required geometry assets are staged");
-                let asset_record = if registered_parts.insert(*geometry_part_index) {
+                let asset_record = if project
+                    .geometry_assets
+                    .iter()
+                    .any(|existing| existing.id == asset.id)
+                {
+                    None
+                } else if registered_parts.insert(*geometry_part_index) {
                     Some(Box::new(asset.clone()))
                 } else {
                     None
