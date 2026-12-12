@@ -2,7 +2,9 @@ use mecha_domain::{
     Component, GeometryFormat, ImportEntityKind, ImportIdentityMapping, ImportIdentityStability,
     ImportLineage, LengthUnit, ProjectDocument, UpAxis,
 };
-use mecha_project::{AssetObject, ProjectError, load_project, save_project_with_assets, validate_project};
+use mecha_project::{
+    AssetObject, ProjectError, load_project, save_project_with_assets, validate_project,
+};
 use std::{fs, path::PathBuf};
 use uuid::Uuid;
 
