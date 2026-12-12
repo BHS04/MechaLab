@@ -2,7 +2,7 @@ use mecha_domain::{
     Component, GeometryFormat, ImportEntityKind, ImportIdentityMapping, ImportIdentityStability,
     ImportLineage, LengthUnit, ProjectDocument, UpAxis,
 };
-use mecha_project::{ProjectError, load_project, save_project, validate_project};
+use mecha_project::{AssetObject, ProjectError, load_project, save_project_with_assets, validate_project};
 use std::{fs, path::PathBuf};
 use uuid::Uuid;
 
@@ -118,15 +118,33 @@ fn source_paths_are_not_persisted_as_import_filenames() {
 fn schema_v3_import_lineage_round_trips_through_manifest_persistence() {
     let nonce = Uuid::new_v4();
     let path: PathBuf = std::env::temp_dir().join(format!("mechalab-lineage-{nonce}.json"));
-    let project = project_with_lineage();
+    let mut project = project_with_lineage();
+    let source_object = AssetObject::from_bytes(b"approved source snapshot".to_vec());
+    project.import_lineages[0].source_sha256 = source_object.sha256.clone();
+    project.import_lineages[0].source_byte_length = source_object.bytes.len() as u64;
 
-    save_project(&path, &project).expect("save schema v3 project");
+    save_project_with_assets(&path, &project, &[source_object.clone()])
+        .expect("save schema v3 project and approved source snapshot");
     let loaded = load_project(&path).expect("reload schema v3 project");
     assert_eq!(loaded, project);
     assert_eq!(
         loaded.import_lineages[0].mappings[1].component_id,
         Some(loaded.components[0].id)
     );
+
+    let stored_source = mecha_project::object_path(
+        &mecha_project::asset_store_path(&path),
+        &source_object.sha256,
+    );
+    assert_eq!(
+        fs::read(&stored_source).expect("read approved source snapshot"),
+        source_object.bytes
+    );
+    fs::remove_file(&stored_source).expect("remove required source object");
+    assert!(matches!(
+        load_project(&path),
+        Err(ProjectError::MissingAssetObject(_))
+    ));
 
     fs::remove_file(&path).expect("remove temporary manifest");
     let _ = fs::remove_dir_all(mecha_project::asset_store_path(&path));
