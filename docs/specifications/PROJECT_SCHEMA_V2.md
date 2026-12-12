@@ -3,6 +3,7 @@
 **Status:** Implemented in the desktop foundation branch.  
 **Format identifier:** \`mechalab-project\`  
 **Schema version:** \`2\`  
+**Status:** Historical schema; migrated in memory through v3 and v4 to current schema v5.
 **Manifest:** UTF-8 JSON with a \`.json\` extension.  
 **Geometry sidecar:** sibling directory formed by appending \`.assets\` to the manifest filename.
 
