@@ -1767,7 +1767,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn helper_runner_kills_a_timed_out_process() {
-        let helper = temporary_helper("#!/bin/sh\nexec sleep 1\n");
+        let helper = temporary_helper("#!/bin/sh\nexec /bin/sleep 1\n");
         let source = temporary_source(b"step source bytes");
         let result =
             run_step_xcaf_helper(&helper, &source, std::time::Duration::from_millis(30), 128);
@@ -1779,7 +1779,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn helper_timeout_kills_descendants_that_inherit_output_pipes() {
-        let helper = temporary_helper("#!/bin/sh\\nsleep 5 &\\nwait\\n");
+        let helper = temporary_helper("#!/bin/sh\\n/bin/sleep 5 &\\nwait\\n");
         let source = temporary_source(b"step source bytes");
         let started = std::time::Instant::now();
         let result =
@@ -1798,7 +1798,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn helper_timeout_covers_descendants_holding_only_stderr_open() {
-        let helper = temporary_helper("#!/bin/sh\\nsleep 5 >/dev/null &\\nexit 0\\n");
+        let helper = temporary_helper("#!/bin/sh\\n/bin/sleep 5 >/dev/null &\\nexit 0\\n");
         let source = temporary_source(b"step source bytes");
         let started = std::time::Instant::now();
         let result =
@@ -1850,7 +1850,7 @@ mod tests {
         let frame_bytes = wire(&source_digest);
         let frame_path = temporary_source(&frame_bytes);
         let helper_script = format!(
-            "#!/bin/sh\n[ \"$1\" = \"--input\" ] || exit 2\ncat \"{}\"\n",
+            "#!/bin/sh\n[ \"$1\" = \"--input\" ] || exit 2\n/bin/cat \"{}\"\n",
             frame_path.display()
         );
         let helper = temporary_helper(&helper_script);
@@ -1884,7 +1884,7 @@ mod tests {
         let frame_bytes = wire(&source_digest);
         let frame_path = temporary_source(&frame_bytes);
         let helper_script = format!(
-            "#!/bin/sh\\nchmod u+w \"$2\"\\nprintf 'mutated source' > \"$2\"\\ncat \"{}\"\\n",
+            "#!/bin/sh\\n/bin/chmod u+w \"$2\"\\nprintf 'mutated source' > \"$2\"\\ncat \"{}\"\\n",
             frame_path.display()
         );
         let helper = temporary_helper(&helper_script);
