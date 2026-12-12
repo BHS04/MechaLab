@@ -2155,6 +2155,155 @@ mod tests {
     }
 
     #[test]
+    fn repeated_subassembly_instances_create_distinct_parented_parts_with_shared_geometry() {
+        let (project, import, mut assembly) =
+            fixture(b"one shared reusable part", b"reused-subassembly.step", Transform::identity());
+        assembly.definitions.push(ImportedDefinition {
+            source_id: "definition-reusable-subassembly".to_owned(),
+            name: "Reusable gear module".to_owned(),
+            kind: ImportedDefinitionKind::Assembly,
+            geometry_part_index: None,
+        });
+
+        let left_module_transform = Transform {
+            position_m: [0.04, 0.0, 0.0],
+            ..Transform::identity()
+        };
+        let right_module_transform = Transform {
+            position_m: [-0.04, 0.0, 0.0],
+            ..Transform::identity()
+        };
+        let shared_child_transform = Transform {
+            position_m: [0.005, 0.0, 0.0],
+            ..Transform::identity()
+        };
+
+        // Serialize children before their parents. Reconciliation must derive
+        // creation order from the occurrence graph, not source array order.
+        assembly.occurrences = vec![
+            ImportedOccurrence {
+                source_id: "occurrence-left-part".to_owned(),
+                definition_id: "definition-1".to_owned(),
+                name: "Left module pin".to_owned(),
+                parent_occurrence_id: Some("occurrence-left-module".to_owned()),
+                transform: shared_child_transform.clone(),
+            },
+            ImportedOccurrence {
+                source_id: "occurrence-right-part".to_owned(),
+                definition_id: "definition-1".to_owned(),
+                name: "Right module pin".to_owned(),
+                parent_occurrence_id: Some("occurrence-right-module".to_owned()),
+                transform: shared_child_transform.clone(),
+            },
+            ImportedOccurrence {
+                source_id: "occurrence-left-module".to_owned(),
+                definition_id: "definition-reusable-subassembly".to_owned(),
+                name: "Left gear module".to_owned(),
+                parent_occurrence_id: None,
+                transform: left_module_transform.clone(),
+            },
+            ImportedOccurrence {
+                source_id: "occurrence-right-module".to_owned(),
+                definition_id: "definition-reusable-subassembly".to_owned(),
+                name: "Right gear module".to_owned(),
+                parent_occurrence_id: None,
+                transform: right_module_transform.clone(),
+            },
+        ];
+        let decisions: Vec<_> = assembly
+            .occurrences
+            .iter()
+            .map(|occurrence| OccurrenceDecision {
+                occurrence_id: occurrence.source_id.clone(),
+                target: ReconciliationTarget::AddAsNew,
+            })
+            .collect();
+
+        let reviewed = preview(&project, &import, &assembly, &decisions).unwrap();
+        assert!(reviewed.is_fully_resolved());
+        let mut session = DocumentSession::new_clean(project).unwrap();
+        let result = apply(&mut session, 0, &import, &assembly, &reviewed)
+            .expect("repeated nested occurrences should reconcile atomically");
+
+        assert_eq!(result.added_component_ids.len(), 4);
+        assert_eq!(session.document().components.len(), 5);
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(session.document().bodies.len(), 2);
+        assert_eq!(session.document().reference_frames.len(), 2);
+        assert_eq!(
+            session
+                .document()
+                .bodies
+                .iter()
+                .filter(|body| body.grounded)
+                .count(),
+            1
+        );
+
+        let left_module = session
+            .document()
+            .components
+            .iter()
+            .find(|component| component.name == "Left gear module")
+            .expect("left assembly occurrence exists");
+        let right_module = session
+            .document()
+            .components
+            .iter()
+            .find(|component| component.name == "Right gear module")
+            .expect("right assembly occurrence exists");
+        let left_part = session
+            .document()
+            .components
+            .iter()
+            .find(|component| component.name == "Left module pin")
+            .expect("left part occurrence exists");
+        let right_part = session
+            .document()
+            .components
+            .iter()
+            .find(|component| component.name == "Right module pin")
+            .expect("right part occurrence exists");
+
+        assert_eq!(left_module.kind, ComponentKind::Assembly);
+        assert_eq!(right_module.kind, ComponentKind::Assembly);
+        assert_eq!(left_module.geometry_asset_id, None);
+        assert_eq!(right_module.geometry_asset_id, None);
+        assert_ne!(left_module.id, right_module.id);
+        assert_eq!(left_module.transform, left_module_transform);
+        assert_eq!(right_module.transform, right_module_transform);
+
+        assert_eq!(left_part.kind, ComponentKind::Part);
+        assert_eq!(right_part.kind, ComponentKind::Part);
+        assert_eq!(left_part.parent_component_id, Some(left_module.id));
+        assert_eq!(right_part.parent_component_id, Some(right_module.id));
+        assert_ne!(left_part.id, right_part.id);
+        assert_eq!(left_part.geometry_asset_id, right_part.geometry_asset_id);
+        assert!(left_part.geometry_asset_id.is_some());
+        assert_eq!(left_part.transform, shared_child_transform);
+        assert_eq!(right_part.transform, shared_child_transform);
+
+        // Parent placements remain on the parent instances; child placements
+        // remain local to their own reusable subassembly instances.
+        assert_eq!(
+            left_module.transform.position_m[0] + left_part.transform.position_m[0],
+            0.045
+        );
+        assert_eq!(
+            right_module.transform.position_m[0] + right_part.transform.position_m[0],
+            -0.035
+        );
+
+        session
+            .undo(session.revision())
+            .expect("nested repeated import is one undo step");
+        assert_eq!(session.document().components.len(), 1);
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert!(session.document().bodies.is_empty());
+        assert!(session.document().reference_frames.is_empty());
+    }
+
+    #[test]
     fn repeated_new_occurrences_share_one_geometry_asset_and_one_ground() {
         let empty_project = ProjectDocument::new("Repeated part import");
         let (_, import, mut assembly) =
