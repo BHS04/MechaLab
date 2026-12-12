@@ -1087,12 +1087,14 @@ mod tests {
                 ImportIdentityMapping {
                     source_id: "definition/root".to_owned(),
                     entity_kind: ImportEntityKind::Definition,
+                    definition_source_id: None,
                     component_id: None,
                     geometry_asset_id: None,
                 },
                 ImportIdentityMapping {
                     source_id: "occurrence/root/link".to_owned(),
                     entity_kind: ImportEntityKind::Occurrence,
+                    definition_source_id: Some("definition/root".to_owned()),
                     component_id: Some(component_id),
                     geometry_asset_id: None,
                 },
