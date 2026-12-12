@@ -22,3 +22,4 @@ uuid.workspace = true
 [features]
 default = []
 step-import = ["mecha-import/step-import"]
+step-xcaf-native-helper = ["mecha-import/step-xcaf-native-helper"]
