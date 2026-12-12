@@ -858,7 +858,6 @@ impl Drop for StagedStepSource {
     }
 }
 
-
 #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
 struct StagedStepHelper {
     directory: std::path::PathBuf,
@@ -878,12 +877,10 @@ impl StagedStepHelper {
 
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         if bytes.is_empty() {
-            return Err(StepXcafImportError::Process(
-                StepXcafProcessError::Spawn {
-                    executable: "bundled XCAF helper".to_owned(),
-                    message: "embedded helper binary is empty".to_owned(),
-                },
-            ));
+            return Err(StepXcafImportError::Process(StepXcafProcessError::Spawn {
+                executable: "bundled XCAF helper".to_owned(),
+                message: "embedded helper binary is empty".to_owned(),
+            }));
         }
 
         let root = std::env::temp_dir();
@@ -964,8 +961,7 @@ pub fn import_step_xcaf_with_bundled_helper(
     timeout: std::time::Duration,
     limits: StepXcafProtocolLimits,
 ) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
-    const HELPER_BYTES: &[u8] =
-        include_bytes!(env!("MECHALAB_STEP_XCAF_HELPER"));
+    const HELPER_BYTES: &[u8] = include_bytes!(env!("MECHALAB_STEP_XCAF_HELPER"));
     let helper = StagedStepHelper::create(HELPER_BYTES)?;
     import_step_xcaf_with_helper(
         &helper.path,
