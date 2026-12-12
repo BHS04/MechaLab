@@ -919,9 +919,39 @@ int write_test_fixture(const std::string& path) {
     return 0;
 }
 
+int write_test_iges_fixture(const std::string& path) {
+    IGESControl_Controller::Init();
+    Handle(TDocStd_Document) document;
+    XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", document);
+    XCAFDoc_DocumentTool::SetLengthUnit(document, 0.001);
+
+    Handle(XCAFDoc_ShapeTool) shape_tool =
+        XCAFDoc_DocumentTool::ShapeTool(document->Main());
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(12.0, 8.0, 4.0).Shape();
+    const TDF_Label part = shape_tool->AddShape(box, Standard_False);
+    TDataStd_Name::Set(part, name_with_omega("IGES fixture block ?"));
+
+    IGESCAFControl_Writer writer;
+    writer.SetColorMode(true);
+    writer.SetNameMode(true);
+    writer.SetLayerMode(true);
+    if (!writer.Transfer(document)) {
+        std::fprintf(stderr, "IGES/XCAF helper: could not transfer generated fixture to IGES.\n");
+        return 1;
+    }
+    if (writer.Write(path.c_str()) != IFSelect_RetDone) {
+        std::fprintf(stderr, "IGES/XCAF helper: could not write generated fixture.\n");
+        return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--write-test-fixture") {
         return write_test_fixture(argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--write-test-iges-fixture") {
+        return write_test_iges_fixture(argv[2]);
     }
 
     std::string input_path;
@@ -970,9 +1000,21 @@ int main(int argc, char** argv) {
         return 3;
     }
 
+    std::string extension = std::filesystem::path(input_path).extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+
     int status = 2;
     try {
-        status = run_helper(input_path, source_sha256, wire);
+        if (extension == ".step" || extension == ".stp") {
+            status = run_helper(input_path, source_sha256, wire);
+        } else if (extension == ".igs" || extension == ".iges") {
+            status = run_iges_helper(input_path, source_sha256, wire);
+        } else {
+            std::fprintf(stderr, "OCCT/XCAF helper: unsupported exchange file extension %s.\\n",
+                         extension.c_str());
+            status = 64;
+        }
     } catch (const Standard_Failure& error) {
         std::fprintf(stderr, "STEP/XCAF helper: Open CASCADE failure: %s\n", error.GetMessageString());
         status = 1;
