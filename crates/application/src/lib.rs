@@ -14,8 +14,7 @@ pub use reconcile::{
 
 use mecha_domain::{
     AssemblyBody, AssemblyJoint, Component, GeometryAsset, ImportEntityKind, ImportLineage,
-    ProjectDocument,
-    ReferenceFrame, Transform,
+    ProjectDocument, ReferenceFrame, Transform,
 };
 use mecha_project::{ProjectError, validate_project};
 use thiserror::Error;
@@ -1217,13 +1216,8 @@ mod tests {
         let first = test_import_lineage(first_component.id);
         let lineage_id = first.id;
         let first_revision = session.revision();
-        commit_import_approval(
-            &mut session,
-            first_revision,
-            Vec::new(),
-            first.clone(),
-        )
-        .expect("first lineage approval should commit");
+        commit_import_approval(&mut session, first_revision, Vec::new(), first.clone())
+            .expect("first lineage approval should commit");
 
         let second_component = Component::placeholder("Newly imported");
         let second_revision = session.revision();
@@ -1240,9 +1234,9 @@ mod tests {
         let mut incomplete = first;
         incomplete.approved_revision = 2;
         incomplete.source_sha256 = "c".repeat(64);
-        incomplete.mappings.retain(|mapping| {
-            mapping.entity_kind == ImportEntityKind::Definition
-        });
+        incomplete
+            .mappings
+            .retain(|mapping| mapping.entity_kind == ImportEntityKind::Definition);
         incomplete.mappings.push(ImportIdentityMapping {
             source_id: "occurrence/new".to_owned(),
             entity_kind: ImportEntityKind::Occurrence,
@@ -1253,13 +1247,8 @@ mod tests {
         let before = session.document().clone();
         let revision = session.revision();
 
-        let error = commit_import_approval(
-            &mut session,
-            revision,
-            Vec::new(),
-            incomplete,
-        )
-        .expect_err("removed occurrence must not be forgotten without explicit approval");
+        let error = commit_import_approval(&mut session, revision, Vec::new(), incomplete)
+            .expect_err("removed occurrence must not be forgotten without explicit approval");
         assert!(matches!(
             error,
             SessionError::Project(ProjectError::InvalidProject(message))
