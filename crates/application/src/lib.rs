@@ -1209,6 +1209,7 @@ mod tests {
                 index: None,
             }],
             lineage.clone(),
+            &[],
         )
         .expect("approved import should commit atomically");
 
@@ -1237,20 +1238,21 @@ mod tests {
                 index: None,
             }],
             lineage.clone(),
+            &[],
         )
         .expect("first approval should register revision one");
 
         let before = session.document().clone();
         lineage.source_sha256 = "b".repeat(64);
         assert!(matches!(
-            commit_import_approval(&mut session, 1, Vec::new(), lineage.clone()),
+            commit_import_approval(&mut session, 1, Vec::new(), lineage.clone(), &[]),
             Err(SessionError::Project(ProjectError::InvalidProject(_)))
         ));
         assert_eq!(session.document(), &before);
         assert_eq!(session.revision(), 1);
 
         lineage.approved_revision = 2;
-        commit_import_approval(&mut session, 1, Vec::new(), lineage.clone())
+        commit_import_approval(&mut session, 1, Vec::new(), lineage.clone(), &[])
             .expect("second approval should advance exactly one revision");
         assert_eq!(session.document().import_lineages[0].approved_revision, 2);
         assert_eq!(
@@ -1266,7 +1268,7 @@ mod tests {
         let first = test_import_lineage(first_component.id);
         let lineage_id = first.id;
         let first_revision = session.revision();
-        commit_import_approval(&mut session, first_revision, Vec::new(), first.clone())
+        commit_import_approval(&mut session, first_revision, Vec::new(), first.clone(), &[])
             .expect("first lineage approval should commit");
 
         let second_component = Component::placeholder("Newly imported");
@@ -1297,16 +1299,110 @@ mod tests {
         let before = session.document().clone();
         let revision = session.revision();
 
-        let error = commit_import_approval(&mut session, revision, Vec::new(), incomplete)
+        let error = commit_import_approval(&mut session, revision, Vec::new(), incomplete, &[])
             .expect_err("removed occurrence must not be forgotten without explicit approval");
         assert!(matches!(
             error,
             SessionError::Project(ProjectError::InvalidProject(message))
-                if message.contains("explicit removal approval path is required")
+                if message.contains("explicitly approve detachment")
         ));
         assert_eq!(session.document(), &before);
         assert_eq!(session.revision(), revision);
         assert_eq!(session.document().import_lineages[0].id, lineage_id);
+    }
+
+    #[test]
+    fn explicitly_detaching_import_ownership_preserves_component_and_mechanical_dependencies() {
+        let mut session = new_session();
+        let imported_component = add_component(&mut session, "Previously imported component");
+        let connected_component = add_component(&mut session, "Connected user component");
+
+        let imported_body = AssemblyBody::new("Imported body", imported_component.id, true);
+        let user_body = AssemblyBody::new("User body", connected_component.id, false);
+        let imported_frame = ReferenceFrame::new(
+            "Imported datum",
+            imported_body.id,
+            Transform::identity(),
+        );
+        let user_frame =
+            ReferenceFrame::new("User datum", user_body.id, Transform::identity());
+        let joint = AssemblyJoint::new(
+            "User revolute joint",
+            mecha_domain::JointType::Revolute,
+            imported_body.id,
+            user_body.id,
+            imported_frame.id,
+            user_frame.id,
+        );
+        let setup_revision = session.revision();
+        session
+            .execute_batch(
+                vec![
+                    DocumentCommand::AddAssemblyBody {
+                        body: imported_body.clone(),
+                    },
+                    DocumentCommand::AddAssemblyBody {
+                        body: user_body.clone(),
+                    },
+                    DocumentCommand::AddReferenceFrame {
+                        frame: imported_frame.clone(),
+                    },
+                    DocumentCommand::AddReferenceFrame {
+                        frame: user_frame.clone(),
+                    },
+                    DocumentCommand::AddAssemblyJoint {
+                        joint: joint.clone(),
+                    },
+                ],
+                setup_revision,
+            )
+            .expect("mechanical dependencies should be valid");
+
+        let first = test_import_lineage(imported_component.id);
+        let lineage_id = first.id;
+        let first_revision = session.revision();
+        commit_import_approval(&mut session, first_revision, Vec::new(), first.clone(), &[])
+            .expect("first lineage approval should commit");
+
+        let mut updated = first.clone();
+        updated.approved_revision = 2;
+        updated.source_sha256 = "d".repeat(64);
+        updated.source_byte_length = 2048;
+        updated.mappings.retain(|mapping| mapping.entity_kind == ImportEntityKind::Definition);
+
+        let approval_revision = session.revision();
+        commit_import_approval(
+            &mut session,
+            approval_revision,
+            Vec::new(),
+            updated,
+            &[imported_component.id],
+        )
+        .expect("explicit detach should remove only lineage ownership");
+
+        let document = session.document();
+        assert_eq!(document.components.len(), 2);
+        assert!(document.components.iter().any(|item| item.id == imported_component.id));
+        assert_eq!(document.bodies, vec![imported_body, user_body]);
+        assert_eq!(document.reference_frames, vec![imported_frame, user_frame]);
+        assert_eq!(document.joints, vec![joint]);
+        assert_eq!(document.import_lineages.len(), 1);
+        assert_eq!(document.import_lineages[0].id, lineage_id);
+        assert_eq!(document.import_lineages[0].approved_revision, 2);
+        assert!(
+            document.import_lineages[0]
+                .mappings
+                .iter()
+                .all(|mapping| mapping.entity_kind == ImportEntityKind::Definition)
+        );
+
+        session.undo(session.revision()).expect("detach approval should undo");
+        assert_eq!(
+            session.document().import_lineages[0].mappings,
+            first.mappings
+        );
+        assert_eq!(session.document().components.len(), 2);
+        assert_eq!(session.document().joints.len(), 1);
     }
 
     #[test]
@@ -1322,6 +1418,7 @@ mod tests {
                 index: None,
             }],
             lineage.clone(),
+            &[],
         )
         .expect_err("stale preview revision must be rejected");
         assert!(matches!(error, SessionError::StaleRevision { .. }));
@@ -1336,6 +1433,7 @@ mod tests {
                 index: None,
             }],
             lineage,
+            &[],
         )
         .expect_err("the approval API owns lineage mutation");
         assert!(matches!(error, SessionError::Project(_)));
