@@ -149,12 +149,17 @@ let receipt = commit_import_approval(
     expected_revision,
     approved_document_commands,
     approved_lineage,
+    &[], // no previously managed components are being detached
 )?;
 ```
 
 The service checks that a new lineage begins at approval revision 1, or that an existing lineage advances by exactly one revision. It rejects stale revisions and direct lineage mutations smuggled into the supplied command list. The source mappings and all approved component/geometry changes are appended to one batch, so final project validation either accepts the complete import approval or leaves the document and history unchanged.
 
-The reconciliation module exposes `apply_reconciliation_preview_with_lineage` for the full reviewed-import path. It takes an explicit `ImportLineageApproval` containing the lineage UUID, label, identity namespace/version, identity-stability policy, snapshot-completeness flag, and approval timestamp. A new UUID creates a lineage; an existing UUID updates only that selected lineage. The service derives definition-to-asset and occurrence-to-component mappings from the exact approved actions, stores the full source-file bytes as a content-addressed object, and submits project edits plus lineage update through `commit_import_approval` as one transaction. It does not select lineages by filename or infer identity.
+The final `detached_component_ids` argument is the explicit user-approved set of previously managed components that should stop being owned by this source lineage. A missing occurrence cannot be silently dropped from an updated lineage. Every previously mapped component must either remain mapped or appear in this set. Detachment is provenance-only: the component and its geometry, rigid bodies, reference frames, and joints remain in the project. The approval service rejects a batch that also removes the detached component, its imported geometry, its bodies, its mating frames, or any joint attached to those bodies. Detach approvals must be unique, belong to the selected prior lineage, and cannot also appear in the next mapping.
+
+The desktop preview lists components no longer mapped by the incoming decisions, reports body/frame/joint dependency counts, and requires an explicit checkbox for each detachment. The current flat importer marks its source scope incomplete; absence from its preview is not proof that the CAD source deleted an object. The user must inspect the source and explicitly approve the provenance break. This is not a destructive CAD-deletion workflow, and no native engineering records are deleted by it.
+
+The reconciliation module exposes `apply_reconciliation_preview_with_lineage` for the full reviewed-import path. It takes an explicit `ImportLineageApproval` containing the lineage UUID, label, identity namespace/version, identity-stability policy, the explicit list of detached component UUIDs, snapshot-completeness flag, and approval timestamp. A new UUID creates a lineage; an existing UUID updates only that selected lineage. The service derives definition-to-asset and occurrence-to-component mappings from the exact approved actions, stores the full source-file bytes as a content-addressed object, and submits project edits plus lineage update through `commit_import_approval` as one transaction. It does not select lineages by filename or infer identity.
 
 Even a geometry/placement "Keep" decision may represent a new source snapshot. In that case the service stages the new source bytes and advances the lineage without duplicating the unchanged mesh asset. The save worker publishes these source objects before the project manifest, and project loading verifies their digest and byte length. Save As copies them to the destination sidecar.
 
