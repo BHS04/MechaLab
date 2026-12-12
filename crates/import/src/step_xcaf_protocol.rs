@@ -1234,6 +1234,10 @@ pub fn import_step_xcaf_bundle(
         imported_definitions.push(ImportedDefinition {
             source_id: definition.source_id.clone(),
             name: definition.name.clone(),
+            kind: match definition.kind {
+                StepXcafDefinitionKind::Part => crate::ImportedDefinitionKind::Part,
+                StepXcafDefinitionKind::Assembly => crate::ImportedDefinitionKind::Assembly,
+            },
             geometry_part_index,
         });
     }
@@ -1243,6 +1247,7 @@ pub fn import_step_xcaf_bundle(
         occurrences.push(ImportedOccurrence {
             source_id: occurrence.source_id.clone(),
             definition_id: occurrence.definition_id.clone(),
+            name: occurrence.name.clone(),
             parent_occurrence_id: occurrence.parent_occurrence_id.clone(),
             transform: transform_from_matrix(
                 &occurrence.transform_local_to_parent,
