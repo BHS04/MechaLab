@@ -2065,8 +2065,8 @@ mod tests {
         assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
         assert_eq!(import.parts.len(), 1);
         assert!(import.parts[0].vertex_count >= 36);
-        assert_eq!(assembly.definitions.len(), 2);
-        assert_eq!(assembly.occurrences.len(), 3);
+        assert_eq!(assembly.definitions.len(), 3);
+        assert_eq!(assembly.occurrences.len(), 7);
         assert_eq!(assembly.occurrences[0].name, "Fixture assembly Ω");
         assert!(
             assembly
@@ -2081,20 +2081,71 @@ mod tests {
                 .any(|occurrence| occurrence.name == "Right instance Ω")
         );
 
+        let left_module = assembly
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.name == "Left module Ω")
+            .expect("left reusable subassembly occurrence");
+        let right_module = assembly
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.name == "Right module Ω")
+            .expect("right reusable subassembly occurrence");
+        assert!((left_module.transform.position_m[0] - 0.04).abs() < 1.0e-8);
+        assert!((right_module.transform.position_m[0] + 0.04).abs() < 1.0e-8);
+
+        let part_definition_id = assembly
+            .definitions
+            .iter()
+            .find(|definition| definition.kind == crate::ImportedDefinitionKind::Part)
+            .expect("shared box part definition")
+            .source_id
+            .as_str();
+        let part_occurrences: Vec<_> = assembly
+            .occurrences
+            .iter()
+            .filter(|occurrence| occurrence.definition_id == part_definition_id)
+            .collect();
+        assert_eq!(part_occurrences.len(), 4);
+        let unique_part_occurrence_ids: std::collections::HashSet<_> = part_occurrences
+            .iter()
+            .map(|occurrence| occurrence.source_id.as_str())
+            .collect();
+        assert_eq!(unique_part_occurrence_ids.len(), 4);
+
+        // The internal component label is reused by both instances of the
+        // subassembly. Its occurrence IDs must include their distinct parent
+        // paths, while its local-to-parent transform stays identical.
+        let nested_part_occurrences: Vec<_> = part_occurrences
+            .iter()
+            .copied()
+            .filter(|occurrence| {
+                occurrence.parent_occurrence_id.as_deref()
+                    == Some(left_module.source_id.as_str())
+                    || occurrence.parent_occurrence_id.as_deref()
+                        == Some(right_module.source_id.as_str())
+            })
+            .collect();
+        assert_eq!(nested_part_occurrences.len(), 2);
+        assert_ne!(
+            nested_part_occurrences[0].source_id,
+            nested_part_occurrences[1].source_id
+        );
+        assert_ne!(
+            nested_part_occurrences[0].parent_occurrence_id,
+            nested_part_occurrences[1].parent_occurrence_id
+        );
+        for occurrence in &nested_part_occurrences {
+            assert!((occurrence.transform.position_m[0] - 0.005).abs() < 1.0e-8);
+            assert_eq!(occurrence.name, "Shared inner part Ω");
+        }
+
         let child_occurrences: Vec<_> = assembly
             .occurrences
             .iter()
             .filter(|occurrence| occurrence.parent_occurrence_id.is_some())
             .collect();
-        assert_eq!(child_occurrences.len(), 2);
-        assert_eq!(
-            child_occurrences[0].definition_id,
-            child_occurrences[1].definition_id
-        );
-        assert_ne!(
-            child_occurrences[0].source_id,
-            child_occurrences[1].source_id
-        );
+        assert_eq!(child_occurrences.len(), 6);
         let x_positions: Vec<f64> = child_occurrences
             .iter()
             .map(|occurrence| occurrence.transform.position_m[0])
