@@ -10,7 +10,8 @@ pub mod assembly;
 pub mod step_xcaf_protocol;
 
 pub use assembly::{
-    AssemblyValidationError, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
+    AssemblyValidationError, ImportedAssembly, ImportedDefinition, ImportedDefinitionKind,
+    ImportedOccurrence,
 };
 
 use mecha_domain::{GeometryFormat, LengthUnit, Transform, UpAxis};
