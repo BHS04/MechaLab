@@ -5,6 +5,7 @@
 #include <Bnd_Box.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Precision.hxx>
+#include <STEPCAFControl_Controller.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
@@ -740,6 +741,7 @@ int run_helper(const std::string& input_path, const std::string& source_sha256, 
 } // namespace
 
 int write_test_fixture(const std::string& path) {
+    STEPCAFControl_Controller::Init();
     Handle(TDocStd_Document) document;
     XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", document);
     XCAFDoc_DocumentTool::SetLengthUnit(document, 0.001);
