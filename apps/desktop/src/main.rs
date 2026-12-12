@@ -770,7 +770,8 @@ impl MechaLabApp {
                 if !detachment_candidates.is_empty() {
                     ui.group(|ui| {
                         ui.strong("Previously managed components absent from this mapping");
-                        ui.label("Approve each detachment explicitly. Detachment removes only source ownership; it keeps the component, geometry, rigid body, frames, joints, and user edits.");
+                        ui.label("This flat preview is incomplete: an absent occurrence is not proof that the CAD source deleted it. Inspect the source before approving a detachment.");
+                        ui.label("Detachment removes only source ownership; it keeps the component, geometry, rigid body, frames, joints, and user edits.");
                         for (source_id, component_id) in &detachment_candidates {
                             let Some(component) = document
                                 .components
