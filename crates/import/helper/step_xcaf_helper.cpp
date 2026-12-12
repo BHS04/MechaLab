@@ -16,6 +16,9 @@
 #include <TColStd_SequenceOfAsciiString.hxx>
 #include <TDF_LabelSequence.hxx>
 #include <TDataStd_Name.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 #include <TDF_Tool.hxx>
@@ -819,6 +822,9 @@ int write_test_fixture(const std::string& path) {
         name_with_omega("Left module ?"));
 
     gp_Trsf right_subassembly_transform;
+    right_subassembly_transform.SetRotation(
+        gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)),
+        1.57079632679489661923);
     right_subassembly_transform.SetTranslation(gp_Vec(-40.0, 0.0, 0.0));
     const TDF_Label right_subassembly_instance = shape_tool->AddComponent(
         assembly,
