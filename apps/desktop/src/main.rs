@@ -684,11 +684,22 @@ impl MechaLabApp {
                     egui::ComboBox::from_id_salt("import-lineage-target")
                         .selected_text(selected_text)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut pending.lineage_id,
-                                None,
-                                "Create a new import lineage",
-                            );
+                            if ui
+                                .selectable_value(
+                                    &mut pending.lineage_id,
+                                    None,
+                                    "Create a new import lineage",
+                                )
+                                .changed()
+                            {
+                                pending.lineage_name = pending
+                                    .path
+                                    .file_stem()
+                                    .map(|name| name.to_string_lossy().trim().to_owned())
+                                    .filter(|name| !name.is_empty())
+                                    .unwrap_or_else(|| "Imported source".to_owned());
+                                pending.error = None;
+                            }
                             for lineage in &existing_lineages {
                                 if ui
                                     .selectable_value(
@@ -702,13 +713,19 @@ impl MechaLabApp {
                                     .changed()
                                 {
                                     pending.lineage_name = lineage.name.clone();
+                                    pending.error = None;
                                 }
                             }
                         });
                     ui.horizontal(|ui| {
                         ui.label("Lineage name");
-                        ui.text_edit_singleline(&mut pending.lineage_name);
+                        if ui.text_edit_singleline(&mut pending.lineage_name).changed() {
+                            pending.error = None;
+                        }
                     });
+                    if pending.lineage_name.trim().is_empty() {
+                        ui.colored_label(Color32::LIGHT_RED, "A lineage name is required.");
+                    }
                     ui.small("Identity policy: snapshot-scoped source IDs. This importer does not guarantee stable IDs across CAD edits.");
                     ui.small("Snapshot completeness: incomplete. Missing source records cannot be treated as removals.");
                     ui.small("Existing managed components must remain explicitly mapped. Dependency-aware removal approval is not implemented yet.");
