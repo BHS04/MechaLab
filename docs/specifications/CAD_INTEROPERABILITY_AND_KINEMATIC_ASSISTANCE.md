@@ -78,7 +78,7 @@ The import preview must show a diff: new parts, updated parts, removed parts, ch
 
 ## 6. Geometry representation and identity
 
-Keep source bytes immutable and content-addressed as the current schema v2 asset lifecycle does. Extend the geometry registry in a future schema only after a migration decision:
+Keep source bytes immutable and content-addressed as the current schema v5 content-addressed asset lifecycle does. Extend the geometry registry in a future schema only after a migration decision:
 
 - Source asset: original exchange/native package bytes and provenance.
 - Display representation: normalized triangle mesh for viewport performance.
@@ -166,7 +166,7 @@ Expose reviewed document queries, import-preview operations, validation and kine
 
 ## 10. Delivery order and acceptance gates
 
-1. Complete and test schema v2 persistence and current OBJ/STL/glTF/GLB plus optional STEP import.
+1. Complete and test schema v5 persistence and current OBJ/STL/glTF/GLB plus optional native STEP/XCAF import.
 2. Verify STEP assembly hierarchy/placement preservation with representative files; record actual kernel limitations.
 3. Add round-trip fixtures for STEP and a FreeCAD adapter package with explicit provenance and a companion assembly manifest.
 4. Add 3MF and IGES after format-specific test corpora exist; build DXF as a separate sketch/profile workstream.
