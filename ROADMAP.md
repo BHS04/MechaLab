@@ -16,7 +16,8 @@ Achievements:
 - [ ] Record the minimum reference machine: CPU, RAM, GPU, OS, graphics driver, and storage.
 - [ ] Build a minimal egui/eframe + wgpu viewport and record memory/frame-time baselines.
 - [ ] Import and tessellate representative STEP geometry with Truck; document missing/unsupported cases.
-- [ ] Run a small OCCT proof-of-concept and define the process/FFI boundary.
+- [x] Define and test the optional Rust-side XCAF helper protocol, import adapter, immutable source staging, and bounded process-group supervisor using synthetic/fake-process fixtures.
+- [ ] Implement and build the actual Open CASCADE/XCAF helper executable; verify real STEP fixtures, names, units, hierarchy, repeated occurrences, local placements, and geometry correlations before production wiring.
 - [ ] Run Rapier body, contact, and joint examples on the reference machine.
 - [ ] Prototype a separate four-bar position-constraint solver; do not assume the physics engine is a CAD assembly solver.
 - [ ] Inventory MechaSim's real APIs, file formats, licensing, and execution model.
