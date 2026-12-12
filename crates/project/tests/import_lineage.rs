@@ -2,7 +2,8 @@ use mecha_domain::{
     Component, GeometryFormat, ImportEntityKind, ImportIdentityMapping, ImportIdentityStability,
     ImportLineage, LengthUnit, ProjectDocument, UpAxis,
 };
-use mecha_project::{ProjectError, validate_project};
+use mecha_project::{ProjectError, load_project, save_project, validate_project};
+use std::{fs, path::PathBuf};
 use uuid::Uuid;
 
 fn lineage(component_id: Uuid) -> ImportLineage {
@@ -111,4 +112,22 @@ fn source_paths_are_not_persisted_as_import_filenames() {
         Err(ProjectError::InvalidProject(message))
             if message.contains("source filename must be a basename")
     ));
+}
+
+#[test]
+fn schema_v3_import_lineage_round_trips_through_manifest_persistence() {
+    let nonce = Uuid::new_v4();
+    let path: PathBuf = std::env::temp_dir().join(format!("mechalab-lineage-{nonce}.json"));
+    let project = project_with_lineage();
+
+    save_project(&path, &project).expect("save schema v3 project");
+    let loaded = load_project(&path).expect("reload schema v3 project");
+    assert_eq!(loaded, project);
+    assert_eq!(
+        loaded.import_lineages[0].mappings[1].component_id,
+        Some(loaded.components[0].id)
+    );
+
+    fs::remove_file(&path).expect("remove temporary manifest");
+    let _ = fs::remove_dir_all(mecha_project::asset_store_path(&path));
 }
