@@ -1,16 +1,20 @@
 # STEP XCAF Helper Bridge Specification
 
-**Status:** Protocol decoder, Rust-side bundle adapter, and bounded process supervisor implemented behind `step-xcaf-protocol-poc`; native OCCT helper implementation and production wiring remain open. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
+**Status:** Native OCCT/XCAF helper, Rust decoder/adapter, bounded process supervisor, and opt-in desktop import path are implemented. CI builds the helper against Ubuntu OCCT development packages and round-trips an OCCT-generated STEP assembly fixture. The legacy `step-import` path remains available; the native XCAF route is opt-in via `step-xcaf-native-helper`. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
 
-## Implemented Rust-side proof of concept
+## Implemented native bridge
 
-The optional feature now includes the version-1 frame decoder, strict manifest validation, mesh payload checks, a definition/occurrence adapter, and a bounded helper process API. `import_step_xcaf_with_helper` stages a private copy of the source, launches the configured executable with `--input <staged-source-path>`, validates the source digest around execution, decodes the frame and adapts the bundle.
+The opt-in `step-xcaf-native-helper` feature now builds and embeds `mecha-step-xcaf-helper` using the system Open CASCADE development libraries. The native executable performs STEP reading, one XCAF document transfer, source-unit and document-unit extraction, definition/occurrence traversal, definition-local tessellation, and bounded `MLXCAF01` framing. The Rust side stages the executable and exact source bytes privately, validates the source hash, decodes the frame, converts definition meshes and local translations into meters once, then feeds `ImportedAssembly` into the desktop reconciliation preview.
 
-The process runner requires an absolute executable path, clears inherited environment variables except for a small Windows system-path allowlist, bounds stdout using the decoder's configured frame budget, drains at most 16 KiB of stderr while continuing to drain the pipe, enforces an overall deadline, and terminates the helper process tree on timeout. The staged source copy is read-only by default and re-hashed after the helper exits. This is not an OS sandbox: a malicious executable running as the same user may still access other resources or attempt to change file permissions. Do not execute an untrusted helper binary.
+The helper is compiled and exercised by CI on Linux with OCCT development packages. The generated acceptance fixture contains one assembly, one shared box definition, and two separately placed occurrences. The test verifies the shared definition ID, distinct occurrence IDs, parent links, local placements, millimeter-to-meter conversion, and UTF-8 names. Additional native tests reject invalid STEP input and source-digest mismatches. The complete Rust/desktop/native workflow passed on commit `cbc55ff`; the latest branch commit is undergoing the same workflow.
+
+The native route is opt-in. A normal build does not link OCCT; `step-xcaf-native-helper` is Linux-only and requires compatible OCCT headers and libraries at build time. The existing geometry-only `step-import` feature is not removed.
+
+**Fidelity boundary:** this is still a tessellated mesh import, not editable B-rep or parametric CAD. Appearance/color data is not yet emitted, source mates/constraints are not imported, and the helper reports snapshot completeness conservatively. XCAF definition/occurrence labels are snapshot-scoped provenance IDs, not persistent identities across source edits. The helper process boundary and source staging provide bounded execution and integrity checks, not an OS security sandbox against malicious same-user binaries.
 
 Default limits are 32 MiB manifest, 50,000 definitions, 250,000 occurrences, depth 512, 50,000 geometry records, 4 KiB record IDs, 128 MiB per mesh, and 512 MiB aggregate payload. The adapter consumes decoded geometry payloads one at a time to avoid retaining an additional full raw-payload copy throughout conversion.
 
-No MechaLab-compatible OCCT executable is shipped yet. The tests use synthetic wire frames and fake helper processes; they do not prove that real OCCT/XCAF emits this protocol. The current production STEP importer remains unchanged until the helper is implemented and real STEP fixtures pass the acceptance gates below.
+No production default switch has been made: applications must opt into the native feature and install/package a compatible OCCT runtime. The remaining acceptance work is testing externally authored STEP files from multiple CAD systems, unusual/mixed units, nested repeated subassemblies, large models, and more than one supported OCCT installation.
 
 ## Purpose
 
