@@ -12,12 +12,11 @@
 #include <Standard_Failure.hxx>
 #include <TCollection_AsciiString.hxx>
 #include <TCollection_ExtendedString.hxx>
-#include <gp_Trsf.hxx>
-#include <gp_Vec.hxx>
 #include <TColStd_SequenceOfAsciiString.hxx>
 #include <TDF_LabelSequence.hxx>
 #include <TDataStd_Name.hxx>
-#include <TCollection_ExtendedString.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 #include <TDF_Tool.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopAbs.hxx>
