@@ -235,3 +235,122 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
             if message.contains("component geometry does not match source definition")
     ));
 }
+
+#[test]
+fn schema_v4_lineages_migrate_to_v5_with_empty_source_file_units() {
+    let mut project = project_with_lineage();
+    project.import_lineages[0].source_file_length_units = Vec::new();
+    let mut value = serde_json::to_value(&project).expect("serialize current project");
+    value["schema_version"] = serde_json::Value::from(4);
+    for lineage in value["import_lineages"]
+        .as_array_mut()
+        .expect("lineage list")
+    {
+        lineage
+            .as_object_mut()
+            .expect("lineage object")
+            .remove("source_file_length_units");
+    }
+
+    let migrated = mecha_project::deserialize_project(
+        &serde_json::to_string(&value).expect("encode v4 fixture"),
+    )
+    .expect("schema v4 should migrate to v5");
+
+    assert_eq!(migrated.schema_version, 5);
+    assert_eq!(migrated.project_id, project.project_id);
+    assert_eq!(migrated.components[0].id, project.components[0].id);
+    assert_eq!(migrated.import_lineages[0].id, project.import_lineages[0].id);
+    assert!(migrated.import_lineages[0].source_file_length_units.is_empty());
+}
+
+#[test]
+fn source_file_length_unit_contexts_round_trip_and_validate() {
+    let mut project = project_with_lineage();
+    project.import_lineages[0].source_file_length_units = vec![
+        mecha_domain::SourceFileLengthUnit {
+            name: "INCH".to_owned(),
+            meters_per_unit: 0.0254,
+        },
+        mecha_domain::SourceFileLengthUnit {
+            name: "MILLIMETER".to_owned(),
+            meters_per_unit: 0.001,
+        },
+    ];
+
+    validate_project(&project).expect("valid original unit contexts should be accepted");
+    let encoded = serde_json::to_string(&project).expect("serialize unit contexts");
+    let decoded = mecha_project::deserialize_project(&encoded).expect("reload unit contexts");
+    assert_eq!(
+        decoded.import_lineages[0].source_file_length_units,
+        project.import_lineages[0].source_file_length_units
+    );
+}
+
+#[test]
+fn invalid_source_file_length_unit_contexts_are_rejected() {
+    let invalid_contexts = [
+        mecha_domain::SourceFileLengthUnit {
+            name: "  ".to_owned(),
+            meters_per_unit: 0.001,
+        },
+        mecha_domain::SourceFileLengthUnit {
+            name: "MILLIMETER".to_owned(),
+            meters_per_unit: 0.0,
+        },
+        mecha_domain::SourceFileLengthUnit {
+            name: "MILLIMETER".to_owned(),
+            meters_per_unit: -0.001,
+        },
+        mecha_domain::SourceFileLengthUnit {
+            name: "MILLIMETER".to_owned(),
+            meters_per_unit: f64::INFINITY,
+        },
+        mecha_domain::SourceFileLengthUnit {
+            name: "M".repeat(129),
+            meters_per_unit: 1.0,
+        },
+    ];
+
+    for unit in invalid_contexts {
+        let mut project = project_with_lineage();
+        project.import_lineages[0].source_file_length_units = vec![unit];
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("invalid source-file length-unit metadata")
+        ));
+    }
+}
+
+#[test]
+fn excessive_source_file_length_unit_contexts_are_rejected() {
+    let mut project = project_with_lineage();
+    project.import_lineages[0].source_file_length_units = (0..257)
+        .map(|index| mecha_domain::SourceFileLengthUnit {
+            name: format!("UNIT-{index}"),
+            meters_per_unit: 1.0,
+        })
+        .collect();
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("too many source-file length-unit contexts")
+    ));
+}
+
+#[test]
+fn schema_v4_migration_rejects_unexpected_v5_unit_metadata() {
+    let mut project = project_with_lineage();
+    let mut value = serde_json::to_value(&project).expect("serialize current project");
+    value["schema_version"] = serde_json::Value::from(4);
+    assert!(matches!(
+        mecha_project::deserialize_project(
+            &serde_json::to_string(&value).expect("encode invalid v4 fixture")
+        ),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("schema v4 lineage contains schema-v5 source unit metadata")
+    ));
+}
+
