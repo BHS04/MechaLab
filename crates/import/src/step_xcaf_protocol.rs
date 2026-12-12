@@ -1351,12 +1351,11 @@ fn convert_mesh_payload_to_meters(
     {
         return Err(StepXcafProtocolError::InvalidMesh(record_id.to_owned()).into());
     }
-    let vertex_count = usize::try_from(u64::from_le_bytes(
-        bytes[8..16]
-            .try_into()
-            .map_err(|_| StepXcafProtocolError::InvalidMesh(record_id.to_owned()))?,
-    ))
-    .map_err(|_| StepXcafProtocolError::InvalidMesh(record_id.to_owned()))?;
+    let vertex_count =
+        usize::try_from(u64::from_le_bytes(bytes[8..16].try_into().map_err(
+            |_| StepXcafProtocolError::InvalidMesh(record_id.to_owned()),
+        )?))
+        .map_err(|_| StepXcafProtocolError::InvalidMesh(record_id.to_owned()))?;
     let vertex_bytes = vertex_count
         .checked_mul(12)
         .ok_or_else(|| StepXcafProtocolError::InvalidMesh(record_id.to_owned()))?;
@@ -1384,7 +1383,6 @@ fn convert_mesh_payload_to_meters(
     }
     Ok(())
 }
-
 
 fn transform_from_matrix(
     matrix: &[[f64; 4]; 4],
