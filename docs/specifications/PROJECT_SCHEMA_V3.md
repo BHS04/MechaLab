@@ -52,19 +52,22 @@ Each mapping contains:
 - `source_id`: non-empty opaque source identifier (maximum 4096 UTF-8 bytes).
 - `entity_kind`: `definition` or `occurrence`.
 - `component_id`: required for an occurrence; absent for a definition.
+- `definition_source_id`: required for an occurrence and absent for a definition. It identifies the reusable source definition instantiated by that occurrence.
 - `geometry_asset_id`: optional for a definition; absent for an occurrence.
 
-Definition mappings may have no geometry asset when they represent a subassembly/container definition. A geometry-bearing definition maps to the exact asset created from that definition. Occurrences map to their own MechaLab component identities. Multiple occurrences may refer to one definition and therefore reuse its geometry asset without sharing component identity.
+Definition mappings may have no geometry asset when they represent a subassembly/container definition. A geometry-bearing definition maps to the exact asset created from that definition. Occurrences map to their own MechaLab component identities and explicitly reference the definition they instantiate. Multiple occurrences may refer to one definition and therefore reuse its exact geometry asset without sharing component identity.
 
 Validation rules:
 
 1. `(entity_kind, source_id)` must be unique within one lineage.
 2. Every mapped occurrence must target an existing component.
 3. Every mapped definition asset, when present, must target an existing geometry asset.
-4. One MechaLab component may be claimed by only one import occurrence mapping across the project.
-5. Lineage UUIDs share the same global uniqueness namespace as project, component, asset, body, frame and joint UUIDs.
-6. Source IDs are bounded, non-empty strings; they are never used as filesystem paths.
-7. The source filename is a basename only. Source paths are not persisted.
+4. Every occurrence must reference a definition mapping in the same lineage.
+5. The occurrence's component geometry reference must exactly match the referenced definition's optional geometry asset; this preserves shared definition geometry across repeated occurrences.
+6. One MechaLab component may be claimed by only one import occurrence mapping across the project.
+7. Lineage UUIDs share the same global uniqueness namespace as project, component, asset, body, frame and joint UUIDs.
+8. Source IDs are bounded, non-empty strings; they are never used as filesystem paths.
+9. The source filename is a basename only. Source paths are not persisted.
 
 ## 4. Identity stability and safe reconciliation
 
