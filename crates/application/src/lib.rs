@@ -627,7 +627,7 @@ pub fn commit_import_approval(
                     | DocumentCommand::SetComponentTransform {
                         component_id: target,
                         ..
-                    } => detached_tree_component_ids.contains(target)
+                    } => detached_tree_component_ids.contains(target),
                     DocumentCommand::SetComponentGeometry { component, .. }
                     | DocumentCommand::ImportGeometry { component, .. } => {
                         detached_tree_component_ids.contains(&component.id)
