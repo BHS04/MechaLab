@@ -457,10 +457,12 @@ pub fn run_step_xcaf_helper(
 
     let Some(mut stdout) = stdout else {
         terminate_helper_process_group(&mut child);
+        let _ = child.wait();
         return Err(StepXcafProcessError::PipeUnavailable);
     };
     let Some(mut stderr) = stderr else {
         terminate_helper_process_group(&mut child);
+        let _ = child.wait();
         return Err(StepXcafProcessError::PipeUnavailable);
     };
 
@@ -523,6 +525,7 @@ pub fn run_step_xcaf_helper(
                 Ok(result) => status = result,
                 Err(error) => {
                     terminate_helper_process_group(&mut child);
+                    let _ = child.wait();
                     let _ = stdout_reader.join();
                     let _ = stderr_reader.join();
                     return Err(StepXcafProcessError::Spawn {
@@ -555,7 +558,7 @@ pub fn run_step_xcaf_helper(
 
         if matches!(stdout_result, Some(Err(_))) && status.is_none() {
             terminate_helper_process_group(&mut child);
-            status = child.try_wait().ok().flatten();
+            status = child.wait().ok();
         }
 
         if status.is_some() && stdout_result.is_some() && stderr_result.is_some() {
@@ -564,7 +567,7 @@ pub fn run_step_xcaf_helper(
         if started.elapsed() >= timeout {
             timeout_occurred = true;
             terminate_helper_process_group(&mut child);
-            status = child.try_wait().ok().flatten();
+            status = child.wait().ok();
             break;
         }
         thread::sleep(POLL_INTERVAL);
@@ -607,7 +610,6 @@ fn terminate_helper_process_group(child: &mut std::process::Child) {
         }
     }
     let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// Run the helper with an output cap derived from the exact decoder limits.
