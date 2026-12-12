@@ -712,6 +712,16 @@ fn validate_preview_for_apply(
         .iter()
         .map(|definition| (definition.source_id.as_str(), definition))
         .collect();
+    let entries_by_occurrence: HashMap<&str, &ReconciliationEntry> = preview
+        .entries
+        .iter()
+        .map(|entry| (entry.occurrence_id.as_str(), entry))
+        .collect();
+    let occurrences_by_id: HashMap<&str, &mecha_import::ImportedOccurrence> = assembly
+        .occurrences
+        .iter()
+        .map(|occurrence| (occurrence.source_id.as_str(), occurrence))
+        .collect();
     let mut selected_components = HashSet::new();
 
     for (entry, occurrence) in preview.entries.iter().zip(&assembly.occurrences) {
@@ -722,7 +732,7 @@ fn validate_preview_for_apply(
             || entry.definition_id != occurrence.definition_id
             || entry.parent_occurrence_id != occurrence.parent_occurrence_id
             || entry.geometry_part_index != definition.geometry_part_index
-            || entry.display_name != definition.name
+            || entry.display_name != occurrence.name
             || entry.incoming_transform != occurrence.transform
         {
             return Err(ReconciliationError::PreviewMismatch(format!(
@@ -731,6 +741,10 @@ fn validate_preview_for_apply(
             )));
         }
 
+        let expected_kind = match definition.kind {
+            ImportedDefinitionKind::Part => ComponentKind::Part,
+            ImportedDefinitionKind::Assembly => ComponentKind::Assembly,
+        };
         let part_index = definition.geometry_part_index;
         match &entry.disposition {
             ReconciliationDisposition::Unresolved(reason) => {
@@ -741,38 +755,87 @@ fn validate_preview_for_apply(
             }
             ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
                 geometry_part_index,
+                parent_occurrence_id,
             }) => {
-                if occurrence.parent_occurrence_id.is_some()
-                    || part_index != Some(*geometry_part_index)
+                if geometry_part_index != &part_index
+                    || parent_occurrence_id != &occurrence.parent_occurrence_id
+                    || (expected_kind == ComponentKind::Part && part_index.is_none())
                 {
                     return Err(ReconciliationError::PreviewMismatch(format!(
-                        "add action for {} does not map to a root geometry occurrence",
+                        "add action for {} does not match its source definition or parent",
                         occurrence.source_id
                     )));
+                }
+
+                if let Some(parent_id) = parent_occurrence_id.as_deref() {
+                    let parent_entry = entries_by_occurrence.get(parent_id).ok_or_else(|| {
+                        ReconciliationError::PreviewMismatch(format!(
+                            "add action for {} has no parent preview entry",
+                            occurrence.source_id
+                        ))
+                    })?;
+                    match &parent_entry.disposition {
+                        ReconciliationDisposition::Planned(
+                            ReconciliationAction::AddComponent { .. },
+                        ) => {}
+                        ReconciliationDisposition::Planned(
+                            ReconciliationAction::Keep { component_id }
+                            | ReconciliationAction::UpdatePlacement { component_id }
+                            | ReconciliationAction::ReplaceGeometry { component_id, .. },
+                        ) => {
+                            let parent_component = components_by_id
+                                .get(component_id)
+                                .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
+                            if parent_component.kind != ComponentKind::Assembly {
+                                return Err(ReconciliationError::PreviewMismatch(format!(
+                                    "source parent {} is not represented by an assembly component",
+                                    parent_id
+                                )));
+                            }
+                        }
+                        ReconciliationDisposition::Unresolved(reason) => {
+                            return Err(ReconciliationError::UnresolvedPreview(format!(
+                                "parent {} ({reason:?})",
+                                parent_id
+                            )));
+                        }
+                    }
                 }
             }
             ReconciliationDisposition::Planned(ReconciliationAction::Keep { component_id }) => {
                 let component = components_by_id
                     .get(component_id)
                     .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
-                if occurrence.parent_occurrence_id.is_some()
-                    || !selected_components.insert(*component_id)
-                {
+                if !selected_components.insert(*component_id) {
                     return Err(ReconciliationError::PreviewMismatch(format!(
-                        "component {component_id} is mapped more than once or through a nested occurrence"
+                        "component {component_id} is mapped more than once"
                     )));
                 }
-                let incoming_index = part_index.ok_or_else(|| {
-                    ReconciliationError::PreviewMismatch(
-                        "keep action has no correlated geometry".to_owned(),
-                    )
-                })?;
-                let incoming_hash = sha256_hex(&import.parts[incoming_index].mesh_bytes);
-                let existing_hash = component
-                    .geometry_asset_id
-                    .and_then(|asset_id| assets_by_id.get(&asset_id))
-                    .map(|asset| asset.mesh_sha256.as_str());
-                if existing_hash != Some(incoming_hash.as_str())
+                if component.kind != expected_kind {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "component {component_id} has a different part/assembly kind"
+                    )));
+                }
+                let expected_parent =
+                    existing_parent_component_id(occurrence, &entries_by_occurrence, &components_by_id)?;
+                if component.parent_component_id != expected_parent {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "component {component_id} has a different parent than source occurrence {}",
+                        occurrence.source_id
+                    )));
+                }
+                let geometry_unchanged = match part_index {
+                    Some(index) => {
+                        let incoming_hash = sha256_hex(&import.parts[index].mesh_bytes);
+                        let existing_hash = component
+                            .geometry_asset_id
+                            .and_then(|asset_id| assets_by_id.get(&asset_id))
+                            .map(|asset| asset.mesh_sha256.as_str());
+                        existing_hash == Some(incoming_hash.as_str())
+                    }
+                    None => component.geometry_asset_id.is_none(),
+                };
+                if !geometry_unchanged
                     || !transforms_close(
                         &component.transform,
                         &occurrence.transform,
@@ -791,24 +854,36 @@ fn validate_preview_for_apply(
                 let component = components_by_id
                     .get(component_id)
                     .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
-                if occurrence.parent_occurrence_id.is_some()
-                    || !selected_components.insert(*component_id)
-                {
+                if !selected_components.insert(*component_id) {
                     return Err(ReconciliationError::PreviewMismatch(format!(
-                        "component {component_id} is mapped more than once or through a nested occurrence"
+                        "component {component_id} is mapped more than once"
                     )));
                 }
-                let incoming_index = part_index.ok_or_else(|| {
-                    ReconciliationError::PreviewMismatch(
-                        "placement update has no correlated geometry".to_owned(),
-                    )
-                })?;
-                let incoming_hash = sha256_hex(&import.parts[incoming_index].mesh_bytes);
-                let existing_hash = component
-                    .geometry_asset_id
-                    .and_then(|asset_id| assets_by_id.get(&asset_id))
-                    .map(|asset| asset.mesh_sha256.as_str());
-                if existing_hash != Some(incoming_hash.as_str())
+                if component.kind != expected_kind {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "component {component_id} has a different part/assembly kind"
+                    )));
+                }
+                let expected_parent =
+                    existing_parent_component_id(occurrence, &entries_by_occurrence, &components_by_id)?;
+                if component.parent_component_id != expected_parent {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "component {component_id} has a different parent than source occurrence {}",
+                        occurrence.source_id
+                    )));
+                }
+                let geometry_unchanged = match part_index {
+                    Some(index) => {
+                        let incoming_hash = sha256_hex(&import.parts[index].mesh_bytes);
+                        let existing_hash = component
+                            .geometry_asset_id
+                            .and_then(|asset_id| assets_by_id.get(&asset_id))
+                            .map(|asset| asset.mesh_sha256.as_str());
+                        existing_hash == Some(incoming_hash.as_str())
+                    }
+                    None => component.geometry_asset_id.is_none(),
+                };
+                if !geometry_unchanged
                     || transforms_close(
                         &component.transform,
                         &occurrence.transform,
@@ -829,12 +904,24 @@ fn validate_preview_for_apply(
                 let component = components_by_id
                     .get(component_id)
                     .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
-                if occurrence.parent_occurrence_id.is_some()
-                    || !selected_components.insert(*component_id)
+                if !selected_components.insert(*component_id)
                     || part_index != Some(*geometry_part_index)
                 {
                     return Err(ReconciliationError::PreviewMismatch(format!(
-                        "geometry replacement for {} is not a unique root occurrence mapping",
+                        "geometry replacement for {} is not a unique mapping to its source mesh",
+                        occurrence.source_id
+                    )));
+                }
+                if component.kind != expected_kind {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "component {component_id} has a different part/assembly kind"
+                    )));
+                }
+                let expected_parent =
+                    existing_parent_component_id(occurrence, &entries_by_occurrence, &components_by_id)?;
+                if component.parent_component_id != expected_parent {
+                    return Err(ReconciliationError::PreviewMismatch(format!(
+                        "component {component_id} has a different parent than source occurrence {}",
                         occurrence.source_id
                     )));
                 }
@@ -858,102 +945,56 @@ fn validate_preview_for_apply(
             }
         }
     }
+
+    // Keep the occurrence map alive during validation so source-parent lookup
+    // remains tied to the exact imported hierarchy rather than display names.
+    let _ = occurrences_by_id;
     Ok(())
 }
 
-/// Apply a fully reviewed preview as one undoable document transaction.
-///
-/// The preview must belong to the exact current project snapshot. The expected
-/// session revision is checked by DocumentSession immediately before mutation.
-/// Immutable source/mesh objects are returned only after the command batch has
-/// committed; callers then add them to their pending-save buffer.
-/// One previously managed component that no longer appears in the reviewed
-/// occurrence-to-component mapping for a selected import lineage.
-///
-/// This is a provenance-detachment candidate, not a detected CAD deletion.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ImportDetachmentCandidate {
-    pub source_occurrence_id: String,
-    pub component_id: Uuid,
-    pub component_name: String,
-    pub body_count: usize,
-    pub frame_count: usize,
-    pub joint_count: usize,
-}
-
-/// Build a deterministic, read-only list of previously managed occurrences
-/// that the reviewed mapping no longer retains. The caller must obtain
-/// explicit per-component approval before passing these IDs to the commit
-/// service. An empty/unknown lineage yields no candidates.
-#[must_use]
-pub fn build_import_detachment_preview(
-    project: &ProjectDocument,
-    lineage_id: Uuid,
-    retained_component_ids: &[Uuid],
-) -> Vec<ImportDetachmentCandidate> {
-    let Some(lineage) = project
-        .import_lineages
-        .iter()
-        .find(|lineage| lineage.id == lineage_id)
-    else {
-        return Vec::new();
+fn existing_parent_component_id(
+    occurrence: &mecha_import::ImportedOccurrence,
+    entries_by_occurrence: &HashMap<&str, &ReconciliationEntry>,
+    components_by_id: &HashMap<Uuid, &Component>,
+) -> Result<Option<Uuid>, ReconciliationError> {
+    let Some(parent_occurrence_id) = occurrence.parent_occurrence_id.as_deref() else {
+        return Ok(None);
     };
-
-    let mut candidates = Vec::new();
-    for mapping in lineage
-        .mappings
-        .iter()
-        .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
-    {
-        let Some(component_id) = mapping.component_id else {
-            continue;
-        };
-        if retained_component_ids.contains(&component_id) {
-            continue;
+    let parent_entry = entries_by_occurrence.get(parent_occurrence_id).ok_or_else(|| {
+        ReconciliationError::PreviewMismatch(format!(
+            "source occurrence {} has no parent preview entry",
+            occurrence.source_id
+        ))
+    })?;
+    let parent_component_id = match &parent_entry.disposition {
+        ReconciliationDisposition::Planned(ReconciliationAction::Keep { component_id })
+        | ReconciliationDisposition::Planned(ReconciliationAction::UpdatePlacement { component_id })
+        | ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry { component_id, .. }) => {
+            *component_id
         }
-        let Some(component) = project
-            .components
-            .iter()
-            .find(|component| component.id == component_id)
-        else {
-            continue;
-        };
-
-        let body_ids: HashSet<Uuid> = project
-            .bodies
-            .iter()
-            .filter(|body| body.component_id == component_id)
-            .map(|body| body.id)
-            .collect();
-        let frame_count = project
-            .reference_frames
-            .iter()
-            .filter(|frame| body_ids.contains(&frame.body_id))
-            .count();
-        let joint_count = project
-            .joints
-            .iter()
-            .filter(|joint| {
-                body_ids.contains(&joint.body_a_id) || body_ids.contains(&joint.body_b_id)
-            })
-            .count();
-
-        candidates.push(ImportDetachmentCandidate {
-            source_occurrence_id: mapping.source_id.clone(),
-            component_id,
-            component_name: component.name.clone(),
-            body_count: body_ids.len(),
-            frame_count,
-            joint_count,
-        });
+        ReconciliationDisposition::Planned(ReconciliationAction::AddComponent { .. }) => {
+            return Err(ReconciliationError::PreviewMismatch(format!(
+                "source parent {} is being created, so existing child {} cannot be reused",
+                parent_occurrence_id, occurrence.source_id
+            )));
+        }
+        ReconciliationDisposition::Unresolved(reason) => {
+            return Err(ReconciliationError::UnresolvedPreview(format!(
+                "parent {} ({reason:?})",
+                parent_occurrence_id
+            )));
+        }
+    };
+    let parent_component = components_by_id
+        .get(&parent_component_id)
+        .ok_or(ReconciliationError::ComponentNotFound(parent_component_id))?;
+    if parent_component.kind != ComponentKind::Assembly {
+        return Err(ReconciliationError::PreviewMismatch(format!(
+            "parent component {} is not an assembly",
+            parent_component_id
+        )));
     }
-
-    candidates.sort_by(|left, right| {
-        left.source_occurrence_id
-            .cmp(&right.source_occurrence_id)
-            .then_with(|| left.component_id.cmp(&right.component_id))
-    });
-    candidates
+    Ok(Some(parent_component_id))
 }
 
 /// Apply a reviewed reconciliation as document commands without managing
