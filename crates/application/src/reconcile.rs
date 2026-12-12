@@ -577,14 +577,14 @@ pub fn build_reconciliation_preview(
                                     Some(ReconciliationAction::UpdatePlacement {
                                         component_id: *component_id,
                                     })
-                                } else if let Some(geometry_part_index) = geometry_part_index {
-                                    Some(ReconciliationAction::ReplaceGeometry {
-                                        component_id: *component_id,
-                                        geometry_part_index,
-                                        placement_changed: !placement_unchanged,
-                                    })
                                 } else {
-                                    None
+                                    geometry_part_index.map(|geometry_part_index| {
+                                        ReconciliationAction::ReplaceGeometry {
+                                            component_id: *component_id,
+                                            geometry_part_index,
+                                            placement_changed: !placement_unchanged,
+                                        }
+                                    })
                                 };
                                 match action {
                                     Some(action) => ReconciliationDisposition::Planned(action),
