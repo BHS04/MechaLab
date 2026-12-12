@@ -25,7 +25,9 @@ Achievements:
 - [x] Define strict native project schema v1 and deterministic in-memory migration to schema v2 while preserving project/component UUIDs.
 - [x] Implement the v2 geometry asset registry, rigid bodies, reference frames, joint records, and JSON-manifest + content-addressed sidecar persistence.
 - [x] Implement digest verification, manifest-last writes, Save As sidecar copy, and v1 migration tests.
-- [x] Add schema v3 import-lineage records, source identity mappings, strict validation, and explicit v1/v2-to-v3 migration.
+- [x] Add schema v3 import-lineage records, source identity mappings, strict validation, and sequential migration from v1/v2.
+- [x] Add schema v4 parent-component hierarchy with deterministic migration from schema v3.
+- [x] Add schema v5 source-file length-unit provenance, strict validation, and sequential v1-v4 migration.
 - [x] Add undoable lineage commands and an atomic approved-import transaction that writes source/component mappings with geometry changes.
 - [x] Persist and verify approved source snapshots in the content-addressed sidecar; include them in Save As copying.
 - [ ] Add persistent import staging journal, crash recovery, writer arbitration, and conservative sidecar garbage collection.
@@ -40,8 +42,8 @@ Achievements:
 - [ ] Rust workspace builds on the Linux reference machine.
 - [ ] Desktop opens with a responsive viewport and project/document panels.
 - [ ] Create, save, close, and reopen a project.
-- [x] Strict v1/v2 historical and current v3 project schemas define stable UUID identity, component records, geometry references, assembly bodies/frames/joints, SI units, and coordinate/quaternion conventions.
-- [x] Schema v1 documents migrate through v2 to v3, and v2 documents migrate to v3 in memory without regenerating existing UUIDs; the source file is rewritten only on save.
+- [x] Strict historical v1-v4 and current v5 project schemas define stable UUID identity, component parentage, geometry references, assembly bodies/frames/joints, source import identity, original CAD unit contexts, SI units, and coordinate/quaternion conventions.
+- [x] Schema v1-v4 documents migrate sequentially to v5 in memory without regenerating existing UUIDs; the source file is rewritten only on save.
 - [x] Initial document commands use revision checks, validate candidate state before commit, support atomic multi-command batches, and provide bounded undo/redo.
 - [x] Desktop component insertion and Undo/Redo use the application command path rather than mutating document records directly.
 - [x] Add the lineage-aware reconciliation apply service and atomic import approval path.
