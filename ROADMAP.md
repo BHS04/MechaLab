@@ -51,7 +51,7 @@ Achievements:
 - [x] Add a deterministic application-layer detachment preview query with component/dependency counts, explicit desktop checkbox approval, and backend protection for components, geometry, bodies, frames, and joints.
 - [ ] Implement source-complete destructive CAD removal planning separately, with dependency migration/retargeting and explicit delete confirmation; current detachment must never be interpreted as CAD deletion.
 - [ ] Expand the application services with domain queries, change notifications, and transaction participants as geometry, assembly, and simulation operations arrive.
-- [ ] CI runs formatting, linting, and tests.
+- [x] CI runs formatting, Clippy, workspace tests, native OCCT/XCAF STEP and IGES fixture tests, and default/native-feature desktop builds.
 
 **Exit gate:** A saved sample project can be reopened without losing component identity or transforms, with document integrity and lifecycle tests passing.
 
@@ -62,8 +62,9 @@ Achievements:
 Achievements:
 - [x] Import OBJ, STL, glTF, and GLB in the default build with explicit source-unit handling where applicable and visible import errors/warnings.
 - [x] Add optional Open CASCADE STEP import for Linux builds with the `step-import` feature and native OCCT dependencies.
+- [x] Add opt-in IGES import through the native OCCT/XCAF helper, retaining IGES global-section units separately from transferred XCAF document units.
 - [ ] Add DXF, 3MF, Parasolid, URDF/SDF, and verified native source-application adapters.
-- [x] Preserve STEP XCAF source hierarchy, reusable definitions, distinct occurrence identities, names, local placements, and definition-local mesh geometry through the opt-in native helper; materialize them as parented project components with lineage mappings.
+- [x] Preserve STEP and IGES XCAF source hierarchy where present, reusable definitions, distinct occurrence identities, names, local placements, and definition-local mesh geometry through the opt-in native helper; materialize them as parented project components with lineage mappings.
 - [ ] Preserve XCAF appearance/color/layer metadata and map supported source mates/constraints through separately validated adapters. Do not infer joints from geometry or labels; see [ADR-0013](docs/architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md) and the [STEP XCAF helper bridge specification](docs/specifications/STEP_XCAF_HELPER_BRIDGE.md).
 - [ ] Create native primitive solids and a real B-rep editing path.
 - [x] Store original source files and normalized triangle meshes as immutable content-addressed sidecar objects.
