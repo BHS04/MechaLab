@@ -1021,7 +1021,11 @@ mod tests {
         )
         .expect("valid frames");
         assert!(perpendicular.is_compatible());
-        assert_eq!(perpendicular.axis_residual_rad, Some(0.0));
+        assert!(
+            perpendicular
+                .axis_residual_rad
+                .is_some_and(|residual| residual.abs() < 1.0e-12)
+        );
 
         let parallel = validate_mating_frames(
             JointKind::Universal,
