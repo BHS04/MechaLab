@@ -975,6 +975,7 @@ fn apply_reconciliation_preview_internal(
             mappings.push(ImportIdentityMapping {
                 source_id: definition.source_id.clone(),
                 entity_kind: ImportEntityKind::Definition,
+                definition_source_id: None,
                 component_id: None,
                 geometry_asset_id: mapped_asset,
             });
@@ -993,6 +994,7 @@ fn apply_reconciliation_preview_internal(
             mappings.push(ImportIdentityMapping {
                 source_id: occurrence.source_id.clone(),
                 entity_kind: ImportEntityKind::Occurrence,
+                definition_source_id: Some(occurrence.definition_id.clone()),
                 component_id: Some(component_id),
                 geometry_asset_id: None,
             });
