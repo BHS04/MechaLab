@@ -39,7 +39,7 @@ fn main() {
         return;
     }
 
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+    if env::var("CARGO_CFG_TARGET_OS").ok().as_deref() != Some("linux") {
         panic!("the bundled STEP/XCAF helper is currently supported on Linux only");
     }
 
