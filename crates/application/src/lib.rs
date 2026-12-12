@@ -475,6 +475,77 @@ impl DocumentSession {
     }
 }
 
+/// Commit a reviewed import approval and its document mutations as one
+/// revision-checked transaction. A new lineage starts at approval revision 1;
+/// an existing lineage must advance by exactly one revision. This is the
+/// application boundary for saving reconciliation decisions.
+pub fn commit_import_approval(
+    session: &mut DocumentSession,
+    expected_revision: u64,
+    mut commands: Vec<DocumentCommand>,
+    lineage: ImportLineage,
+) -> Result<CommandReceipt, SessionError> {
+    if expected_revision != session.revision() {
+        return Err(SessionError::StaleRevision {
+            expected: expected_revision,
+            actual: session.revision(),
+        });
+    }
+    if commands.iter().any(|command| {
+        matches!(
+            command,
+            DocumentCommand::AddImportLineage { .. }
+                | DocumentCommand::UpdateImportLineage { .. }
+                | DocumentCommand::RemoveImportLineage { .. }
+        )
+    }) {
+        return Err(ProjectError::InvalidProject(
+            "import approval commands must not mutate lineage records directly".to_owned(),
+        )
+        .into());
+    }
+
+    let existing = session
+        .document()
+        .import_lineages
+        .iter()
+        .find(|current| current.id == lineage.id);
+    let lineage_command = match existing {
+        Some(current) => {
+            let next_revision = current.approved_revision.checked_add(1).ok_or_else(|| {
+                ProjectError::InvalidProject(format!(
+                    "import lineage {} approval revision is exhausted",
+                    lineage.id
+                ))
+            })?;
+            if lineage.approved_revision != next_revision {
+                return Err(ProjectError::InvalidProject(format!(
+                    "import lineage {} must advance from approval revision {} to {}",
+                    lineage.id, current.approved_revision, next_revision
+                ))
+                .into());
+            }
+            DocumentCommand::UpdateImportLineage {
+                lineage: Box::new(lineage),
+            }
+        }
+        None => {
+            if lineage.approved_revision != 1 {
+                return Err(ProjectError::InvalidProject(
+                    "a new import lineage must start at approval revision 1".to_owned(),
+                )
+                .into());
+            }
+            DocumentCommand::AddImportLineage {
+                lineage: Box::new(lineage),
+                index: None,
+            }
+        }
+    };
+    commands.push(lineage_command);
+    session.execute_batch(commands, expected_revision)
+}
+
 fn normalize_name(name: &str, entity: &str) -> Result<String, SessionError> {
     let normalized = name.trim();
     if normalized.is_empty() {
@@ -1050,6 +1121,97 @@ mod tests {
             importer_version: "0.1.0".to_owned(),
             warnings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn reviewed_import_approval_commits_project_records_and_lineage_as_one_undo_step() {
+        let mut session = new_session();
+        let component = Component::placeholder("Imported link");
+        let lineage = test_import_lineage(component.id);
+        let receipt = commit_import_approval(
+            &mut session,
+            0,
+            vec![DocumentCommand::AddComponent {
+                component: component.clone(),
+                index: None,
+            }],
+            lineage.clone(),
+        )
+        .expect("approved import should commit atomically");
+
+        assert!(receipt.changed);
+        assert_eq!(session.document().components, vec![component]);
+        assert_eq!(session.document().import_lineages, vec![lineage.clone()]);
+        assert!(session.can_undo());
+
+        session.undo(session.revision()).expect("approval should undo as one step");
+        assert!(session.document().components.is_empty());
+        assert!(session.document().import_lineages.is_empty());
+    }
+
+    #[test]
+    fn reviewed_import_approval_requires_monotonic_lineage_revisions() {
+        let mut session = new_session();
+        let component = Component::placeholder("Imported link");
+        let mut lineage = test_import_lineage(component.id);
+        commit_import_approval(
+            &mut session,
+            0,
+            vec![DocumentCommand::AddComponent {
+                component,
+                index: None,
+            }],
+            lineage.clone(),
+        )
+        .expect("first approval should register revision one");
+
+        let before = session.document().clone();
+        lineage.source_sha256 = "b".repeat(64);
+        assert!(matches!(
+            commit_import_approval(&mut session, 1, Vec::new(), lineage.clone()),
+            Err(SessionError::Project(ProjectError::InvalidProject(_)))
+        ));
+        assert_eq!(session.document(), &before);
+        assert_eq!(session.revision(), 1);
+
+        lineage.approved_revision = 2;
+        commit_import_approval(&mut session, 1, Vec::new(), lineage.clone())
+            .expect("second approval should advance exactly one revision");
+        assert_eq!(session.document().import_lineages[0].approved_revision, 2);
+        assert_eq!(session.document().import_lineages[0].source_sha256, "b".repeat(64));
+    }
+
+    #[test]
+    fn reviewed_import_approval_rejects_stale_or_untrusted_lineage_commands() {
+        let mut session = new_session();
+        let component = Component::placeholder("Imported link");
+        let lineage = test_import_lineage(component.id);
+        let error = commit_import_approval(
+            &mut session,
+            1,
+            vec![DocumentCommand::AddComponent {
+                component: component.clone(),
+                index: None,
+            }],
+            lineage.clone(),
+        )
+        .expect_err("stale preview revision must be rejected");
+        assert!(matches!(error, SessionError::StaleRevision { .. }));
+        assert_eq!(session.revision(), 0);
+        assert!(session.document().components.is_empty());
+
+        let error = commit_import_approval(
+            &mut session,
+            0,
+            vec![DocumentCommand::AddImportLineage {
+                lineage: Box::new(lineage.clone()),
+                index: None,
+            }],
+            lineage,
+        )
+        .expect_err("the approval API owns lineage mutation");
+        assert!(matches!(error, SessionError::Project(_)));
+        assert_eq!(session.revision(), 0);
     }
 
     #[test]
