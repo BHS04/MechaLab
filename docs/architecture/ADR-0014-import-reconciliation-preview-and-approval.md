@@ -1,6 +1,26 @@
 # ADR-0014 — Import Reconciliation, Preview, and Approval
 
-**Status:** Proposed implementation contract; no importer or project-schema behavior changes until the implementation and migration tests are accepted.
+**Status:** Partially implemented in schema v3 and the application reconciliation service; desktop lineage selection, destructive-removal planning, and full nested assembly persistence remain open.
+
+## Implementation status (2026-12-12)
+
+Implemented on `work/desktop-foundation`:
+
+- Schema v3 import-lineage records with strict source metadata and definition/occurrence mappings.
+- V1 → V2 → V3 and V2 → V3 in-memory migration without regenerating existing UUIDs.
+- Project validation for source-key uniqueness, mapping targets, component ownership, source basenames, and approved snapshot metadata.
+- Content-addressed persistence of each lineage's exact approved source file; load verifies the source digest/length and Save As copies the object.
+- Undoable lineage add/update/detach commands and an atomic `commit_import_approval` application service.
+- `apply_reconciliation_preview_with_lineage`, which commits approved CAD component/geometry changes and their source mappings in one revision. It also retains a changed source file when geometry and placement are unchanged, without duplicating the mesh.
+- Tests for migrations, validation, mapping generation, monotonic lineage revision, atomic undo/rollback, source-only updates, sidecar load verification, and Save As.
+
+Still open:
+
+- The desktop must let the user select an existing lineage to update or choose a new lineage ID/name and identity policy; the service deliberately refuses to infer this from filenames.
+- The preview currently does not produce a complete, user-confirmable removal/dependency plan.
+- Cross-revision stable IDs remain adapter-declared; STEP/XCAF IDs remain snapshot-scoped.
+- Schema v3 does not persist arbitrary nested occurrence parentage. Nested source structures remain blocked from lossy apply.
+- Source CAD mates, feature history, and B-rep editability are not claimed.
 
 ## Context
 
