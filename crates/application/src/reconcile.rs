@@ -167,6 +167,130 @@ pub struct ReconciliationPreview {
     pub entries: Vec<ReconciliationEntry>,
 }
 
+/// A prior source occurrence that the reviewed update no longer maps to its
+/// managed project component. This is a provenance-detachment candidate, not
+/// evidence that the source CAD document deleted that occurrence.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImportDetachmentCandidate {
+    pub source_occurrence_id: String,
+    pub component_id: Uuid,
+    pub component_name: String,
+    pub body_count: usize,
+    pub frame_count: usize,
+    pub joint_count: usize,
+}
+
+/// Return a deterministic, non-mutating list of components whose ownership
+/// mapping would be removed by the reviewed occurrence decisions. A caller
+/// must obtain explicit user approval before passing these IDs to
+/// `commit_import_approval`.
+#[must_use]
+pub fn build_import_detachment_preview(
+    project: &ProjectDocument,
+    lineage_id: Uuid,
+    retained_component_ids: &[Uuid],
+) -> Vec<ImportDetachmentCandidate> {
+    let Some(lineage) = project
+        .import_lineages
+        .iter()
+        .find(|lineage| lineage.id == lineage_id)
+    else {
+        return Vec::new();
+    };
+
+    let body_ids_by_component: HashMap<Uuid, Vec<Uuid>> = {
+        let mut grouped: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        for body in &project.bodies {
+            grouped.entry(body.component_id).or_default().push(body.id);
+        }
+        grouped
+    };
+
+    let frame_counts_by_body: HashMap<Uuid, usize> = {
+        let mut grouped: HashMap<Uuid, usize> = HashMap::new();
+        for frame in &project.reference_frames {
+            *grouped.entry(frame.body_id).or_default() += 1;
+        }
+        grouped
+    };
+
+    let joint_counts_by_body: HashMap<Uuid, usize> = {
+        let mut grouped: HashMap<Uuid, usize> = HashMap::new();
+        for joint in &project.joints {
+            *grouped.entry(joint.body_a_id).or_default() += 1;
+            *grouped.entry(joint.body_b_id).or_default() += 1;
+        }
+        grouped
+    };
+
+    let components_by_id: HashMap<Uuid, &Component> = project
+        .components
+        .iter()
+        .map(|component| (component.id, component))
+        .collect();
+
+    let mut candidates = Vec::new();
+    for mapping in lineage
+        .mappings
+        .iter()
+        .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
+    {
+        let Some(component_id) = mapping.component_id else {
+            continue;
+        };
+        if retained_component_ids.contains(&component_id) {
+            continue;
+        }
+        let Some(component) = components_by_id.get(&component_id) else {
+            continue;
+        };
+        let body_ids = body_ids_by_component.get(&component_id);
+        let body_count = body_ids.map_or(0, Vec::len);
+        let frame_count = body_ids.map_or(0, |ids| {
+            ids.iter()
+                .map(|body_id| frame_counts_by_body.get(body_id).copied().unwrap_or(0))
+                .sum()
+        });
+        let joint_count = body_ids.map_or(0, |ids| {
+            let connected_joint_endpoints: usize = ids
+                .iter()
+                .map(|body_id| {
+                    joint_counts_by_body
+                        .get(body_id)
+                        .copied()
+                        .unwrap_or(0)
+                })
+                .sum();
+            // Count unique joints, not body endpoints. A joint whose two bodies
+            // both belong to this component is counted once.
+            let internal_joint_count = project
+                .joints
+                .iter()
+                .filter(|joint| {
+                    ids.contains(&joint.body_a_id) && ids.contains(&joint.body_b_id)
+                })
+                .count();
+            connected_joint_endpoints.saturating_sub(internal_joint_count)
+        });
+
+        candidates.push(ImportDetachmentCandidate {
+            source_occurrence_id: mapping.source_id.clone(),
+            component_id,
+            component_name: component.name.clone(),
+            body_count,
+            frame_count,
+            joint_count,
+        });
+    }
+
+    candidates.sort_by(|left, right| {
+        left.source_occurrence_id
+            .cmp(&right.source_occurrence_id)
+            .then_with(|| left.component_id.cmp(&right.component_id))
+    });
+    candidates
+}
+
 impl ReconciliationPreview {
     #[must_use]
     pub fn has_unresolved_entries(&self) -> bool {
@@ -363,8 +487,8 @@ pub fn build_reconciliation_preview(
                                     Some(_),
                                     Some(ReconciliationTarget::ExistingComponent(parent_id)),
                                 ) => {
-                                    let parent = component_by_id.get(parent_id).ok_or(
-                                        ReconciliationError::ComponentNotFound(*parent_id),
+                                    let parent = component_by_id.get(&parent_id).ok_or(
+                                        ReconciliationError::ComponentNotFound(parent_id),
                                     )?;
                                     parent.kind == ComponentKind::Assembly
                                 }
@@ -1071,7 +1195,8 @@ fn apply_reconciliation_preview_internal(
     // Compute occurrence depths once. A source adapter may serialize a child
     // before its parent, but document commands must create parent assemblies
     // before adding children that reference them.
-    let mut occurrence_depths = HashMap::with_capacity(assembly.occurrences.len());
+    let mut occurrence_depths: HashMap<&str, usize> =
+        HashMap::with_capacity(assembly.occurrences.len());
     for occurrence in &assembly.occurrences {
         let mut path = Vec::new();
         let mut current = Some(occurrence.source_id.as_str());
