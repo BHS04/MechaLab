@@ -32,12 +32,14 @@ fn lineage(component_id: Uuid) -> ImportLineage {
             ImportIdentityMapping {
                 source_id: "definition/root-assembly".into(),
                 entity_kind: ImportEntityKind::Definition,
+                definition_source_id: None,
                 component_id: None,
                 geometry_asset_id: None,
             },
             ImportIdentityMapping {
                 source_id: "occurrence/root-assembly/gear-left".into(),
                 entity_kind: ImportEntityKind::Occurrence,
+                definition_source_id: Some("definition/root-assembly".into()),
                 component_id: Some(component_id),
                 geometry_asset_id: None,
             },
