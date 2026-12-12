@@ -938,16 +938,17 @@ mod tests {
     }
 
     #[test]
-    fn v1_migration_preserves_ids_and_adds_empty_v3_records() {
+    fn v1_migration_preserves_ids_and_adds_empty_v4_records() {
         let project_id = Uuid::new_v4();
         let component_id = Uuid::new_v4();
         let json = format!(
             r#"{{"format":"mechalab-project","schema_version":1,"project_id":"{project_id}","name":"Legacy","created_at_unix_ms":1,"components":[{{"id":"{component_id}","name":"Base","kind":"placeholder","transform":{{"position_m":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}}}}]}}"#
         );
         let project = deserialize_project(&json).expect("migrate v1");
-        assert_eq!(project.schema_version, 3);
+        assert_eq!(project.schema_version, 4);
         assert_eq!(project.project_id, project_id);
         assert_eq!(project.components[0].id, component_id);
+        assert_eq!(project.components[0].parent_component_id, None);
         assert!(project.bodies.is_empty());
         assert!(project.geometry_assets.is_empty());
         assert!(project.import_lineages.is_empty());
@@ -964,7 +965,22 @@ mod tests {
         assert_eq!(project.schema_version, 3);
         assert_eq!(project.project_id, project_id);
         assert_eq!(project.components[0].id, component_id);
+        assert_eq!(project.components[0].parent_component_id, None);
         assert!(project.import_lineages.is_empty());
+    }
+
+    #[test]
+    fn v3_migration_adds_root_parent_references_and_preserves_ids() {
+        let project_id = Uuid::new_v4();
+        let component_id = Uuid::new_v4();
+        let json = format!(
+            r#"{{"format":"mechalab-project","schema_version":3,"project_id":"{project_id}","name":"V3","created_at_unix_ms":1,"components":[{{"id":"{component_id}","name":"Base","kind":"placeholder","transform":{{"position_m":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}},"geometry_asset_id":null}}],"geometry_assets":[],"bodies":[],"reference_frames":[],"joints":[],"import_lineages":[]}}"#
+        );
+        let project = deserialize_project(&json).expect("migrate v3");
+        assert_eq!(project.schema_version, 4);
+        assert_eq!(project.project_id, project_id);
+        assert_eq!(project.components[0].id, component_id);
+        assert_eq!(project.components[0].parent_component_id, None);
     }
 
     #[test]
@@ -1059,7 +1075,7 @@ mod tests {
     fn v1_starter_project_migrates() {
         let contents = include_str!("../../../examples/desktop-foundation/sample-project.json");
         let project = deserialize_project(contents).expect("migrate starter");
-        assert_eq!(project.schema_version, 3);
+        assert_eq!(project.schema_version, 4);
         assert_eq!(project.name, "Starter Rover");
     }
 }
