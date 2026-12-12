@@ -1,8 +1,8 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, GeometryAsset, ImportEntityKind, PROJECT_FORMAT, ProjectDocument,
-    Transform,
+    CURRENT_SCHEMA_VERSION, Component, GeometryAsset, ImportEntityKind, PROJECT_FORMAT,
+    ProjectDocument, Transform,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
