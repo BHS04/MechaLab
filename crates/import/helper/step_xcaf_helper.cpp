@@ -9,6 +9,11 @@
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
+#include <IGESCAFControl_Reader.hxx>
+#include <IGESCAFControl_Writer.hxx>
+#include <IGESControl_Controller.hxx>
+#include <IGESData_GlobalSection.hxx>
+#include <IGESData_IGESModel.hxx>
 #include <Standard_Version.hxx>
 #include <Standard_Failure.hxx>
 #include <TCollection_AsciiString.hxx>
@@ -60,7 +65,7 @@
 
 namespace {
 
-constexpr std::uint32_t PROTOCOL_VERSION = 1;
+constexpr std::uint32_t PROTOCOL_VERSION = 2;
 constexpr std::size_t MAX_MANIFEST_BYTES = 32U * 1024U * 1024U;
 constexpr std::size_t MAX_DEFINITIONS = 50'000;
 constexpr std::size_t MAX_OCCURRENCES = 250'000;
@@ -500,6 +505,7 @@ void enforce_manifest_budget(std::ostringstream& output) {
 }
 
 std::string build_manifest(const std::string& source_sha256,
+                           const std::string& source_format,
                            const std::string& document_length_unit,
                            const std::vector<FileUnit>& file_units,
                            const BuildState& state) {
@@ -507,6 +513,7 @@ std::string build_manifest(const std::string& source_sha256,
     output << std::setprecision(17);
     output << '{'
            << "\"protocol_version\":" << PROTOCOL_VERSION << ','
+           << "\"source_format\":\"" << json_escape(source_format) << "\","
            << "\"source_document_sha256\":\"" << json_escape(source_sha256) << "\","
            << "\"backend\":{\"occt_version\":\"" << json_escape(OCC_VERSION_COMPLETE)
            << "\",\"helper_version\":\"mechalab-xcaf-1\"},"
@@ -692,7 +699,58 @@ std::optional<std::string> sha256_file(const std::string& path) {
     return hex.str();
 }
 
-int run_helper(const std::string& input_path, const std::string& source_sha256, std::FILE* wire) {
+int export_xcaf_document(const Handle(TDocStd_Document)& document,
+                          const std::string& source_sha256,
+                          const std::string& source_format,
+                          const std::vector<FileUnit>& file_units,
+                          std::FILE* wire) {
+    Standard_Real document_unit_meters = 0.0;
+    if (!XCAFDoc_DocumentTool::GetLengthUnit(document, document_unit_meters)) {
+        std::fprintf(stderr, "OCCT/XCAF helper: transferred document has no length-unit metadata.\n");
+        return 2;
+    }
+    const auto document_unit = document_unit_name(document_unit_meters);
+    if (!document_unit.has_value()) {
+        std::fprintf(stderr, "OCCT/XCAF helper: unsupported document unit factor %.17g.\n",
+                     document_unit_meters);
+        return 2;
+    }
+
+    BuildState state;
+    Handle(XCAFDoc_ShapeTool) shape_tool = XCAFDoc_DocumentTool::ShapeTool(document->Main());
+    TDF_LabelSequence free_shapes;
+    shape_tool->GetFreeShapes(free_shapes);
+    if (free_shapes.IsEmpty()) {
+        std::fprintf(stderr, "OCCT/XCAF helper: source document contains no free shapes.\n");
+        return 1;
+    }
+
+    for (Standard_Integer index = 1; index <= free_shapes.Length(); ++index) {
+        const TDF_Label root = free_shapes.Value(index);
+        const std::string root_entry = label_entry(root);
+        const std::string root_occurrence_id = "O:" + root_entry;
+        const std::string root_name = display_name(root, "Root " + root_entry);
+        const gp_Trsf root_placement = XCAFDoc_ShapeTool::GetLocation(root).Transformation();
+        add_occurrence(root, root_occurrence_id, std::nullopt, root_name, root_placement, 1, state);
+    }
+
+    if (state.definitions.empty() || state.occurrences.empty()) {
+        std::fprintf(stderr, "OCCT/XCAF helper: no definitions or occurrences were extracted.\n");
+        return 1;
+    }
+
+    const std::string manifest =
+        build_manifest(source_sha256, source_format, *document_unit, file_units, state);
+    if (!write_frame(wire, manifest, state)) {
+        std::fprintf(stderr, "OCCT/XCAF helper: protocol frame exceeded its size budget or could not be written.\n");
+        return 3;
+    }
+    return 0;
+}
+
+int run_helper(const std::string& input_path,
+               const std::string& source_sha256,
+               std::FILE* wire) {
     STEPCAFControl_Controller::Init();
     STEPCAFControl_Reader reader;
     reader.SetColorMode(true);
@@ -710,24 +768,12 @@ int run_helper(const std::string& input_path, const std::string& source_sha256, 
         return 1;
     }
 
-    Standard_Real document_unit_meters = 0.0;
-    if (!XCAFDoc_DocumentTool::GetLengthUnit(document, document_unit_meters)) {
-        std::fprintf(stderr, "STEP/XCAF helper: the transferred document has no length-unit metadata.\n");
-        return 2;
-    }
-    const auto document_unit = document_unit_name(document_unit_meters);
-    if (!document_unit.has_value()) {
-        std::fprintf(stderr, "STEP/XCAF helper: unsupported OCCT document unit factor %.17g.\n",
-                     document_unit_meters);
-        return 2;
-    }
-
     TColStd_SequenceOfAsciiString length_units;
     TColStd_SequenceOfAsciiString angle_units;
     TColStd_SequenceOfAsciiString solid_angle_units;
     reader.ChangeReader().FileUnits(length_units, angle_units, solid_angle_units);
     if (length_units.IsEmpty() || length_units.Length() > 32) {
-        std::fprintf(stderr, "STEP/XCAF helper: the source file has missing or excessive length-unit metadata.\n");
+        std::fprintf(stderr, "STEP/XCAF helper: source length-unit metadata is missing or excessive.\n");
         return 2;
     }
     std::vector<FileUnit> file_units;
@@ -741,38 +787,49 @@ int run_helper(const std::string& input_path, const std::string& source_sha256, 
         file_units.push_back({name, *factor});
     }
 
-    BuildState state;
-    Handle(XCAFDoc_ShapeTool) shape_tool = XCAFDoc_DocumentTool::ShapeTool(document->Main());
-    TDF_LabelSequence free_shapes;
-    shape_tool->GetFreeShapes(free_shapes);
-    if (free_shapes.IsEmpty()) {
-        std::fprintf(stderr, "STEP/XCAF helper: the document contains no free shapes.\n");
-        return 1;
-    }
-
-    for (Standard_Integer index = 1; index <= free_shapes.Length(); ++index) {
-        const TDF_Label root = free_shapes.Value(index);
-        const std::string root_entry = label_entry(root);
-        const std::string root_occurrence_id = "O:" + root_entry;
-        const std::string root_name = display_name(root, "Root " + root_entry);
-        const gp_Trsf root_placement = XCAFDoc_ShapeTool::GetLocation(root).Transformation();
-        add_occurrence(root, root_occurrence_id, std::nullopt, root_name, root_placement, 1, state);
-    }
-
-    if (state.definitions.empty() || state.occurrences.empty()) {
-        std::fprintf(stderr, "STEP/XCAF helper: no source definitions or occurrences were extracted.\n");
-        return 1;
-    }
-
-    const std::string manifest = build_manifest(source_sha256, *document_unit, file_units, state);
-    if (!write_frame(wire, manifest, state)) {
-        std::fprintf(stderr, "STEP/XCAF helper: protocol frame exceeded its size budget or could not be written.\n");
-        return 3;
-    }
-    return 0;
+    return export_xcaf_document(document, source_sha256, "step", file_units, wire);
 }
 
-} // namespace
+int run_iges_helper(const std::string& input_path,
+                    const std::string& source_sha256,
+                    std::FILE* wire) {
+    // IGES translation uses legacy process-global OCCT state. Each helper
+    // invocation handles one file in an isolated process, so this state is
+    // never shared by concurrently importing files inside the MechaLab process.
+    IGESControl_Controller::Init();
+    IGESCAFControl_Reader reader;
+    reader.SetColorMode(true);
+    reader.SetNameMode(true);
+    reader.SetLayerMode(true);
+    if (reader.ReadFile(input_path.c_str()) != IFSelect_RetDone) {
+        std::fprintf(stderr, "IGES/XCAF helper: OCCT could not read the IGES file.\n");
+        return 1;
+    }
+
+    Handle(TDocStd_Document) document;
+    XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", document);
+    if (!reader.Transfer(document)) {
+        std::fprintf(stderr, "IGES/XCAF helper: OCCT could not transfer the IGES document.\n");
+        return 1;
+    }
+
+    const Handle(IGESData_IGESModel) model = reader.IGESModel();
+    if (model.IsNull()) {
+        std::fprintf(stderr, "IGES/XCAF helper: IGES reader returned no source model.\n");
+        return 1;
+    }
+    const IGESData_GlobalSection& global_section = model->GlobalSection();
+    const auto unit_name = global_section.UnitName();
+    const double meters_per_unit = global_section.UnitValue();
+    if (unit_name.IsNull() || !std::isfinite(meters_per_unit) || meters_per_unit <= 0.0) {
+        std::fprintf(stderr, "IGES/XCAF helper: source global section has invalid unit metadata.\n");
+        return 2;
+    }
+
+    std::vector<FileUnit> file_units;
+    file_units.push_back({unit_name->ToCString(), meters_per_unit});
+    return export_xcaf_document(document, source_sha256, "iges", file_units, wire);
+}
 
 int write_test_fixture(const std::string& path) {
     STEPCAFControl_Controller::Init();
