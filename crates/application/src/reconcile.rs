@@ -1062,19 +1062,68 @@ fn apply_reconciliation_preview_internal(
     validate_preview_for_apply(session.document(), import, assembly, preview)?;
 
     let project = session.document();
+    let occurrences_by_id: HashMap<&str, &mecha_import::ImportedOccurrence> = assembly
+        .occurrences
+        .iter()
+        .map(|occurrence| (occurrence.source_id.as_str(), occurrence))
+        .collect();
+
+    // Compute occurrence depths once. A source adapter may serialize a child
+    // before its parent, but document commands must create parent assemblies
+    // before adding children that reference them.
+    let mut occurrence_depths = HashMap::with_capacity(assembly.occurrences.len());
+    for occurrence in &assembly.occurrences {
+        let mut path = Vec::new();
+        let mut current = Some(occurrence.source_id.as_str());
+        let mut next_depth = 0usize;
+        while let Some(source_id) = current {
+            if let Some(known_depth) = occurrence_depths.get(source_id) {
+                next_depth = known_depth.saturating_add(1);
+                break;
+            }
+            path.push(source_id);
+            current = occurrences_by_id
+                .get(source_id)
+                .and_then(|node| node.parent_occurrence_id.as_deref());
+        }
+        for source_id in path.into_iter().rev() {
+            occurrence_depths.insert(source_id, next_depth);
+            next_depth = next_depth.saturating_add(1);
+        }
+    }
+
+    let mut entries_in_parent_order: Vec<&ReconciliationEntry> = preview.entries.iter().collect();
+    entries_in_parent_order.sort_by_key(|entry| {
+        occurrence_depths
+            .get(entry.occurrence_id.as_str())
+            .copied()
+            .unwrap_or(usize::MAX)
+    });
+
+    let definitions_by_id: HashMap<&str, _> = assembly
+        .definitions
+        .iter()
+        .map(|definition| (definition.source_id.as_str(), definition))
+        .collect();
+
     let mut required_part_indices = std::collections::BTreeSet::new();
-    for entry in &preview.entries {
+    for entry in &entries_in_parent_order {
         match &entry.disposition {
             ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
-                geometry_part_index,
+                geometry_part_index: Some(part_index),
+                ..
             })
             | ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry {
-                geometry_part_index,
+                geometry_part_index: part_index,
                 ..
             }) => {
-                required_part_indices.insert(*geometry_part_index);
+                required_part_indices.insert(*part_index);
             }
-            ReconciliationDisposition::Planned(
+            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
+                geometry_part_index: None,
+                ..
+            })
+            | ReconciliationDisposition::Planned(
                 ReconciliationAction::Keep { .. } | ReconciliationAction::UpdatePlacement { .. },
             ) => {}
             ReconciliationDisposition::Unresolved(_) => {
@@ -1091,8 +1140,8 @@ fn apply_reconciliation_preview_internal(
         let mesh_object = AssetObject::from_bytes(part.mesh_bytes.clone());
 
         // Exact content reuse is safe: the content-addressed mesh bytes and
-        // count metadata must agree. This prevents an Add/Keep pair for two
-        // occurrences of one definition from creating parallel asset IDs.
+        // count metadata must agree. This prevents repeated occurrences of one
+        // definition from creating parallel asset IDs.
         if let Some(existing) = project.geometry_assets.iter().find(|asset| {
             asset.mesh_sha256 == mesh_object.sha256
                 && asset.mesh_byte_length == mesh_object.bytes.len() as u64
@@ -1141,7 +1190,7 @@ fn apply_reconciliation_preview_internal(
     let mut occurrence_assets = HashMap::with_capacity(preview.entries.len());
     let mut grounded_available = project.bodies.is_empty();
 
-    for entry in &preview.entries {
+    for entry in entries_in_parent_order {
         match &entry.disposition {
             ReconciliationDisposition::Planned(ReconciliationAction::Keep { component_id }) => {
                 let component = project
@@ -1182,7 +1231,13 @@ fn apply_reconciliation_preview_internal(
                 let asset = assets_by_part
                     .get(geometry_part_index)
                     .expect("required geometry assets are staged");
-                component.kind = ComponentKind::Part;
+                let definition = definitions_by_id
+                    .get(entry.definition_id.as_str())
+                    .expect("preview validation guarantees source definition exists");
+                component.kind = match definition.kind {
+                    ImportedDefinitionKind::Part => ComponentKind::Part,
+                    ImportedDefinitionKind::Assembly => ComponentKind::Assembly,
+                };
                 component.geometry_asset_id = Some(asset.id);
                 component.transform = entry.incoming_transform.clone();
                 let asset_record = if project
@@ -1206,49 +1261,115 @@ fn apply_reconciliation_preview_internal(
             }
             ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
                 geometry_part_index,
+                parent_occurrence_id,
             }) => {
-                let asset = assets_by_part
-                    .get(geometry_part_index)
-                    .expect("required geometry assets are staged");
-                let asset_record = if project
-                    .geometry_assets
-                    .iter()
-                    .any(|existing| existing.id == asset.id)
-                {
-                    None
-                } else if registered_parts.insert(*geometry_part_index) {
-                    Some(Box::new(asset.clone()))
+                let parent_component_id = parent_occurrence_id
+                    .as_deref()
+                    .map(|parent_id| {
+                        occurrence_components.get(parent_id).copied().ok_or_else(|| {
+                            ReconciliationError::PreviewMismatch(format!(
+                                "parent occurrence {parent_id} has not been created or mapped"
+                            ))
+                        })
+                    })
+                    .transpose()?;
+                let definition = definitions_by_id
+                    .get(entry.definition_id.as_str())
+                    .expect("preview validation guarantees source definition exists");
+                let component_name = entry.display_name.trim();
+                let component_name = if component_name.is_empty() {
+                    definition.name.as_str()
                 } else {
-                    None
+                    component_name
                 };
-                let part = &import.parts[*geometry_part_index];
-                let component_name = if entry.display_name.trim().is_empty() {
-                    part.name.clone()
-                } else {
-                    entry.display_name.trim().to_owned()
-                };
-                let component = Component::imported_part(
-                    component_name.clone(),
-                    asset.id,
-                    entry.incoming_transform.clone(),
-                );
-                let body = AssemblyBody::new(
-                    format!("{component_name} body"),
-                    component.id,
-                    grounded_available,
-                );
-                grounded_available = false;
-                let frame = ReferenceFrame::new("Origin", body.id, Transform::identity());
-                added_component_ids.push(component.id);
-                occurrence_components.insert(entry.occurrence_id.clone(), component.id);
-                occurrence_assets.insert(entry.occurrence_id.clone(), Some(asset.id));
-                commands.push(DocumentCommand::ImportGeometry {
-                    component: Box::new(component),
-                    asset: asset_record,
-                    body: Box::new(body),
-                    reference_frame: Box::new(frame),
-                    index: None,
-                });
+
+                match definition.kind {
+                    ImportedDefinitionKind::Assembly => {
+                        let mut component = Component::assembly(
+                            component_name,
+                            entry.incoming_transform.clone(),
+                        );
+                        component.parent_component_id = parent_component_id;
+                        let component_id = component.id;
+                        commands.push(DocumentCommand::AddComponent {
+                            component: component.clone(),
+                            index: None,
+                        });
+
+                        let component_asset = if let Some(part_index) = geometry_part_index {
+                            let asset = assets_by_part
+                                .get(part_index)
+                                .expect("required assembly display geometry is staged");
+                            let asset_record = if project
+                                .geometry_assets
+                                .iter()
+                                .any(|existing| existing.id == asset.id)
+                            {
+                                None
+                            } else if registered_parts.insert(*part_index) {
+                                Some(Box::new(asset.clone()))
+                            } else {
+                                None
+                            };
+                            component.geometry_asset_id = Some(asset.id);
+                            commands.push(DocumentCommand::SetComponentGeometry {
+                                component: Box::new(component),
+                                asset: asset_record,
+                            });
+                            Some(asset.id)
+                        } else {
+                            None
+                        };
+
+                        added_component_ids.push(component_id);
+                        occurrence_components.insert(entry.occurrence_id.clone(), component_id);
+                        occurrence_assets.insert(entry.occurrence_id.clone(), component_asset);
+                    }
+                    ImportedDefinitionKind::Part => {
+                        let part_index = geometry_part_index.ok_or_else(|| {
+                            ReconciliationError::NoGeometryForDecision(entry.occurrence_id.clone())
+                        })?;
+                        let asset = assets_by_part
+                            .get(&part_index)
+                            .expect("required part geometry is staged");
+                        let asset_record = if project
+                            .geometry_assets
+                            .iter()
+                            .any(|existing| existing.id == asset.id)
+                        {
+                            None
+                        } else if registered_parts.insert(part_index) {
+                            Some(Box::new(asset.clone()))
+                        } else {
+                            None
+                        };
+
+                        let mut component = Component::imported_part(
+                            component_name,
+                            asset.id,
+                            entry.incoming_transform.clone(),
+                        );
+                        component.parent_component_id = parent_component_id;
+                        let body = AssemblyBody::new(
+                            format!("{component_name} body"),
+                            component.id,
+                            grounded_available,
+                        );
+                        grounded_available = false;
+                        let frame = ReferenceFrame::new("Origin", body.id, Transform::identity());
+                        let component_id = component.id;
+                        added_component_ids.push(component_id);
+                        occurrence_components.insert(entry.occurrence_id.clone(), component_id);
+                        occurrence_assets.insert(entry.occurrence_id.clone(), Some(asset.id));
+                        commands.push(DocumentCommand::ImportGeometry {
+                            component: Box::new(component),
+                            asset: asset_record,
+                            body: Box::new(body),
+                            reference_frame: Box::new(frame),
+                            index: None,
+                        });
+                    }
+                }
             }
             ReconciliationDisposition::Unresolved(_) => {
                 unreachable!("validate_preview_for_apply rejects unresolved entries")
