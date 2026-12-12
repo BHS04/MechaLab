@@ -397,6 +397,16 @@ pub fn run_step_xcaf_helper(
     timeout: std::time::Duration,
     max_stdout_bytes: usize,
 ) -> Result<Vec<u8>, StepXcafProcessError> {
+    run_step_xcaf_helper_inner(executable, source_path, None, timeout, max_stdout_bytes)
+}
+
+fn run_step_xcaf_helper_inner(
+    executable: &std::path::Path,
+    source_path: &std::path::Path,
+    source_sha256: Option<&str>,
+    timeout: std::time::Duration,
+    max_stdout_bytes: usize,
+) -> Result<Vec<u8>, StepXcafProcessError> {
     use std::{
         io::Read,
         process::{Command, Stdio},
@@ -435,9 +445,11 @@ pub fn run_step_xcaf_helper(
     }
 
     let mut command = Command::new(executable);
+    command.arg("--input").arg(source_path);
+    if let Some(source_sha256) = source_sha256 {
+        command.arg("--sha256").arg(source_sha256);
+    }
     command
-        .arg("--input")
-        .arg(source_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -663,6 +675,27 @@ pub fn run_step_xcaf_helper_with_limits(
     run_step_xcaf_helper(executable, source_path, timeout, max_stdout_bytes)
 }
 
+/// Run the helper with decoder-derived stdout limits and the source digest
+/// that must appear in its manifest.
+pub fn run_step_xcaf_helper_with_limits_and_sha256(
+    executable: &std::path::Path,
+    source_path: &std::path::Path,
+    source_sha256: &str,
+    timeout: std::time::Duration,
+    limits: StepXcafProtocolLimits,
+) -> Result<Vec<u8>, StepXcafProcessError> {
+    let max_stdout_bytes = limits
+        .max_frame_bytes()
+        .ok_or(StepXcafProcessError::FrameLimitOverflow)?;
+    run_step_xcaf_helper_inner(
+        executable,
+        source_path,
+        Some(source_sha256),
+        timeout,
+        max_stdout_bytes,
+    )
+}
+
 /// Complete, still-optional STEP/XCAF bridge entry point. The caller passes
 /// the exact source bytes it already read for the import request; the adapter
 /// verifies that the helper processed those same bytes before staging results.
@@ -682,7 +715,13 @@ pub fn import_step_xcaf_with_helper(
     // Never hand the mutable user-selected source path to the helper. It gets
     // a private, read-only temporary copy of the exact bytes staged by MechaLab.
     let staged_source = StagedStepSource::create(source_file_name, &source_bytes)?;
-    let frame = run_step_xcaf_helper_with_limits(executable, &staged_source.path, timeout, limits)?;
+    let frame = run_step_xcaf_helper_with_limits_and_sha256(
+        executable,
+        &staged_source.path,
+        &expected_source_sha256,
+        timeout,
+        limits,
+    )?;
 
     // The helper is expected to be read-only. Detect accidental/malicious
     // mutation of its private snapshot before associating output with it.
