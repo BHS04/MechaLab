@@ -981,6 +981,36 @@ impl MechaLabApp {
 
         if decisions_changed {
             self.refresh_reconciliation_preview();
+            if let Some(pending) = self.pending_reconciliation.as_mut()
+                && let Some(lineage_id) = pending.lineage_id
+                && let Some(lineage) = self
+                    .session
+                    .document()
+                    .import_lineages
+                    .iter()
+                    .find(|lineage| lineage.id == lineage_id)
+            {
+                let selected_component_ids: Vec<Uuid> = pending
+                    .decisions
+                    .iter()
+                    .filter_map(|decision| match decision.target {
+                        ReconciliationTarget::ExistingComponent(component_id) => {
+                            Some(component_id)
+                        }
+                        ReconciliationTarget::AddAsNew => None,
+                    })
+                    .collect();
+                let previously_owned_ids: Vec<Uuid> = lineage
+                    .mappings
+                    .iter()
+                    .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
+                    .filter_map(|mapping| mapping.component_id)
+                    .collect();
+                pending.detached_component_ids.retain(|component_id| {
+                    previously_owned_ids.contains(component_id)
+                        && !selected_component_ids.contains(component_id)
+                });
+            }
         }
         if cancel || !open {
             self.pending_reconciliation = None;
