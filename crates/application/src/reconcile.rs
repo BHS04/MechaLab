@@ -6,11 +6,12 @@
 //! not yet persist arbitrary nested assembly parentage. This module never
 //! auto-matches, never removes components, and refuses lossy nested edits.
 
-use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError, commit_import_approval};
+use crate::{
+    CommandReceipt, DocumentCommand, DocumentSession, SessionError, commit_import_approval,
+};
 use mecha_domain::{
-    AssemblyBody, Component, ComponentKind, GeometryAsset, ImportEntityKind,
-    ImportIdentityMapping, ImportIdentityStability, ImportLineage, ProjectDocument,
-    ReferenceFrame, Transform,
+    AssemblyBody, Component, ComponentKind, GeometryAsset, ImportEntityKind, ImportIdentityMapping,
+    ImportIdentityStability, ImportLineage, ProjectDocument, ReferenceFrame, Transform,
 };
 use mecha_import::{AssemblyValidationError, ImportResult, ImportedAssembly, sha256_hex};
 use mecha_project::{AssetObject, ProjectError, validate_project};
@@ -854,10 +855,7 @@ fn apply_reconciliation_preview_internal(
                     .find(|component| component.id == *component_id)
                     .expect("preview validation guarantees mapped component exists");
                 occurrence_components.insert(entry.occurrence_id.clone(), *component_id);
-                occurrence_assets.insert(
-                    entry.occurrence_id.clone(),
-                    component.geometry_asset_id,
-                );
+                occurrence_assets.insert(entry.occurrence_id.clone(), component.geometry_asset_id);
             }
             ReconciliationDisposition::Planned(ReconciliationAction::UpdatePlacement {
                 component_id,
@@ -952,9 +950,8 @@ fn apply_reconciliation_preview_internal(
     }
 
     let receipt = if let Some(approval) = lineage_approval {
-        let mut mappings = Vec::with_capacity(
-            assembly.definitions.len() + assembly.occurrences.len(),
-        );
+        let mut mappings =
+            Vec::with_capacity(assembly.definitions.len() + assembly.occurrences.len());
 
         for definition in &assembly.definitions {
             let mut mapped_asset = None;
@@ -1681,7 +1678,10 @@ mod tests {
             .map(|mapping| mapping.component_id.unwrap())
             .collect();
         assert_eq!(mapped_components.len(), 2);
-        assert_eq!(mapped_components, result.added_component_ids.iter().copied().collect());
+        assert_eq!(
+            mapped_components,
+            result.added_component_ids.iter().copied().collect()
+        );
 
         // Import approval and project mutation are exactly one undo step.
         session.undo(session.revision()).unwrap();
