@@ -484,6 +484,7 @@ pub fn commit_import_approval(
     expected_revision: u64,
     mut commands: Vec<DocumentCommand>,
     lineage: ImportLineage,
+    detached_component_ids: &[Uuid],
 ) -> Result<CommandReceipt, SessionError> {
     if expected_revision != session.revision() {
         return Err(SessionError::StaleRevision {
@@ -525,23 +526,66 @@ pub fn commit_import_approval(
                 ))
                 .into());
             }
-            for previous in current
+            let previous_component_ids: HashSet<Uuid> = current
                 .mappings
                 .iter()
                 .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
-            {
-                let component_id = previous.component_id.ok_or_else(|| {
-                    ProjectError::InvalidProject(format!(
-                        "import lineage {} contains an occurrence without a component target",
-                        lineage.id
+                .map(|mapping| {
+                    mapping.component_id.ok_or_else(|| {
+                        ProjectError::InvalidProject(format!(
+                            "import lineage {} contains an occurrence without a component target",
+                            lineage.id
+                        ))
+                    })
+                })
+                .collect::<Result<_, _>>()?;
+            let next_component_ids: HashSet<Uuid> = lineage
+                .mappings
+                .iter()
+                .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
+                .filter_map(|mapping| mapping.component_id)
+                .collect();
+            let mut detached_ids = HashSet::new();
+            for component_id in detached_component_ids {
+                if !detached_ids.insert(*component_id) {
+                    return Err(ProjectError::InvalidProject(format!(
+                        "component {} appears more than once in the detach approval",
+                        component_id
                     ))
-                })?;
-                if !lineage.mappings.iter().any(|mapping| {
-                    mapping.entity_kind == ImportEntityKind::Occurrence
-                        && mapping.component_id == Some(component_id)
+                    .into());
+                }
+                if !previous_component_ids.contains(component_id) {
+                    return Err(ProjectError::InvalidProject(format!(
+                        "component {} is not owned by import lineage {} and cannot be detached from it",
+                        component_id, lineage.id
+                    ))
+                    .into());
+                }
+                if next_component_ids.contains(component_id) {
+                    return Err(ProjectError::InvalidProject(format!(
+                        "component {} cannot be both retained and detached by import lineage {}",
+                        component_id, lineage.id
+                    ))
+                    .into());
+                }
+                if commands.iter().any(|command| {
+                    matches!(
+                        command,
+                        DocumentCommand::RemoveComponent { component_id: removed }
+                            if removed == component_id
+                    )
                 }) {
                     return Err(ProjectError::InvalidProject(format!(
-                        "import lineage {} omits previously managed component {}; an explicit removal approval path is required",
+                        "detached component {} must remain in the project",
+                        component_id
+                    ))
+                    .into());
+                }
+            }
+            for component_id in previous_component_ids.difference(&next_component_ids) {
+                if !detached_ids.contains(component_id) {
+                    return Err(ProjectError::InvalidProject(format!(
+                        "import lineage {} omits previously managed component {}; explicitly approve detachment to keep the component in the project",
                         lineage.id, component_id
                     ))
                     .into());
@@ -552,6 +596,12 @@ pub fn commit_import_approval(
             }
         }
         None => {
+            if !detached_component_ids.is_empty() {
+                return Err(ProjectError::InvalidProject(
+                    "a new import lineage cannot detach components from another lineage".to_owned(),
+                )
+                .into());
+            }
             if lineage.approved_revision != 1 {
                 return Err(ProjectError::InvalidProject(
                     "a new import lineage must start at approval revision 1".to_owned(),
