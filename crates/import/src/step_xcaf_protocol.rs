@@ -391,12 +391,11 @@ pub fn run_step_xcaf_helper(
     const MAX_STDERR_BYTES: usize = 16 * 1024;
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
 
-    let metadata = std::fs::metadata(source_path).map_err(|error| {
-        StepXcafProcessError::SourceFile {
+    let metadata =
+        std::fs::metadata(source_path).map_err(|error| StepXcafProcessError::SourceFile {
             path: source_path.display().to_string(),
             message: error.to_string(),
-        }
-    })?;
+        })?;
     if !metadata.is_file() {
         return Err(StepXcafProcessError::SourceFile {
             path: source_path.display().to_string(),
@@ -551,8 +550,7 @@ pub fn run_step_xcaf_helper(
     let _ = stdout_reader.join();
     let _ = stderr_reader.join();
 
-    let output = stdout_result
-        .ok_or(StepXcafProcessError::PipeUnavailable)??;
+    let output = stdout_result.ok_or(StepXcafProcessError::PipeUnavailable)??;
     let status = status.ok_or(StepXcafProcessError::PipeUnavailable)?;
     if !status.success() {
         return Err(StepXcafProcessError::Failed {
@@ -1384,13 +1382,8 @@ mod tests {
             "#!/bin/sh\n[ \"$1\" = \"--input\" ] || exit 2\n[ -s \"$2\" ] || exit 3\nprintf 'MLXCAF01-fixture'\n",
         );
         let source = temporary_source(b"step source bytes");
-        let output = run_step_xcaf_helper(
-            &helper,
-            &source,
-            std::time::Duration::from_secs(2),
-            128,
-        )
-        .expect("helper should return its protocol frame");
+        let output = run_step_xcaf_helper(&helper, &source, std::time::Duration::from_secs(2), 128)
+            .expect("helper should return its protocol frame");
         assert_eq!(output, b"MLXCAF01-fixture");
         std::fs::remove_file(helper).unwrap();
         std::fs::remove_file(source).unwrap();
@@ -1402,24 +1395,14 @@ mod tests {
         let helper = temporary_helper("#!/bin/sh\nprintf '0123456789'\n");
         let source = temporary_source(b"step source bytes");
         assert!(matches!(
-            run_step_xcaf_helper(
-                &helper,
-                &source,
-                std::time::Duration::from_secs(2),
-                4
-            ),
+            run_step_xcaf_helper(&helper, &source, std::time::Duration::from_secs(2), 4),
             Err(StepXcafProcessError::OutputTooLarge { limit: 4 })
         ));
         std::fs::remove_file(helper).unwrap();
 
         let helper = temporary_helper("#!/bin/sh\nprintf 'helper exploded' >&2\nexit 7\n");
         assert!(matches!(
-            run_step_xcaf_helper(
-                &helper,
-                &source,
-                std::time::Duration::from_secs(2),
-                128
-            ),
+            run_step_xcaf_helper(&helper, &source, std::time::Duration::from_secs(2), 128),
             Err(StepXcafProcessError::Failed { stderr, .. })
                 if stderr.contains("helper exploded")
         ));
@@ -1432,16 +1415,9 @@ mod tests {
     fn helper_runner_kills_a_timed_out_process() {
         let helper = temporary_helper("#!/bin/sh\nsleep 1\nprintf 'too late'\n");
         let source = temporary_source(b"step source bytes");
-        let result = run_step_xcaf_helper(
-            &helper,
-            &source,
-            std::time::Duration::from_millis(30),
-            128,
-        );
-        assert!(matches!(
-            result,
-            Err(StepXcafProcessError::Timeout { .. })
-        ));
+        let result =
+            run_step_xcaf_helper(&helper, &source, std::time::Duration::from_millis(30), 128);
+        assert!(matches!(result, Err(StepXcafProcessError::Timeout { .. })));
         std::fs::remove_file(helper).unwrap();
         std::fs::remove_file(source).unwrap();
     }
