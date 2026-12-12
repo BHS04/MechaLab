@@ -6,9 +6,10 @@
 
 pub mod reconcile;
 pub use reconcile::{
-    OccurrenceDecision, ReconciliationAction, ReconciliationApplyResult, ReconciliationDisposition,
-    ReconciliationEntry, ReconciliationError, ReconciliationPreview, ReconciliationTarget,
-    ReconciliationTolerance, UnresolvedReason, apply_reconciliation_preview,
+    ImportLineageApproval, OccurrenceDecision, ReconciliationAction, ReconciliationApplyResult,
+    ReconciliationDisposition, ReconciliationEntry, ReconciliationError, ReconciliationPreview,
+    ReconciliationTarget, ReconciliationTolerance, UnresolvedReason,
+    apply_reconciliation_preview, apply_reconciliation_preview_with_lineage,
     build_reconciliation_preview,
 };
 
