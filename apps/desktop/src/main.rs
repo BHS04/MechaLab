@@ -690,14 +690,19 @@ impl MechaLabApp {
                                 "Create a new import lineage",
                             );
                             for lineage in &existing_lineages {
-                                ui.selectable_value(
-                                    &mut pending.lineage_id,
-                                    Some(lineage.id),
-                                    format!(
-                                        "Update: {} (revision {})",
-                                        lineage.name, lineage.approved_revision
-                                    ),
-                                );
+                                if ui
+                                    .selectable_value(
+                                        &mut pending.lineage_id,
+                                        Some(lineage.id),
+                                        format!(
+                                            "Update: {} (revision {})",
+                                            lineage.name, lineage.approved_revision
+                                        ),
+                                    )
+                                    .changed()
+                                {
+                                    pending.lineage_name = lineage.name.clone();
+                                }
                             }
                         });
                     ui.horizontal(|ui| {
@@ -706,6 +711,7 @@ impl MechaLabApp {
                     });
                     ui.small("Identity policy: snapshot-scoped source IDs. This importer does not guarantee stable IDs across CAD edits.");
                     ui.small("Snapshot completeness: incomplete. Missing source records cannot be treated as removals.");
+                    ui.small("Existing managed components must remain explicitly mapped. Dependency-aware removal approval is not implemented yet.");
                 });
                 ui.separator();
 
@@ -821,7 +827,9 @@ impl MechaLabApp {
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
-                            pending.error.is_none() && !pending.preview.has_unresolved_entries(),
+                            pending.error.is_none()
+                                && !pending.preview.has_unresolved_entries()
+                                && !pending.lineage_name.trim().is_empty(),
                             egui::Button::new("Apply reviewed import"),
                         )
                         .clicked()
