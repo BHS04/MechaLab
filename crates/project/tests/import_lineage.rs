@@ -126,7 +126,7 @@ fn schema_v3_import_lineage_round_trips_through_manifest_persistence() {
     project.import_lineages[0].source_sha256 = source_object.sha256.clone();
     project.import_lineages[0].source_byte_length = source_object.bytes.len() as u64;
 
-    save_project_with_assets(&path, &project, &[source_object.clone()])
+    save_project_with_assets(&path, &project, std::slice::from_ref(&source_object))
         .expect("save schema v3 project and approved source snapshot");
     let loaded = load_project(&path).expect("reload schema v3 project");
     assert_eq!(loaded, project);
