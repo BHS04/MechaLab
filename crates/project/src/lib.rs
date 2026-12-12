@@ -1,7 +1,8 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, GeometryAsset, ImportEntityKind, PROJECT_FORMAT, ProjectDocument, Transform,
+    CURRENT_SCHEMA_VERSION, GeometryAsset, ImportEntityKind, PROJECT_FORMAT, ProjectDocument,
+    Transform,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -166,7 +167,6 @@ fn migrate_v1_value(mut value: Value) -> Result<Value, ProjectError> {
     }
     Ok(value)
 }
-
 
 /// Upgrade the strict schema-v2 manifest to schema v3 without changing any
 /// existing project, component, asset, body, frame, or joint identity.
@@ -519,7 +519,6 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 }
             }
         }
-
     }
     Ok(())
 }
