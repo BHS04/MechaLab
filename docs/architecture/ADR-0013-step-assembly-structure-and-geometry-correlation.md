@@ -8,12 +8,13 @@ Implemented in the optional `step-xcaf-protocol-poc` feature:
 
 - A versioned, length-delimited decoder for the helper manifest and geometry frames, with configured resource limits, source digest verification, hierarchy/reference checks, rigid-transform validation, and geometry mapping checks.
 - A Rust-side adapter that converts a decoded bundle into MechaLab `ImportResult` and `ImportedAssembly` values.
-- A bounded process supervisor that starts a configured helper executable directly, passes `--input <source-path>`, caps stdout, drains bounded stderr diagnostics, and terminates a helper that exceeds its deadline. Fake-process tests cover success, output overflow, non-zero exit, timeout, and empty input.
+- A bounded process supervisor that starts a configured helper executable directly, passes `--input <source-path>`, caps stdout to the decoder's exact frame budget, drains bounded stderr diagnostics, and terminates the helper process group on timeout/pipe failure so descendants cannot hold pipes open indefinitely. Fake-process tests cover success, output overflow, non-zero exit, timeout, empty input, and inherited-pipe descendants.
+- A private, read-only temporary source snapshot is staged from the exact bytes already held by MechaLab; the helper never receives the mutable user-selected source path. The snapshot is SHA-256 checked before and after helper execution and is removed automatically on exit.
 - Definition-local mesh conversion from the declared STEP document unit into meters, and local-to-parent occurrence translation conversion into meters exactly once.
 - Matrix-to-`[x,y,z,w]` quaternion conversion with rigid-transform validation.
 - Synthetic tests for repeated instances sharing one definition mesh, 10 mm local translations, millimeter mesh vertices, identity and 90-degree rotation quaternions, source digest/file-name validation, unsupported coordinate conventions, and inconsistent unit metadata.
 
-This is not yet the production STEP importer. The supervisor can launch a configured helper process, but no MechaLab-compatible OCCT helper executable has been implemented or bundled, and the production `step-import` path remains the existing geometry-only `tridi-step` importer. No real STEP fixture has passed the XCAF adapter gate yet. The helper must return the exact manifest/payload contract described below before the adapter may be wired into production.
+This is not yet the production STEP importer. The supervisor can launch a configured helper process using an isolated immutable source snapshot, but no MechaLab-compatible OCCT helper executable has been implemented or bundled, and the production `step-import` path remains the existing geometry-only `tridi-step` importer. No real STEP fixture has passed the XCAF adapter gate yet. The helper must return the exact manifest/payload contract described below before the adapter may be wired into production.
 
 ## Context
 
