@@ -1093,7 +1093,7 @@ pub fn import_step_xcaf_bundle(
     limits: StepXcafProtocolLimits,
 ) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
     use crate::{ImportedDefinition, ImportedOccurrence, ImportedPart, sha256_hex};
-    use mecha_domain::{GeometryFormat, Transform, UpAxis};
+    use mecha_domain::{GeometryFormat, SourceFileLengthUnit, Transform, UpAxis};
     use std::path::{Component, Path};
 
     let StepXcafBundle { manifest, geometry } = bundle;
@@ -1284,6 +1284,14 @@ pub fn import_step_xcaf_bundle(
         source_bytes,
         source_sha256,
         source_unit,
+        source_file_length_units: manifest
+            .file_length_units
+            .iter()
+            .map(|unit| SourceFileLengthUnit {
+                name: unit.name.clone(),
+                meters_per_unit: unit.meters_per_unit,
+            })
+            .collect(),
         source_up_axis: UpAxis::Z,
         importer: "mecha-step-xcaf".to_owned(),
         importer_version,
