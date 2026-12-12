@@ -69,6 +69,8 @@ struct PendingReconciliationReview {
     lineage_name: String,
     /// Explicitly detach source ownership while retaining the native components.
     detached_component_ids: Vec<Uuid>,
+    identity_namespace: String,
+    identity_contract_version: String,
     assembly: ImportedAssembly,
     decisions: Vec<OccurrenceDecision>,
     preview: ReconciliationPreview,
@@ -534,6 +536,14 @@ impl MechaLabApp {
         // Interchange formats without a source assembly graph are represented
         // as flat roots. The native XCAF helper can provide a real definition /
         // occurrence graph; preserve it unchanged for preview and reconciliation.
+        let has_native_xcaf_identity = source_assembly.is_some();
+        let identity_namespace = if has_native_xcaf_identity {
+            "occt-xcaf-label-entry-path"
+        } else {
+            "mechalab-flat-import-index"
+        }
+        .to_owned();
+        let identity_contract_version = "1".to_owned();
         let assembly = source_assembly.unwrap_or_else(|| {
             let definitions: Vec<_> = result
                 .parts
@@ -605,6 +615,8 @@ impl MechaLabApp {
             lineage_id: None,
             lineage_name,
             detached_component_ids: Vec::new(),
+            identity_namespace,
+            identity_contract_version,
             assembly,
             decisions,
             preview: reviewed,
@@ -663,8 +675,8 @@ impl MechaLabApp {
         let approval = ImportLineageApproval {
             lineage_id: pending.lineage_id.unwrap_or_else(Uuid::new_v4),
             name: pending.lineage_name.trim().to_owned(),
-            identity_namespace: "mechalab-flat-import-index".to_owned(),
-            identity_contract_version: "1".to_owned(),
+            identity_namespace: pending.identity_namespace.clone(),
+            identity_contract_version: pending.identity_contract_version.clone(),
             identity_stability: ImportIdentityStability::SnapshotScoped,
             detached_component_ids: pending.detached_component_ids.clone(),
             // The current importer exposes flat mesh records, not a complete
@@ -752,6 +764,15 @@ impl MechaLabApp {
                 ));
 
                 let existing_lineages = document.import_lineages.clone();
+                let compatible_lineages: Vec<_> = existing_lineages
+                    .iter()
+                    .filter(|lineage| {
+                        lineage.identity_namespace == pending.identity_namespace
+                            && lineage.identity_contract_version
+                                == pending.identity_contract_version
+                            && lineage.identity_stability == ImportIdentityStability::SnapshotScoped
+                    })
+                    .collect();
                 ui.group(|ui| {
                     ui.strong("Source lineage");
                     let selected_text = pending
@@ -779,7 +800,7 @@ impl MechaLabApp {
                                     .unwrap_or_else(|| "Imported source".to_owned());
                                 pending.error = None;
                             }
-                            for lineage in &existing_lineages {
+                            for lineage in &compatible_lineages {
                                 if ui
                                     .selectable_value(
                                         &mut pending.lineage_id,
@@ -806,7 +827,13 @@ impl MechaLabApp {
                     if pending.lineage_name.trim().is_empty() {
                         ui.colored_label(Color32::LIGHT_RED, "A lineage name is required.");
                     }
-                    ui.small("Identity policy: snapshot-scoped source IDs. This importer does not guarantee stable IDs across CAD edits.");
+                    ui.small(format!(
+                        "Identity namespace: {} (contract {}). Snapshot-scoped IDs; cross-revision stability is not guaranteed.",
+                        pending.identity_namespace, pending.identity_contract_version
+                    ));
+                    if !existing_lineages.is_empty() && compatible_lineages.is_empty() {
+                        ui.small("Existing lineages use a different source identity scheme. Create a new lineage rather than mixing identities.");
+                    }
                     ui.small("Snapshot completeness: incomplete. Missing source records are candidates for detachment only; they are never deleted automatically.");
                 });
 
