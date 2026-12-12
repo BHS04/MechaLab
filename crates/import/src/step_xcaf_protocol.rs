@@ -924,21 +924,26 @@ impl StagedStepHelper {
         })?;
 
         let path = directory.join("mecha-step-xcaf-helper");
+        let staging_path = directory.join(".mecha-step-xcaf-helper.tmp");
         let write_result = (|| -> std::io::Result<()> {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(0o700)
-                .open(&path)?;
+                .mode(0o600)
+                .open(&staging_path)?;
             file.write_all(bytes)?;
             file.sync_all()?;
             let mut permissions = file.metadata()?.permissions();
             permissions.set_readonly(true);
             file.set_permissions(permissions)?;
             file.sync_all()?;
-            // Linux returns ETXTBSY if an executable inode is still open for
-            // writing. Close the helper's staging descriptor before spawn.
+
+            // Publish only after the complete read-only inode is closed. A
+            // same-directory rename is atomic, so no caller can observe or
+            // execute a partially written helper image.
             drop(file);
+            fs::rename(&staging_path, &path)?;
+            fs::File::open(&directory)?.sync_all()?;
             Ok(())
         })();
         if let Err(error) = write_result {
