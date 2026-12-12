@@ -1,18 +1,20 @@
 #include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Precision.hxx>
 #include <STEPCAFControl_Reader.hxx>
+#include <STEPCAFControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
 #include <Standard_Version.hxx>
 #include <Standard_Failure.hxx>
 #include <TCollection_AsciiString.hxx>
 #include <gp_Trsf.hxx>
-#include <TColStd_SequenceOfAsciiString.hxx>
+#include <gp_Vec.hxx>
+#include <NCollection_Sequence.hxx>
 #include <TDataStd_Name.hxx>
-#include <TDF_LabelSequence.hxx>
 #include <TDF_Tool.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopAbs.hxx>
@@ -358,7 +360,7 @@ void add_occurrence(const TDF_Label& definition_label,
         throw std::runtime_error("recursive assembly definition cycle");
     }
 
-    TDF_LabelSequence components;
+    NCollection_Sequence<TDF_Label> components;
     XCAFDoc_ShapeTool::GetComponents(definition_label, components);
     for (Standard_Integer index = 1; index <= components.Length(); ++index) {
         const TDF_Label component = components.Value(index);
@@ -544,9 +546,9 @@ int run_helper(const std::string& input_path, const std::string& source_sha256, 
         return 2;
     }
 
-    TColStd_SequenceOfAsciiString length_units;
-    TColStd_SequenceOfAsciiString angle_units;
-    TColStd_SequenceOfAsciiString solid_angle_units;
+    NCollection_Sequence<TCollection_AsciiString> length_units;
+    NCollection_Sequence<TCollection_AsciiString> angle_units;
+    NCollection_Sequence<TCollection_AsciiString> solid_angle_units;
     reader.ChangeReader().FileUnits(length_units, angle_units, solid_angle_units);
     if (length_units.IsEmpty()) {
         std::fprintf(stderr, "STEP/XCAF helper: the source file declares no length unit.
@@ -566,7 +568,7 @@ int run_helper(const std::string& input_path, const std::string& source_sha256, 
 
     BuildState state;
     Handle(XCAFDoc_ShapeTool) shape_tool = XCAFDoc_DocumentTool::ShapeTool(document->Main());
-    TDF_LabelSequence free_shapes;
+    NCollection_Sequence<TDF_Label> free_shapes;
     shape_tool->GetFreeShapes(free_shapes);
     if (free_shapes.IsEmpty()) {
         std::fprintf(stderr, "STEP/XCAF helper: the document contains no free shapes.\n");
@@ -597,7 +599,59 @@ int run_helper(const std::string& input_path, const std::string& source_sha256, 
 
 } // namespace
 
+int write_test_fixture(const std::string& path) {
+    Handle(TDocStd_Document) document;
+    XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", document);
+    XCAFDoc_DocumentTool::SetLengthUnit(document, 0.001);
+
+    Handle(XCAFDoc_ShapeTool) shape_tool =
+        XCAFDoc_DocumentTool::ShapeTool(document->Main());
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+    const TDF_Label definition = shape_tool->AddShape(box, Standard_False);
+    TDataStd_Name::Set(definition, TCollection_ExtendedString("Shared box definition"));
+
+    const TDF_Label assembly = shape_tool->NewShape();
+    TDataStd_Name::Set(assembly, TCollection_ExtendedString("Fixture assembly"));
+
+    gp_Trsf left_transform;
+    left_transform.SetTranslation(gp_Vec(20.0, 0.0, 0.0));
+    const TDF_Label left_component = shape_tool->AddComponent(
+        assembly,
+        definition,
+        TopLoc_Location(left_transform));
+    TDataStd_Name::Set(left_component, TCollection_ExtendedString("Left instance"));
+
+    gp_Trsf right_transform;
+    right_transform.SetTranslation(gp_Vec(-20.0, 0.0, 0.0));
+    const TDF_Label right_component = shape_tool->AddComponent(
+        assembly,
+        definition,
+        TopLoc_Location(right_transform));
+    TDataStd_Name::Set(right_component, TCollection_ExtendedString("Right instance"));
+
+    shape_tool->UpdateAssemblies();
+    STEPCAFControl_Writer writer;
+    writer.SetNameMode(true);
+    writer.SetColorMode(true);
+    if (!writer.Transfer(document, STEPControl_AsIs)) {
+        std::fprintf(stderr, "STEP/XCAF helper: could not transfer generated fixture to STEP.
+");
+        return 1;
+    }
+    const IFSelect_ReturnStatus status = writer.Write(path.c_str());
+    if (status != IFSelect_RetDone) {
+        std::fprintf(stderr, "STEP/XCAF helper: could not write generated fixture.
+");
+        return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--write-test-fixture") {
+        return write_test_fixture(argv[2]);
+    }
+
     std::string input_path;
     std::string source_sha256;
     for (int index = 1; index < argc; ++index) {
