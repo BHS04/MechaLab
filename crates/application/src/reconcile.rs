@@ -723,6 +723,95 @@ fn validate_preview_for_apply(
 /// session revision is checked by DocumentSession immediately before mutation.
 /// Immutable source/mesh objects are returned only after the command batch has
 /// committed; callers then add them to their pending-save buffer.
+/// One previously managed component that no longer appears in the reviewed
+/// occurrence-to-component mapping for a selected import lineage.
+///
+/// This is a provenance-detachment candidate, not a detected CAD deletion.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImportDetachmentCandidate {
+    pub source_occurrence_id: String,
+    pub component_id: Uuid,
+    pub component_name: String,
+    pub body_count: usize,
+    pub frame_count: usize,
+    pub joint_count: usize,
+}
+
+/// Build a deterministic, read-only list of previously managed occurrences
+/// that the reviewed mapping no longer retains. The caller must obtain
+/// explicit per-component approval before passing these IDs to the commit
+/// service. An empty/unknown lineage yields no candidates.
+#[must_use]
+pub fn build_import_detachment_preview(
+    project: &ProjectDocument,
+    lineage_id: Uuid,
+    retained_component_ids: &[Uuid],
+) -> Vec<ImportDetachmentCandidate> {
+    let Some(lineage) = project
+        .import_lineages
+        .iter()
+        .find(|lineage| lineage.id == lineage_id)
+    else {
+        return Vec::new();
+    };
+
+    let mut candidates = Vec::new();
+    for mapping in lineage
+        .mappings
+        .iter()
+        .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
+    {
+        let Some(component_id) = mapping.component_id else {
+            continue;
+        };
+        if retained_component_ids.contains(&component_id) {
+            continue;
+        }
+        let Some(component) = project
+            .components
+            .iter()
+            .find(|component| component.id == component_id)
+        else {
+            continue;
+        };
+
+        let body_ids: HashSet<Uuid> = project
+            .bodies
+            .iter()
+            .filter(|body| body.component_id == component_id)
+            .map(|body| body.id)
+            .collect();
+        let frame_count = project
+            .reference_frames
+            .iter()
+            .filter(|frame| body_ids.contains(&frame.body_id))
+            .count();
+        let joint_count = project
+            .joints
+            .iter()
+            .filter(|joint| {
+                body_ids.contains(&joint.body_a_id) || body_ids.contains(&joint.body_b_id)
+            })
+            .count();
+
+        candidates.push(ImportDetachmentCandidate {
+            source_occurrence_id: mapping.source_id.clone(),
+            component_id,
+            component_name: component.name.clone(),
+            body_count: body_ids.len(),
+            frame_count,
+            joint_count,
+        });
+    }
+
+    candidates.sort_by(|left, right| {
+        left.source_occurrence_id
+            .cmp(&right.source_occurrence_id)
+            .then_with(|| left.component_id.cmp(&right.component_id))
+    });
+    candidates
+}
+
 /// Apply a reviewed reconciliation as document commands without managing
 /// persistent source lineage. Prefer
 /// `apply_reconciliation_preview_with_lineage` for imports that should be
