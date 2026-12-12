@@ -1119,12 +1119,8 @@ mod tests {
 
     fn decoded_bundle_for(source_bytes: &[u8]) -> StepXcafBundle {
         let digest = crate::sha256_hex(source_bytes);
-        decode_step_xcaf_bundle(
-            &wire(&digest),
-            &digest,
-            StepXcafProtocolLimits::default(),
-        )
-        .expect("fixture should decode")
+        decode_step_xcaf_bundle(&wire(&digest), &digest, StepXcafProtocolLimits::default())
+            .expect("fixture should decode")
     }
 
     const SOURCE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -1175,10 +1171,7 @@ mod tests {
             assembly.occurrences[1].transform.rotation_xyzw,
             [0.0, 0.0, 0.0, 1.0]
         );
-        assert_eq!(
-            assembly.occurrences[1].transform.scale,
-            [1.0, 1.0, 1.0]
-        );
+        assert_eq!(assembly.occurrences[1].transform.scale, [1.0, 1.0, 1.0]);
 
         assert_eq!(
             assembly.occurrences[1].definition_id,
@@ -1193,7 +1186,14 @@ mod tests {
     #[test]
     fn adapter_rejects_empty_or_path_like_source_file_names() {
         let source_bytes = b"synthetic STEP source".to_vec();
-        let invalid_names = ["", ".", "..", "../gearbox.step", "/tmp/gearbox.step", "dir\\gearbox.step"];
+        let invalid_names = [
+            "",
+            ".",
+            "..",
+            "../gearbox.step",
+            "/tmp/gearbox.step",
+            "dir\\gearbox.step",
+        ];
         for name in invalid_names {
             let error = import_step_xcaf_bundle(
                 decoded_bundle_for(&source_bytes),
@@ -1202,7 +1202,10 @@ mod tests {
                 StepXcafProtocolLimits::default(),
             )
             .expect_err("source filename must be a basename");
-            assert!(matches!(error, StepXcafImportError::InvalidSourceFileName(_)));
+            assert!(matches!(
+                error,
+                StepXcafImportError::InvalidSourceFileName(_)
+            ));
         }
     }
 
