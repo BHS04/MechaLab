@@ -40,7 +40,7 @@ The bridge should preserve the same traversal and helper-process isolation, whil
 
 ## Data contract
 
-The helper returns a source-document manifest plus one mesh record for each geometry-bearing definition. The helper must enable XCAF name transfer (`STEPCAFControl_Reader::SetNameMode(true)`) before document transfer; the current upstream helper disables it, so source names cannot be assumed to survive without this change.
+The helper returns a source-document manifest plus one mesh record for each geometry-bearing definition. MechaLab explicitly enables XCAF name transfer (`STEPCAFControl_Reader::SetNameMode(true)`) before document transfer; the generated native STEP fixture verifies UTF-8 names on the assembly and component occurrences. Other importers must preserve the same behavior before they can claim name fidelity.
 
 ### Manifest
 
