@@ -1,6 +1,16 @@
 # STEP XCAF Helper Bridge Specification
 
-**Status:** Implementation design; not yet implemented. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
+**Status:** Protocol decoder, Rust-side bundle adapter, and bounded process supervisor implemented behind `step-xcaf-protocol-poc`; native OCCT helper implementation and production wiring remain open. See [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
+
+## Implemented Rust-side proof of concept
+
+The optional feature now includes the version-1 frame decoder, strict manifest validation, mesh payload checks, a definition/occurrence adapter, and a bounded helper process API. `import_step_xcaf_with_helper` stages a private copy of the source, launches the configured executable with `--input <staged-source-path>`, validates the source digest around execution, decodes the frame and adapts the bundle.
+
+The process runner clears inherited environment variables except for a small Windows system-path allowlist, bounds stdout using the decoder's configured frame budget, drains at most 16 KiB of stderr while continuing to drain the pipe, enforces an overall deadline, and terminates the helper process tree on timeout. The staged source copy is read-only by default and re-hashed after the helper exits. This is not an OS sandbox: a malicious executable running as the same user may still access other resources or attempt to change file permissions. Do not execute an untrusted helper binary.
+
+Default limits are 32 MiB manifest, 50,000 definitions, 250,000 occurrences, depth 512, 50,000 geometry records, 4 KiB record IDs, 128 MiB per mesh, and 512 MiB aggregate payload. The adapter consumes decoded geometry payloads one at a time to avoid retaining an additional full raw-payload copy throughout conversion.
+
+No MechaLab-compatible OCCT executable is shipped yet. The tests use synthetic wire frames and fake helper processes; they do not prove that real OCCT/XCAF emits this protocol. The current production STEP importer remains unchanged until the helper is implemented and real STEP fixtures pass the acceptance gates below.
 
 ## Purpose
 
