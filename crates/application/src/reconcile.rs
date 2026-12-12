@@ -1641,6 +1641,7 @@ mod tests {
             identity_namespace: "test-adapter-occurrence-path".to_owned(),
             identity_contract_version: "1".to_owned(),
             identity_stability: ImportIdentityStability::SnapshotScoped,
+            detached_component_ids: Vec::new(),
             snapshot_complete: true,
             approved_at_unix_ms,
         }
