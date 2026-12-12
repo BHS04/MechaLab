@@ -839,8 +839,6 @@ impl StagedStepSource {
             permissions.set_readonly(true);
             file.set_permissions(permissions)?;
             file.sync_all()?;
-            // Linux returns ETXTBSY if an executable inode is still open for
-            // writing. Close the staging descriptor explicitly before spawn.
             drop(file);
             Ok(())
         })();
@@ -937,6 +935,9 @@ impl StagedStepHelper {
             permissions.set_readonly(true);
             file.set_permissions(permissions)?;
             file.sync_all()?;
+            // Linux returns ETXTBSY if an executable inode is still open for
+            // writing. Close the helper's staging descriptor before spawn.
+            drop(file);
             Ok(())
         })();
         if let Err(error) = write_result {
