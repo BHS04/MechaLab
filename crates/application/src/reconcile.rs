@@ -1001,18 +1001,18 @@ fn apply_reconciliation_preview_internal(
             });
         }
 
-        let approved_revision = project
+        let approved_revision = match project
             .import_lineages
             .iter()
             .find(|lineage| lineage.id == approval.lineage_id)
-            .map(|lineage| lineage.approved_revision.checked_add(1))
-            .transpose()
-            .map_err(|_| {
+        {
+            Some(lineage) => lineage.approved_revision.checked_add(1).ok_or_else(|| {
                 ProjectError::InvalidProject(
                     "import lineage approval revision is exhausted".to_owned(),
                 )
-            })?
-            .unwrap_or(1);
+            })?,
+            None => 1,
+        };
         let lineage = ImportLineage {
             id: approval.lineage_id,
             name: approval.name,
