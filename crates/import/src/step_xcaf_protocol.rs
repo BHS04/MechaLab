@@ -443,10 +443,12 @@ pub fn run_step_xcaf_helper(
         command.process_group(0);
     }
 
-    let mut child = command.spawn().map_err(|error| StepXcafProcessError::Spawn {
-        executable: executable.display().to_string(),
-        message: error.to_string(),
-    })?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| StepXcafProcessError::Spawn {
+            executable: executable.display().to_string(),
+            message: error.to_string(),
+        })?;
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -1709,12 +1711,8 @@ mod tests {
         let helper = temporary_helper("#!/bin/sh\\nsleep 5 &\\nwait\\n");
         let source = temporary_source(b"step source bytes");
         let started = std::time::Instant::now();
-        let result = run_step_xcaf_helper(
-            &helper,
-            &source,
-            std::time::Duration::from_millis(50),
-            128,
-        );
+        let result =
+            run_step_xcaf_helper(&helper, &source, std::time::Duration::from_millis(50), 128);
         let elapsed = started.elapsed();
 
         assert!(matches!(result, Err(StepXcafProcessError::Timeout { .. })));
