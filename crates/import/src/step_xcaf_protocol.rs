@@ -1995,7 +1995,10 @@ mod tests {
             .arg(&source)
             .status()
             .expect("launch OCCT fixture writer");
-        assert!(status.success(), "OCCT STEP fixture writer exited with {status}");
+        assert!(
+            status.success(),
+            "OCCT STEP fixture writer exited with {status}"
+        );
 
         let source_bytes = std::fs::read(&source).expect("read generated STEP fixture");
         assert!(!source_bytes.is_empty());
