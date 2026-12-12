@@ -576,7 +576,10 @@ bool write_u64(std::FILE* output, std::uint64_t value) {
 }
 
 bool write_frame(std::FILE* output, const std::string& manifest, const BuildState& state) {
-    if (manifest.size() > MAX_MANIFEST_BYTES || state.geometry.size() > MAX_GEOMETRY_RECORDS) {
+    if (manifest.size() > MAX_MANIFEST_BYTES ||
+        state.geometry.size() > MAX_GEOMETRY_RECORDS ||
+        manifest.size() > MAX_TOTAL_PAYLOAD_BYTES ||
+        state.total_mesh_bytes > MAX_TOTAL_PAYLOAD_BYTES - manifest.size()) {
         return false;
     }
 
