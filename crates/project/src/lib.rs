@@ -1,8 +1,7 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, GeometryAsset, ImportEntityKind, ImportIdentityStability,
-    PROJECT_FORMAT, ProjectDocument, Transform,
+    CURRENT_SCHEMA_VERSION, GeometryAsset, ImportEntityKind, PROJECT_FORMAT, ProjectDocument, Transform,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -427,7 +426,7 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             "identity contract version",
         )?;
         if lineage.source_file_name.contains('/')
-            || lineage.source_file_name.contains('\\\\')
+            || lineage.source_file_name.contains(char::from(92))
             || lineage.source_file_name == "."
             || lineage.source_file_name == ".."
         {
@@ -521,13 +520,6 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             }
         }
 
-        // Stable identity is a privileged adapter guarantee, not a heuristic.
-        // The namespace/version pair is mandatory for both stability modes so
-        // that a future adapter revision cannot silently redefine source IDs.
-        match lineage.identity_stability {
-            ImportIdentityStability::SnapshotScoped
-            | ImportIdentityStability::StableAcrossRevisions => {}
-        }
     }
     Ok(())
 }
@@ -803,9 +795,9 @@ mod tests {
         let project_id = Uuid::new_v4();
         let component_id = Uuid::new_v4();
         let json = format!(
-            r#\"{{\\\"format\\\":\\\"mechalab-project\\\",\\\"schema_version\\\":2,\\\"project_id\\\":\\\"{project_id}\\\",\\\"name\\\":\\\"V2\\\",\\\"created_at_unix_ms\\\":1,\\\"components\\\":[{{\\\"id\\\":\\\"{component_id}\\\",\\\"name\\\":\\\"Base\\\",\\\"kind\\\":\\\"placeholder\\\",\\\"transform\\\":{{\\\"position_m\\\":[0,0,0],\\\"rotation_xyzw\\\":[0,0,0,1],\\\"scale\\\":[1,1,1]},\\\"geometry_asset_id\\\":null}}],\\\"geometry_assets\\\":[],\\\"bodies\\\":[],\\\"reference_frames\\\":[],\\\"joints\\\":[]}}\"#
+            r#"{{"format":"mechalab-project","schema_version":2,"project_id":"{project_id}","name":"V2","created_at_unix_ms":1,"components":[{{"id":"{component_id}","name":"Base","kind":"placeholder","transform":{{"position_m":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}},"geometry_asset_id":null}}],"geometry_assets":[],"bodies":[],"reference_frames":[],"joints":[]}}"#
         );
-        let project = deserialize_project(&json).expect(\"migrate v2\");
+        let project = deserialize_project(&json).expect("migrate v2");
         assert_eq!(project.schema_version, 3);
         assert_eq!(project.project_id, project_id);
         assert_eq!(project.components[0].id, component_id);
@@ -814,10 +806,11 @@ mod tests {
 
     #[test]
     fn v2_unknown_field_is_rejected() {
-        let json = r#\"{\\\"format\\\":\\\"mechalab-project\\\",\\\"schema_version\\\":2,\\\"project_id\\\":\\\"00000000-0000-4000-8000-000000000001\\\",\\\"name\\\":\\\"Legacy\\\",\\\"created_at_unix_ms\\\":1,\\\"components\\\":[],\\\"geometry_assets\\\":[],\\\"bodies\\\":[],\\\"reference_frames\\\":[],\\\"joints\\\":[],\\\"future\\\":true}\"#;
+        let json = r#"{"format":"mechalab-project","schema_version":2,"project_id":"00000000-0000-4000-8000-000000000001","name":"Legacy","created_at_unix_ms":1,"components":[],"geometry_assets":[],"bodies":[],"reference_frames":[],"joints":[],"future":true}"#;
         assert!(deserialize_project(json).is_err());
     }
 
+    #[test]
     #[test]
     fn v1_unknown_field_is_rejected() {
         let json = r#"{"format":"mechalab-project","schema_version":1,"project_id":"00000000-0000-4000-8000-000000000001","name":"Legacy","created_at_unix_ms":1,"components":[],"future":true}"#;
