@@ -587,21 +587,24 @@ pub fn commit_import_approval(
                     .joints
                     .iter()
                     .filter(|joint| {
-                        body_ids.contains(&joint.body_a_id)
-                            || body_ids.contains(&joint.body_b_id)
+                        body_ids.contains(&joint.body_a_id) || body_ids.contains(&joint.body_b_id)
                     })
                     .map(|joint| joint.id)
                     .collect();
                 let removes_detached_dependency = commands.iter().any(|command| match command {
-                    DocumentCommand::RemoveComponent { component_id: removed }
-                    | DocumentCommand::RemoveImportedGeometry { component_id: removed } => {
-                        removed == component_id
+                    DocumentCommand::RemoveComponent {
+                        component_id: removed,
                     }
+                    | DocumentCommand::RemoveImportedGeometry {
+                        component_id: removed,
+                    } => removed == component_id,
                     DocumentCommand::RemoveAssemblyBody { body_id } => body_ids.contains(body_id),
                     DocumentCommand::RemoveReferenceFrame { frame_id } => {
                         frame_ids.contains(frame_id)
                     }
-                    DocumentCommand::RemoveAssemblyJoint { joint_id } => joint_ids.contains(joint_id),
+                    DocumentCommand::RemoveAssemblyJoint { joint_id } => {
+                        joint_ids.contains(joint_id)
+                    }
                     _ => false,
                 });
                 if removes_detached_dependency {
@@ -1349,13 +1352,9 @@ mod tests {
 
         let imported_body = AssemblyBody::new("Imported body", imported_component.id, true);
         let user_body = AssemblyBody::new("User body", connected_component.id, false);
-        let imported_frame = ReferenceFrame::new(
-            "Imported datum",
-            imported_body.id,
-            Transform::identity(),
-        );
-        let user_frame =
-            ReferenceFrame::new("User datum", user_body.id, Transform::identity());
+        let imported_frame =
+            ReferenceFrame::new("Imported datum", imported_body.id, Transform::identity());
+        let user_frame = ReferenceFrame::new("User datum", user_body.id, Transform::identity());
         let joint = AssemblyJoint::new(
             "User revolute joint",
             mecha_domain::JointType::Revolute,
@@ -1398,7 +1397,9 @@ mod tests {
         updated.approved_revision = 2;
         updated.source_sha256 = "d".repeat(64);
         updated.source_byte_length = 2048;
-        updated.mappings.retain(|mapping| mapping.entity_kind == ImportEntityKind::Definition);
+        updated
+            .mappings
+            .retain(|mapping| mapping.entity_kind == ImportEntityKind::Definition);
 
         let approval_revision = session.revision();
         commit_import_approval(
@@ -1412,7 +1413,12 @@ mod tests {
 
         let document = session.document();
         assert_eq!(document.components.len(), 2);
-        assert!(document.components.iter().any(|item| item.id == imported_component.id));
+        assert!(
+            document
+                .components
+                .iter()
+                .any(|item| item.id == imported_component.id)
+        );
         assert_eq!(document.bodies, vec![imported_body, user_body]);
         assert_eq!(document.reference_frames, vec![imported_frame, user_frame]);
         assert_eq!(document.joints, vec![joint]);
@@ -1426,7 +1432,9 @@ mod tests {
                 .all(|mapping| mapping.entity_kind == ImportEntityKind::Definition)
         );
 
-        session.undo(session.revision()).expect("detach approval should undo");
+        session
+            .undo(session.revision())
+            .expect("detach approval should undo");
         assert_eq!(
             session.document().import_lineages[0].mappings,
             first.mappings
