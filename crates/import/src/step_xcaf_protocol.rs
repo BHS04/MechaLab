@@ -45,8 +45,11 @@ impl StepXcafProtocolLimits {
     /// record IDs, and mesh payloads; only length/count prefixes are additional.
     #[must_use]
     pub fn max_frame_bytes(&self) -> Option<usize> {
-        let record_headers = self.max_geometry_records.checked_mul(12)?;
+        let record_headers = self
+            .max_geometry_records
+            .checked_mul(12usize.checked_add(self.max_record_id_bytes)?)?;
         self.max_total_payload_bytes
+            .checked_add(self.max_manifest_bytes)?
             .checked_add(24)?
             .checked_add(record_headers)
     }
@@ -2164,7 +2167,7 @@ mod tests {
         assert_eq!(limits.max_frame_bytes(), Some(1060));
         assert_eq!(
             StepXcafProtocolLimits::default().max_frame_bytes(),
-            Some(512 * 1024 * 1024 + 24 + 12 * 50_000)
+            Some(512 * 1024 * 1024 + 32 * 1024 * 1024 + 24 + (12 + 4096) * 50_000)
         );
     }
 
