@@ -980,7 +980,7 @@ impl Drop for StagedStepHelper {
 /// This is available only with the opt-in native-helper feature. The source
 /// is still staged and verified by the same Rust process boundary as custom helpers.
 #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
-pub fn import_step_xcaf_with_bundled_helper(
+pub fn import_xcaf_with_bundled_helper(
     source_path: &std::path::Path,
     source_bytes: Vec<u8>,
     source_file_name: &str,
@@ -991,6 +991,24 @@ pub fn import_step_xcaf_with_bundled_helper(
     let helper = StagedStepHelper::create(HELPER_BYTES)?;
     import_step_xcaf_with_helper(
         &helper.path,
+        source_path,
+        source_bytes,
+        source_file_name,
+        timeout,
+        limits,
+    )
+}
+
+/// Backward-compatible alias for callers that only import STEP files.
+#[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+pub fn import_step_xcaf_with_bundled_helper(
+    source_path: &std::path::Path,
+    source_bytes: Vec<u8>,
+    source_file_name: &str,
+    timeout: std::time::Duration,
+    limits: StepXcafProtocolLimits,
+) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
+    import_xcaf_with_bundled_helper(
         source_path,
         source_bytes,
         source_file_name,
@@ -1188,7 +1206,7 @@ pub fn import_step_xcaf_bundle(
     let mut parts = Vec::with_capacity(manifest.geometry_records.len());
     let mut part_by_record = HashMap::with_capacity(manifest.geometry_records.len());
     let mut warnings = vec![
-        "STEP/XCAF import currently produces definition-local display meshes; editable B-rep and parametric feature history are not preserved.".to_owned(),
+        "OCCT/XCAF import currently produces definition-local display meshes; editable B-rep and parametric feature history are not preserved.".to_owned(),
         "Source CAD mates and constraints are not imported as MechaLab joints.".to_owned(),
     ];
     for diagnostic in &manifest.diagnostics {
@@ -1196,7 +1214,7 @@ pub fn import_step_xcaf_bundle(
     }
     if source_unit == mecha_domain::LengthUnit::Unknown {
         warnings.push(
-            "The STEP source declares multiple or unsupported length units; source-unit metadata is unknown. Geometry was scaled using the OCCT document unit.".to_owned(),
+            "The source file declares multiple or unsupported length units; source-unit metadata is unknown. Geometry was scaled using the OCCT document unit.".to_owned(),
         );
     }
     if let Some(schema) = manifest.step_schema.as_deref() {
