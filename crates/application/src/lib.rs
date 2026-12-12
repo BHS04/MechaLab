@@ -1465,20 +1465,41 @@ mod tests {
     fn import_detachment_rejects_removal_of_the_component_or_its_dependencies() {
         let mut session = new_session();
         let component = add_component(&mut session, "Detached but preserved");
+        let connected_component = add_component(&mut session, "Connected component");
         let body = AssemblyBody::new("Preserved body", component.id, true);
+        let connected_body = AssemblyBody::new("Connected body", connected_component.id, false);
         let frame = ReferenceFrame::new("Preserved frame", body.id, Transform::identity());
+        let connected_frame =
+            ReferenceFrame::new("Connected frame", connected_body.id, Transform::identity());
+        let joint = AssemblyJoint::new(
+            "Preserved revolute joint",
+            mecha_domain::JointType::Revolute,
+            body.id,
+            connected_body.id,
+            frame.id,
+            connected_frame.id,
+        );
         let setup_revision = session.revision();
         session
             .execute_batch(
                 vec![
                     DocumentCommand::AddAssemblyBody { body: body.clone() },
+                    DocumentCommand::AddAssemblyBody {
+                        body: connected_body.clone(),
+                    },
                     DocumentCommand::AddReferenceFrame {
                         frame: frame.clone(),
+                    },
+                    DocumentCommand::AddReferenceFrame {
+                        frame: connected_frame.clone(),
+                    },
+                    DocumentCommand::AddAssemblyJoint {
+                        joint: joint.clone(),
                     },
                 ],
                 setup_revision,
             )
-            .expect("body and frame should be valid");
+            .expect("bodies, frames, and joint should be valid");
 
         let first = test_import_lineage(component.id);
         let first_revision = session.revision();
@@ -1503,6 +1524,36 @@ mod tests {
             &[component.id],
         )
         .expect_err("detach must preserve its mating frame");
+        assert!(matches!(
+            error,
+            SessionError::Project(ProjectError::InvalidProject(message))
+                if message.contains("must preserve its component, geometry, bodies, frames")
+        ));
+        assert_eq!(session.document(), &before);
+
+        let error = commit_import_approval(
+            &mut session,
+            revision,
+            vec![DocumentCommand::RemoveAssemblyBody { body_id: body.id }],
+            updated.clone(),
+            &[component.id],
+        )
+        .expect_err("detach must preserve its rigid body");
+        assert!(matches!(
+            error,
+            SessionError::Project(ProjectError::InvalidProject(message))
+                if message.contains("must preserve its component, geometry, bodies, frames")
+        ));
+        assert_eq!(session.document(), &before);
+
+        let error = commit_import_approval(
+            &mut session,
+            revision,
+            vec![DocumentCommand::RemoveAssemblyJoint { joint_id: joint.id }],
+            updated.clone(),
+            &[component.id],
+        )
+        .expect_err("detach must preserve its connected mechanical joint");
         assert!(matches!(
             error,
             SessionError::Project(ProjectError::InvalidProject(message))
