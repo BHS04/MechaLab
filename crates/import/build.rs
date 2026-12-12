@@ -31,6 +31,8 @@ const STEP_LIBS_OLD: &[&str] = &[
     "TKSTEP209",
     "TKXDESTEP",
 ];
+const IGES_LIBS_NEW: &[&str] = &["TKDEIGES"];
+const IGES_LIBS_OLD: &[&str] = &["TKIGES", "TKIGESBase", "TKIGESAttr", "TKXDEIGES"];
 
 fn main() {
     println!("cargo:rerun-if-changed=helper/step_xcaf_helper.cpp");
@@ -78,6 +80,14 @@ fn main() {
     } else {
         STEP_LIBS_OLD
     };
+    let iges_libraries = if library_dir
+        .as_ref()
+        .is_some_and(|directory| has_library(directory, "TKDEIGES"))
+    {
+        IGES_LIBS_NEW
+    } else {
+        IGES_LIBS_OLD
+    };
 
     let source = manifest_dir.join("helper/step_xcaf_helper.cpp");
     let compiler = cc::Build::new()
@@ -99,7 +109,11 @@ fn main() {
             .arg(format!("-Wl,-rpath,{}", directory.display()));
     }
 
-    for library in COMMON_LIBS.iter().chain(step_libraries.iter()) {
+    for library in COMMON_LIBS
+        .iter()
+        .chain(step_libraries.iter())
+        .chain(iges_libraries.iter())
+    {
         command.arg(format!("-l{library}"));
     }
     command.arg("-lcrypto").arg("-ldl");
