@@ -1695,7 +1695,8 @@ mod tests {
         assert_eq!(
             result.entries[0].disposition,
             ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
-                geometry_part_index: 0
+                geometry_part_index: Some(0),
+                parent_occurrence_id: None,
             })
         );
         assert_eq!(project, before, "preview must not mutate the project");
@@ -1720,34 +1721,95 @@ mod tests {
     }
 
     #[test]
-    fn nested_occurrences_are_never_flattened_into_root_components() {
+    fn nested_assembly_components_are_created_parent_first_and_undo_as_one_transaction() {
         let (project, import, mut assembly) =
             fixture(b"same mesh", b"source", Transform::identity());
+        assembly.definitions.push(ImportedDefinition {
+            source_id: "assembly-definition".to_owned(),
+            name: "Parent assembly".to_owned(),
+            kind: ImportedDefinitionKind::Assembly,
+            geometry_part_index: None,
+        });
         assembly.occurrences[0].parent_occurrence_id = Some("parent-occurrence".to_owned());
         assembly.occurrences.push(ImportedOccurrence {
             source_id: "parent-occurrence".to_owned(),
-            definition_id: "definition-1".to_owned(),
-            name: "Parent occurrence".to_owned(),
+            definition_id: "assembly-definition".to_owned(),
+            name: "Parent assembly instance".to_owned(),
             parent_occurrence_id: None,
             transform: Transform::identity(),
         });
-        assembly.occurrences.swap(0, 1);
-        let result = preview(&project, &import, &assembly, &[]).unwrap();
+        // Keep child first to prove that apply order comes from parent links,
+        // not from the order in which an adapter happened to serialize nodes.
+        let decisions = vec![
+            OccurrenceDecision {
+                occurrence_id: "occurrence-1".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+            OccurrenceDecision {
+                occurrence_id: "parent-occurrence".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+        ];
+
+        let reviewed = preview(&project, &import, &assembly, &decisions).unwrap();
         assert_eq!(
-            result.entries[1].disposition,
-            ReconciliationDisposition::Unresolved(
-                UnresolvedReason::NestedHierarchyNotRepresentable
-            )
+            reviewed.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
+                geometry_part_index: Some(0),
+                parent_occurrence_id: Some("parent-occurrence".to_owned()),
+            })
         );
-        assert!(matches!(
-            preview(
-                &project,
-                &import,
-                &assembly,
-                &decision(ReconciliationTarget::AddAsNew)
-            ),
-            Err(ReconciliationError::NestedOccurrenceNotRepresentable(_))
-        ));
+        assert_eq!(
+            reviewed.entries[1].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
+                geometry_part_index: None,
+                parent_occurrence_id: None,
+            })
+        );
+
+        let mut session = DocumentSession::new_clean(project).unwrap();
+        let result = apply(&mut session, 0, &import, &assembly, &reviewed).unwrap();
+
+        assert_eq!(result.added_component_ids.len(), 2);
+        let parent = session
+            .document()
+            .components
+            .iter()
+            .find(|component| component.name == "Parent assembly instance")
+            .expect("new assembly container exists");
+        let child = session
+            .document()
+            .components
+            .iter()
+            .find(|component| component.name == "Incoming part")
+            .expect("new part exists");
+        assert_eq!(parent.kind, ComponentKind::Assembly);
+        assert_eq!(parent.geometry_asset_id, None);
+        assert_eq!(child.kind, ComponentKind::Part);
+        assert_eq!(child.parent_component_id, Some(parent.id));
+        assert_eq!(session.document().bodies.len(), 1);
+        assert_eq!(session.document().bodies[0].component_id, child.id);
+        assert!(session.document().bodies[0].grounded);
+        assert_eq!(session.document().reference_frames.len(), 1);
+
+        session
+            .undo(session.revision())
+            .expect("the entire nested import should undo atomically");
+        assert_eq!(
+            session.document().components.len(),
+            1,
+            "only the original fixture component should remain"
+        );
+        assert!(session.document().bodies.is_empty());
+        assert!(session.document().reference_frames.is_empty());
+        assert!(
+            session
+                .document()
+                .geometry_assets
+                .iter()
+                .all(|asset| asset.mesh_sha256 != sha256_hex(&import.parts[0].mesh_bytes)),
+            "undo should remove the newly imported mesh asset"
+        );
     }
 
     #[test]
