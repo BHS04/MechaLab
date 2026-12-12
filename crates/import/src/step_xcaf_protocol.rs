@@ -1005,13 +1005,7 @@ pub fn import_step_xcaf_with_bundled_helper(
     timeout: std::time::Duration,
     limits: StepXcafProtocolLimits,
 ) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
-    import_xcaf_with_bundled_helper(
-        source_path,
-        source_bytes,
-        source_file_name,
-        timeout,
-        limits,
-    )
+    import_xcaf_with_bundled_helper(source_path, source_bytes, source_file_name, timeout, limits)
 }
 
 fn source_path_digest(path: &std::path::Path) -> Result<String, StepXcafImportError> {
@@ -2348,9 +2342,10 @@ mod tests {
         assert_eq!(import.format, mecha_domain::GeometryFormat::Iges);
         assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
         assert!(
-            import.source_file_length_units.iter().any(|unit| {
-                (unit.meters_per_unit - 0.001).abs() < 1.0e-12
-            }),
+            import
+                .source_file_length_units
+                .iter()
+                .any(|unit| { (unit.meters_per_unit - 0.001).abs() < 1.0e-12 }),
             "IGES source unit value must be retained in meters: {:?}",
             import.source_file_length_units
         );
