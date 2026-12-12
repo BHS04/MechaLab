@@ -132,10 +132,10 @@ fn schema_v3_import_lineage_round_trips_through_manifest_persistence() {
         Some(loaded.components[0].id)
     );
 
-    let stored_source = mecha_project::object_path(
-        &mecha_project::asset_store_path(&path),
-        &source_object.sha256,
-    );
+    let stored_source = mecha_project::asset_store_path(&path)
+        .join("sha256")
+        .join(&source_object.sha256[..2])
+        .join(&source_object.sha256);
     assert_eq!(
         fs::read(&stored_source).expect("read approved source snapshot"),
         source_object.bytes
