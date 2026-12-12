@@ -1802,13 +1802,14 @@ mod tests {
         );
         assert!(session.document().bodies.is_empty());
         assert!(session.document().reference_frames.is_empty());
-        assert!(
-            session
-                .document()
-                .geometry_assets
-                .iter()
-                .all(|asset| asset.mesh_sha256 != sha256_hex(&import.parts[0].mesh_bytes)),
-            "undo should remove the newly imported mesh asset"
+        assert_eq!(
+            session.document().geometry_assets.len(),
+            1,
+            "undo should retain the pre-existing content-addressed mesh asset"
+        );
+        assert_eq!(
+            session.document().geometry_assets[0].mesh_sha256,
+            sha256_hex(&import.parts[0].mesh_bytes)
         );
     }
 
