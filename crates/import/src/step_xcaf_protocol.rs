@@ -2314,6 +2314,59 @@ mod tests {
 
     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
     #[test]
+    fn bundled_native_helper_imports_occt_iges_xcaf_document() {
+        use std::process::Command;
+
+        const HELPER_BYTES: &[u8] = include_bytes!(env!("MECHALAB_STEP_XCAF_HELPER"));
+        let helper = StagedStepHelper::create(HELPER_BYTES).expect("stage native helper");
+        let placeholder = temporary_source(b"fixture placeholder");
+        let source = placeholder.with_extension("igs");
+        std::fs::rename(&placeholder, &source).expect("rename IGES fixture path");
+
+        let status = Command::new(&helper.path)
+            .arg("--write-test-iges-fixture")
+            .arg(&source)
+            .status()
+            .expect("launch OCCT IGES fixture writer");
+        assert!(
+            status.success(),
+            "OCCT IGES fixture writer exited with {status}"
+        );
+
+        let source_bytes = std::fs::read(&source).expect("read generated IGES fixture");
+        assert!(!source_bytes.is_empty());
+        let (import, assembly) = import_xcaf_with_bundled_helper(
+            &source,
+            source_bytes.clone(),
+            "fixture-block.igs",
+            std::time::Duration::from_secs(30),
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("native helper should import its generated IGES XCAF document");
+
+        assert_eq!(import.source_bytes, source_bytes);
+        assert_eq!(import.format, mecha_domain::GeometryFormat::Iges);
+        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
+        assert!(
+            import.source_file_length_units.iter().any(|unit| {
+                (unit.meters_per_unit - 0.001).abs() < 1.0e-12
+            }),
+            "IGES source unit value must be retained in meters: {:?}",
+            import.source_file_length_units
+        );
+        assert_eq!(import.parts.len(), 1);
+        assert!(import.parts[0].vertex_count >= 36);
+        assert_eq!(assembly.definitions.len(), 1);
+        assert_eq!(assembly.occurrences.len(), 1);
+        assert_eq!(assembly.definitions[0].kind, ImportedDefinitionKind::Part);
+        assert_eq!(assembly.definitions[0].geometry_part_index, Some(0));
+        assert!(assembly.definitions[0].name.contains("IGES fixture block"));
+
+        std::fs::remove_file(source).expect("remove generated IGES fixture");
+    }
+
+    #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+    #[test]
     fn bundled_native_helper_builds_launches_and_reports_invalid_step_input() {
         let source_bytes = b"this is not a STEP exchange file".to_vec();
         let source = temporary_source(&source_bytes);
