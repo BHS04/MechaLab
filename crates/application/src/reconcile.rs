@@ -11,8 +11,8 @@ use crate::{
 };
 use mecha_domain::{
     AssemblyBody, Component, ComponentKind, GeometryAsset, ImportEntityKind, ImportIdentityMapping,
-    ImportIdentityStability, ImportLineage, ProjectDocument, ReferenceFrame,
-    SourceFileLengthUnit, Transform,
+    ImportIdentityStability, ImportLineage, ProjectDocument, ReferenceFrame, SourceFileLengthUnit,
+    Transform,
 };
 use mecha_import::{
     AssemblyValidationError, ImportResult, ImportedAssembly, ImportedDefinitionKind, sha256_hex,
@@ -2163,8 +2163,11 @@ mod tests {
 
     #[test]
     fn repeated_subassembly_instances_create_distinct_parented_parts_with_shared_geometry() {
-        let (project, import, mut assembly) =
-            fixture(b"one shared reusable part", b"reused-subassembly.step", Transform::identity());
+        let (project, import, mut assembly) = fixture(
+            b"one shared reusable part",
+            b"reused-subassembly.step",
+            Transform::identity(),
+        );
         assembly.definitions.push(ImportedDefinition {
             source_id: "definition-reusable-subassembly".to_owned(),
             name: "Reusable gear module".to_owned(),
@@ -2293,8 +2296,7 @@ mod tests {
         // Parent placements remain on the parent instances; child placements
         // remain local to their own reusable subassembly instances.
         assert!(
-            (left_module.transform.position_m[0] + left_part.transform.position_m[0] - 0.045)
-                .abs()
+            (left_module.transform.position_m[0] + left_part.transform.position_m[0] - 0.045).abs()
                 < 1.0e-12
         );
         assert!(
