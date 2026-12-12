@@ -975,9 +975,7 @@ pub fn import_step_xcaf_bundle(
     // unit are distinct metadata. OCCT may normalize source geometry into a
     // system/document unit, so these factors are not required to match.
     if manifest.file_length_units.is_empty() {
-        return Err(
-            StepXcafProtocolError::InvalidField("source file length units").into(),
-        );
+        return Err(StepXcafProtocolError::InvalidField("source file length units").into());
     }
     let scale = unit_scale(source_unit)?;
 
@@ -1746,13 +1744,9 @@ mod tests {
     fn helper_runner_rejects_output_over_limit_and_nonzero_exit() {
         let helper = temporary_helper("#!/bin/sh\nprintf '0123456789'\n");
         let source = temporary_source(b"step source bytes");
-        let oversized = run_step_xcaf_helper(
-            &helper,
-            &source,
-            std::time::Duration::from_secs(2),
-            4,
-        )
-        .expect_err("oversized stdout must be rejected");
+        let oversized =
+            run_step_xcaf_helper(&helper, &source, std::time::Duration::from_secs(2), 4)
+                .expect_err("oversized stdout must be rejected");
         assert!(
             matches!(oversized, StepXcafProcessError::OutputTooLarge { limit: 4 }),
             "unexpected oversized-output error: {oversized:?}"
