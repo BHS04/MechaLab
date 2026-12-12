@@ -1754,6 +1754,75 @@ mod tests {
     }
 
     #[test]
+    fn source_snapshot_change_with_unchanged_geometry_updates_lineage_without_replacing_asset() {
+        let empty_project = ProjectDocument::new("Source-only revision");
+        let (_, import, assembly) =
+            fixture(b"same geometry", b"first source snapshot", Transform::identity());
+        let reviewed = preview(
+            &empty_project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .unwrap();
+        let mut session = DocumentSession::new_clean(empty_project).unwrap();
+        let lineage_id = Uuid::new_v4();
+        let first = apply_reconciliation_preview_with_lineage(
+            &mut session,
+            0,
+            &import,
+            &assembly,
+            &reviewed,
+            "assembly.step",
+            lineage_approval(lineage_id, 10),
+        )
+        .unwrap();
+        let component_id = first.added_component_ids[0];
+        let existing_asset_id = session.document().components[0].geometry_asset_id;
+
+        let mut changed_source = import.clone();
+        changed_source.source_bytes = b"second source snapshot with unchanged geometry".to_vec();
+        changed_source.source_sha256 = sha256_hex(&changed_source.source_bytes);
+        let reviewed = preview(
+            session.document(),
+            &changed_source,
+            &assembly,
+            &decision(ReconciliationTarget::ExistingComponent(component_id)),
+        )
+        .unwrap();
+        assert_eq!(
+            reviewed.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::Keep { component_id })
+        );
+
+        let expected_revision = session.revision();
+        let second = apply_reconciliation_preview_with_lineage(
+            &mut session,
+            expected_revision,
+            &changed_source,
+            &assembly,
+            &reviewed,
+            "assembly.step",
+            lineage_approval(lineage_id, 20),
+        )
+        .expect("source-only snapshot revision should commit");
+
+        assert_eq!(second.receipt.revision, 2);
+        assert_eq!(second.staged_asset_objects.len(), 1);
+        assert_eq!(
+            second.staged_asset_objects[0].sha256,
+            changed_source.source_sha256
+        );
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(session.document().components[0].geometry_asset_id, existing_asset_id);
+        assert_eq!(session.document().import_lineages[0].approved_revision, 2);
+        assert_eq!(
+            session.document().import_lineages[0].source_sha256,
+            changed_source.source_sha256
+        );
+    }
+
+    #[test]
     fn stale_revision_rejects_apply_without_mutation_or_returning_staged_objects() {
         let empty_project = ProjectDocument::new("Stale preview");
         let (_, import, assembly) = fixture(b"new mesh", b"source bytes", Transform::identity());
