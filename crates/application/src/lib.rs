@@ -8,9 +8,8 @@ pub mod reconcile;
 pub use reconcile::{
     ImportLineageApproval, OccurrenceDecision, ReconciliationAction, ReconciliationApplyResult,
     ReconciliationDisposition, ReconciliationEntry, ReconciliationError, ReconciliationPreview,
-    ReconciliationTarget, ReconciliationTolerance, UnresolvedReason,
-    apply_reconciliation_preview, apply_reconciliation_preview_with_lineage,
-    build_reconciliation_preview,
+    ReconciliationTarget, ReconciliationTolerance, UnresolvedReason, apply_reconciliation_preview,
+    apply_reconciliation_preview_with_lineage, build_reconciliation_preview,
 };
 
 use mecha_domain::{
