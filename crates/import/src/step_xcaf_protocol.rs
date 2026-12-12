@@ -2114,8 +2114,16 @@ mod tests {
         let right_rotation = right_module.transform.rotation_xyzw;
         assert!(right_rotation[0].abs() < 1.0e-8);
         assert!(right_rotation[1].abs() < 1.0e-8);
-        assert!((right_rotation[2] - half_sqrt).abs() < 1.0e-8);
-        assert!((right_rotation[3] - half_sqrt).abs() < 1.0e-8);
+        assert!(
+            (right_rotation[2] - half_sqrt).abs() < 1.0e-8,
+            "right subassembly Z quaternion component was {:?}",
+            right_rotation
+        );
+        assert!(
+            (right_rotation[3] - half_sqrt).abs() < 1.0e-8,
+            "right subassembly W quaternion component was {:?}",
+            right_rotation
+        );
 
         let part_definition_id = assembly
             .definitions
