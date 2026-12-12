@@ -1,0 +1,1080 @@
+//! Project validation, schema migration, and durable geometry sidecar storage.
+
+use mecha_domain::{
+    CURRENT_SCHEMA_VERSION, Component, GeometryAsset, ImportEntityKind, PROJECT_FORMAT,
+    ProjectDocument, Transform,
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+};
+use thiserror::Error;
+use uuid::Uuid;
+
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum ProjectError {
+    #[error("I/O error at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("Project JSON is invalid: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("Unsupported project format: {0}")]
+    UnsupportedFormat(String),
+    #[error(
+        "Unsupported project schema version {found}; this build supports versions 1 through {supported}"
+    )]
+    UnsupportedSchema { found: u32, supported: u32 },
+    #[error("Invalid project: {0}")]
+    InvalidProject(String),
+    #[error("Geometry asset object is missing: {0}")]
+    MissingAssetObject(String),
+    #[error("Geometry asset object hash mismatch: expected {expected}, got {actual}")]
+    AssetHashMismatch { expected: String, actual: String },
+}
+
+fn io_error(path: &Path, source: std::io::Error) -> ProjectError {
+    ProjectError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssetObject {
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+impl AssetObject {
+    #[must_use]
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        let sha256 = sha256_hex(&bytes);
+        Self { sha256, bytes }
+    }
+}
+
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut output = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .as_bytes()
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+}
+
+fn validate_transform(transform: &Transform, context: &str) -> Result<(), ProjectError> {
+    let finite = transform
+        .position_m
+        .iter()
+        .chain(transform.rotation_xyzw.iter())
+        .chain(transform.scale.iter())
+        .all(|value| value.is_finite());
+    if !finite {
+        return Err(ProjectError::InvalidProject(format!(
+            "{context} has a non-finite transform"
+        )));
+    }
+    let [x, y, z, w] = transform.rotation_xyzw;
+    let norm = (x * x + y * y + z * z + w * w).sqrt();
+    if (norm - 1.0).abs() > 1.0e-3 {
+        return Err(ProjectError::InvalidProject(format!(
+            "{context} has a non-normalized quaternion"
+        )));
+    }
+    if transform.scale.iter().any(|scale| *scale <= 0.0) {
+        return Err(ProjectError::InvalidProject(format!(
+            "{context} must have positive scale"
+        )));
+    }
+    Ok(())
+}
+
+fn migrate_v1_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 1 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    const PROJECT_FIELDS: &[&str] = &[
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+    ];
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS.contains(&key.as_str()))
+    {
+        return Err(ProjectError::InvalidProject(
+            "schema v1 contains an unknown field".to_owned(),
+        ));
+    }
+
+    let components = object
+        .get_mut("components")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| ProjectError::InvalidProject("components must be an array".to_owned()))?;
+    for component in components {
+        let item = component.as_object_mut().ok_or_else(|| {
+            ProjectError::InvalidProject("component must be an object".to_owned())
+        })?;
+        const COMPONENT_FIELDS: &[&str] = &["id", "name", "kind", "transform"];
+        if item
+            .keys()
+            .any(|key| !COMPONENT_FIELDS.contains(&key.as_str()))
+        {
+            return Err(ProjectError::InvalidProject(
+                "schema v1 component contains an unknown field".to_owned(),
+            ));
+        }
+        item.insert("geometry_asset_id".to_owned(), Value::Null);
+    }
+
+    object.insert("schema_version".to_owned(), Value::from(2));
+    for field in ["geometry_assets", "bodies", "reference_frames", "joints"] {
+        object.insert(field.to_owned(), Value::Array(Vec::new()));
+    }
+    Ok(value)
+}
+
+/// Upgrade the strict schema-v2 manifest to schema v3 without changing any
+/// existing project, component, asset, body, frame, or joint identity.
+fn migrate_v2_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 2 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    const PROJECT_FIELDS_V2: &[&str] = &[
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+    ];
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS_V2.contains(&key.as_str()))
+    {
+        return Err(ProjectError::InvalidProject(
+            "schema v2 contains an unknown field".to_owned(),
+        ));
+    }
+
+    object.insert("schema_version".to_owned(), Value::from(3));
+    object.insert("import_lineages".to_owned(), Value::Array(Vec::new()));
+    Ok(value)
+}
+
+/// Upgrade the strict schema-v3 manifest to schema v4. Existing components
+/// remain roots; the new parent reference is explicitly null for every record.
+fn migrate_v3_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 3 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    const PROJECT_FIELDS_V3: &[&str] = &[
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+        "import_lineages",
+    ];
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS_V3.contains(&key.as_str()))
+    {
+        return Err(ProjectError::InvalidProject(
+            "schema v3 contains an unknown field".to_owned(),
+        ));
+    }
+
+    let components = object
+        .get_mut("components")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| {
+            ProjectError::InvalidProject("schema v3 components must be an array".to_owned())
+        })?;
+    for component in components {
+        let component = component.as_object_mut().ok_or_else(|| {
+            ProjectError::InvalidProject("schema v3 component must be an object".to_owned())
+        })?;
+        if component.contains_key("parent_component_id") {
+            return Err(ProjectError::InvalidProject(
+                "schema v3 component contains a schema-v4 parent reference".to_owned(),
+            ));
+        }
+        component.insert("parent_component_id".to_owned(), Value::Null);
+    }
+
+    object.insert(
+        "schema_version".to_owned(),
+        Value::from(CURRENT_SCHEMA_VERSION),
+    );
+    Ok(value)
+}
+
+/// Parse schema v1/v2/v3/v4 data and return a current schema-v4 in-memory project.
+pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
+    let value: Value = serde_json::from_str(contents)?;
+    let version = value
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing schema_version".to_owned()))?;
+    let value = match version {
+        1 => migrate_v3_value(migrate_v2_value(migrate_v1_value(value)?)?)?,
+        2 => migrate_v3_value(migrate_v2_value(value)?)?,
+        3 => migrate_v3_value(value)?,
+        4 => value,
+        other => {
+            return Err(ProjectError::UnsupportedSchema {
+                found: u32::try_from(other).unwrap_or(u32::MAX),
+                supported: CURRENT_SCHEMA_VERSION,
+            });
+        }
+    };
+    let project: ProjectDocument = serde_json::from_value(value)?;
+    validate_project(&project)?;
+    Ok(project)
+}
+
+fn validate_name(name: &str, kind: &str) -> Result<(), ProjectError> {
+    if name.trim().is_empty() {
+        return Err(ProjectError::InvalidProject(format!(
+            "{kind} name cannot be empty"
+        )));
+    }
+    Ok(())
+}
+
+fn insert_id(ids: &mut HashSet<Uuid>, id: Uuid) -> Result<(), ProjectError> {
+    if !ids.insert(id) {
+        return Err(ProjectError::InvalidProject(format!(
+            "duplicate persistent ID {id}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate identities, references, asset metadata, body graph, frames, joints,
+/// and all persisted transforms.
+pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
+    if project.format != PROJECT_FORMAT {
+        return Err(ProjectError::UnsupportedFormat(project.format.clone()));
+    }
+    if project.schema_version != CURRENT_SCHEMA_VERSION {
+        return Err(ProjectError::UnsupportedSchema {
+            found: project.schema_version,
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    validate_name(&project.name, "project")?;
+
+    let mut ids = HashSet::new();
+    ids.insert(project.project_id);
+    let mut component_ids = HashSet::new();
+    let mut asset_ids = HashSet::new();
+
+    for component in &project.components {
+        validate_name(&component.name, "component")?;
+        insert_id(&mut ids, component.id)?;
+        component_ids.insert(component.id);
+        validate_transform(&component.transform, &format!("component {}", component.id))?;
+    }
+
+    let components_by_id: HashMap<Uuid, &Component> = project
+        .components
+        .iter()
+        .map(|component| (component.id, component))
+        .collect();
+    for component in &project.components {
+        if let Some(parent_id) = component.parent_component_id {
+            if parent_id == component.id {
+                return Err(ProjectError::InvalidProject(format!(
+                    "component {} cannot be its own parent",
+                    component.id
+                )));
+            }
+            let parent = components_by_id.get(&parent_id).ok_or_else(|| {
+                ProjectError::InvalidProject(format!(
+                    "component {} references missing parent component {}",
+                    component.id, parent_id
+                ))
+            })?;
+            if parent.kind != mecha_domain::ComponentKind::Assembly {
+                return Err(ProjectError::InvalidProject(format!(
+                    "component {} parent {} is not an assembly component",
+                    component.id, parent_id
+                )));
+            }
+        }
+    }
+
+    // Every component belongs to a forest rooted at parentless components.
+    // Detect cycles by following the single-parent chain from each node.
+    for component in &project.components {
+        let mut visited_ancestors = HashSet::new();
+        let mut ancestor_id = component.parent_component_id;
+        while let Some(parent_id) = ancestor_id {
+            if parent_id == component.id || !visited_ancestors.insert(parent_id) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "component hierarchy contains a cycle involving {}",
+                    component.id
+                )));
+            }
+            ancestor_id = components_by_id
+                .get(&parent_id)
+                .and_then(|parent| parent.parent_component_id);
+        }
+    }
+
+    for asset in &project.geometry_assets {
+        validate_name(&asset.name, "geometry asset")?;
+        validate_name(&asset.source_file_name, "geometry source filename")?;
+        validate_name(&asset.importer, "geometry importer")?;
+        validate_name(&asset.importer_version, "geometry importer version")?;
+        insert_id(&mut ids, asset.id)?;
+        asset_ids.insert(asset.id);
+        if !is_sha256(&asset.source_sha256) || !is_sha256(&asset.mesh_sha256) {
+            return Err(ProjectError::InvalidProject(format!(
+                "asset {} has invalid SHA-256 metadata",
+                asset.id
+            )));
+        }
+        if asset.source_byte_length == 0
+            || asset.mesh_byte_length == 0
+            || asset.vertex_count == 0
+            || asset.index_count == 0
+            || asset.index_count % 3 != 0
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "asset {} has invalid byte or mesh counts",
+                asset.id
+            )));
+        }
+    }
+
+    let mut referenced_assets = HashSet::new();
+    for component in &project.components {
+        if let Some(asset_id) = component.geometry_asset_id {
+            if !asset_ids.contains(&asset_id) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "component {} references missing geometry asset {asset_id}",
+                    component.id
+                )));
+            }
+            referenced_assets.insert(asset_id);
+        }
+    }
+    for asset in &project.geometry_assets {
+        if !referenced_assets.contains(&asset.id) {
+            return Err(ProjectError::InvalidProject(format!(
+                "asset {} is unreferenced",
+                asset.id
+            )));
+        }
+    }
+
+    let grounded_count = project.bodies.iter().filter(|body| body.grounded).count();
+    if !project.bodies.is_empty() && grounded_count != 1 {
+        return Err(ProjectError::InvalidProject(format!(
+            "assembly requires exactly one grounded body; found {grounded_count}"
+        )));
+    }
+
+    let mut body_ids = HashSet::new();
+    let mut body_components = HashSet::new();
+    for body in &project.bodies {
+        validate_name(&body.name, "assembly body")?;
+        insert_id(&mut ids, body.id)?;
+        if !component_ids.contains(&body.component_id) {
+            return Err(ProjectError::InvalidProject(format!(
+                "body {} references missing component {}",
+                body.id, body.component_id
+            )));
+        }
+        if !body_components.insert(body.component_id) {
+            return Err(ProjectError::InvalidProject(format!(
+                "component {} is linked to multiple rigid bodies",
+                body.component_id
+            )));
+        }
+        body_ids.insert(body.id);
+    }
+
+    let mut frame_ids = HashSet::new();
+    for frame in &project.reference_frames {
+        validate_name(&frame.name, "reference frame")?;
+        insert_id(&mut ids, frame.id)?;
+        if !body_ids.contains(&frame.body_id) {
+            return Err(ProjectError::InvalidProject(format!(
+                "frame {} references missing body {}",
+                frame.id, frame.body_id
+            )));
+        }
+        validate_transform(&frame.transform, &format!("frame {}", frame.id))?;
+        frame_ids.insert(frame.id);
+    }
+
+    for joint in &project.joints {
+        validate_name(&joint.name, "joint")?;
+        insert_id(&mut ids, joint.id)?;
+        if joint.body_a_id == joint.body_b_id
+            || !body_ids.contains(&joint.body_a_id)
+            || !body_ids.contains(&joint.body_b_id)
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "joint {} has invalid body endpoints",
+                joint.id
+            )));
+        }
+        let frame_a = project
+            .reference_frames
+            .iter()
+            .find(|frame| frame.id == joint.frame_a_id);
+        let frame_b = project
+            .reference_frames
+            .iter()
+            .find(|frame| frame.id == joint.frame_b_id);
+        if frame_a.is_none_or(|frame| frame.body_id != joint.body_a_id)
+            || frame_b.is_none_or(|frame| frame.body_id != joint.body_b_id)
+            || !frame_ids.contains(&joint.frame_a_id)
+            || !frame_ids.contains(&joint.frame_b_id)
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "joint {} has missing or incorrectly owned mating frames",
+                joint.id
+            )));
+        }
+        if let Some(limits) = &joint.limits
+            && (!limits.minimum.is_finite()
+                || !limits.maximum.is_finite()
+                || limits.minimum > limits.maximum)
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "joint {} has invalid limits",
+                joint.id
+            )));
+        }
+    }
+
+    // Import lineage IDs share the project-wide UUID namespace. Occurrence
+    // mappings establish import ownership of components; one component cannot
+    // be silently claimed by two independent source lineages.
+    let mut mapped_component_ids = HashSet::new();
+    for lineage in &project.import_lineages {
+        validate_name(&lineage.name, "import lineage")?;
+        validate_name(&lineage.source_file_name, "import source filename")?;
+        validate_name(&lineage.importer, "importer")?;
+        validate_name(&lineage.importer_version, "importer version")?;
+        validate_name(&lineage.identity_namespace, "identity namespace")?;
+        validate_name(
+            &lineage.identity_contract_version,
+            "identity contract version",
+        )?;
+        if lineage.source_file_name.contains('/')
+            || lineage.source_file_name.contains(char::from(92))
+            || lineage.source_file_name == "."
+            || lineage.source_file_name == ".."
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "import lineage {} source filename must be a basename",
+                lineage.id
+            )));
+        }
+        insert_id(&mut ids, lineage.id)?;
+        if !is_sha256(&lineage.source_sha256) || lineage.source_byte_length == 0 {
+            return Err(ProjectError::InvalidProject(format!(
+                "import lineage {} has invalid source snapshot metadata",
+                lineage.id
+            )));
+        }
+        if lineage.approved_revision == 0 || lineage.approved_at_unix_ms == 0 {
+            return Err(ProjectError::InvalidProject(format!(
+                "import lineage {} has no valid approved snapshot revision",
+                lineage.id
+            )));
+        }
+        if lineage
+            .source_document_id
+            .as_ref()
+            .is_some_and(|source_id| source_id.trim().is_empty())
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "import lineage {} has an empty source document ID",
+                lineage.id
+            )));
+        }
+
+        let mut source_keys = HashSet::new();
+        let mut definition_assets = HashMap::new();
+        let mut occurrence_definitions = Vec::new();
+        for mapping in &lineage.mappings {
+            if mapping.source_id.trim().is_empty() || mapping.source_id.len() > 4096 {
+                return Err(ProjectError::InvalidProject(format!(
+                    "import lineage {} has an empty or oversized source identity",
+                    lineage.id
+                )));
+            }
+            if !source_keys.insert((mapping.entity_kind, mapping.source_id.as_str())) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "import lineage {} has duplicate {:?} source identity {}",
+                    lineage.id, mapping.entity_kind, mapping.source_id
+                )));
+            }
+
+            match mapping.entity_kind {
+                ImportEntityKind::Definition => {
+                    if mapping.component_id.is_some() || mapping.definition_source_id.is_some() {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "definition mapping {} must not reference a component or parent definition",
+                            mapping.source_id
+                        )));
+                    }
+                    if let Some(asset_id) = mapping.geometry_asset_id
+                        && !asset_ids.contains(&asset_id)
+                    {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "definition mapping {} references missing geometry asset {}",
+                            mapping.source_id, asset_id
+                        )));
+                    }
+                    definition_assets.insert(mapping.source_id.as_str(), mapping.geometry_asset_id);
+                }
+                ImportEntityKind::Occurrence => {
+                    let definition_source_id = mapping
+                        .definition_source_id
+                        .as_deref()
+                        .filter(|value| !value.trim().is_empty())
+                        .ok_or_else(|| {
+                            ProjectError::InvalidProject(format!(
+                                "occurrence mapping {} has no source definition reference",
+                                mapping.source_id
+                            ))
+                        })?;
+                    let component_id = mapping.component_id.ok_or_else(|| {
+                        ProjectError::InvalidProject(format!(
+                            "occurrence mapping {} has no target component",
+                            mapping.source_id
+                        ))
+                    })?;
+                    if mapping.geometry_asset_id.is_some() {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "occurrence mapping {} must reference geometry through its definition",
+                            mapping.source_id
+                        )));
+                    }
+                    if !component_ids.contains(&component_id) {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "occurrence mapping {} references missing component {}",
+                            mapping.source_id, component_id
+                        )));
+                    }
+                    if !mapped_component_ids.insert(component_id) {
+                        return Err(ProjectError::InvalidProject(format!(
+                            "component {} is claimed by multiple import occurrence mappings",
+                            component_id
+                        )));
+                    }
+                    occurrence_definitions.push((mapping, component_id, definition_source_id));
+                }
+            }
+        }
+
+        for (mapping, component_id, definition_source_id) in occurrence_definitions {
+            let definition_asset_id =
+                definition_assets.get(definition_source_id).ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "occurrence mapping {} references missing source definition {}",
+                        mapping.source_id, definition_source_id
+                    ))
+                })?;
+            let component_asset_id = project
+                .components
+                .iter()
+                .find(|component| component.id == component_id)
+                .and_then(|component| component.geometry_asset_id);
+            if component_asset_id != *definition_asset_id {
+                return Err(ProjectError::InvalidProject(format!(
+                    "occurrence mapping {} component geometry does not match source definition {}",
+                    mapping.source_id, definition_source_id
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Add .json when missing and reject unrelated extensions.
+pub fn normalize_project_path(mut path: PathBuf) -> Result<PathBuf, ProjectError> {
+    match path.extension().and_then(|extension| extension.to_str()) {
+        None => {
+            path.set_extension("json");
+        }
+        Some(extension) if extension.eq_ignore_ascii_case("json") => {}
+        Some(extension) => {
+            return Err(ProjectError::InvalidProject(format!(
+                "unsupported project extension .{extension}; MechaLab projects currently use .json"
+            )));
+        }
+    }
+    Ok(path)
+}
+
+#[must_use]
+pub fn asset_store_path(manifest_path: &Path) -> PathBuf {
+    let mut name: OsString = manifest_path.as_os_str().to_owned();
+    name.push(".assets");
+    PathBuf::from(name)
+}
+
+fn object_path(store: &Path, digest: &str) -> PathBuf {
+    store.join("sha256").join(&digest[..2]).join(digest)
+}
+
+fn write_object(store: &Path, object: &AssetObject) -> Result<(), ProjectError> {
+    let actual = sha256_hex(&object.bytes);
+    if !is_sha256(&object.sha256) || actual != object.sha256 {
+        return Err(ProjectError::AssetHashMismatch {
+            expected: object.sha256.clone(),
+            actual,
+        });
+    }
+    let destination = object_path(store, &object.sha256);
+    if destination.exists() {
+        let existing = fs::read(&destination).map_err(|source| io_error(&destination, source))?;
+        let actual = sha256_hex(&existing);
+        if actual != object.sha256 {
+            return Err(ProjectError::AssetHashMismatch {
+                expected: object.sha256.clone(),
+                actual,
+            });
+        }
+        return Ok(());
+    }
+
+    let parent = destination.parent().expect("object path has parent");
+    fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+    let mut temp_name = destination.as_os_str().to_owned();
+    temp_name.push(format!(".{}.tmp", Uuid::new_v4()));
+    let temporary = PathBuf::from(temp_name);
+    let result = (|| -> Result<(), ProjectError> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|source| io_error(&temporary, source))?;
+        file.write_all(&object.bytes)
+            .map_err(|source| io_error(&temporary, source))?;
+        file.sync_all()
+            .map_err(|source| io_error(&temporary, source))?;
+        fs::rename(&temporary, &destination).map_err(|source| io_error(&destination, source))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn verify_object(store: &Path, digest: &str, expected_length: u64) -> Result<(), ProjectError> {
+    let path = object_path(store, digest);
+    let metadata = fs::metadata(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ProjectError::MissingAssetObject(digest.to_owned())
+        } else {
+            io_error(&path, error)
+        }
+    })?;
+    if metadata.len() != expected_length {
+        return Err(ProjectError::InvalidProject(format!(
+            "object {digest} has length {}, expected {expected_length}",
+            metadata.len()
+        )));
+    }
+    let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
+    let actual = sha256_hex(&bytes);
+    if actual != digest {
+        return Err(ProjectError::AssetHashMismatch {
+            expected: digest.to_owned(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
+fn verify_project_objects(path: &Path, project: &ProjectDocument) -> Result<(), ProjectError> {
+    let store = asset_store_path(path);
+    for GeometryAsset {
+        source_sha256,
+        source_byte_length,
+        mesh_sha256,
+        mesh_byte_length,
+        ..
+    } in &project.geometry_assets
+    {
+        verify_object(&store, source_sha256, *source_byte_length)?;
+        verify_object(&store, mesh_sha256, *mesh_byte_length)?;
+    }
+    for lineage in &project.import_lineages {
+        verify_object(&store, &lineage.source_sha256, lineage.source_byte_length)?;
+    }
+    Ok(())
+}
+
+/// Publish immutable source/mesh objects first and commit the JSON manifest last.
+pub fn save_project_with_assets(
+    path: &Path,
+    project: &ProjectDocument,
+    objects: &[AssetObject],
+) -> Result<(), ProjectError> {
+    save_project_with_assets_from(path, project, objects, None)
+}
+
+/// Save a manifest and staged objects, copying any still-referenced immutable
+/// objects from an existing project sidecar when creating a Save As copy.
+pub fn save_project_with_assets_from(
+    path: &Path,
+    project: &ProjectDocument,
+    objects: &[AssetObject],
+    source_project: Option<&Path>,
+) -> Result<(), ProjectError> {
+    validate_project(project)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+
+    let store = asset_store_path(path);
+    for object in objects {
+        write_object(&store, object)?;
+    }
+
+    if let Some(source_path) = source_project {
+        let source_store = asset_store_path(source_path);
+        for asset in &project.geometry_assets {
+            for (digest, byte_length) in [
+                (&asset.source_sha256, asset.source_byte_length),
+                (&asset.mesh_sha256, asset.mesh_byte_length),
+            ] {
+                let destination = object_path(&store, digest);
+                if !destination.exists() {
+                    verify_object(&source_store, digest, byte_length)?;
+                    let bytes = fs::read(object_path(&source_store, digest))
+                        .map_err(|source| io_error(&object_path(&source_store, digest), source))?;
+                    write_object(
+                        &store,
+                        &AssetObject {
+                            sha256: digest.clone(),
+                            bytes,
+                        },
+                    )?;
+                }
+            }
+        }
+        for lineage in &project.import_lineages {
+            let digest = &lineage.source_sha256;
+            let destination = object_path(&store, digest);
+            if !destination.exists() {
+                verify_object(&source_store, digest, lineage.source_byte_length)?;
+                let bytes = fs::read(object_path(&source_store, digest))
+                    .map_err(|source| io_error(&object_path(&source_store, digest), source))?;
+                write_object(
+                    &store,
+                    &AssetObject {
+                        sha256: digest.clone(),
+                        bytes,
+                    },
+                )?;
+            }
+        }
+    }
+    verify_project_objects(path, project)?;
+
+    let serialized = serde_json::to_vec_pretty(project)?;
+    if serialized.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(ProjectError::InvalidProject(
+            "manifest exceeds 64 MiB".to_owned(),
+        ));
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| ProjectError::InvalidProject("project path has no file name".to_owned()))?
+        .to_string_lossy();
+    let temp_path = parent.join(format!(".{name}.{}.tmp", Uuid::new_v4()));
+    let result = (|| -> Result<(), ProjectError> {
+        let mut file = File::create(&temp_path).map_err(|source| io_error(&temp_path, source))?;
+        file.write_all(&serialized)
+            .map_err(|source| io_error(&temp_path, source))?;
+        file.sync_all()
+            .map_err(|source| io_error(&temp_path, source))?;
+        fs::rename(&temp_path, path).map_err(|source| io_error(path, source))?;
+        if let Ok(directory) = File::open(parent) {
+            directory
+                .sync_all()
+                .map_err(|source| io_error(parent, source))?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
+pub fn save_project(path: &Path, project: &ProjectDocument) -> Result<(), ProjectError> {
+    save_project_with_assets(path, project, &[])
+}
+
+pub fn load_project(path: &Path) -> Result<ProjectDocument, ProjectError> {
+    let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err(ProjectError::InvalidProject(
+            "manifest exceeds 64 MiB".to_owned(),
+        ));
+    }
+    let contents = fs::read_to_string(path).map_err(|source| io_error(path, source))?;
+    let project = deserialize_project(&contents)?;
+    verify_project_objects(path, &project)?;
+    Ok(project)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mecha_domain::{
+        AssemblyBody, AssemblyJoint, Component, GeometryAsset, GeometryFormat, JointType,
+        LengthUnit, ReferenceFrame, UpAxis,
+    };
+
+    fn temp_path() -> PathBuf {
+        std::env::temp_dir().join(format!("mechalab-{}.json", Uuid::new_v4()))
+    }
+
+    fn asset_fixture() -> (GeometryAsset, Vec<AssetObject>) {
+        let source = AssetObject::from_bytes(b"source-data".to_vec());
+        let mesh = AssetObject::from_bytes(b"mesh-data".to_vec());
+        let asset = GeometryAsset {
+            id: Uuid::new_v4(),
+            name: "Part".into(),
+            source_file_name: "part.obj".into(),
+            source_format: GeometryFormat::Obj,
+            source_sha256: source.sha256.clone(),
+            source_byte_length: source.bytes.len() as u64,
+            mesh_sha256: mesh.sha256.clone(),
+            mesh_byte_length: mesh.bytes.len() as u64,
+            vertex_count: 3,
+            index_count: 3,
+            source_unit: LengthUnit::Millimeter,
+            source_up_axis: UpAxis::Z,
+            importer: "mecha-import".into(),
+            importer_version: "0.1.0".into(),
+            warnings: vec![],
+        };
+        (asset, vec![source, mesh])
+    }
+
+    #[test]
+    fn v1_migration_preserves_ids_and_adds_empty_v4_records() {
+        let project_id = Uuid::new_v4();
+        let component_id = Uuid::new_v4();
+        let json = format!(
+            r#"{{"format":"mechalab-project","schema_version":1,"project_id":"{project_id}","name":"Legacy","created_at_unix_ms":1,"components":[{{"id":"{component_id}","name":"Base","kind":"placeholder","transform":{{"position_m":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}}}}]}}"#
+        );
+        let project = deserialize_project(&json).expect("migrate v1");
+        assert_eq!(project.schema_version, 4);
+        assert_eq!(project.project_id, project_id);
+        assert_eq!(project.components[0].id, component_id);
+        assert_eq!(project.components[0].parent_component_id, None);
+        assert!(project.bodies.is_empty());
+        assert!(project.geometry_assets.is_empty());
+        assert!(project.import_lineages.is_empty());
+    }
+
+    #[test]
+    fn v2_migration_adds_empty_lineages_and_preserves_existing_records() {
+        let project_id = Uuid::new_v4();
+        let component_id = Uuid::new_v4();
+        let json = format!(
+            r#"{{"format":"mechalab-project","schema_version":2,"project_id":"{project_id}","name":"V2","created_at_unix_ms":1,"components":[{{"id":"{component_id}","name":"Base","kind":"placeholder","transform":{{"position_m":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}},"geometry_asset_id":null}}],"geometry_assets":[],"bodies":[],"reference_frames":[],"joints":[]}}"#
+        );
+        let project = deserialize_project(&json).expect("migrate v2");
+        assert_eq!(project.schema_version, 3);
+        assert_eq!(project.project_id, project_id);
+        assert_eq!(project.components[0].id, component_id);
+        assert_eq!(project.components[0].parent_component_id, None);
+        assert!(project.import_lineages.is_empty());
+    }
+
+    #[test]
+    fn v3_migration_adds_root_parent_references_and_preserves_ids() {
+        let project_id = Uuid::new_v4();
+        let component_id = Uuid::new_v4();
+        let json = format!(
+            r#"{{"format":"mechalab-project","schema_version":3,"project_id":"{project_id}","name":"V3","created_at_unix_ms":1,"components":[{{"id":"{component_id}","name":"Base","kind":"placeholder","transform":{{"position_m":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}},"geometry_asset_id":null}}],"geometry_assets":[],"bodies":[],"reference_frames":[],"joints":[],"import_lineages":[]}}"#
+        );
+        let project = deserialize_project(&json).expect("migrate v3");
+        assert_eq!(project.schema_version, 4);
+        assert_eq!(project.project_id, project_id);
+        assert_eq!(project.components[0].id, component_id);
+        assert_eq!(project.components[0].parent_component_id, None);
+    }
+
+    #[test]
+    fn v2_unknown_field_is_rejected() {
+        let json = r#"{"format":"mechalab-project","schema_version":2,"project_id":"00000000-0000-4000-8000-000000000001","name":"Legacy","created_at_unix_ms":1,"components":[],"geometry_assets":[],"bodies":[],"reference_frames":[],"joints":[],"future":true}"#;
+        assert!(deserialize_project(json).is_err());
+    }
+
+    #[test]
+    fn v1_unknown_field_is_rejected() {
+        let json = r#"{"format":"mechalab-project","schema_version":1,"project_id":"00000000-0000-4000-8000-000000000001","name":"Legacy","created_at_unix_ms":1,"components":[],"future":true}"#;
+        assert!(deserialize_project(json).is_err());
+    }
+
+    #[test]
+    fn assembly_validation_requires_ground_and_owned_reference_frames() {
+        let mut project = ProjectDocument::new("Rover");
+        let a = Component::placeholder("Ground");
+        let b = Component::placeholder("Link");
+        let body_a = AssemblyBody::new("Ground", a.id, true);
+        let body_b = AssemblyBody::new("Link", b.id, false);
+        let frame_a = ReferenceFrame::new("A", body_a.id, Transform::identity());
+        let frame_b = ReferenceFrame::new("B", body_b.id, Transform::identity());
+        let joint = AssemblyJoint::new(
+            "Hinge",
+            JointType::Revolute,
+            body_a.id,
+            body_b.id,
+            frame_a.id,
+            frame_b.id,
+        );
+        project.components.extend([a, b]);
+        project.bodies.extend([body_a, body_b]);
+        project.reference_frames.extend([frame_a, frame_b]);
+        project.joints.push(joint);
+        validate_project(&project).expect("valid assembly graph");
+    }
+
+    #[test]
+    fn sidecar_assets_round_trip_and_hashes_are_checked() {
+        let path = temp_path();
+        let mut project = ProjectDocument::new("Asset test");
+        let (asset, objects) = asset_fixture();
+        let component = Component::imported_part("Part", asset.id, Transform::identity());
+        let body = AssemblyBody::new("Part", component.id, true);
+        project.components.push(component);
+        project.geometry_assets.push(asset.clone());
+        project.bodies.push(body.clone());
+        project.reference_frames.push(ReferenceFrame::new(
+            "Origin",
+            body.id,
+            Transform::identity(),
+        ));
+        save_project_with_assets(&path, &project, &objects).expect("save assets");
+        assert_eq!(load_project(&path).expect("load assets"), project);
+
+        let object = object_path(&asset_store_path(&path), &asset.source_sha256);
+        fs::write(&object, vec![b'x'; asset.source_byte_length as usize])
+            .expect("tamper with same-length content");
+        assert!(matches!(
+            load_project(&path),
+            Err(ProjectError::AssetHashMismatch { .. })
+        ));
+        fs::remove_file(&path).unwrap();
+        let _ = fs::remove_dir_all(asset_store_path(&path));
+    }
+
+    #[test]
+    fn manifest_is_not_created_when_sidecar_objects_are_missing() {
+        let path = temp_path();
+        let mut project = ProjectDocument::new("Missing object");
+        let (asset, _) = asset_fixture();
+        let component = Component::imported_part("Part", asset.id, Transform::identity());
+        let body = AssemblyBody::new("Part", component.id, true);
+        project.components.push(component);
+        project.geometry_assets.push(asset);
+        project.bodies.push(body.clone());
+        project.reference_frames.push(ReferenceFrame::new(
+            "Origin",
+            body.id,
+            Transform::identity(),
+        ));
+        assert!(matches!(
+            save_project(&path, &project),
+            Err(ProjectError::MissingAssetObject(_))
+        ));
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(asset_store_path(&path));
+    }
+
+    #[test]
+    fn v1_starter_project_migrates() {
+        let contents = include_str!("../../../examples/desktop-foundation/sample-project.json");
+        let project = deserialize_project(contents).expect("migrate starter");
+        assert_eq!(project.schema_version, 4);
+        assert_eq!(project.name, "Starter Rover");
+    }
+}

@@ -11,10 +11,12 @@ This avoids premature microservices and keeps memory/process overhead under cont
 ```text
 Desktop UI (egui/eframe)
         |
-Application services / command dispatch
+mecha-application (document commands / session)
         |
-Project + document model + stable IDs + transactions
-        |
+mecha-domain + mecha-project (v2 model / validation / sidecar persistence)
+
+mecha-import (STEP / OBJ / STL / glTF / GLB readers)
+mecha-kinematics (deterministic mobility / linkage analysis)
 Capability registry / plugin host
         |
 +--------------------- Engineering capabilities --------------------+
@@ -53,6 +55,8 @@ Backend-native handles are opaque and transient. Persistent identity belongs to 
 - Mobility/DOF analysis.
 - Position constraint solving and motion drivers.
 
+Schema v2 persists rigid bodies, body-local reference frames, and fixed/revolute/prismatic/cylindrical/universal/spherical joints. The Assembly Workbench maps the saved graph to the deterministic nominal mobility service; the Kinematics Workbench remains a standalone four-bar position calculator. General geometric 3D constraint solving and motion are not yet implemented. See [KINEMATICS.md](../specifications/KINEMATICS.md) and [PROJECT_SCHEMA_V2.md](../specifications/PROJECT_SCHEMA_V2.md).
+
 ### Physics/dynamics own
 - Runtime body state.
 - Contact and force integration.
@@ -63,6 +67,8 @@ A CAD assembly constraint is not automatically a physical joint implementation. 
 
 ### Integrations own
 - Format-specific parsing and conversion.
+
+The `mecha-import` crate currently supports OBJ, STL, glTF, and GLB in the default build, plus optional OCCT-backed STEP import on Linux. It preserves original source bytes and emits normalized triangle-mesh representations. See [IMPORT_FORMATS.md](../specifications/IMPORT_FORMATS.md).
 - External process lifecycle.
 - Protocol negotiation.
 - Mapping external identifiers to MechaLab stable IDs.
@@ -95,13 +101,15 @@ The UI thread must not block on CAD import, IPC, or solver steps. Data crossing 
 
 ## 6. Data flow
 
-1. A user action becomes an application command.
-2. The command is validated against the current document and capabilities.
-3. A transaction updates document state.
-4. Changed components invalidate only dependent caches.
-5. Engineering services receive immutable snapshots or explicit commands.
-6. Results return with project ID, model ID, simulation time, and version metadata.
+1. A user action becomes a typed application command.
+2. The command supplies the document revision it observed; stale revisions are rejected.
+3. The application layer applies the command to a candidate document and validates the complete candidate.
+4. Only a valid candidate is committed; the revision advances and an inverse command enters bounded undo history.
+5. Undo/redo use the same validation-and-commit path.
+6. Background readers and writers receive immutable document snapshots; a successful save marks the exact snapshot as the savepoint.
 7. The UI displays state and diagnostics without becoming the source of truth.
+
+The first implementation supports project rename, component add/remove/rename, and component transform replacement. The command/session implementation is in the `mecha-application` crate; its exact semantics and limitations are documented in [Document Commands](../specifications/DOCUMENT_COMMANDS.md).
 
 ## 7. Failure boundaries
 
@@ -111,9 +119,24 @@ The UI thread must not block on CAD import, IPC, or solver steps. Data crossing 
 - Incomplete or stale simulation outputs must be marked as such.
 - Failed project migrations must preserve the original file and provide a backup/recovery path.
 
-## 8. Related documents
+## 8. Optional MCP and external automation
+
+MCP is an optional application-boundary adapter for external automation clients, not a domain-layer dependency or built-in AI feature. The desktop process owns the active in-memory project and is the single writer for document changes. The UI and any future MCP adapter use the same stable application services, typed commands, validation, transaction manager, revision checks, and undo/redo path.
+
+When implemented, the preferred topology is a separate optional MCP bridge connected to the desktop through authenticated local IPC. This can allow standard stdio clients and an opt-in Streamable HTTP endpoint to reach the same active document without exposing GUI internals or creating a second document copy. Local HTTP binds to loopback only by default; remote access requires a separate security design.
+
+MechaLab does not bundle an AI assistant, agent runtime, or model-provider integration. External clients are independently selected and operated by users. MCP implementation is deferred until the relevant application and engineering APIs are stable; it must not block core engineering work. See [MCP Server and External Automation](../specifications/MCP_SERVER.md) and [ADR-0010](ADR-0010-mcp-server-and-live-document-control.md).
+
+## 9. Related documents
+
+- [Geometry asset lifecycle and import transactions](../specifications/GEOMETRY_ASSETS.md)
+- [Kinematics and assembly analysis](../specifications/KINEMATICS.md)
+- [Engineering assistance interface](../specifications/ENGINEERING_ASSISTANCE.md)
+- [ADR-0011 — geometry assets and import transactions](ADR-0011-geometry-assets-and-import-transactions.md)
+- [ADR-0012 — deterministic kinematics services](ADR-0012-deterministic-kinematics-services.md)
 
 - [Decision register](DECISIONS.md)
+- [Document commands and transaction contract](../specifications/DOCUMENT_COMMANDS.md)
 - [Engineering data model](../specifications/ENGINEERING_MODEL.md)
 - [Plugin system](../specifications/PLUGIN_SYSTEM.md)
 - [Simulation architecture](../specifications/SIMULATION.md)

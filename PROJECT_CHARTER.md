@@ -22,7 +22,7 @@ An existing robotics environment and intended eventual game. MechaLab should exp
 
 ## 3. Product goals
 
-1. A native, Linux-first desktop application designed for low-end computers.
+1. A native desktop application designed for low-end computers, with Ubuntu as the first development and validation distribution.
 2. Reliable project creation, saving, migration, and asset management.
 3. Geometry import and inspection before advanced parametric authoring.
 4. A mechanical assembly graph with explicit bodies, reference frames, joints, and constraints.
@@ -33,6 +33,7 @@ An existing robotics environment and intended eventual game. MechaLab should exp
 9. Co-simulation with external domain engines through explicit time, unit, and signal contracts.
 10. Traceable validation findings and repeatable simulation results.
 11. Export paths suitable for AgriRobot.
+12. Provide an optional, documented MCP interface for independent external automation tools and MCP-compatible clients to access supported MechaLab capabilities.
 
 ## 4. Explicit non-goals for the first release
 
@@ -43,6 +44,9 @@ An existing robotics environment and intended eventual game. MechaLab should exp
 - Running every solver and plugin in memory at all times.
 - Supporting arbitrary third-party native plugins as sandboxed code.
 - Guaranteeing physically accurate results without validated component data and solver verification.
+- Bundling a first-party AI assistant, agent runtime, model router, or model-provider integration.
+- Requiring AI software or an MCP client to use the core application.
+- Exposing a user's desktop session through an unauthenticated public network listener.
 
 ## 5. Operating constraints
 
@@ -50,10 +54,10 @@ An existing robotics environment and intended eventual game. MechaLab should exp
 The initial design target is a machine with approximately 4 GB RAM and integrated graphics. This is a design constraint, not a verified performance claim. A named reference machine and repeatable benchmark suite must be recorded before any performance target is called achieved.
 
 ### Platform
-Linux is the first development and validation platform. Cross-platform design should avoid unnecessary OS-specific assumptions, but Windows support is not a release gate for the first prototype.
+Ubuntu is the first development and validation distribution. Keep platform-specific behavior behind adapters so other Linux distributions and Windows can be supported later; Windows support is not a release gate for the first prototype.
 
 ### Architecture
-Use a modular Rust application with replaceable engineering backends. Begin as a modular monolith; introduce process boundaries only where they provide isolation, compatibility, or independent lifecycle value.
+Use a modular Rust application with replaceable engineering backends. Begin as a modular monolith; introduce process boundaries only where they provide isolation, compatibility, or independent lifecycle value. Keep any future MCP adapter optional and at the application boundary: the desktop owns the active document, while external clients use supported application services. Keep protocol concerns and all AI software outside the engineering core.
 
 ## 6. Success criteria
 
@@ -80,6 +84,7 @@ The project is successful only when this workflow is reproducible from a saved p
 - **Replaceable engines:** isolate geometry, physics, electrical, and external simulation backends.
 - **Reproducibility:** record initial conditions, parameters, versions, solver settings, and seeds.
 - **Fail safely:** invalid data or a failed plugin must not silently corrupt a project.
+- **Open integration ecosystem:** support independent third-party automation clients through documented, versioned interfaces with explicit permissions. No first-party AI is implied.
 - **Evidence before claims:** distinguish prototype support, validated behavior, and planned capability.
 
 ## 8. Definition of a completed feature

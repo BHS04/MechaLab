@@ -1,0 +1,25 @@
+[package]
+name = "mechalab-desktop"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Native desktop shell for MechaLab"
+
+[[bin]]
+name = "mechalab"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+mecha-application = { path = "../../crates/application" }
+mecha-domain = { path = "../../crates/domain" }
+mecha-kinematics = { path = "../../crates/kinematics" }
+mecha-import = { path = "../../crates/import" }
+mecha-project = { path = "../../crates/project" }
+rfd.workspace = true
+uuid.workspace = true
+
+[features]
+default = []
+step-import = ["mecha-import/step-import"]
+step-xcaf-native-helper = ["mecha-import/step-xcaf-native-helper"]

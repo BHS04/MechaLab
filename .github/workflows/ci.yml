@@ -1,0 +1,67 @@
+name: Rust CI
+
+on:
+  push:
+    branches:
+      - main
+      - "work/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Format, lint, and test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libssl-dev \
+            pkg-config \
+            libocct-data-exchange-dev \
+            libocct-ocaf-dev \
+            libocct-modeling-algorithms-dev \
+            libocct-modeling-data-dev \
+            libocct-foundation-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run library tests
+        run: cargo test --workspace --exclude mechalab-desktop
+
+      - name: Check STEP assembly metadata proof of concept
+        run: cargo test -p mecha-import --features step-assembly-poc --test step_assembly_poc
+
+      - name: Check STEP XCAF helper protocol decoder
+        run: cargo test -p mecha-import --features step-xcaf-protocol-poc
+
+      - name: Build and exercise native STEP XCAF helper
+        run: cargo test -p mecha-import --features step-xcaf-native-helper bundled_native_helper_
+
+      - name: Check desktop binary
+        run: cargo check -p mechalab-desktop
+
+      - name: Check desktop with native STEP XCAF helper
+        run: cargo check -p mechalab-desktop --features step-xcaf-native-helper

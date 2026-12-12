@@ -66,6 +66,26 @@ Use a versioned native project directory/package with a human-readable manifest 
 
 Design for approximately 4 GB RAM and integrated graphics. Lazy-load engines, use simplified collision geometry, bound caches and telemetry, and measure on a named reference machine. Do not claim support based on developer workstation tests alone.
 
+## ADR-0010 — Optional MCP interface for external automation
+
+**Status:** Accepted product direction; implementation deferred until core APIs are stable.
+
+MCP is an optional external integration adapter for independent automation clients, not a built-in AI feature. The desktop remains usable without MCP or AI software. MCP may expose stable application services over a live-document bridge; mutations must use the same validated, revision-aware transaction path as desktop operations. Protocol implementation must not block CAD, assembly, simulation, validation, or other core milestones.
+
+See [ADR-0010 — optional MCP interface](ADR-0010-mcp-server-and-live-document-control.md) and [MCP Server Specification](../specifications/MCP_SERVER.md).
+
+## ADR-0011 — Immutable geometry assets and manifest-last import transactions
+
+**Status:** Partially implemented: schema v2, content-addressed JSON sidecar, source/mesh digest verification, manifest-last save, Save As object copy, and v1 migration exist. A persistent recovery journal, writer arbitration, archive packaging, and orphan garbage collection remain open.
+
+See [ADR-0011](ADR-0011-geometry-assets-and-import-transactions.md), [Geometry Asset Lifecycle](../specifications/GEOMETRY_ASSETS.md), [Project Schema v2](../specifications/PROJECT_SCHEMA_V2.md), and [Import Formats](../specifications/IMPORT_FORMATS.md).
+
+## ADR-0012 — Deterministic kinematics services
+
+**Status:** Accepted for the first numerical slice.
+
+Implement backend-independent mobility analysis and planar linkage position solving as deterministic engineering services, separate from physics and any model runtime. See [ADR-0012](ADR-0012-deterministic-kinematics-services.md) and the [kinematics specification](../specifications/KINEMATICS.md).
+
 ## Open decisions
 
 - Which Truck operations and STEP cases are sufficiently robust for the first release?
@@ -74,4 +94,6 @@ Design for approximately 4 GB RAM and integrated graphics. Lazy-load engines, us
 - What constraint solver strategy handles closed-loop mechanisms?
 - Which MechaSim API/file format can be supported without duplicating its implementation?
 - What is the smallest validated electromechanical co-simulation example?
+- Which body/reference-frame and joint representation should schema v2 persist, and which additional constraint types need general loop closure?
+- Which numerical solver and Jacobian strategy handles redundant and singular closed loops?
 - Which AgriRobot representation and coordinate conventions are actually accepted by that project?

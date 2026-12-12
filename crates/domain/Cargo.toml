@@ -1,0 +1,13 @@
+[package]
+name = "mecha-domain"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Core engineering domain types for MechaLab"
+
+[dependencies]
+serde.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,29 @@
+[package]
+name = "mecha-import"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Interchange geometry import for MechaLab"
+
+[features]
+default = []
+step-import = ["dep:tridi-step"]
+step-assembly-poc = ["dep:stepq"]
+step-xcaf-protocol-poc = ["dep:serde", "dep:serde_json", "dep:libc"]
+step-xcaf-native-helper = ["step-xcaf-protocol-poc"]
+
+[dependencies]
+gltf.workspace = true
+libc = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+mecha-domain = { path = "../domain" }
+sha2.workspace = true
+stl_io.workspace = true
+thiserror.workspace = true
+tobj.workspace = true
+tridi-step = { workspace = true, optional = true }
+stepq = { workspace = true, optional = true }
+
+[build-dependencies]
+cc.workspace = true

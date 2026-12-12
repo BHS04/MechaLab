@@ -1,0 +1,2319 @@
+use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
+use mecha_application::{
+    DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval, OccurrenceDecision,
+    ReconciliationAction, ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
+    ReconciliationTolerance, apply_reconciliation_preview_with_lineage,
+    build_import_detachment_preview, build_reconciliation_preview,
+};
+use mecha_domain::{
+    AssemblyBody, Component, ImportEntityKind, ImportIdentityStability, JointType, LengthUnit,
+    ProjectDocument, ReferenceFrame, Transform, UpAxis,
+};
+use mecha_import::{
+    ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
+    import_file,
+};
+use mecha_kinematics::{
+    AssemblyBranch, AssemblyModel, Body, FourBarDimensions, FourBarSolution, FourBarSolver, Joint,
+    JointKind, KinematicMode, analyze_mobility,
+};
+use mecha_project::{
+    AssetObject, load_project, normalize_project_path, save_project_with_assets_from,
+};
+use rfd::FileDialog;
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+enum ProjectTaskResult {
+    OpenPathSelected(Option<PathBuf>),
+    SavePathSelected(Option<PathBuf>),
+    Saved {
+        path: PathBuf,
+        snapshot: DocumentSnapshot,
+        result: Result<(), String>,
+    },
+    Opened {
+        path: PathBuf,
+        result: Result<ProjectDocument, String>,
+    },
+    ImportPathSelected(Option<PathBuf>),
+    Imported {
+        path: PathBuf,
+        result: Result<(ImportResult, Option<ImportedAssembly>), String>,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum PendingDocumentAction {
+    NewProject,
+    OpenProject,
+}
+
+#[derive(Clone, Copy)]
+enum UnsavedDialogChoice {
+    Save,
+    Discard,
+    Cancel,
+}
+
+struct PendingReconciliationReview {
+    path: PathBuf,
+    import: ImportResult,
+    /// None creates a new lineage; Some updates only the selected lineage.
+    lineage_id: Option<Uuid>,
+    lineage_name: String,
+    /// Explicitly detach source ownership while retaining the native components.
+    detached_component_ids: Vec<Uuid>,
+    assembly: ImportedAssembly,
+    decisions: Vec<OccurrenceDecision>,
+    preview: ReconciliationPreview,
+    error: Option<String>,
+}
+
+struct MechaLabApp {
+    session: DocumentSession,
+    project_name_input: String,
+    current_file: Option<PathBuf>,
+    selected_component: Option<Uuid>,
+    status: String,
+    busy: bool,
+    show_unsaved_dialog: bool,
+    pending_document_action: Option<PendingDocumentAction>,
+    task_tx: Sender<ProjectTaskResult>,
+    task_rx: Receiver<ProjectTaskResult>,
+    show_kinematics_workbench: bool,
+    four_bar_lengths_mm: [f64; 4],
+    four_bar_input_angle_deg: f64,
+    four_bar_branch: AssemblyBranch,
+    staged_asset_objects: Vec<AssetObject>,
+    show_import_settings: bool,
+    pending_import_path: Option<PathBuf>,
+    import_unit: LengthUnit,
+    import_up_axis: UpAxis,
+    pending_reconciliation: Option<PendingReconciliationReview>,
+    show_assembly_workbench: bool,
+    assembly_component_id: Option<Uuid>,
+    assembly_frame_body_id: Option<Uuid>,
+    assembly_frame_name: String,
+    assembly_frame_offset_mm: [f64; 3],
+    assembly_joint_name: String,
+    assembly_joint_body_a: Option<Uuid>,
+    assembly_joint_body_b: Option<Uuid>,
+    assembly_joint_frame_a: Option<Uuid>,
+    assembly_joint_frame_b: Option<Uuid>,
+    assembly_joint_type: JointType,
+    assembly_mode: KinematicMode,
+}
+
+impl Default for MechaLabApp {
+    fn default() -> Self {
+        let project = ProjectDocument::new("Untitled Project");
+        let session = DocumentSession::new_clean(project.clone())
+            .expect("a new empty project must satisfy the project schema");
+        let (task_tx, task_rx) = mpsc::channel();
+
+        Self {
+            project_name_input: project.name.clone(),
+            session,
+            current_file: None,
+            selected_component: None,
+            status: "Ready. Create a project or open an existing project.".to_owned(),
+            busy: false,
+            show_unsaved_dialog: false,
+            pending_document_action: None,
+            task_tx,
+            task_rx,
+            show_kinematics_workbench: false,
+            four_bar_lengths_mm: [100.0, 40.0, 90.0, 80.0],
+            four_bar_input_angle_deg: 60.0,
+            four_bar_branch: AssemblyBranch::PositiveNormal,
+            staged_asset_objects: Vec::new(),
+            show_import_settings: false,
+            pending_import_path: None,
+            import_unit: LengthUnit::Unknown,
+            import_up_axis: UpAxis::Z,
+            pending_reconciliation: None,
+            show_assembly_workbench: false,
+            assembly_component_id: None,
+            assembly_frame_body_id: None,
+            assembly_frame_name: "Mating frame".to_owned(),
+            assembly_frame_offset_mm: [0.0, 0.0, 0.0],
+            assembly_joint_name: "Joint".to_owned(),
+            assembly_joint_body_a: None,
+            assembly_joint_body_b: None,
+            assembly_joint_frame_a: None,
+            assembly_joint_frame_b: None,
+            assembly_joint_type: JointType::Revolute,
+            assembly_mode: KinematicMode::Spatial,
+        }
+    }
+}
+
+impl MechaLabApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        Self::default()
+    }
+
+    fn request_document_action(&mut self, action: PendingDocumentAction) {
+        if self.busy || self.pending_reconciliation.is_some() {
+            return;
+        }
+
+        if self.session.is_dirty() {
+            self.pending_document_action = Some(action);
+            self.show_unsaved_dialog = true;
+            return;
+        }
+
+        self.execute_document_action(action);
+    }
+
+    fn execute_document_action(&mut self, action: PendingDocumentAction) {
+        match action {
+            PendingDocumentAction::NewProject => self.create_new_project(),
+            PendingDocumentAction::OpenProject => self.choose_open_file(),
+        }
+    }
+
+    fn create_new_project(&mut self) {
+        let project = ProjectDocument::new(self.project_name_input.clone());
+        match DocumentSession::new_unsaved(project) {
+            Ok(session) => {
+                self.session = session;
+                self.current_file = None;
+                self.selected_component = None;
+                self.staged_asset_objects.clear();
+                self.status = format!("Created new project: {}", self.session.document().name);
+            }
+            Err(error) => {
+                self.status = format!("Could not create project session: {error}");
+            }
+        }
+    }
+
+    fn add_placeholder(&mut self) {
+        let next_number = self.session.document().components.len() + 1;
+        let component = Component::placeholder(format!("Component {next_number}"));
+        let result = self.session.execute(
+            DocumentCommand::AddComponent {
+                component: component.clone(),
+                index: None,
+            },
+            self.session.revision(),
+        );
+
+        match result {
+            Ok(receipt) if receipt.changed => {
+                self.selected_component = Some(component.id);
+                self.status = format!("{}. No CAD geometry is attached yet.", receipt.command);
+            }
+            Ok(_) => {
+                self.status = "The component command made no document change.".to_owned();
+            }
+            Err(error) => {
+                self.status = format!("Could not add component: {error}");
+            }
+        }
+    }
+
+    fn undo_document_command(&mut self) {
+        if self.busy {
+            return;
+        }
+
+        match self.session.undo(self.session.revision()) {
+            Ok(receipt) => {
+                self.retain_valid_selection();
+                self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+            }
+            Err(error) => self.status = format!("Undo failed: {error}"),
+        }
+    }
+
+    fn redo_document_command(&mut self) {
+        if self.busy {
+            return;
+        }
+
+        match self.session.redo(self.session.revision()) {
+            Ok(receipt) => {
+                self.retain_valid_selection();
+                self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+            }
+            Err(error) => self.status = format!("Redo failed: {error}"),
+        }
+    }
+
+    fn retain_valid_selection(&mut self) {
+        if self.selected_component.is_some_and(|selected_id| {
+            !self
+                .session
+                .document()
+                .components
+                .iter()
+                .any(|component| component.id == selected_id)
+        }) {
+            self.selected_component = None;
+        }
+    }
+
+    fn save_current_project(&mut self) {
+        if self.busy {
+            return;
+        }
+
+        if let Some(path) = self.current_file.clone() {
+            self.start_save_worker(path);
+        } else {
+            self.choose_save_file();
+        }
+    }
+
+    fn choose_save_as_file(&mut self) {
+        if !self.busy {
+            self.choose_save_file();
+        }
+    }
+
+    fn choose_save_file(&mut self) {
+        let current_file = self.current_file.clone();
+        let task_tx = self.task_tx.clone();
+
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-save-dialog".to_owned())
+            .spawn(move || {
+                let mut dialog = FileDialog::new()
+                    .set_title("Save MechaLab Project")
+                    .add_filter("MechaLab project (*.json)", &["json"]);
+
+                if let Some(directory) = current_file
+                    .as_ref()
+                    .and_then(|path| path.parent())
+                    .filter(|directory| directory.is_dir())
+                {
+                    dialog = dialog.set_directory(directory);
+                }
+
+                let suggested_name = current_file
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "project.json".to_owned());
+
+                let selected = dialog.set_file_name(suggested_name).save_file();
+                let _ = task_tx.send(ProjectTaskResult::SavePathSelected(selected));
+            });
+
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.show_unsaved_dialog = false;
+                self.status = "Waiting for save location...".to_owned();
+            }
+            Err(error) => {
+                self.status = format!("Could not start save dialog: {error}");
+                self.restore_unsaved_prompt_if_needed();
+            }
+        }
+    }
+
+    fn choose_open_file(&mut self) {
+        let current_file = self.current_file.clone();
+        let task_tx = self.task_tx.clone();
+
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-open-dialog".to_owned())
+            .spawn(move || {
+                let mut dialog = FileDialog::new()
+                    .set_title("Open MechaLab Project")
+                    .add_filter("MechaLab project (*.json)", &["json"]);
+
+                if let Some(directory) = current_file
+                    .as_ref()
+                    .and_then(|path| path.parent())
+                    .filter(|directory| directory.is_dir())
+                {
+                    dialog = dialog.set_directory(directory);
+                }
+
+                let selected = dialog.pick_file();
+                let _ = task_tx.send(ProjectTaskResult::OpenPathSelected(selected));
+            });
+
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.status = "Waiting for project selection...".to_owned();
+            }
+            Err(error) => {
+                self.status = format!("Could not start open dialog: {error}");
+            }
+        }
+    }
+
+    fn start_save_worker(&mut self, path: PathBuf) {
+        let path = match normalize_project_path(path) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = error.to_string();
+                self.restore_unsaved_prompt_if_needed();
+                return;
+            }
+        };
+
+        let display_path = path.display().to_string();
+        let snapshot = self.session.snapshot();
+        let project_snapshot = snapshot.document().clone();
+        let staged_asset_objects = self.staged_asset_objects.clone();
+        let source_project_path = self.current_file.clone();
+        let task_tx = self.task_tx.clone();
+
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-project-save".to_owned())
+            .spawn(move || {
+                let result = save_project_with_assets_from(
+                    &path,
+                    &project_snapshot,
+                    &staged_asset_objects,
+                    source_project_path.as_deref(),
+                )
+                .map_err(|error| error.to_string());
+                let _ = task_tx.send(ProjectTaskResult::Saved {
+                    path,
+                    snapshot,
+                    result,
+                });
+            });
+
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.show_unsaved_dialog = false;
+                self.status = format!("Saving project to {display_path}...");
+            }
+            Err(error) => {
+                self.status = format!("Could not start project save worker: {error}");
+                self.restore_unsaved_prompt_if_needed();
+            }
+        }
+    }
+
+    fn choose_import_file(&mut self) {
+        if self.busy {
+            return;
+        }
+        let current_file = self.current_file.clone();
+        let task_tx = self.task_tx.clone();
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-import-dialog".to_owned())
+            .spawn(move || {
+                let mut dialog = FileDialog::new()
+                    .set_title("Import 3D Geometry")
+                    .add_filter(
+                        "Supported 3D models",
+                        &["step", "stp", "obj", "stl", "gltf", "glb"],
+                    );
+                if let Some(directory) = current_file
+                    .as_ref()
+                    .and_then(|path| path.parent())
+                    .filter(|directory| directory.is_dir())
+                {
+                    dialog = dialog.set_directory(directory);
+                }
+                let selected = dialog.pick_file();
+                let _ = task_tx.send(ProjectTaskResult::ImportPathSelected(selected));
+            });
+
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.status = "Waiting for model selection...".to_owned();
+            }
+            Err(error) => {
+                self.status = format!("Could not start import dialog: {error}");
+            }
+        }
+    }
+
+    fn start_import_worker(&mut self) {
+        let Some(path) = self.pending_import_path.take() else {
+            self.status = "No model file is selected.".to_owned();
+            self.show_import_settings = false;
+            return;
+        };
+        let options = ImportOptions {
+            source_unit: self.import_unit,
+            source_up_axis: self.import_up_axis,
+        };
+        let display_path = path.display().to_string();
+        let task_tx = self.task_tx.clone();
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-model-import".to_owned())
+            .spawn(move || {
+                let result = {
+                    #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+                    {
+                        let is_step = path
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .is_some_and(|extension| {
+                                extension.eq_ignore_ascii_case("step")
+                                    || extension.eq_ignore_ascii_case("stp")
+                            });
+                        if is_step {
+                            (|| {
+                                let metadata = std::fs::metadata(&path)
+                                    .map_err(|error| error.to_string())?;
+                                if metadata.len() > mecha_import::MAX_SOURCE_BYTES {
+                                    return Err(format!(
+                                        "STEP source exceeds the {} byte import limit",
+                                        mecha_import::MAX_SOURCE_BYTES
+                                    ));
+                                }
+                                let source_bytes =
+                                    std::fs::read(&path).map_err(|error| error.to_string())?;
+                                let source_file_name = path
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or("source.step");
+                                let (import, assembly) =
+                                    mecha_import::step_xcaf_protocol::import_step_xcaf_with_bundled_helper(
+                                        &path,
+                                        source_bytes,
+                                        source_file_name,
+                                        Duration::from_secs(120),
+                                        mecha_import::step_xcaf_protocol::StepXcafProtocolLimits::default(),
+                                    )
+                                    .map_err(|error| error.to_string())?;
+                                Ok((import, Some(assembly)))
+                            })()
+                        } else {
+                            import_file(&path, options)
+                                .map(|import| (import, None))
+                                .map_err(|error| error.to_string())
+                        }
+                    }
+                    #[cfg(not(all(feature = "step-xcaf-native-helper", target_os = "linux")))]
+                    {
+                        import_file(&path, options)
+                            .map(|import| (import, None))
+                            .map_err(|error| error.to_string())
+                    }
+                };
+                let _ = task_tx.send(ProjectTaskResult::Imported { path, result });
+            });
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.show_import_settings = false;
+                self.status = format!("Importing geometry from {display_path}...");
+            }
+            Err(error) => {
+                self.status = format!("Could not start geometry import worker: {error}");
+            }
+        }
+    }
+
+    fn apply_import_result(
+        &mut self,
+        path: PathBuf,
+        result: ImportResult,
+        source_assembly: Option<ImportedAssembly>,
+    ) {
+        if result.parts.is_empty() {
+            self.status = "The importer returned no usable geometry.".to_owned();
+            return;
+        }
+
+        // Interchange formats without a source assembly graph are represented
+        // as flat roots. The native XCAF helper can provide a real definition /
+        // occurrence graph; preserve it unchanged for preview and reconciliation.
+        let assembly = source_assembly.unwrap_or_else(|| {
+            let definitions: Vec<_> = result
+                .parts
+                .iter()
+                .enumerate()
+                .map(|(index, part)| ImportedDefinition {
+                    source_id: format!("flat-part:{index}"),
+                    name: part.name.clone(),
+                    kind: mecha_import::ImportedDefinitionKind::Part,
+                    geometry_part_index: Some(index),
+                })
+                .collect();
+            let occurrences: Vec<_> = result
+                .parts
+                .iter()
+                .enumerate()
+                .map(|(index, part)| ImportedOccurrence {
+                    source_id: format!("flat-occurrence:{index}"),
+                    definition_id: format!("flat-part:{index}"),
+                    name: part.name.clone(),
+                    parent_occurrence_id: None,
+                    transform: part.transform.clone(),
+                })
+                .collect();
+            ImportedAssembly {
+                source_document_id: Some(format!("flat:{}", result.source_sha256)),
+                definitions,
+                occurrences,
+            }
+        });
+        let decisions: Vec<_> = assembly
+            .occurrences
+            .iter()
+            .map(|occurrence| OccurrenceDecision {
+                occurrence_id: occurrence.source_id.clone(),
+                target: ReconciliationTarget::AddAsNew,
+            })
+            .collect();
+
+        let reviewed = match build_reconciliation_preview(
+            self.session.document(),
+            &result,
+            &assembly,
+            &decisions,
+            ReconciliationTolerance::default(),
+        ) {
+            Ok(preview) => preview,
+            Err(error) => {
+                self.status = format!("Import preview rejected; project unchanged: {error}");
+                return;
+            }
+        };
+
+        let part_count = result.parts.len();
+        let assembly_has_hierarchy = assembly
+            .occurrences
+            .iter()
+            .any(|occurrence| occurrence.parent_occurrence_id.is_some());
+        self.show_assembly_workbench = false;
+        self.show_kinematics_workbench = false;
+        let lineage_name = path
+            .file_stem()
+            .map(|name| name.to_string_lossy().trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "Imported source".to_owned());
+        self.pending_reconciliation = Some(PendingReconciliationReview {
+            path,
+            import: result,
+            lineage_id: None,
+            lineage_name,
+            detached_component_ids: Vec::new(),
+            assembly,
+            decisions,
+            preview: reviewed,
+            error: None,
+        });
+        self.status = if assembly_has_hierarchy {
+            format!(
+                "Review {} native STEP occurrence(s) across {} definition(s). Nothing has been changed yet.",
+                self.pending_reconciliation
+                    .as_ref()
+                    .map_or(0, |pending| pending.assembly.occurrences.len()),
+                self.pending_reconciliation
+                    .as_ref()
+                    .map_or(0, |pending| pending.assembly.definitions.len())
+            )
+        } else {
+            format!("Review {part_count} flat geometry part(s). Nothing has been changed yet.")
+        };
+    }
+
+    fn refresh_reconciliation_preview(&mut self) {
+        let Some(pending) = self.pending_reconciliation.as_mut() else {
+            return;
+        };
+        match build_reconciliation_preview(
+            self.session.document(),
+            &pending.import,
+            &pending.assembly,
+            &pending.decisions,
+            pending.preview.tolerance,
+        ) {
+            Ok(preview) => {
+                pending.preview = preview;
+                pending.error = None;
+            }
+            Err(error) => pending.error = Some(error.to_string()),
+        }
+    }
+
+    fn apply_pending_reconciliation(&mut self) {
+        let Some(mut pending) = self.pending_reconciliation.take() else {
+            return;
+        };
+        let source_file_name = pending
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "imported-model".to_owned());
+        let expected_revision = self.session.revision();
+
+        let approved_at_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        let approval = ImportLineageApproval {
+            lineage_id: pending.lineage_id.unwrap_or_else(Uuid::new_v4),
+            name: pending.lineage_name.trim().to_owned(),
+            identity_namespace: "mechalab-flat-import-index".to_owned(),
+            identity_contract_version: "1".to_owned(),
+            identity_stability: ImportIdentityStability::SnapshotScoped,
+            detached_component_ids: pending.detached_component_ids.clone(),
+            // The current importer exposes flat mesh records, not a complete
+            // source CAD occurrence tree. Missing records are never removals.
+            snapshot_complete: false,
+            approved_at_unix_ms,
+        };
+        match apply_reconciliation_preview_with_lineage(
+            &mut self.session,
+            expected_revision,
+            &pending.import,
+            &pending.assembly,
+            &pending.preview,
+            &source_file_name,
+            approval,
+        ) {
+            Ok(applied) => {
+                self.staged_asset_objects
+                    .extend(applied.staged_asset_objects);
+                self.selected_component = applied
+                    .added_component_ids
+                    .first()
+                    .or_else(|| applied.updated_component_ids.first())
+                    .copied()
+                    .or(self.selected_component);
+                let warning_count = pending.import.warnings.len()
+                    + pending
+                        .import
+                        .parts
+                        .iter()
+                        .map(|part| part.warnings.len())
+                        .sum::<usize>();
+                self.status = format!(
+                    "Approved import lineage: {}. Applied {} added, {} updated, {} warning(s). Save the project to persist geometry assets and source snapshot.",
+                    pending.lineage_name,
+                    applied.added_component_ids.len(),
+                    applied.updated_component_ids.len(),
+                    warning_count,
+                );
+                if !applied.receipt.changed {
+                    self.status =
+                        "The reviewed import did not change the active project.".to_owned();
+                }
+            }
+            Err(error) => {
+                pending.error = Some(error.to_string());
+                self.status = format!("Import review not applied: {error}");
+                self.pending_reconciliation = Some(pending);
+            }
+        }
+    }
+
+    fn draw_reconciliation_review(&mut self, ctx: &egui::Context) {
+        if self.pending_reconciliation.is_none() {
+            return;
+        }
+
+        let document = self.session.document().clone();
+        let components = document.components.clone();
+        let mut open = true;
+        let mut decisions_changed = false;
+        let mut request_apply = false;
+        let mut cancel = false;
+
+        egui::Window::new("Review imported geometry")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(760.0)
+            .show(ctx, |ui| {
+                let Some(pending) = self.pending_reconciliation.as_mut() else {
+                    return;
+                };
+                ui.label(format!(
+                    "Source: {}",
+                    pending
+                        .path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                ));
+                ui.weak(format!(
+                    "{} occurrence(s). The preview is read-only until Apply is pressed.",
+                    pending.preview.entries.len()
+                ));
+
+                let existing_lineages = document.import_lineages.clone();
+                ui.group(|ui| {
+                    ui.strong("Source lineage");
+                    let selected_text = pending
+                        .lineage_id
+                        .and_then(|id| existing_lineages.iter().find(|lineage| lineage.id == id))
+                        .map(|lineage| format!("Update: {}", lineage.name))
+                        .unwrap_or_else(|| "Create a new import lineage".to_owned());
+                    egui::ComboBox::from_id_salt("import-lineage-target")
+                        .selected_text(selected_text)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_value(
+                                    &mut pending.lineage_id,
+                                    None,
+                                    "Create a new import lineage",
+                                )
+                                .changed()
+                            {
+                                pending.detached_component_ids.clear();
+                                pending.lineage_name = pending
+                                    .path
+                                    .file_stem()
+                                    .map(|name| name.to_string_lossy().trim().to_owned())
+                                    .filter(|name| !name.is_empty())
+                                    .unwrap_or_else(|| "Imported source".to_owned());
+                                pending.error = None;
+                            }
+                            for lineage in &existing_lineages {
+                                if ui
+                                    .selectable_value(
+                                        &mut pending.lineage_id,
+                                        Some(lineage.id),
+                                        format!(
+                                            "Update: {} (revision {})",
+                                            lineage.name, lineage.approved_revision
+                                        ),
+                                    )
+                                    .changed()
+                                {
+                                    pending.lineage_name = lineage.name.clone();
+                                    pending.detached_component_ids.clear();
+                                    pending.error = None;
+                                }
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label("Lineage name");
+                        if ui.text_edit_singleline(&mut pending.lineage_name).changed() {
+                            pending.error = None;
+                        }
+                    });
+                    if pending.lineage_name.trim().is_empty() {
+                        ui.colored_label(Color32::LIGHT_RED, "A lineage name is required.");
+                    }
+                    ui.small("Identity policy: snapshot-scoped source IDs. This importer does not guarantee stable IDs across CAD edits.");
+                    ui.small("Snapshot completeness: incomplete. Missing source records are candidates for detachment only; they are never deleted automatically.");
+                });
+
+                let selected_component_ids: Vec<Uuid> = pending
+                    .decisions
+                    .iter()
+                    .filter_map(|decision| match decision.target {
+                        ReconciliationTarget::ExistingComponent(component_id) => Some(component_id),
+                        ReconciliationTarget::AddAsNew => None,
+                    })
+                    .collect();
+                let detachment_candidates = pending
+                    .lineage_id
+                    .map(|lineage_id| {
+                        build_import_detachment_preview(
+                            &document,
+                            lineage_id,
+                            &selected_component_ids,
+                        )
+                    })
+                    .unwrap_or_default();
+
+                if !detachment_candidates.is_empty() {
+                    ui.group(|ui| {
+                        ui.strong("Previously managed components absent from this mapping");
+                        ui.label("This flat preview is incomplete: an absent occurrence is not proof that the CAD source deleted it. Inspect the source before approving a detachment.");
+                        ui.label("Detachment removes only source ownership; it keeps the component, geometry, rigid body, frames, joints, and user edits.");
+                        for candidate in &detachment_candidates {
+                            let mut checked = pending
+                                .detached_component_ids
+                                .contains(&candidate.component_id);
+                            let label = format!(
+                                "Detach {} [{}] — {} body, {} frame, {} joint(s)",
+                                candidate.component_name,
+                                &candidate.component_id.to_string()[..8],
+                                candidate.body_count,
+                                candidate.frame_count,
+                                candidate.joint_count
+                            );
+                            if ui.checkbox(&mut checked, label).changed() {
+                                if checked {
+                                    if !pending
+                                        .detached_component_ids
+                                        .contains(&candidate.component_id)
+                                    {
+                                        pending
+                                            .detached_component_ids
+                                            .push(candidate.component_id);
+                                    }
+                                } else {
+                                    pending
+                                        .detached_component_ids
+                                        .retain(|id| *id != candidate.component_id);
+                                }
+                                pending.error = None;
+                            }
+                            ui.small(format!(
+                                "Source occurrence: {}",
+                                candidate.source_occurrence_id
+                            ));
+                        }
+                        let all_detachments_approved = detachment_candidates.iter().all(
+                            |candidate| {
+                                pending
+                                    .detached_component_ids
+                                    .contains(&candidate.component_id)
+                            },
+                        );
+                        if all_detachments_approved {
+                            ui.colored_label(
+                                Color32::LIGHT_GREEN,
+                                "All listed ownership detachments are explicitly approved.",
+                            );
+                        } else {
+                            ui.colored_label(
+                                Color32::YELLOW,
+                                "Select every detachment you approve before applying this source update.",
+                            );
+                        }
+                    });
+                } else if pending.lineage_id.is_some() {
+                    ui.weak("No previously managed component needs detachment for this mapping.");
+                }
+                ui.separator();
+
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        for (index, decision) in pending.decisions.iter_mut().enumerate() {
+                            let Some(entry) = pending.preview.entries.get(index) else {
+                                continue;
+                            };
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.strong(&entry.display_name);
+                                    ui.weak(format!(
+                                        "Geometry part {}",
+                                        entry
+                                            .geometry_part_index
+                                            .map(|part| (part + 1).to_string())
+                                            .unwrap_or_else(|| "none".to_owned())
+                                    ));
+                                });
+                                let selected_text = match decision.target {
+                                    ReconciliationTarget::AddAsNew => "Add as new".to_owned(),
+                                    ReconciliationTarget::ExistingComponent(component_id) => {
+                                        components
+                                            .iter()
+                                            .find(|component| component.id == component_id)
+                                            .map(|component| format!("Map to: {}", component.name))
+                                            .unwrap_or_else(|| {
+                                                "Mapped component no longer exists".to_owned()
+                                            })
+                                    }
+                                };
+                                egui::ComboBox::from_id_salt((
+                                    "reconciliation-target",
+                                    decision.occurrence_id.as_str(),
+                                ))
+                                .selected_text(selected_text)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_value(
+                                            &mut decision.target,
+                                            ReconciliationTarget::AddAsNew,
+                                            "Add as new component",
+                                        )
+                                        .changed()
+                                    {
+                                        decisions_changed = true;
+                                    }
+                                    for component in &components {
+                                        let label = format!(
+                                            "Map to: {} ({})",
+                                            component.name,
+                                            component
+                                                .id
+                                                .to_string()
+                                                .chars()
+                                                .take(8)
+                                                .collect::<String>()
+                                        );
+                                        if ui
+                                            .selectable_value(
+                                                &mut decision.target,
+                                                ReconciliationTarget::ExistingComponent(
+                                                    component.id,
+                                                ),
+                                                label,
+                                            )
+                                            .changed()
+                                        {
+                                            decisions_changed = true;
+                                        }
+                                    }
+                                });
+
+                                let disposition = match &entry.disposition {
+                                    ReconciliationDisposition::Unresolved(reason) => {
+                                        format!("Unresolved: {reason:?}")
+                                    }
+                                    ReconciliationDisposition::Planned(
+                                        ReconciliationAction::Keep { .. },
+                                    ) => "No change (same geometry and placement)".to_owned(),
+                                    ReconciliationDisposition::Planned(
+                                        ReconciliationAction::UpdatePlacement { .. },
+                                    ) => "Update placement only".to_owned(),
+                                    ReconciliationDisposition::Planned(
+                                        ReconciliationAction::ReplaceGeometry { .. },
+                                    ) => "Replace geometry".to_owned(),
+                                    ReconciliationDisposition::Planned(
+                                        ReconciliationAction::AddComponent { .. },
+                                    ) => "Add new component".to_owned(),
+                                };
+                                ui.small(format!(
+                                    "Proposed action: {disposition}. Exact mesh candidates: {}.",
+                                    entry.exact_geometry_candidates.len()
+                                ));
+                            });
+                        }
+                    });
+
+                if let Some(error) = &pending.error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                } else if pending.preview.has_unresolved_entries() {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        "Resolve every unresolved occurrence before applying this import.",
+                    );
+                } else {
+                    ui.weak("Applying will create one undoable document transaction.");
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            pending.error.is_none()
+                                && !pending.preview.has_unresolved_entries()
+                                && !pending.lineage_name.trim().is_empty()
+                                && detachment_candidates.iter().all(|candidate| {
+                                    pending
+                                        .detached_component_ids
+                                        .contains(&candidate.component_id)
+                                }),
+                            egui::Button::new("Apply reviewed import"),
+                        )
+                        .clicked()
+                    {
+                        request_apply = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if decisions_changed {
+            self.refresh_reconciliation_preview();
+            if let Some(pending) = self.pending_reconciliation.as_mut()
+                && let Some(lineage_id) = pending.lineage_id
+                && let Some(lineage) = self
+                    .session
+                    .document()
+                    .import_lineages
+                    .iter()
+                    .find(|lineage| lineage.id == lineage_id)
+            {
+                let selected_component_ids: Vec<Uuid> = pending
+                    .decisions
+                    .iter()
+                    .filter_map(|decision| match decision.target {
+                        ReconciliationTarget::ExistingComponent(component_id) => Some(component_id),
+                        ReconciliationTarget::AddAsNew => None,
+                    })
+                    .collect();
+                let previously_owned_ids: Vec<Uuid> = lineage
+                    .mappings
+                    .iter()
+                    .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
+                    .filter_map(|mapping| mapping.component_id)
+                    .collect();
+                pending.detached_component_ids.retain(|component_id| {
+                    previously_owned_ids.contains(component_id)
+                        && !selected_component_ids.contains(component_id)
+                });
+            }
+        }
+        if cancel || !open {
+            self.pending_reconciliation = None;
+            self.status = "Import review cancelled. The project was not changed.".to_owned();
+        } else if request_apply {
+            self.apply_pending_reconciliation();
+        }
+    }
+
+    fn draw_import_settings(&mut self, ctx: &egui::Context) {
+        if !self.show_import_settings {
+            return;
+        }
+        let mut start_import = false;
+        let mut cancel = false;
+        egui::Window::new("Import model settings")
+            .open(&mut self.show_import_settings)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(390.0)
+            .show(ctx, |ui| {
+                if let Some(path) = &self.pending_import_path {
+                    ui.label(format!("File: {}", path.file_name().unwrap_or_default().to_string_lossy()));
+                }
+                let extension = self.pending_import_path.as_ref()
+                    .and_then(|path| path.extension())
+                    .and_then(|extension| extension.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if extension == "gltf" || extension == "glb" {
+                    ui.label("glTF/GLB specify meters and Y-up; MechaLab converts this to +Z-up.");
+                } else {
+                    ui.label("Select source units and the source up axis. MechaLab will not guess.");
+                    egui::ComboBox::from_label("Length unit")
+                        .selected_text(match self.import_unit {
+                            LengthUnit::Unknown => "Choose a unit",
+                            LengthUnit::Meter => "Meters",
+                            LengthUnit::Millimeter => "Millimeters",
+                            LengthUnit::Centimeter => "Centimeters",
+                            LengthUnit::Inch => "Inches",
+                            LengthUnit::Foot => "Feet",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.import_unit, LengthUnit::Millimeter, "Millimeters");
+                            ui.selectable_value(&mut self.import_unit, LengthUnit::Meter, "Meters");
+                            ui.selectable_value(&mut self.import_unit, LengthUnit::Centimeter, "Centimeters");
+                            ui.selectable_value(&mut self.import_unit, LengthUnit::Inch, "Inches");
+                            ui.selectable_value(&mut self.import_unit, LengthUnit::Foot, "Feet");
+                        });
+                    egui::ComboBox::from_label("Source up axis")
+                        .selected_text(match self.import_up_axis {
+                            UpAxis::X => "X up",
+                            UpAxis::Y => "Y up",
+                            UpAxis::Z => "Z up",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.import_up_axis, UpAxis::X, "X up");
+                            ui.selectable_value(&mut self.import_up_axis, UpAxis::Y, "Y up");
+                            ui.selectable_value(&mut self.import_up_axis, UpAxis::Z, "Z up");
+                        });
+                }
+                ui.separator();
+                ui.weak("Imported source files are preserved. The initial viewport payload is a triangle mesh; editable B-rep and parametric feature history are not yet created.");
+                ui.horizontal(|ui| {
+                    let unit_ready = extension == "gltf" || extension == "glb" || self.import_unit != LengthUnit::Unknown;
+                    if ui.add_enabled(unit_ready, egui::Button::new("Import")).clicked() {
+                        start_import = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel {
+            self.pending_import_path = None;
+            self.show_import_settings = false;
+            self.status = "Geometry import cancelled.".to_owned();
+        } else if start_import {
+            self.start_import_worker();
+        }
+    }
+
+    fn start_open_worker(&mut self, path: PathBuf) {
+        let display_path = path.display().to_string();
+        let task_tx = self.task_tx.clone();
+
+        let spawn_result = thread::Builder::new()
+            .name("mechalab-project-open".to_owned())
+            .spawn(move || {
+                let result = load_project(&path).map_err(|error| error.to_string());
+                let _ = task_tx.send(ProjectTaskResult::Opened { path, result });
+            });
+
+        match spawn_result {
+            Ok(_worker) => {
+                self.busy = true;
+                self.status = format!("Opening project from {display_path}...");
+            }
+            Err(error) => {
+                self.busy = false;
+                self.status = format!("Could not start project open worker: {error}");
+            }
+        }
+    }
+
+    fn restore_unsaved_prompt_if_needed(&mut self) {
+        if self.pending_document_action.is_some() {
+            self.show_unsaved_dialog = true;
+        }
+    }
+
+    fn resolve_unsaved_dialog(&mut self, choice: UnsavedDialogChoice) {
+        match choice {
+            UnsavedDialogChoice::Save => {
+                // Keep the pending action until the save worker succeeds.
+                self.save_current_project();
+            }
+            UnsavedDialogChoice::Discard => {
+                let action = self.pending_document_action.take();
+                self.show_unsaved_dialog = false;
+                if let Some(action) = action {
+                    self.execute_document_action(action);
+                }
+            }
+            UnsavedDialogChoice::Cancel => {
+                self.pending_document_action = None;
+                self.show_unsaved_dialog = false;
+                self.status = "Document action cancelled.".to_owned();
+            }
+        }
+    }
+
+    fn collect_task_results(&mut self) {
+        loop {
+            match self.task_rx.try_recv() {
+                Ok(ProjectTaskResult::OpenPathSelected(selected)) => {
+                    self.busy = false;
+                    match selected {
+                        Some(path) => self.start_open_worker(path),
+                        None => self.status = "Open cancelled.".to_owned(),
+                    }
+                }
+                Ok(ProjectTaskResult::SavePathSelected(selected)) => {
+                    self.busy = false;
+                    match selected {
+                        Some(path) => self.start_save_worker(path),
+                        None => {
+                            self.status = "Save cancelled.".to_owned();
+                            self.restore_unsaved_prompt_if_needed();
+                        }
+                    }
+                }
+                Ok(ProjectTaskResult::Saved {
+                    path,
+                    snapshot,
+                    result,
+                }) => {
+                    self.busy = false;
+                    match result {
+                        Ok(()) => match self.session.mark_saved(&snapshot) {
+                            Ok(()) => {
+                                self.current_file = Some(path.clone());
+                                self.staged_asset_objects.clear();
+                                self.status = format!("Saved project to {}", path.display());
+
+                                if let Some(action) = self.pending_document_action.take() {
+                                    self.show_unsaved_dialog = false;
+                                    self.execute_document_action(action);
+                                }
+                            }
+                            Err(error) => {
+                                self.status =
+                                    format!("Saved file, but could not update savepoint: {error}");
+                                self.restore_unsaved_prompt_if_needed();
+                            }
+                        },
+                        Err(error) => {
+                            self.status = format!("Save failed: {error}");
+                            self.restore_unsaved_prompt_if_needed();
+                        }
+                    }
+                }
+                Ok(ProjectTaskResult::ImportPathSelected(selected)) => {
+                    self.busy = false;
+                    match selected {
+                        Some(path) => {
+                            self.pending_import_path = Some(path);
+                            self.import_unit = LengthUnit::Unknown;
+                            self.import_up_axis = UpAxis::Z;
+                            self.show_import_settings = true;
+                            self.status =
+                                "Choose units and coordinate metadata before importing.".to_owned();
+                        }
+                        None => self.status = "Geometry import cancelled.".to_owned(),
+                    }
+                }
+                Ok(ProjectTaskResult::Imported { path, result }) => {
+                    self.busy = false;
+                    match result {
+                        Ok((imported, assembly)) => {
+                            self.apply_import_result(path, imported, assembly);
+                        }
+                        Err(error) => self.status = format!("Geometry import failed: {error}"),
+                    }
+                }
+                Ok(ProjectTaskResult::Opened { path, result }) => {
+                    self.busy = false;
+                    match result {
+                        Ok(project) => match DocumentSession::new_clean(project) {
+                            Ok(session) => {
+                                self.project_name_input = session.document().name.clone();
+                                self.selected_component = None;
+                                self.session = session;
+                                self.current_file = Some(path.clone());
+                                self.staged_asset_objects.clear();
+                                self.pending_document_action = None;
+                                self.show_unsaved_dialog = false;
+                                self.status = format!("Opened project from {}", path.display());
+                            }
+                            Err(error) => {
+                                self.status =
+                                    format!("Opened data could not become a session: {error}");
+                            }
+                        },
+                        Err(error) => {
+                            self.status = format!("Open failed: {error}");
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.busy = false;
+                    self.status = "Project worker channel disconnected.".to_owned();
+                    self.restore_unsaved_prompt_if_needed();
+                    break;
+                }
+            }
+        }
+    }
+
+    fn draw_unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_unsaved_dialog {
+            return;
+        }
+
+        let mut choice = None;
+
+        egui::Window::new("Unsaved changes")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("The current project has unsaved changes.");
+                ui.label("Save before continuing?");
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!self.busy, egui::Button::new("Save"))
+                        .clicked()
+                    {
+                        choice = Some(UnsavedDialogChoice::Save);
+                    }
+                    if ui
+                        .add_enabled(!self.busy, egui::Button::new("Discard"))
+                        .clicked()
+                    {
+                        choice = Some(UnsavedDialogChoice::Discard);
+                    }
+                    if ui
+                        .add_enabled(!self.busy, egui::Button::new("Cancel"))
+                        .clicked()
+                    {
+                        choice = Some(UnsavedDialogChoice::Cancel);
+                    }
+                });
+            });
+
+        if let Some(choice) = choice {
+            self.resolve_unsaved_dialog(choice);
+        }
+    }
+
+    fn draw_kinematics_workbench(&mut self, ctx: &egui::Context) {
+        if !self.show_kinematics_workbench {
+            return;
+        }
+
+        egui::Window::new("Kinematics Workbench")
+            .open(&mut self.show_kinematics_workbench)
+            .default_width(480.0)
+            .show(ctx, |ui| {
+                ui.label("Planar four-bar position analysis");
+                ui.small("Enter link lengths in millimeters and the input crank angle in degrees.");
+                ui.separator();
+
+                for (label, index) in [
+                    ("Ground", 0),
+                    ("Input crank", 1),
+                    ("Coupler", 2),
+                    ("Output rocker", 3),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        ui.add(
+                            egui::DragValue::new(&mut self.four_bar_lengths_mm[index])
+                                .speed(0.5)
+                                .suffix(" mm"),
+                        );
+                    });
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label("Input angle");
+                    ui.add(
+                        egui::DragValue::new(&mut self.four_bar_input_angle_deg)
+                            .speed(0.5)
+                            .suffix(" deg"),
+                    );
+                });
+
+                egui::ComboBox::from_label("Assembly branch")
+                    .selected_text(match self.four_bar_branch {
+                        AssemblyBranch::PositiveNormal => "Positive normal",
+                        AssemblyBranch::NegativeNormal => "Negative normal",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.four_bar_branch,
+                            AssemblyBranch::PositiveNormal,
+                            "Positive normal",
+                        );
+                        ui.selectable_value(
+                            &mut self.four_bar_branch,
+                            AssemblyBranch::NegativeNormal,
+                            "Negative normal",
+                        );
+                    });
+
+                let ground = Body::new("Ground", true);
+                let crank = Body::new("Crank", false);
+                let coupler = Body::new("Coupler", false);
+                let rocker = Body::new("Rocker", false);
+                let assembly = AssemblyModel::new(
+                    KinematicMode::Planar,
+                    vec![
+                        ground.clone(),
+                        crank.clone(),
+                        coupler.clone(),
+                        rocker.clone(),
+                    ],
+                    vec![
+                        Joint::new("Ground-crank", ground.id, crank.id, JointKind::Revolute),
+                        Joint::new("Crank-coupler", crank.id, coupler.id, JointKind::Revolute),
+                        Joint::new("Coupler-rocker", coupler.id, rocker.id, JointKind::Revolute),
+                        Joint::new("Rocker-ground", rocker.id, ground.id, JointKind::Revolute),
+                    ],
+                );
+
+                match analyze_mobility(&assembly) {
+                    Ok(report) => {
+                        ui.horizontal(|ui| {
+                            ui.strong(format!(
+                                "Nominal mobility: {} DOF",
+                                report.nominal_mobility
+                            ));
+                            ui.weak("(4 ideal revolute joints, one grounded link)");
+                        });
+                    }
+                    Err(error) => {
+                        ui.colored_label(Color32::LIGHT_RED, error.to_string());
+                    }
+                }
+
+                let dimensions = FourBarDimensions::new(
+                    self.four_bar_lengths_mm[0] * 0.001,
+                    self.four_bar_lengths_mm[1] * 0.001,
+                    self.four_bar_lengths_mm[2] * 0.001,
+                    self.four_bar_lengths_mm[3] * 0.001,
+                );
+
+                match FourBarSolver::new(dimensions) {
+                    Ok(solver) => match solver.solve(
+                        self.four_bar_input_angle_deg.to_radians(),
+                        self.four_bar_branch,
+                    ) {
+                        Ok(solution) => {
+                            ui.separator();
+                            ui.strong("Solved position");
+                            ui.label(format!(
+                                "Coupler angle: {:.3} deg",
+                                solution.coupler_angle_rad.to_degrees()
+                            ));
+                            ui.label(format!(
+                                "Rocker angle: {:.3} deg",
+                                solution.rocker_angle_rad.to_degrees()
+                            ));
+                            ui.label(format!(
+                                "Rocker pin: [{:.3}, {:.3}] mm",
+                                solution.rocker_pin_m[0] * 1000.0,
+                                solution.rocker_pin_m[1] * 1000.0
+                            ));
+                            ui.label(format!(
+                                "Maximum link-closure error: {:.6} mm",
+                                solution.closure_error_m * 1000.0
+                            ));
+                            if solution.is_singular {
+                                ui.colored_label(
+                                    Color32::YELLOW,
+                                    "Toggle configuration: the two assembly branches merge.",
+                                );
+                            }
+                            draw_four_bar_preview(ui, dimensions, &solution);
+                        }
+                        Err(error) => {
+                            ui.separator();
+                            ui.colored_label(Color32::LIGHT_RED, error.to_string());
+                            ui.weak("No nearby pose is substituted when loop closure fails.");
+                        }
+                    },
+                    Err(error) => {
+                        ui.separator();
+                        ui.colored_label(Color32::LIGHT_RED, error.to_string());
+                    }
+                }
+
+                ui.separator();
+                ui.weak(
+                    "This is a standalone planar analysis tool. It does not yet read or modify saved CAD components or assemblies.",
+                );
+            });
+    }
+
+    fn create_body_for_component(&mut self, component_id: Uuid) {
+        let Some(component) = self
+            .session
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == component_id)
+            .cloned()
+        else {
+            self.status = "Selected component no longer exists.".to_owned();
+            return;
+        };
+        if self
+            .session
+            .document()
+            .bodies
+            .iter()
+            .any(|body| body.component_id == component_id)
+        {
+            self.status = "This component already has a rigid body.".to_owned();
+            return;
+        }
+        let grounded = self.session.document().bodies.is_empty();
+        let body = AssemblyBody::new(component.name.clone(), component.id, grounded);
+        let frame = ReferenceFrame::new("Origin", body.id, Transform::identity());
+        let body_id = body.id;
+        match self.session.execute_batch(
+            vec![
+                DocumentCommand::AddAssemblyBody { body },
+                DocumentCommand::AddReferenceFrame { frame },
+            ],
+            self.session.revision(),
+        ) {
+            Ok(_) => {
+                self.assembly_frame_body_id = Some(body_id);
+                self.status = format!("Created rigid body for {}.", component.name);
+            }
+            Err(error) => self.status = format!("Could not create rigid body: {error}"),
+        }
+    }
+
+    fn set_grounded_body(&mut self, body_id: Uuid) {
+        let commands = self
+            .session
+            .document()
+            .bodies
+            .iter()
+            .filter(|body| body.grounded != (body.id == body_id))
+            .map(|body| DocumentCommand::SetAssemblyBodyGrounded {
+                body_id: body.id,
+                grounded: body.id == body_id,
+            })
+            .collect::<Vec<_>>();
+        match self
+            .session
+            .execute_batch(commands, self.session.revision())
+        {
+            Ok(_) => self.status = "Grounded body updated.".to_owned(),
+            Err(error) => self.status = format!("Could not change grounded body: {error}"),
+        }
+    }
+
+    fn add_reference_frame(&mut self, body_id: Uuid) {
+        let name = self.assembly_frame_name.trim().to_owned();
+        if name.is_empty() {
+            self.status = "Reference frame name cannot be empty.".to_owned();
+            return;
+        }
+        let mut transform = Transform::identity();
+        transform.position_m = self.assembly_frame_offset_mm.map(|value| value * 0.001);
+        let frame = ReferenceFrame::new(name, body_id, transform);
+        let frame_id = frame.id;
+        match self.session.execute(
+            DocumentCommand::AddReferenceFrame { frame },
+            self.session.revision(),
+        ) {
+            Ok(_) => {
+                self.status = "Reference frame added.".to_owned();
+                if self.assembly_joint_body_a == Some(body_id) {
+                    self.assembly_joint_frame_a = Some(frame_id);
+                } else if self.assembly_joint_body_b == Some(body_id) {
+                    self.assembly_joint_frame_b = Some(frame_id);
+                }
+            }
+            Err(error) => self.status = format!("Could not add reference frame: {error}"),
+        }
+    }
+
+    fn add_assembly_joint(
+        &mut self,
+        name: String,
+        kind: JointType,
+        body_a_id: Uuid,
+        body_b_id: Uuid,
+        frame_a_id: Uuid,
+        frame_b_id: Uuid,
+    ) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.status = "Joint name cannot be empty.".to_owned();
+            return;
+        }
+        if body_a_id == body_b_id {
+            self.status = "A joint must connect two different bodies.".to_owned();
+            return;
+        }
+        let joint = mecha_domain::AssemblyJoint::new(
+            name.to_owned(),
+            kind,
+            body_a_id,
+            body_b_id,
+            frame_a_id,
+            frame_b_id,
+        );
+        match self.session.execute(
+            DocumentCommand::AddAssemblyJoint { joint },
+            self.session.revision(),
+        ) {
+            Ok(_) => self.status = "Assembly joint added.".to_owned(),
+            Err(error) => self.status = format!("Could not add assembly joint: {error}"),
+        }
+    }
+
+    fn draw_assembly_workbench(&mut self, ctx: &egui::Context) {
+        if !self.show_assembly_workbench {
+            return;
+        }
+
+        // Clone the current assembly data so the window can safely update
+        // workbench controls and then dispatch commands after drawing.
+        let components = self.session.document().components.clone();
+        let bodies = self.session.document().bodies.clone();
+        let frames = self.session.document().reference_frames.clone();
+        let joints = self.session.document().joints.clone();
+        let mut create_body = None;
+        let mut set_ground = None;
+        let mut create_frame = None;
+        let mut delete_frame = None;
+        let mut create_joint = None;
+        let mut delete_joint = None;
+
+        egui::Window::new("Assembly Workbench")
+            .open(&mut self.show_assembly_workbench)
+            .default_width(640.0)
+            .default_height(720.0)
+            .show(ctx, |ui| {
+                ui.heading("Rigid bodies");
+                let unassigned: Vec<_> = components.iter()
+                    .filter(|component| !bodies.iter().any(|body| body.component_id == component.id))
+                    .collect();
+                if unassigned.is_empty() {
+                    ui.weak("Every component already has a rigid-body record.");
+                } else {
+                    let selected = self.assembly_component_id
+                        .filter(|id| unassigned.iter().any(|component| component.id == *id))
+                        .or_else(|| unassigned.first().map(|component| component.id));
+                    self.assembly_component_id = selected;
+                    egui::ComboBox::from_label("Component to make rigid")
+                        .selected_text(selected
+                            .and_then(|id| unassigned.iter().find(|component| component.id == id))
+                            .map(|component| component.name.as_str())
+                            .unwrap_or("Select component"))
+                        .show_ui(ui, |ui| {
+                            for component in &unassigned {
+                                ui.selectable_value(
+                                    &mut self.assembly_component_id,
+                                    Some(component.id),
+                                    component.name.as_str(),
+                                );
+                            }
+                        });
+                    if ui.button("Create body + origin frame").clicked() {
+                        create_body = self.assembly_component_id;
+                    }
+                }
+
+                for body in &bodies {
+                    let component_name = components.iter()
+                        .find(|component| component.id == body.component_id)
+                        .map(|component| component.name.as_str())
+                        .unwrap_or("Missing component");
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} — {}", body.name, component_name));
+                        if body.grounded {
+                            ui.colored_label(Color32::LIGHT_GREEN, "Grounded");
+                        } else if ui.small_button("Ground").clicked() {
+                            set_ground = Some(body.id);
+                        }
+                    });
+                }
+
+                ui.separator();
+                ui.heading("Reference frames");
+                if bodies.is_empty() {
+                    ui.weak("Create at least one rigid body first.");
+                } else {
+                    let frame_body = self.assembly_frame_body_id
+                        .filter(|id| bodies.iter().any(|body| body.id == *id))
+                        .or_else(|| bodies.first().map(|body| body.id));
+                    self.assembly_frame_body_id = frame_body;
+                    egui::ComboBox::from_label("Attach frame to body")
+                        .selected_text(frame_body
+                            .and_then(|id| bodies.iter().find(|body| body.id == id))
+                            .map(|body| body.name.as_str())
+                            .unwrap_or("Select body"))
+                        .show_ui(ui, |ui| {
+                            for body in &bodies {
+                                ui.selectable_value(
+                                    &mut self.assembly_frame_body_id,
+                                    Some(body.id),
+                                    body.name.as_str(),
+                                );
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label("Frame name");
+                        ui.text_edit_singleline(&mut self.assembly_frame_name);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Offset (mm)");
+                        for index in 0..3 {
+                            ui.add(
+                                egui::DragValue::new(&mut self.assembly_frame_offset_mm[index])
+                                    .speed(0.5)
+                                    .suffix([" X", " Y", " Z"][index]),
+                            );
+                        }
+                    });
+                    if ui.button("Add reference frame").clicked() {
+                        create_frame = self.assembly_frame_body_id;
+                    }
+                }
+
+                for frame in &frames {
+                    let body_name = bodies.iter()
+                        .find(|body| body.id == frame.body_id)
+                        .map(|body| body.name.as_str())
+                        .unwrap_or("Missing body");
+                    ui.horizontal(|ui| {
+                        ui.small(format!(
+                            "{} / {} at [{:.1}, {:.1}, {:.1}] mm",
+                            body_name,
+                            frame.name,
+                            frame.transform.position_m[0] * 1000.0,
+                            frame.transform.position_m[1] * 1000.0,
+                            frame.transform.position_m[2] * 1000.0,
+                        ));
+                        if ui.small_button("Remove frame").clicked() {
+                            delete_frame = Some(frame.id);
+                        }
+                    });
+                }
+
+                ui.separator();
+                ui.heading("Joints");
+                if bodies.len() < 2 {
+                    ui.weak("Two rigid bodies are needed to create a joint.");
+                } else {
+                    let body_a = self.assembly_joint_body_a
+                        .filter(|id| bodies.iter().any(|body| body.id == *id))
+                        .or_else(|| bodies.first().map(|body| body.id));
+                    let body_b = self.assembly_joint_body_b
+                        .filter(|id| bodies.iter().any(|body| body.id == *id) && Some(*id) != body_a)
+                        .or_else(|| bodies.iter().find(|body| Some(body.id) != body_a).map(|body| body.id));
+                    self.assembly_joint_body_a = body_a;
+                    self.assembly_joint_body_b = body_b;
+
+                    egui::ComboBox::from_label("Body A")
+                        .selected_text(body_a.and_then(|id| bodies.iter().find(|body| body.id == id))
+                            .map(|body| body.name.as_str()).unwrap_or("Select body"))
+                        .show_ui(ui, |ui| {
+                            for body in &bodies {
+                                ui.selectable_value(&mut self.assembly_joint_body_a, Some(body.id), body.name.as_str());
+                            }
+                        });
+                    egui::ComboBox::from_label("Body B")
+                        .selected_text(body_b.and_then(|id| bodies.iter().find(|body| body.id == id))
+                            .map(|body| body.name.as_str()).unwrap_or("Select body"))
+                        .show_ui(ui, |ui| {
+                            for body in &bodies {
+                                ui.selectable_value(
+                                    &mut self.assembly_joint_body_b,
+                                    Some(body.id),
+                                    body.name.as_str(),
+                                );
+                            }
+                        });
+
+                    let frames_a: Vec<_> = frames.iter()
+                        .filter(|frame| Some(frame.body_id) == self.assembly_joint_body_a)
+                        .collect();
+                    let frames_b: Vec<_> = frames.iter()
+                        .filter(|frame| Some(frame.body_id) == self.assembly_joint_body_b)
+                        .collect();
+                    let frame_a = self.assembly_joint_frame_a
+                        .filter(|id| frames_a.iter().any(|frame| frame.id == *id))
+                        .or_else(|| frames_a.first().map(|frame| frame.id));
+                    let frame_b = self.assembly_joint_frame_b
+                        .filter(|id| frames_b.iter().any(|frame| frame.id == *id))
+                        .or_else(|| frames_b.first().map(|frame| frame.id));
+                    self.assembly_joint_frame_a = frame_a;
+                    self.assembly_joint_frame_b = frame_b;
+
+                    egui::ComboBox::from_label("Mating frame A")
+                        .selected_text(frame_a.and_then(|id| frames_a.iter().find(|frame| frame.id == id))
+                            .map(|frame| frame.name.as_str()).unwrap_or("Add a frame to body A"))
+                        .show_ui(ui, |ui| {
+                            for frame in &frames_a {
+                                ui.selectable_value(&mut self.assembly_joint_frame_a, Some(frame.id), frame.name.as_str());
+                            }
+                        });
+                    egui::ComboBox::from_label("Mating frame B")
+                        .selected_text(frame_b.and_then(|id| frames_b.iter().find(|frame| frame.id == id))
+                            .map(|frame| frame.name.as_str()).unwrap_or("Add a frame to body B"))
+                        .show_ui(ui, |ui| {
+                            for frame in &frames_b {
+                                ui.selectable_value(&mut self.assembly_joint_frame_b, Some(frame.id), frame.name.as_str());
+                            }
+                        });
+
+                    egui::ComboBox::from_label("Joint type")
+                        .selected_text(format!("{:?}", self.assembly_joint_type))
+                        .show_ui(ui, |ui| {
+                            for (kind, label) in [
+                                (JointType::Fixed, "Fixed"),
+                                (JointType::Revolute, "Revolute"),
+                                (JointType::Prismatic, "Prismatic"),
+                                (JointType::Cylindrical, "Cylindrical"),
+                                (JointType::Universal, "Universal"),
+                                (JointType::Spherical, "Spherical"),
+                            ] {
+                                ui.selectable_value(&mut self.assembly_joint_type, kind, label);
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label("Joint name");
+                        ui.text_edit_singleline(&mut self.assembly_joint_name);
+                    });
+                    if let (Some(body_a_id), Some(body_b_id), Some(frame_a_id), Some(frame_b_id)) =
+                        (body_a, body_b, frame_a, frame_b)
+                        && body_a_id != body_b_id
+                        && ui.button("Create joint").clicked()
+                    {
+                        create_joint = Some((
+                            self.assembly_joint_name.clone(),
+                            self.assembly_joint_type,
+                            body_a_id,
+                            body_b_id,
+                            frame_a_id,
+                            frame_b_id,
+                        ));
+                    }
+                }
+
+                for joint in &joints {
+                    let body_a = bodies.iter().find(|body| body.id == joint.body_a_id)
+                        .map(|body| body.name.as_str()).unwrap_or("Missing body A");
+                    let body_b = bodies.iter().find(|body| body.id == joint.body_b_id)
+                        .map(|body| body.name.as_str()).unwrap_or("Missing body B");
+                    ui.horizontal(|ui| {
+                        ui.small(format!("{}: {} → {}", joint.name, body_a, body_b));
+                        ui.weak(format!("{:?}", joint.kind));
+                        if ui.small_button("Remove joint").clicked() {
+                            delete_joint = Some(joint.id);
+                        }
+                    });
+                }
+
+                ui.separator();
+                ui.heading("Mobility analysis");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.assembly_mode, KinematicMode::Planar, "Planar");
+                    ui.selectable_value(&mut self.assembly_mode, KinematicMode::Spatial, "Spatial");
+                });
+                if bodies.is_empty() {
+                    ui.weak("No rigid bodies are defined in this project.");
+                } else {
+                    let solver_bodies = bodies.iter().map(|body| Body {
+                        id: body.id,
+                        name: body.name.clone(),
+                        grounded: body.grounded,
+                    }).collect();
+                    let solver_joints = joints.iter().map(|joint| Joint {
+                        id: joint.id,
+                        name: joint.name.clone(),
+                        body_a: joint.body_a_id,
+                        body_b: joint.body_b_id,
+                        kind: match joint.kind {
+                            JointType::Fixed => JointKind::Fixed,
+                            JointType::Revolute => JointKind::Revolute,
+                            JointType::Prismatic => JointKind::Prismatic,
+                            JointType::Cylindrical => JointKind::Cylindrical,
+                            JointType::Universal => JointKind::Universal,
+                            JointType::Spherical => JointKind::Spherical,
+                        },
+                    }).collect();
+                    let model = AssemblyModel::new(self.assembly_mode, solver_bodies, solver_joints);
+                    match analyze_mobility(&model) {
+                        Ok(report) => {
+                            ui.strong(format!(
+                                "Nominal mobility: {} DOF ({:?})",
+                                report.nominal_mobility,
+                                report.classification
+                            ));
+                            for id in report.disconnected_body_ids {
+                                let name = bodies.iter().find(|body| body.id == id)
+                                    .map(|body| body.name.as_str()).unwrap_or("Unknown body");
+                                ui.colored_label(Color32::YELLOW, format!("Disconnected from ground: {name}"));
+                            }
+                            if report.nominal_mobility > 0 {
+                                ui.weak("Remaining nominal mobility may be intentional or may indicate missing constraints.");
+                            } else if report.nominal_mobility < 0 {
+                                ui.colored_label(Color32::YELLOW, "Negative nominal mobility: check for redundant or dependent constraints.");
+                            }
+                        }
+                        Err(error) => {
+                            ui.colored_label(Color32::LIGHT_RED, error.to_string());
+                        }
+                    }
+                }
+                ui.separator();
+                ui.weak("Mobility uses a topology-based estimate. It does not yet solve 3D joint-frame coincidence, loop closure, or motion.");
+            });
+
+        if let Some(component_id) = create_body {
+            self.create_body_for_component(component_id);
+        }
+        if let Some(body_id) = set_ground {
+            self.set_grounded_body(body_id);
+        }
+        if let Some(body_id) = create_frame {
+            self.add_reference_frame(body_id);
+        }
+        if let Some(frame_id) = delete_frame {
+            match self.session.execute(
+                DocumentCommand::RemoveReferenceFrame { frame_id },
+                self.session.revision(),
+            ) {
+                Ok(_) => self.status = "Reference frame removed.".to_owned(),
+                Err(error) => self.status = format!("Could not remove reference frame: {error}"),
+            }
+        }
+        if let Some((name, kind, body_a, body_b, frame_a, frame_b)) = create_joint {
+            self.add_assembly_joint(name, kind, body_a, body_b, frame_a, frame_b);
+        }
+        if let Some(joint_id) = delete_joint {
+            match self.session.execute(
+                DocumentCommand::RemoveAssemblyJoint { joint_id },
+                self.session.revision(),
+            ) {
+                Ok(_) => self.status = "Assembly joint removed.".to_owned(),
+                Err(error) => self.status = format!("Could not remove joint: {error}"),
+            }
+        }
+    }
+
+    fn draw_viewport(&self, ui: &mut egui::Ui) {
+        let available = ui.available_size();
+        let (rect, _) = ui.allocate_exact_size(available, egui::Sense::hover());
+        let painter = ui.painter_at(rect);
+
+        painter.rect_filled(rect, egui::CornerRadius::ZERO, Color32::from_gray(22));
+
+        let grid_spacing = 32.0;
+        let grid_stroke = Stroke::new(1.0, Color32::from_gray(38));
+
+        let mut x = rect.left();
+        while x <= rect.right() {
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                grid_stroke,
+            );
+            x += grid_spacing;
+        }
+
+        let mut y = rect.top();
+        while y <= rect.bottom() {
+            painter.line_segment(
+                [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                grid_stroke,
+            );
+            y += grid_spacing;
+        }
+
+        let center = rect.center();
+        painter.line_segment(
+            [
+                egui::pos2(rect.left(), center.y),
+                egui::pos2(rect.right(), center.y),
+            ],
+            Stroke::new(1.5, Color32::from_rgb(65, 105, 145)),
+        );
+        painter.line_segment(
+            [
+                egui::pos2(center.x, rect.top()),
+                egui::pos2(center.x, rect.bottom()),
+            ],
+            Stroke::new(1.5, Color32::from_rgb(145, 85, 65)),
+        );
+
+        painter.text(
+            rect.left_top() + Vec2::new(14.0, 14.0),
+            Align2::LEFT_TOP,
+            "3D VIEWPORT",
+            FontId::proportional(13.0),
+            Color32::from_gray(190),
+        );
+
+        painter.text(
+            center + Vec2::new(0.0, 22.0),
+            Align2::CENTER_TOP,
+            "Geometry renderer not connected yet",
+            FontId::proportional(15.0),
+            Color32::from_gray(150),
+        );
+        painter.text(
+            center + Vec2::new(0.0, 44.0),
+            Align2::CENTER_TOP,
+            "This workspace currently manages project data and components.",
+            FontId::proportional(12.0),
+            Color32::from_gray(110),
+        );
+    }
+}
+
+impl eframe::App for MechaLabApp {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.collect_task_results();
+
+        let ctx = root.ctx().clone();
+        let document_locked = self.busy || self.pending_reconciliation.is_some();
+        if self.busy {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+
+        egui::Panel::top("main_toolbar").show(root, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("MechaLab");
+                ui.separator();
+
+                ui.label("New project name");
+                ui.add_enabled(
+                    !document_locked,
+                    egui::TextEdit::singleline(&mut self.project_name_input).desired_width(150.0),
+                );
+
+                if ui
+                    .add_enabled(!document_locked, egui::Button::new("New"))
+                    .clicked()
+                {
+                    self.request_document_action(PendingDocumentAction::NewProject);
+                }
+                if ui
+                    .add_enabled(!document_locked, egui::Button::new("Open"))
+                    .clicked()
+                {
+                    self.request_document_action(PendingDocumentAction::OpenProject);
+                }
+                if ui
+                    .add_enabled(!document_locked, egui::Button::new("Save"))
+                    .clicked()
+                {
+                    self.save_current_project();
+                }
+                if ui
+                    .add_enabled(!document_locked, egui::Button::new("Save As"))
+                    .clicked()
+                {
+                    self.choose_save_as_file();
+                }
+                if ui
+                    .add_enabled(
+                        !document_locked && self.session.can_undo(),
+                        egui::Button::new("Undo"),
+                    )
+                    .clicked()
+                {
+                    self.undo_document_command();
+                }
+                if ui
+                    .add_enabled(
+                        !document_locked && self.session.can_redo(),
+                        egui::Button::new("Redo"),
+                    )
+                    .clicked()
+                {
+                    self.redo_document_command();
+                }
+                if ui
+                    .add_enabled(!document_locked, egui::Button::new("Add component"))
+                    .clicked()
+                {
+                    self.add_placeholder();
+                }
+                if ui
+                    .add_enabled(!document_locked, egui::Button::new("Import model"))
+                    .clicked()
+                {
+                    self.choose_import_file();
+                }
+                if ui
+                    .add_enabled(!document_locked, egui::Button::new("Kinematics"))
+                    .clicked()
+                {
+                    self.show_kinematics_workbench = true;
+                }
+                if ui
+                    .add_enabled(!document_locked, egui::Button::new("Assembly"))
+                    .clicked()
+                {
+                    self.show_assembly_workbench = true;
+                }
+
+                if self.busy {
+                    ui.spinner();
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("Project file");
+                if let Some(path) = &self.current_file {
+                    ui.monospace(path.display().to_string());
+                } else {
+                    ui.weak("Not saved yet");
+                }
+            });
+        });
+
+        egui::Panel::left("project_panel")
+            .default_size(230.0)
+            .resizable(true)
+            .show(root, |ui| {
+                ui.heading("Project");
+                ui.label(self.session.document().name.as_str());
+                ui.small(format!("ID: {}", self.session.document().project_id));
+                ui.separator();
+                ui.heading("Components");
+
+                if self.session.document().components.is_empty() {
+                    ui.weak("No components yet.");
+                }
+
+                for component in &self.session.document().components {
+                    let selected = self.selected_component == Some(component.id);
+                    if ui
+                        .selectable_label(selected, component.name.as_str())
+                        .clicked()
+                    {
+                        self.selected_component = Some(component.id);
+                    }
+                    ui.small(format!("{:?}", component.kind));
+                }
+            });
+
+        egui::Panel::right("properties_panel")
+            .default_size(245.0)
+            .resizable(true)
+            .show(root, |ui| {
+                ui.heading("Properties");
+                ui.separator();
+
+                if let Some(selected_id) = self.selected_component {
+                    if let Some(component) = self
+                        .session
+                        .document()
+                        .components
+                        .iter()
+                        .find(|component| component.id == selected_id)
+                    {
+                        ui.label("Component");
+                        ui.strong(component.name.as_str());
+                        ui.separator();
+                        ui.label("Identity");
+                        ui.small(component.id.to_string());
+                        ui.separator();
+                        ui.label("Transform");
+                        ui.monospace(format!(
+                            "Position (m): [{:.3}, {:.3}, {:.3}]",
+                            component.transform.position_m[0],
+                            component.transform.position_m[1],
+                            component.transform.position_m[2]
+                        ));
+                        ui.monospace(format!(
+                            "Scale: [{:.2}, {:.2}, {:.2}]",
+                            component.transform.scale[0],
+                            component.transform.scale[1],
+                            component.transform.scale[2]
+                        ));
+                        ui.separator();
+                        ui.weak(
+                            "Geometry and joint properties will be added in later workstreams.",
+                        );
+                    }
+                } else {
+                    ui.weak("Select a component to inspect its properties.");
+                }
+            });
+
+        egui::Panel::bottom("status_bar").show(root, |ui| {
+            ui.horizontal(|ui| {
+                if self.busy {
+                    ui.colored_label(Color32::YELLOW, "● Working");
+                } else if self.session.is_dirty() {
+                    ui.colored_label(Color32::YELLOW, "● Unsaved changes");
+                } else if self.current_file.is_some() {
+                    ui.colored_label(Color32::LIGHT_GREEN, "● Saved");
+                } else {
+                    ui.colored_label(Color32::GRAY, "● New project");
+                }
+                ui.separator();
+                ui.label(&self.status);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.small(format!(
+                        "{} component(s)",
+                        self.session.document().components.len()
+                    ));
+                });
+            });
+        });
+
+        egui::CentralPanel::default().show(root, |ui| {
+            self.draw_viewport(ui);
+        });
+
+        self.draw_unsaved_changes_dialog(&ctx);
+        self.draw_import_settings(&ctx);
+        self.draw_reconciliation_review(&ctx);
+        self.draw_assembly_workbench(&ctx);
+        self.draw_kinematics_workbench(&ctx);
+    }
+}
+
+fn draw_four_bar_preview(
+    ui: &mut egui::Ui,
+    dimensions: FourBarDimensions,
+    solution: &FourBarSolution,
+) {
+    let width = ui.available_width().max(280.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 220.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, egui::CornerRadius::same(4), Color32::from_gray(24));
+
+    let ground_left = [0.0, 0.0];
+    let ground_right = [dimensions.ground_m, 0.0];
+    let points = [
+        ground_left,
+        solution.crank_pin_m,
+        solution.rocker_pin_m,
+        ground_right,
+    ];
+    let min_x = points
+        .iter()
+        .map(|point| point[0])
+        .fold(f64::INFINITY, f64::min);
+    let max_x = points
+        .iter()
+        .map(|point| point[0])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let min_y = points
+        .iter()
+        .map(|point| point[1])
+        .fold(f64::INFINITY, f64::min);
+    let max_y = points
+        .iter()
+        .map(|point| point[1])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let extent_x = (max_x - min_x).max(dimensions.ground_m * 0.2);
+    let extent_y = (max_y - min_y).max(extent_x * 0.25);
+    let scale =
+        ((rect.width() - 48.0) / extent_x as f32).min((rect.height() - 48.0) / extent_y as f32);
+    let center_x = (min_x + max_x) * 0.5;
+    let center_y = (min_y + max_y) * 0.5;
+
+    let map_point = |point: [f64; 2]| {
+        egui::pos2(
+            rect.center().x + ((point[0] - center_x) as f32 * scale),
+            rect.center().y - ((point[1] - center_y) as f32 * scale),
+        )
+    };
+    let a = map_point(ground_left);
+    let b = map_point(solution.crank_pin_m);
+    let c = map_point(solution.rocker_pin_m);
+    let d = map_point(ground_right);
+
+    painter.line_segment([a, d], Stroke::new(4.0, Color32::from_gray(125)));
+    painter.line_segment([a, b], Stroke::new(4.0, Color32::from_rgb(65, 155, 235)));
+    painter.line_segment([b, c], Stroke::new(4.0, Color32::from_rgb(90, 195, 130)));
+    painter.line_segment([c, d], Stroke::new(4.0, Color32::from_rgb(220, 155, 65)));
+    for point in [a, b, c, d] {
+        painter.circle_filled(point, 5.0, Color32::WHITE);
+        painter.circle_stroke(point, 5.0, Stroke::new(1.0, Color32::BLACK));
+    }
+    painter.text(
+        a + Vec2::new(0.0, 10.0),
+        Align2::CENTER_TOP,
+        "Ground pivot",
+        FontId::proportional(10.0),
+        Color32::LIGHT_GRAY,
+    );
+    painter.text(
+        d + Vec2::new(0.0, 10.0),
+        Align2::CENTER_TOP,
+        "Output pivot",
+        FontId::proportional(10.0),
+        Color32::LIGHT_GRAY,
+    );
+    painter.text(
+        rect.left_top() + Vec2::new(8.0, 8.0),
+        Align2::LEFT_TOP,
+        "Planar linkage preview — not a CAD solid",
+        FontId::proportional(10.0),
+        Color32::GRAY,
+    );
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("MechaLab")
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([900.0, 600.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "MechaLab",
+        options,
+        Box::new(|cc| Ok(Box::new(MechaLabApp::new(cc)))),
+    )
+}

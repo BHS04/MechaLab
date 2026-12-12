@@ -1,0 +1,236 @@
+use mecha_domain::{
+    Component, GeometryFormat, ImportEntityKind, ImportIdentityMapping, ImportIdentityStability,
+    ImportLineage, LengthUnit, ProjectDocument, UpAxis,
+};
+use mecha_project::{
+    AssetObject, ProjectError, load_project, save_project_with_assets,
+    save_project_with_assets_from, validate_project,
+};
+use std::{fs, path::PathBuf};
+use uuid::Uuid;
+
+fn lineage(component_id: Uuid) -> ImportLineage {
+    ImportLineage {
+        id: Uuid::new_v4(),
+        name: "Imported gearbox".into(),
+        source_file_name: "gearbox.step".into(),
+        source_format: GeometryFormat::Step,
+        source_sha256: "a".repeat(64),
+        source_byte_length: 4096,
+        source_unit: LengthUnit::Millimeter,
+        source_up_axis: UpAxis::Z,
+        source_document_id: Some("source-document-fingerprint".into()),
+        importer: "mecha-import".into(),
+        importer_version: "0.1.0".into(),
+        identity_namespace: "step-xcaf-label-path".into(),
+        identity_contract_version: "1".into(),
+        identity_stability: ImportIdentityStability::SnapshotScoped,
+        snapshot_complete: true,
+        approved_revision: 1,
+        approved_at_unix_ms: 1,
+        mappings: vec![
+            ImportIdentityMapping {
+                source_id: "definition/root-assembly".into(),
+                entity_kind: ImportEntityKind::Definition,
+                definition_source_id: None,
+                component_id: None,
+                geometry_asset_id: None,
+            },
+            ImportIdentityMapping {
+                source_id: "occurrence/root-assembly/gear-left".into(),
+                entity_kind: ImportEntityKind::Occurrence,
+                definition_source_id: Some("definition/root-assembly".into()),
+                component_id: Some(component_id),
+                geometry_asset_id: None,
+            },
+        ],
+    }
+}
+
+fn project_with_lineage() -> ProjectDocument {
+    let mut project = ProjectDocument::new("Lineage validation");
+    let component = Component::placeholder("Gear left");
+    let mut source = lineage(component.id);
+    source.snapshot_complete = false;
+    project.components.push(component);
+    project.import_lineages.push(source);
+    project
+}
+
+#[test]
+fn valid_snapshot_scoped_lineage_and_incomplete_snapshot_are_accepted() {
+    let project = project_with_lineage();
+    validate_project(&project).expect("valid import lineage");
+    assert!(!project.import_lineages[0].snapshot_complete);
+}
+
+#[test]
+fn occurrence_mapping_must_reference_an_existing_component() {
+    let mut project = ProjectDocument::new("Missing mapping target");
+    project.import_lineages.push(lineage(Uuid::new_v4()));
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("references missing component")
+    ));
+}
+
+#[test]
+fn one_component_cannot_be_claimed_by_two_import_lineages() {
+    let mut project = project_with_lineage();
+    let component_id = project.components[0].id;
+    let mut second = lineage(component_id);
+    second.name = "Second source".into();
+    second.source_file_name = "other.step".into();
+    second.source_sha256 = "b".repeat(64);
+    second.id = Uuid::new_v4();
+    project.import_lineages.push(second);
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("claimed by multiple import occurrence mappings")
+    ));
+}
+
+#[test]
+fn duplicate_source_identity_in_one_namespace_is_rejected() {
+    let mut project = project_with_lineage();
+    let duplicate = project.import_lineages[0].mappings[1].clone();
+    project.import_lineages[0].mappings.push(duplicate);
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("duplicate Occurrence source identity")
+    ));
+}
+
+#[test]
+fn source_paths_are_not_persisted_as_import_filenames() {
+    let mut project = project_with_lineage();
+    project.import_lineages[0].source_file_name = "../../outside.step".into();
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("source filename must be a basename")
+    ));
+}
+
+#[test]
+fn schema_v3_import_lineage_round_trips_through_manifest_persistence() {
+    let nonce = Uuid::new_v4();
+    let path: PathBuf = std::env::temp_dir().join(format!("mechalab-lineage-{nonce}.json"));
+    let mut project = project_with_lineage();
+    let source_object = AssetObject::from_bytes(b"approved source snapshot".to_vec());
+    project.import_lineages[0].source_sha256 = source_object.sha256.clone();
+    project.import_lineages[0].source_byte_length = source_object.bytes.len() as u64;
+
+    save_project_with_assets(&path, &project, std::slice::from_ref(&source_object))
+        .expect("save schema v3 project and approved source snapshot");
+    let loaded = load_project(&path).expect("reload schema v3 project");
+    assert_eq!(loaded, project);
+    assert_eq!(
+        loaded.import_lineages[0].mappings[1].component_id,
+        Some(loaded.components[0].id)
+    );
+
+    let stored_source = mecha_project::asset_store_path(&path)
+        .join("sha256")
+        .join(&source_object.sha256[..2])
+        .join(&source_object.sha256);
+    assert_eq!(
+        fs::read(&stored_source).expect("read approved source snapshot"),
+        source_object.bytes
+    );
+    fs::remove_file(&stored_source).expect("remove required source object");
+    assert!(matches!(
+        load_project(&path),
+        Err(ProjectError::MissingAssetObject(_))
+    ));
+
+    fs::remove_file(&path).expect("remove temporary manifest");
+    let _ = fs::remove_dir_all(mecha_project::asset_store_path(&path));
+}
+
+#[test]
+fn save_as_copies_the_approved_lineage_source_snapshot() {
+    let source_path =
+        std::env::temp_dir().join(format!("mechalab-lineage-source-{}.json", Uuid::new_v4()));
+    let destination_path =
+        std::env::temp_dir().join(format!("mechalab-lineage-copy-{}.json", Uuid::new_v4()));
+    let mut project = project_with_lineage();
+    let source_object = AssetObject::from_bytes(b"save-as source snapshot".to_vec());
+    project.import_lineages[0].source_sha256 = source_object.sha256.clone();
+    project.import_lineages[0].source_byte_length = source_object.bytes.len() as u64;
+
+    save_project_with_assets(&source_path, &project, std::slice::from_ref(&source_object))
+        .expect("write source project and lineage source");
+    save_project_with_assets_from(&destination_path, &project, &[], Some(&source_path))
+        .expect("copy lineage source object during Save As");
+
+    let loaded = load_project(&destination_path).expect("destination should verify");
+    assert_eq!(loaded, project);
+    let copied_source = mecha_project::asset_store_path(&destination_path)
+        .join("sha256")
+        .join(&source_object.sha256[..2])
+        .join(&source_object.sha256);
+    assert_eq!(
+        fs::read(copied_source).expect("read copied approved source"),
+        source_object.bytes
+    );
+
+    fs::remove_file(&source_path).unwrap();
+    fs::remove_file(&destination_path).unwrap();
+    let _ = fs::remove_dir_all(mecha_project::asset_store_path(&source_path));
+    let _ = fs::remove_dir_all(mecha_project::asset_store_path(&destination_path));
+}
+
+#[test]
+fn occurrence_mapping_must_resolve_its_source_definition() {
+    let mut project = project_with_lineage();
+    project.import_lineages[0].mappings[1].definition_source_id = Some("missing-definition".into());
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("references missing source definition")
+    ));
+}
+
+#[test]
+fn occurrence_component_geometry_must_match_its_source_definition() {
+    use mecha_domain::{GeometryAsset, GeometryFormat};
+
+    let mut project = project_with_lineage();
+    let asset_id = Uuid::new_v4();
+    project.geometry_assets.push(GeometryAsset {
+        id: asset_id,
+        name: "Definition geometry".into(),
+        source_file_name: "definition.obj".into(),
+        source_format: GeometryFormat::Obj,
+        source_sha256: "a".repeat(64),
+        source_byte_length: 1,
+        mesh_sha256: "b".repeat(64),
+        mesh_byte_length: 1,
+        vertex_count: 3,
+        index_count: 3,
+        source_unit: LengthUnit::Millimeter,
+        source_up_axis: UpAxis::Z,
+        importer: "mecha-import".into(),
+        importer_version: "0.1.0".into(),
+        warnings: Vec::new(),
+    });
+    project.import_lineages[0].mappings[0].geometry_asset_id = Some(asset_id);
+    let mut unrelated_component = Component::placeholder("Unmapped component");
+    unrelated_component.geometry_asset_id = Some(asset_id);
+    project.components.push(unrelated_component);
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("component geometry does not match source definition")
+    ));
+}

@@ -1,8 +1,8 @@
 # MechaLab
 
-**A lightweight, modular desktop engineering environment for mechatronics design, integration, simulation, and validation.**
+**A professional, modular desktop engineering environment for mechatronics design, integration, simulation, and validation.**
 
-> Status: Architecture and repository initialization. MechaLab is not yet a working CAD or simulation application. All implementation milestones are tracked in the project documentation and GitHub issues.
+> Status: Early desktop foundation implementation. MechaLab is not yet a working CAD or simulation application. All implementation milestones are tracked in the project documentation and GitHub issues.
 
 ## Vision
 
@@ -15,7 +15,7 @@ MechaLab is a sibling project to:
 
 ## Product goals
 
-1. Provide a native, Linux-first desktop workspace that remains usable on low-end computers.
+1. Provide a native, Ubuntu-first Linux desktop workspace that remains usable on low-end computers.
 2. Import, inspect, arrange, and eventually create editable mechanical geometry.
 3. Represent assemblies as bodies, joints, constraints, and typed engineering ports.
 4. Support kinematic analysis separately from physical dynamics.
@@ -25,6 +25,7 @@ MechaLab is a sibling project to:
 8. Validate cross-domain compatibility and produce traceable engineering reports.
 9. Export suitable robot assets and descriptions for AgriRobot.
 10. Keep the core modular and extensible through versioned plugin contracts.
+11. Provide an optional, documented MCP interface for independent external automation tools and compatible clients, without making AI a built-in product dependency.
 
 ## Architecture decisions at a glance
 
@@ -39,6 +40,7 @@ MechaLab is a sibling project to:
 | Project persistence | Versioned documents + asset files; SQLite only where indexing/query needs justify it |
 | Plugin model | Built-in capabilities first; versioned C ABI for trusted native plugins; IPC for external engines |
 | External integration | MechaSim adapter; AgriRobot export adapter |
+| External automation interface | Optional MCP adapter over stable application services (planned; no bundled AI) |
 | Minimum target | 4 GB RAM and integrated graphics as a design target, not a verified performance claim |
 
 Technology selections are hypotheses until validated by the proof-of-concept gates in [the roadmap](ROADMAP.md) and [architecture decisions](docs/architecture/DECISIONS.md).
@@ -49,8 +51,17 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Roadmap](ROADMAP.md) — phases, gates, and expected achievements.
 - [Architecture overview](docs/architecture/OVERVIEW.md) — system boundaries and dependencies.
 - [Decision register](docs/architecture/DECISIONS.md) — accepted decisions and open questions.
-- [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — components, ports, units, and identity.
+- [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — long-term components, ports, units, and identity.
+- [Native project schema v1](docs/specifications/PROJECT_SCHEMA_V1.md) — historical v1 contract and migration source.
+- [Native project schema v2](docs/specifications/PROJECT_SCHEMA_V2.md) — historical geometry, assembly, and sidecar persistence contract.
+- [Native project schema v3](docs/specifications/PROJECT_SCHEMA_V3.md) — current import-lineage and source-identity contract.
+- [Geometry import formats](docs/specifications/IMPORT_FORMATS.md) — supported interchange formats, unit rules, and limitations.
+- [Document commands](docs/specifications/DOCUMENT_COMMANDS.md) — revision checks, atomic mutation, undo/redo, and savepoints.
+- [Kinematics](docs/specifications/KINEMATICS.md) — deterministic mobility analysis and planar four-bar position solving.
+- [Geometry assets](docs/specifications/GEOMETRY_ASSETS.md) — implemented JSON sidecar asset store and manifest-last save behavior.
+- [Engineering assistance](docs/specifications/ENGINEERING_ASSISTANCE.md) — optional external model/client boundary for typed CAD proposals.
 - [Plugin system](docs/specifications/PLUGIN_SYSTEM.md) — plugin modes, lifecycle, and API boundaries.
+- [MCP integration](docs/specifications/MCP_SERVER.md) — optional external-client access, supported operations, transports, permissions, and compatibility.
 - [Simulation architecture](docs/specifications/SIMULATION.md) — time, scheduling, co-simulation, and fidelity.
 - [File formats](docs/specifications/FILE_FORMATS.md) — native project and interchange formats.
 - [Performance requirements](docs/specifications/PERFORMANCE.md) — low-end hardware budget and measurement rules.
@@ -62,14 +73,16 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 
 | Capability | Status |
 |---|---|
-| Repository and architecture baseline | In progress |
-| Desktop shell and project lifecycle | Not started |
-| 3D viewport and geometry import | Not started |
+| Repository and architecture baseline | Initialized |
+| Desktop shell and project lifecycle | Native dialogs, schema v1/v2-to-v3 migration, persistent import lineage, revisioned commands, undo/redo, geometry sidecar storage, interchange import workers, assembly/joint workbench, and four-bar kinematics; latest schema-v3/import-lineage CI verification is underway |
+| 3D viewport and geometry import | Viewport is still a placeholder; OBJ/STL/glTF/GLB import is implemented, STEP is an optional Open CASCADE feature, and imported parts are stored as triangle meshes |
 | Parametric CAD authoring | Research / later phase |
-| Assembly and kinematic solver | Not started |
+| Assembly and kinematic solver | V2 persisted bodies, reference frames, six ideal joint types, Assembly Workbench, nominal mobility analysis, and four-bar solver; no general 3D constraint solver or driven-motion timeline yet |
 | Rigid-body physics | Not started |
 | Motor and actuator models | Not started |
 | KiCad / PCB integration | Not started |
+| MCP / external automation | Optional future integration; deferred until application and domain APIs are stable |
+| CAD intent assistance | Optional external model/client contract documented; no model runtime is bundled |
 | MechaSim co-simulation | Interface discovery required |
 | AgriRobot export | Not started |
 | Automated engineering validation | Not started |

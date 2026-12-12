@@ -4,7 +4,9 @@
 
 ## Delivery policy
 
-Work is organized as independently reviewable workstreams. A milestone is complete only when its exit criteria are demonstrated and its tests/docs are merged into `main`. Branch descriptions and this roadmap describe intended achievements, not completed functionality.
+Work is organized as independently reviewable workstreams. A milestone is complete only when its exit criteria are demonstrated and its tests/docs are merged to `main`. Branch descriptions and this roadmap describe intended achievements, not completed functionality.
+
+**Interoperability and assistance contract:** [CAD Interoperability and Kinematic Assistance](docs/specifications/CAD_INTEROPERABILITY_AND_KINEMATIC_ASSISTANCE.md) defines import fidelity levels, native-adapter strategy, assembly interchange manifests, kinematic intelligence layers, optional MCP/agent boundaries, and acceptance gates. Planned capabilities in that document are not implemented merely because they are specified.
 
 ## Phase 0 — Architecture and risk reduction
 
@@ -14,42 +16,62 @@ Achievements:
 - [ ] Record the minimum reference machine: CPU, RAM, GPU, OS, graphics driver, and storage.
 - [ ] Build a minimal egui/eframe + wgpu viewport and record memory/frame-time baselines.
 - [ ] Import and tessellate representative STEP geometry with Truck; document missing/unsupported cases.
-- [ ] Run a small OCCT proof-of-concept and define the process/FFI boundary.
+- [x] Define and test the optional Rust-side XCAF helper protocol, import adapter, immutable source staging, and bounded process-group supervisor using synthetic/fake-process fixtures.
+- [ ] Implement and build the actual Open CASCADE/XCAF helper executable; verify real STEP fixtures, names, units, hierarchy, repeated occurrences, local placements, and geometry correlations before production wiring.
 - [ ] Run Rapier body, contact, and joint examples on the reference machine.
 - [ ] Prototype a separate four-bar position-constraint solver; do not assume the physics engine is a CAD assembly solver.
 - [ ] Inventory MechaSim's real APIs, file formats, licensing, and execution model.
-- [ ] Decide the first native project schema and plugin boundary after prototypes.
+- [x] Define strict native project schema v1 and deterministic in-memory migration to schema v2 while preserving project/component UUIDs.
+- [x] Implement the v2 geometry asset registry, rigid bodies, reference frames, joint records, and JSON-manifest + content-addressed sidecar persistence.
+- [x] Implement digest verification, manifest-last writes, Save As sidecar copy, and v1 migration tests.
+- [x] Add schema v3 import-lineage records, source identity mappings, strict validation, and explicit v1/v2-to-v3 migration.
+- [x] Add undoable lineage commands and an atomic approved-import transaction that writes source/component mappings with geometry changes.
+- [x] Persist and verify approved source snapshots in the content-addressed sidecar; include them in Save As copying.
+- [ ] Add persistent import staging journal, crash recovery, writer arbitration, and conservative sidecar garbage collection.
 
 **Exit gate:** A short decision record contains results, limitations, build instructions, and measured resource use for each experiment.
 
 ## Phase 1 — Desktop and project foundation
 
-**Objective:** Deliver a usable application shell and durable engineering document model.
+**Objective:** Deliver a usable application shell and durable engineering document model. Keep clean application-service boundaries for the desktop and future integrations.
 
 Achievements:
 - [ ] Rust workspace builds on the Linux reference machine.
 - [ ] Desktop opens with a responsive viewport and project/document panels.
 - [ ] Create, save, close, and reopen a project.
-- [ ] Stable IDs, SI units, coordinate conventions, and schema versioning exist.
-- [ ] Document commands support validation and a basic undo/redo strategy.
+- [x] Strict v1/v2 historical and current v3 project schemas define stable UUID identity, component records, geometry references, assembly bodies/frames/joints, SI units, and coordinate/quaternion conventions.
+- [x] Schema v1 documents migrate through v2 to v3, and v2 documents migrate to v3 in memory without regenerating existing UUIDs; the source file is rewritten only on save.
+- [x] Initial document commands use revision checks, validate candidate state before commit, support atomic multi-command batches, and provide bounded undo/redo.
+- [x] Desktop component insertion and Undo/Redo use the application command path rather than mutating document records directly.
+- [x] Add the lineage-aware reconciliation apply service and atomic import approval path.
+- [x] Connect the desktop preview to explicit create-new/update-existing lineage selection, source identity policy disclosure, and approval controls.
+- [x] Add a deterministic application-layer detachment preview query with component/dependency counts, explicit desktop checkbox approval, and backend protection for components, geometry, bodies, frames, and joints.
+- [ ] Implement source-complete destructive CAD removal planning separately, with dependency migration/retargeting and explicit delete confirmation; current detachment must never be interpreted as CAD deletion.
+- [ ] Expand the application services with domain queries, change notifications, and transaction participants as geometry, assembly, and simulation operations arrive.
 - [ ] CI runs formatting, linting, and tests.
 
-**Exit gate:** A saved sample project can be reopened without losing component identity or transforms.
+**Exit gate:** A saved sample project can be reopened without losing component identity or transforms, with document integrity and lifecycle tests passing.
 
 ## Phase 2 — Geometry and assembly
 
 **Objective:** Display and assemble real mechanical components.
 
 Achievements:
-- [ ] Import STEP and mesh formats with visible import diagnostics.
-- [ ] Create a few primitive solids.
-- [ ] Cache tessellated display meshes.
-- [ ] Create component instances and assembly reference frames.
-- [ ] Support fixed, revolute, and prismatic joints.
-- [ ] Ground a body and calculate basic mobility.
-- [ ] Demonstrate a four-bar linkage with position closure and a driven input.
+- [x] Import OBJ, STL, glTF, and GLB in the default build with explicit source-unit handling where applicable and visible import errors/warnings.
+- [x] Add optional Open CASCADE STEP import for Linux builds with the `step-import` feature and native OCCT dependencies.
+- [ ] Add IGES, DXF, 3MF, Parasolid, URDF/SDF, and verified native source-application adapters.
+- [ ] Preserve source assembly hierarchy, instance placements, colors, metadata, and supported mate semantics through a validated adapter. The preferred STEP route extends the existing single-kernel XCAF helper protocol; see [ADR-0013](docs/architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md) and the [STEP XCAF helper bridge specification](docs/specifications/STEP_XCAF_HELPER_BRIDGE.md). Do not treat the current flattened mesh API as assembly reconstruction.
+- [ ] Create native primitive solids and a real B-rep editing path.
+- [x] Store original source files and normalized triangle meshes as immutable content-addressed sidecar objects.
+- [x] Persist component instances, rigid bodies, body-local reference frames, and six ideal joint types in schema v2.
+- [x] Implement first standalone planar/spatial nominal mobility analysis with ground-connectivity and invalid-reference diagnostics (initial branch implementation).
+- [x] Implement a planar four-bar position solver returning both assembly branches and closure residual (initial branch implementation).
+- [ ] Implement mating-frame coincidence/axis compatibility checks and a bounded general position-constraint solver with Jacobian/rank and singularity handling.
+- [x] Connect persisted body/joint records to nominal planar/spatial mobility analysis and show connectivity/DOF diagnostics in the Assembly Workbench.
+- [ ] Add a driven-motion timeline, velocity/acceleration analysis, and visualize solved motion in a geometry-backed viewport.
+- [x] Add a standalone desktop Kinematics Workbench for four-bar dimensions, input pose, branch selection, nominal mobility, closure diagnostics, and schematic preview.
 
-**Exit gate:** A user can import a small assembly, constrain it, drive a joint, and save/reopen it.
+**Exit gate:** A user can import a small assembly, validate mating frames, constrain it, drive a joint, and save/reopen it.
 
 ## Phase 3 — Interactive physics and actuators
 
@@ -102,6 +124,8 @@ Candidate work, not first-release commitments:
 - Hydraulic/pneumatic co-simulation via MechaSim.
 - Thermal and structural solver adapters.
 - Scripting and third-party plugin SDK.
+- Optional MCP adapter for third-party automation clients over reviewed, versioned application services. The core CAD and engineering features remain usable without MCP or AI.
+- Any remote MCP access only after a dedicated threat model, security review, and explicit opt-in design.
 - Additional operating systems and GPU backends.
 - Component library and manufacturer-data management.
 
