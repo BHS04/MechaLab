@@ -633,14 +633,12 @@ int write_test_fixture(const std::string& path) {
     writer.SetNameMode(true);
     writer.SetColorMode(true);
     if (!writer.Transfer(document, STEPControl_AsIs)) {
-        std::fprintf(stderr, "STEP/XCAF helper: could not transfer generated fixture to STEP.
-");
+        std::fprintf(stderr, "STEP/XCAF helper: could not transfer generated fixture to STEP.\n");
         return 1;
     }
     const IFSelect_ReturnStatus status = writer.Write(path.c_str());
     if (status != IFSelect_RetDone) {
-        std::fprintf(stderr, "STEP/XCAF helper: could not write generated fixture.
-");
+        std::fprintf(stderr, "STEP/XCAF helper: could not write generated fixture.\n");
         return 1;
     }
     return 0;
