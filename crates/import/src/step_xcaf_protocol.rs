@@ -1130,8 +1130,7 @@ pub fn import_step_xcaf_bundle(
         ));
     }
 
-    let (_, meters_per_document_unit) =
-        parse_document_length_unit(&manifest.document_length_unit)?;
+    let (_, meters_per_document_unit) = parse_document_length_unit(&manifest.document_length_unit)?;
     // STEP file units are provenance. OCCT may normalize transferred geometry
     // into its own document unit, which is the scale used for mesh/placement
     // coordinates. Keep those two facts separate.
