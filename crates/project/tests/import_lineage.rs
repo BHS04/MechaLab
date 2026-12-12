@@ -18,6 +18,7 @@ fn lineage(component_id: Uuid) -> ImportLineage {
         source_sha256: "a".repeat(64),
         source_byte_length: 4096,
         source_unit: LengthUnit::Millimeter,
+        source_file_length_units: Vec::new(),
         source_up_axis: UpAxis::Z,
         source_document_id: Some("source-document-fingerprint".into()),
         importer: "mecha-import".into(),
