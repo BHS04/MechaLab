@@ -1454,7 +1454,9 @@ mod tests {
             .execute_batch(
                 vec![
                     DocumentCommand::AddAssemblyBody { body: body.clone() },
-                    DocumentCommand::AddReferenceFrame { frame: frame.clone() },
+                    DocumentCommand::AddReferenceFrame {
+                        frame: frame.clone(),
+                    },
                 ],
                 setup_revision,
             )
@@ -1469,7 +1471,9 @@ mod tests {
         updated.approved_revision = 2;
         updated.source_sha256 = "e".repeat(64);
         updated.source_byte_length = 4096;
-        updated.mappings.retain(|mapping| mapping.entity_kind == ImportEntityKind::Definition);
+        updated
+            .mappings
+            .retain(|mapping| mapping.entity_kind == ImportEntityKind::Definition);
 
         let revision = session.revision();
         let before = session.document().clone();
