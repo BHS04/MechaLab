@@ -1400,7 +1400,8 @@ mod tests {
             )
             .expect("mechanical dependencies should be valid");
 
-        let first = test_import_lineage(imported_component.id);
+        let mut first = test_import_lineage(imported_component.id);
+        first.mappings[0].geometry_asset_id = Some(imported_asset.id);
         let lineage_id = first.id;
         let first_revision = session.revision();
         commit_import_approval(&mut session, first_revision, Vec::new(), first.clone(), &[])
