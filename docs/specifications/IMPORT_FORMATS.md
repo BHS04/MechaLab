@@ -10,33 +10,34 @@ MechaLab does not require the source CAD application to be installed. Export a n
 
 | Format | Default build | Imported content | Important limitations |
 |---|---|---|---|
-| STEP (.step, .stp) | Optional \`step-import\` feature | Each STEP solid becomes a component; source file preserved; OCCT tessellation returns assembly-placed triangles | Requires a Linux build with the optional Open CASCADE-backed feature. The first output is a triangle mesh, not editable B-rep or source feature history. |
+| STEP (.step, .stp) | Opt-in `step-xcaf-native-helper` (Linux); legacy `step-import` also available | XCAF definitions, placed occurrences, nested hierarchy, definition-local tessellated geometry, source file preserved | Native route requires system OCCT libraries. Geometry is a triangle mesh, not editable B-rep; source mates and appearance are not imported. Legacy route is flattened geometry-only. |
+| IGES (.igs, .iges) | Opt-in `step-xcaf-native-helper` (Linux) | XCAF definitions, placed occurrences when present, tessellated geometry, original source file preserved | Requires system OCCT libraries. IGES global-section units and transferred document units are recorded separately. No editable B-rep, source mates, or appearance preservation. |
 | STL (.stl) | Yes | ASCII or binary triangle mesh, one part | User must select length unit and source up axis. STL does not provide standard units, assembly hierarchy, materials, or feature history. |
 | OBJ (.obj) | Yes | Each parsed OBJ object/group mesh becomes a component | User must select length unit and source up axis. MTL material libraries and textures are not imported in this first slice. |
 | glTF (.gltf) | Yes | Mesh primitives from default scene (or first scene); node transforms baked into mesh vertices | Uses glTF's meter and Y-up convention. Source hierarchy, skins, animations, and materials are not retained as editable data. External resources are restricted to the selected model directory. |
 | GLB (.glb) | Yes | Binary glTF with same mesh handling | Same limitations as glTF. |
 
-### Optional STEP build
+### Optional native OCCT/XCAF build
 
-The STEP reader uses \`tridi-step\`, which calls an Open CASCADE helper and returns one triangulated mesh per solid with assembly placement baked in. It is opt-in because Open CASCADE is a native system/build dependency and is not installed by the standard Rust build.
+The opt-in `step-xcaf-native-helper` path uses a MechaLab native Open CASCADE/XCAF helper for STEP and IGES. It transfers each source into one XCAF document, exposes reusable definitions and placed occurrences, and tessellates each geometry-bearing definition once. Open CASCADE is a native system/build dependency and is not installed by the standard Rust build. The older `step-import` feature remains available for STEP-only flattened geometry.
 
 On Arch Linux, install the distribution's Open CASCADE package (commonly \`opencascade\`). On Debian/Ubuntu, install the Open CASCADE development and runtime packages for data exchange, OCAF, modeling algorithms, modeling data, and foundation libraries. Then build/run the desktop with:
 
     cargo run -p mechalab-desktop --features step-import
 
-Build/run the native XCAF route with:
+Build/run the native XCAF STEP/IGES route with:
 
     cargo run -p mechalab-desktop --features step-xcaf-native-helper
 
-The native helper is built against the system Open CASCADE headers and libraries supplied through the standard include/library locations or `OCCT_INCLUDE_DIR` and `OCCT_LIB_DIR`. The native XCAF path reads the transferred document unit and original STEP file unit contexts separately. Mesh vertices and local occurrence translations are scaled using the transferred document unit; the original file-unit contexts are retained on the import result and persisted in schema v5 lineage provenance. The native XCAF coordinate contract is right-handed +Z-up. The legacy `step-import` path continues to require explicit length-unit and source-up-axis selection. Neither path guesses scale from bounding-box dimensions.
+The native helper is built against system Open CASCADE headers and libraries supplied through standard include/library locations or `OCCT_INCLUDE_DIR` and `OCCT_LIB_DIR`. For STEP, original file length-unit contexts come from the STEP reader; for IGES, they come from the IGES global section. Both are recorded separately from OCCT's transferred XCAF document unit. Mesh vertices and local occurrence translations use the transferred document unit once; original file-unit contexts remain import provenance and are persisted in schema v5 lineage. The native XCAF coordinate contract is right-handed +Z-up. The legacy `step-import` path continues to require explicit length-unit and source up-axis selection. Neither path guesses scale from bounding-box dimensions.
 
-The standard build includes STEP in the picker but responds with an explicit message that the optional STEP reader is not included. The standard build can still import STL, OBJ, glTF, and GLB.
+The standard build can still import STL, OBJ, glTF, and GLB. STEP and IGES are shown in the file picker, but report that the optional native OCCT/XCAF helper is not included unless the application was built with `step-xcaf-native-helper` (or STEP alone with the legacy `step-import` feature).
 
 ## 2. Formats not yet supported
 
-IGES, DXF, 3MF, native FreeCAD documents (.FCStd), native SolidWorks part/assembly files, Autodesk Inventor native files, Fusion native projects, and proprietary cloud project formats are not directly imported by this slice.
+DXF, 3MF, native FreeCAD documents (.FCStd), native SolidWorks part/assembly files, Autodesk Inventor native files, Fusion native projects, and proprietary cloud project formats are not directly imported by this slice.
 
-For native CAD documents, export STEP from the source application when solid geometry is required. Export OBJ, STL, or glTF/GLB when a triangle-mesh visual representation is sufficient. Use your source CAD application or a dedicated converter to convert IGES into a supported interchange file before importing. Do not rename an unsupported file extension to make it appear supported.
+For unsupported native formats, export STEP from the source application when solid geometry is required. Export OBJ, STL, or glTF/GLB when a triangle-mesh visual representation is sufficient. Use a dedicated converter for formats not listed as supported. Do not rename an unsupported file extension to make it appear supported.
 
 DXF is a 2D exchange format and needs a separate sketch/profile importer; this 3D import pipeline does not parse it as a solid.
 
