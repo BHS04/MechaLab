@@ -426,17 +426,27 @@ pub fn run_step_xcaf_helper(
         });
     }
 
-    let mut child = Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .arg("--input")
         .arg(source_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| StepXcafProcessError::Spawn {
-            executable: executable.display().to_string(),
-            message: error.to_string(),
-        })?;
+        .stderr(Stdio::piped());
+
+    // Put the helper and any subprocesses it starts in their own process
+    // group. On timeout or pipe failure we can terminate the entire group,
+    // preventing grandchildren from keeping stdout/stderr pipes open forever.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+
+    let mut child = command.spawn().map_err(|error| StepXcafProcessError::Spawn {
+        executable: executable.display().to_string(),
+        message: error.to_string(),
+    })?;
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -444,8 +454,7 @@ pub fn run_step_xcaf_helper(
     let (stderr_tx, stderr_rx) = mpsc::sync_channel(1);
 
     let Some(mut stdout) = stdout else {
-        let _ = child.kill();
-        let _ = child.wait();
+        terminate_helper_process_group(&mut child);
         return Err(StepXcafProcessError::PipeUnavailable);
     };
     let Some(mut stderr) = stderr else {
@@ -511,8 +520,7 @@ pub fn run_step_xcaf_helper(
             match child.try_wait() {
                 Ok(result) => status = result,
                 Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    terminate_helper_process_group(&mut child);
                     let _ = stdout_reader.join();
                     let _ = stderr_reader.join();
                     return Err(StepXcafProcessError::Spawn {
@@ -534,8 +542,8 @@ pub fn run_step_xcaf_helper(
         }
 
         if matches!(stdout_result, Some(Err(_))) && status.is_none() {
-            let _ = child.kill();
-            status = child.wait().ok();
+            terminate_helper_process_group(&mut child);
+            status = child.try_wait().ok().flatten();
         }
 
         if status.is_some() && stdout_result.is_some() {
@@ -543,8 +551,8 @@ pub fn run_step_xcaf_helper(
         }
         if started.elapsed() >= timeout {
             timeout_occurred = true;
-            let _ = child.kill();
-            status = child.wait().ok();
+            terminate_helper_process_group(&mut child);
+            status = child.try_wait().ok().flatten();
             break;
         }
         thread::sleep(POLL_INTERVAL);
@@ -574,6 +582,22 @@ pub fn run_step_xcaf_helper(
         });
     }
     Ok(output)
+}
+
+fn terminate_helper_process_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let process_group_id = child.id() as libc::pid_t;
+        if process_group_id > 0 {
+            // SAFETY: the child was launched in a new process group whose ID
+            // is its PID. A negative PID targets only that dedicated group.
+            unsafe {
+                let _ = libc::kill(-process_group_id, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Run the helper with an output cap derived from the exact decoder limits.
