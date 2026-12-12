@@ -1,6 +1,6 @@
 # ADR-0011 — Immutable Geometry Assets and Manifest-Last Import Transactions
 
-**Status:** Implemented in part: schema v2, content-addressed JSON sidecar, manifest-last save, digest verification, and v1 migration are implemented. A single-file/native directory archive, persistent recovery journal, writer arbitration, and orphan collection remain future work.
+**Status:** Implemented in part: the geometry asset registry and sidecar transaction design began in schema v2; later schema v3 added import lineage, v4 added parent-component hierarchy, and v5 retained original CAD file unit contexts. Content-addressed JSON sidecar, manifest-last save, digest verification, and sequential v1-v4 migrations are implemented. A single-file/native directory archive, persistent recovery journal, writer arbitration, and orphan collection remain future work.
 
 ## Context
 
