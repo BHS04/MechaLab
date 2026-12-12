@@ -27,14 +27,14 @@ pub struct StepXcafProtocolLimits {
 impl Default for StepXcafProtocolLimits {
     fn default() -> Self {
         Self {
-            max_manifest_bytes: 64 * 1024 * 1024,
-            max_definitions: 100_000,
-            max_occurrences: 1_000_000,
+            max_manifest_bytes: 32 * 1024 * 1024,
+            max_definitions: 50_000,
+            max_occurrences: 250_000,
             max_hierarchy_depth: 512,
-            max_geometry_records: 100_000,
+            max_geometry_records: 50_000,
             max_record_id_bytes: 4096,
-            max_mesh_record_bytes: 512 * 1024 * 1024,
-            max_total_payload_bytes: 2 * 1024 * 1024 * 1024,
+            max_mesh_record_bytes: 128 * 1024 * 1024,
+            max_total_payload_bytes: 512 * 1024 * 1024,
         }
     }
 }
@@ -666,6 +666,7 @@ pub fn import_step_xcaf_with_helper(
         return Err(StepXcafImportError::SourceFileMismatch);
     }
     let bundle = decode_step_xcaf_bundle(&frame, &expected_source_sha256, limits)?;
+    drop(frame);
     import_step_xcaf_bundle(bundle, source_bytes, source_file_name, limits)
 }
 
@@ -906,6 +907,8 @@ pub fn import_step_xcaf_bundle(
     use mecha_domain::{GeometryFormat, UpAxis};
     use std::path::{Component, Path};
 
+    let StepXcafBundle { manifest, geometry } = bundle;
+
     if source_bytes.is_empty() {
         return Err(StepXcafImportError::EmptySource);
     }
@@ -931,19 +934,19 @@ pub fn import_step_xcaf_bundle(
         ));
     }
     let source_sha256 = sha256_hex(&source_bytes);
-    if !source_sha256.eq_ignore_ascii_case(&bundle.manifest.source_document_sha256) {
+    if !source_sha256.eq_ignore_ascii_case(&manifest.source_document_sha256) {
         return Err(StepXcafImportError::SourceDigestMismatch);
     }
-    validate_manifest(&bundle.manifest, &source_sha256, limits)?;
+    validate_manifest(&manifest, &source_sha256, limits)?;
 
-    if bundle.manifest.coordinate_convention != "right_handed_z_up" {
+    if manifest.coordinate_convention != "right_handed_z_up" {
         return Err(StepXcafImportError::UnsupportedCoordinateConvention(
-            bundle.manifest.coordinate_convention.clone(),
+            manifest.coordinate_convention.clone(),
         ));
     }
 
     let (source_unit, meters_per_unit) =
-        parse_document_length_unit(&bundle.manifest.document_length_unit)?;
+        parse_document_length_unit(&manifest.document_length_unit)?;
     if !bundle
         .manifest
         .file_length_units
@@ -963,49 +966,52 @@ pub fn import_step_xcaf_bundle(
         .iter()
         .map(|record| (record.record_id.as_str(), record))
         .collect();
-    if bundle.geometry.len() != records.len() {
+    if geometry.len() != records.len() {
         return Err(StepXcafImportError::GeometryPayloadMismatch(
             "payload count does not match manifest".to_owned(),
         ));
     }
-    let mut payloads = HashMap::with_capacity(bundle.geometry.len());
-    for payload in &bundle.geometry {
-        if payloads
-            .insert(payload.record_id.as_str(), payload)
-            .is_some()
-        {
-            return Err(StepXcafImportError::GeometryPayloadMismatch(
-                payload.record_id.clone(),
-            ));
-        }
+    // Take ownership of each raw mesh frame. Definition conversion removes
+    // its payload as soon as the canonical MechaLab mesh has been built, so
+    // large STEP bundles do not retain a second full copy throughout staging.
+    let mut payloads = HashMap::with_capacity(geometry.len());
+    for payload in geometry {
         let record = records.get(payload.record_id.as_str()).ok_or_else(|| {
             StepXcafImportError::GeometryPayloadMismatch(payload.record_id.clone())
         })?;
         validate_mesh_payload(&payload.record_id, record, &payload.mesh_bytes)?;
+        if payloads
+            .insert(payload.record_id.clone(), payload.mesh_bytes)
+            .is_some()
+        {
+            return Err(StepXcafImportError::GeometryPayloadMismatch(
+                payload.record_id,
+            ));
+        }
     }
 
-    let mut parts = Vec::with_capacity(bundle.manifest.geometry_records.len());
-    let mut part_by_record = HashMap::with_capacity(bundle.manifest.geometry_records.len());
+    let mut parts = Vec::with_capacity(manifest.geometry_records.len());
+    let mut part_by_record = HashMap::with_capacity(manifest.geometry_records.len());
     let mut warnings = vec![
         "STEP/XCAF import currently produces definition-local display meshes; editable B-rep and parametric feature history are not preserved.".to_owned(),
         "Source CAD mates and constraints are not imported as MechaLab joints.".to_owned(),
     ];
-    for diagnostic in &bundle.manifest.diagnostics {
+    for diagnostic in &manifest.diagnostics {
         warnings.push(format!("{}: {}", diagnostic.code, diagnostic.message));
     }
-    if let Some(schema) = bundle.manifest.step_schema.as_deref() {
+    if let Some(schema) = manifest.step_schema.as_deref() {
         warnings.push(format!("Source STEP schema: {schema}."));
     }
 
-    for definition in &bundle.manifest.definitions {
+    for definition in &manifest.definitions {
         if let Some(record_id) = definition.geometry_record_id.as_deref() {
             let record = records.get(record_id).ok_or_else(|| {
                 StepXcafImportError::GeometryPayloadMismatch(record_id.to_owned())
             })?;
-            let payload = payloads.get(record_id).ok_or_else(|| {
+            let payload = payloads.remove(record_id).ok_or_else(|| {
                 StepXcafImportError::GeometryPayloadMismatch(record_id.to_owned())
             })?;
-            let (positions, indices) = decode_mesh_payload(&payload.mesh_bytes)?;
+            let (positions, indices) = decode_mesh_payload(&payload)?;
             let mut part_warnings = Vec::new();
             match definition.appearance_status {
                 StepXcafAppearanceStatus::Preserved | StepXcafAppearanceStatus::NotPresent => {}
@@ -1041,8 +1047,14 @@ pub fn import_step_xcaf_bundle(
         }
     }
 
-    let mut imported_definitions = Vec::with_capacity(bundle.manifest.definitions.len());
-    for definition in &bundle.manifest.definitions {
+    if !payloads.is_empty() {
+        return Err(StepXcafImportError::GeometryPayloadMismatch(
+            "unreferenced geometry payloads remain".to_owned(),
+        ));
+    }
+
+    let mut imported_definitions = Vec::with_capacity(manifest.definitions.len());
+    for definition in &manifest.definitions {
         let geometry_part_index = definition
             .geometry_record_id
             .as_ref()
@@ -1054,8 +1066,8 @@ pub fn import_step_xcaf_bundle(
         });
     }
 
-    let mut occurrences = Vec::with_capacity(bundle.manifest.occurrences.len());
-    for occurrence in &bundle.manifest.occurrences {
+    let mut occurrences = Vec::with_capacity(manifest.occurrences.len());
+    for occurrence in &manifest.occurrences {
         occurrences.push(ImportedOccurrence {
             source_id: occurrence.source_id.clone(),
             definition_id: occurrence.definition_id.clone(),
@@ -1076,9 +1088,9 @@ pub fn import_step_xcaf_bundle(
 
     let importer_version = format!(
         "protocol-{}; OCCT {}; helper {}",
-        bundle.manifest.protocol_version,
-        bundle.manifest.backend.occt_version,
-        bundle.manifest.backend.helper_version
+        manifest.protocol_version,
+        manifest.backend.occt_version,
+        manifest.backend.helper_version
     );
     let import = crate::ImportResult {
         format: GeometryFormat::Step,
@@ -1787,7 +1799,7 @@ mod tests {
         assert_eq!(limits.max_frame_bytes(), Some(1060));
         assert_eq!(
             StepXcafProtocolLimits::default().max_frame_bytes(),
-            Some(2 * 1024 * 1024 * 1024 + 24 + 12 * 100_000)
+            Some(512 * 1024 * 1024 + 24 + 12 * 50_000)
         );
     }
 
