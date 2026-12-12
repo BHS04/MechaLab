@@ -167,6 +167,14 @@ std::string display_name(const TDF_Label& label, const std::string& fallback) {
     return name.empty() ? fallback : name;
 }
 
+TCollection_ExtendedString name_with_omega(const char* ascii_prefix) {
+    TCollection_ExtendedString name(ascii_prefix);
+    if (name.Length() > 0) {
+        name.SetValue(name.Length(), static_cast<Standard_ExtCharacter>(0x03a9));
+    }
+    return name;
+}
+
 std::string json_escape(const std::string& value) {
     std::ostringstream output;
     for (unsigned char character : value) {
@@ -717,7 +725,7 @@ int write_test_fixture(const std::string& path) {
     TDataStd_Name::Set(definition, TCollection_ExtendedString("Shared box definition"));
 
     const TDF_Label assembly = shape_tool->NewShape();
-    TDataStd_Name::Set(assembly, TCollection_ExtendedString(u"Fixture assembly Ω"));
+    TDataStd_Name::Set(assembly, name_with_omega("Fixture assembly ?"));
 
     gp_Trsf left_transform;
     left_transform.SetTranslation(gp_Vec(20.0, 0.0, 0.0));
@@ -725,7 +733,7 @@ int write_test_fixture(const std::string& path) {
         assembly,
         definition,
         TopLoc_Location(left_transform));
-    TDataStd_Name::Set(left_component, TCollection_ExtendedString(u"Left instance Ω"));
+    TDataStd_Name::Set(left_component, name_with_omega("Left instance ?"));
 
     gp_Trsf right_transform;
     right_transform.SetTranslation(gp_Vec(-20.0, 0.0, 0.0));
@@ -733,7 +741,7 @@ int write_test_fixture(const std::string& path) {
         assembly,
         definition,
         TopLoc_Location(right_transform));
-    TDataStd_Name::Set(right_component, TCollection_ExtendedString(u"Right instance Ω"));
+    TDataStd_Name::Set(right_component, name_with_omega("Right instance ?"));
 
     shape_tool->UpdateAssemblies();
     STEPCAFControl_Writer writer;
