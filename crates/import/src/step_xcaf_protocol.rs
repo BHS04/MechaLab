@@ -280,6 +280,9 @@ pub fn decode_step_xcaf_bundle(
     if manifest_length > limits.max_manifest_bytes {
         return Err(StepXcafProtocolError::ManifestTooLarge);
     }
+    if manifest_length > limits.max_total_payload_bytes {
+        return Err(StepXcafProtocolError::TotalPayloadTooLarge);
+    }
     let manifest_bytes = cursor.take(manifest_length)?;
     let manifest: StepXcafManifest = serde_json::from_slice(manifest_bytes)
         .map_err(|error| StepXcafProtocolError::InvalidManifest(error.to_string()))?;
@@ -2148,6 +2151,19 @@ mod tests {
             "unexpected native-helper failure: {error:?}"
         );
         std::fs::remove_file(source).unwrap();
+    }
+
+    #[test]
+    fn decoder_counts_manifest_bytes_against_aggregate_payload_budget() {
+        let wire = wire(SOURCE_SHA);
+        let limits = StepXcafProtocolLimits {
+            max_total_payload_bytes: 1,
+            ..StepXcafProtocolLimits::default()
+        };
+        assert!(matches!(
+            decode_step_xcaf_bundle(&wire, SOURCE_SHA, limits),
+            Err(StepXcafProtocolError::TotalPayloadTooLarge)
+        ));
     }
 
     #[test]
