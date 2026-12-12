@@ -2,11 +2,12 @@ use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, OccurrenceDecision, ReconciliationAction,
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
-    ReconciliationTolerance, apply_reconciliation_preview, build_reconciliation_preview,
+    ImportLineageApproval, ReconciliationTolerance, apply_reconciliation_preview,
+    apply_reconciliation_preview_with_lineage, build_reconciliation_preview,
 };
 use mecha_domain::{
-    AssemblyBody, Component, JointType, LengthUnit, ProjectDocument, ReferenceFrame, Transform,
-    UpAxis,
+    AssemblyBody, Component, ImportIdentityStability, JointType, LengthUnit, ProjectDocument,
+    ReferenceFrame, Transform, UpAxis,
 };
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
@@ -24,7 +25,7 @@ use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
@@ -63,6 +64,9 @@ enum UnsavedDialogChoice {
 struct PendingReconciliationReview {
     path: PathBuf,
     import: ImportResult,
+    /// None creates a new lineage; Some updates only the selected lineage.
+    lineage_id: Option<Uuid>,
+    lineage_name: String,
     assembly: ImportedAssembly,
     decisions: Vec<OccurrenceDecision>,
     preview: ReconciliationPreview,
@@ -526,9 +530,16 @@ impl MechaLabApp {
         let part_count = result.parts.len();
         self.show_assembly_workbench = false;
         self.show_kinematics_workbench = false;
+        let lineage_name = path
+            .file_stem()
+            .map(|name| name.to_string_lossy().trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "Imported source".to_owned());
         self.pending_reconciliation = Some(PendingReconciliationReview {
             path,
             import: result,
+            lineage_id: None,
+            lineage_name,
             assembly,
             decisions,
             preview: reviewed,
@@ -568,13 +579,30 @@ impl MechaLabApp {
             .unwrap_or_else(|| "imported-model".to_owned());
         let expected_revision = self.session.revision();
 
-        match apply_reconciliation_preview(
+        let approved_at_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        let approval = ImportLineageApproval {
+            lineage_id: pending.lineage_id.unwrap_or_else(Uuid::new_v4),
+            name: pending.lineage_name.trim().to_owned(),
+            identity_namespace: "mechalab-flat-import-index".to_owned(),
+            identity_contract_version: "1".to_owned(),
+            identity_stability: ImportIdentityStability::SnapshotScoped,
+            // The current importer exposes flat mesh records, not a complete
+            // source CAD occurrence tree. Missing records are never removals.
+            snapshot_complete: false,
+            approved_at_unix_ms,
+        };
+        match apply_reconciliation_preview_with_lineage(
             &mut self.session,
             expected_revision,
             &pending.import,
             &pending.assembly,
             &pending.preview,
             &source_file_name,
+            approval,
         ) {
             Ok(applied) => {
                 self.staged_asset_objects
@@ -593,7 +621,8 @@ impl MechaLabApp {
                         .map(|part| part.warnings.len())
                         .sum::<usize>();
                 self.status = format!(
-                    "Applied import review: {} added, {} updated, {} warning(s). Save the project to persist geometry assets.",
+                    "Approved import lineage: {}. Applied {} added, {} updated, {} warning(s). Save the project to persist geometry assets and source snapshot.",
+                    pending.lineage_name,
                     applied.added_component_ids.len(),
                     applied.updated_component_ids.len(),
                     warning_count,
@@ -643,6 +672,41 @@ impl MechaLabApp {
                     "{} occurrence(s). The preview is read-only until Apply is pressed.",
                     pending.preview.entries.len()
                 ));
+
+                let existing_lineages = self.session.document().import_lineages.clone();
+                ui.group(|ui| {
+                    ui.strong("Source lineage");
+                    let selected_text = pending
+                        .lineage_id
+                        .and_then(|id| existing_lineages.iter().find(|lineage| lineage.id == id))
+                        .map(|lineage| format!("Update: {}", lineage.name))
+                        .unwrap_or_else(|| "Create a new import lineage".to_owned());
+                    egui::ComboBox::from_id_salt("import-lineage-target")
+                        .selected_text(selected_text)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut pending.lineage_id,
+                                None,
+                                "Create a new import lineage",
+                            );
+                            for lineage in &existing_lineages {
+                                ui.selectable_value(
+                                    &mut pending.lineage_id,
+                                    Some(lineage.id),
+                                    format!(
+                                        "Update: {} (revision {})",
+                                        lineage.name, lineage.approved_revision
+                                    ),
+                                );
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label("Lineage name");
+                        ui.text_edit_singleline(&mut pending.lineage_name);
+                    });
+                    ui.small("Identity policy: snapshot-scoped source IDs. This importer does not guarantee stable IDs across CAD edits.");
+                    ui.small("Snapshot completeness: incomplete. Missing source records cannot be treated as removals.");
+                });
                 ui.separator();
 
                 egui::ScrollArea::vertical()
