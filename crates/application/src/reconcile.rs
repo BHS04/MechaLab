@@ -806,7 +806,7 @@ fn apply_reconciliation_preview_internal(
 
     let mut assets_by_part = HashMap::with_capacity(required_part_indices.len());
     let mut objects_by_hash = std::collections::BTreeMap::new();
-    if !required_part_indices.is_empty() {
+    if !required_part_indices.is_empty() || lineage_approval.is_some() {
         let source_object = AssetObject::from_bytes(import.source_bytes.clone());
         objects_by_hash.insert(source_object.sha256.clone(), source_object);
     }
