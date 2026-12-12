@@ -954,14 +954,14 @@ mod tests {
     }
 
     #[test]
-    fn v2_migration_adds_empty_lineages_and_preserves_existing_records() {
+    fn v2_migration_reaches_current_schema_and_preserves_existing_records() {
         let project_id = Uuid::new_v4();
         let component_id = Uuid::new_v4();
         let json = format!(
             r#"{{"format":"mechalab-project","schema_version":2,"project_id":"{project_id}","name":"V2","created_at_unix_ms":1,"components":[{{"id":"{component_id}","name":"Base","kind":"placeholder","transform":{{"position_m":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}},"geometry_asset_id":null}}],"geometry_assets":[],"bodies":[],"reference_frames":[],"joints":[]}}"#
         );
         let project = deserialize_project(&json).expect("migrate v2");
-        assert_eq!(project.schema_version, 3);
+        assert_eq!(project.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(project.project_id, project_id);
         assert_eq!(project.components[0].id, component_id);
         assert_eq!(project.components[0].parent_component_id, None);
