@@ -634,6 +634,13 @@ fn verify_project_objects(path: &Path, project: &ProjectDocument) -> Result<(), 
         verify_object(&store, source_sha256, *source_byte_length)?;
         verify_object(&store, mesh_sha256, *mesh_byte_length)?;
     }
+    for lineage in &project.import_lineages {
+        verify_object(
+            &store,
+            &lineage.source_sha256,
+            lineage.source_byte_length,
+        )?;
+    }
     Ok(())
 }
 
@@ -686,6 +693,22 @@ pub fn save_project_with_assets_from(
                         },
                     )?;
                 }
+            }
+        }
+        for lineage in &project.import_lineages {
+            let digest = &lineage.source_sha256;
+            let destination = object_path(&store, digest);
+            if !destination.exists() {
+                verify_object(&source_store, digest, lineage.source_byte_length)?;
+                let bytes = fs::read(object_path(&source_store, digest))
+                    .map_err(|source| io_error(&object_path(&source_store, digest), source))?;
+                write_object(
+                    &store,
+                    &AssetObject {
+                        sha256: digest.clone(),
+                        bytes,
+                    },
+                )?;
             }
         }
     }
