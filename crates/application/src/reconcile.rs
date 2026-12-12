@@ -2,9 +2,9 @@
 //! against an existing MechaLab project.
 //!
 //! Exact geometry hashes are candidate signals, not persistent source identity.
-//! Schema v3 persists source definition/occurrence identity mappings, but does
-//! not yet persist arbitrary nested assembly parentage. This module never
-//! auto-matches, never removes components, and refuses lossy nested edits.
+//! Schema v4 persists parent-component relationships and this module preserves
+//! source parentage as a native component tree. Reparenting and destructive
+//! removal still require explicit workflows; neither is inferred.
 
 use crate::{
     CommandReceipt, DocumentCommand, DocumentSession, SessionError, commit_import_approval,
@@ -13,7 +13,9 @@ use mecha_domain::{
     AssemblyBody, Component, ComponentKind, GeometryAsset, ImportEntityKind, ImportIdentityMapping,
     ImportIdentityStability, ImportLineage, ProjectDocument, ReferenceFrame, Transform,
 };
-use mecha_import::{AssemblyValidationError, ImportResult, ImportedAssembly, sha256_hex};
+use mecha_import::{
+    AssemblyValidationError, ImportResult, ImportedAssembly, ImportedDefinitionKind, sha256_hex,
+};
 use mecha_project::{AssetObject, ProjectError, validate_project};
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
@@ -102,15 +104,30 @@ pub enum ReconciliationAction {
         geometry_part_index: usize,
         placement_changed: bool,
     },
-    /// The user explicitly chose to add a new component.
-    AddComponent { geometry_part_index: usize },
+    /// The user explicitly chose to add a new component/assembly node.
+    AddComponent {
+        geometry_part_index: Option<usize>,
+        parent_occurrence_id: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnresolvedReason {
     /// A definition has no directly correlated geometry part.
     NoDirectGeometry,
-    /// The current project schema cannot preserve this occurrence's parent.
+    /// The source parent occurrence has no explicit reconciliation decision.
+    ParentOccurrenceNotMapped,
+    /// This child cannot be reused because its source parent is being created.
+    ExistingComponentParentWillBeCreated,
+    /// A selected existing component has a different parent than the source.
+    ParentComponentMismatch,
+    /// The selected existing component has a different part/assembly kind.
+    ComponentKindMismatch,
+    /// The source hierarchy points to a component that is not an assembly.
+    ParentComponentNotAssembly,
+    /// Geometry removal is not yet a supported reconciliation action.
+    GeometryRemovalNotSupported,
+    /// Retained for compatibility with callers that still report nested imports.
     NestedHierarchyNotRepresentable,
     /// No existing component references a byte-identical geometry asset.
     NoExactGeometryCandidate,
