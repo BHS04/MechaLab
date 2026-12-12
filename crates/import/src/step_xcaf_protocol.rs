@@ -39,6 +39,19 @@ impl Default for StepXcafProtocolLimits {
     }
 }
 
+impl StepXcafProtocolLimits {
+    /// Maximum encoded frame size, including fixed framing headers. The
+    /// protocol's aggregate payload limit already includes the manifest bytes,
+    /// record IDs, and mesh payloads; only length/count prefixes are additional.
+    #[must_use]
+    pub fn max_frame_bytes(&self) -> Option<usize> {
+        let record_headers = self.max_geometry_records.checked_mul(12)?;
+        self.max_total_payload_bytes
+            .checked_add(24)?
+            .checked_add(record_headers)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepXcafBundle {
     pub manifest: StepXcafManifest,
@@ -359,6 +372,8 @@ pub enum StepXcafProcessError {
     Timeout { timeout_ms: u128 },
     #[error("STEP/XCAF helper stdout exceeded the {limit} byte limit")]
     OutputTooLarge { limit: usize },
+    #[error("configured STEP/XCAF protocol output limit exceeds the platform size limit")]
+    FrameLimitOverflow,
     #[error("failed to read STEP/XCAF helper stdout: {0}")]
     StdoutRead(String),
     #[error("STEP/XCAF helper exited with status {status}: {stderr}")]
@@ -561,9 +576,44 @@ pub fn run_step_xcaf_helper(
     Ok(output)
 }
 
+/// Run the helper with an output cap derived from the exact decoder limits.
+/// This keeps the process boundary and protocol parser on the same resource
+/// budget instead of trusting a separate, potentially larger caller limit.
+pub fn run_step_xcaf_helper_with_limits(
+    executable: &std::path::Path,
+    source_path: &std::path::Path,
+    timeout: std::time::Duration,
+    limits: StepXcafProtocolLimits,
+) -> Result<Vec<u8>, StepXcafProcessError> {
+    let max_stdout_bytes = limits
+        .max_frame_bytes()
+        .ok_or(StepXcafProcessError::FrameLimitOverflow)?;
+    run_step_xcaf_helper(executable, source_path, timeout, max_stdout_bytes)
+}
+
+/// Complete, still-optional STEP/XCAF bridge entry point. The caller passes
+/// the exact source bytes it already read for the import request; the adapter
+/// verifies that the helper processed those same bytes before staging results.
+pub fn import_step_xcaf_with_helper(
+    executable: &std::path::Path,
+    source_path: &std::path::Path,
+    source_bytes: Vec<u8>,
+    source_file_name: &str,
+    timeout: std::time::Duration,
+    limits: StepXcafProtocolLimits,
+) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
+    let expected_source_sha256 = crate::sha256_hex(&source_bytes);
+    let frame =
+        run_step_xcaf_helper_with_limits(executable, source_path, timeout, limits)?;
+    let bundle = decode_step_xcaf_bundle(&frame, &expected_source_sha256, limits)?;
+    import_step_xcaf_bundle(bundle, source_bytes, source_file_name, limits)
+}
+
 /// Adapter error after the bounded XCAF frame has been decoded.
 #[derive(Debug, Error)]
 pub enum StepXcafImportError {
+    #[error(transparent)]
+    Process(#[from] StepXcafProcessError),
     #[error(transparent)]
     Protocol(#[from] StepXcafProtocolError),
     #[error(transparent)]
