@@ -264,14 +264,14 @@ pub fn build_reconciliation_preview(
     tolerance.validate()?;
     assembly.validate(import.parts.len())?;
 
-    let occurrence_ids: HashSet<String> = assembly
+    let occurrence_ids: HashSet<&str> = assembly
         .occurrences
         .iter()
-        .map(|occurrence| occurrence.source_id.clone())
+        .map(|occurrence| occurrence.source_id.as_str())
         .collect();
     let mut decisions_by_occurrence = HashMap::with_capacity(decisions.len());
     for decision in decisions {
-        if !occurrence_ids.contains(&decision.occurrence_id) {
+        if !occurrence_ids.contains(decision.occurrence_id.as_str()) {
             return Err(ReconciliationError::UnknownOccurrence(
                 decision.occurrence_id.clone(),
             ));
@@ -301,6 +301,12 @@ pub fn build_reconciliation_preview(
         .iter()
         .map(|definition| (definition.source_id.clone(), definition))
         .collect();
+    let occurrence_by_id: HashMap<&str, _> = assembly
+        .occurrences
+        .iter()
+        .map(|occurrence| (occurrence.source_id.as_str(), occurrence))
+        .collect();
+
     // A definition can have many occurrences; hash each imported geometry
     // part once rather than re-hashing the full mesh for every placement.
     let part_mesh_sha256: Vec<String> = import
@@ -321,7 +327,6 @@ pub fn build_reconciliation_preview(
             geometry_part_index.map(|index| part_mesh_sha256[index].as_str());
 
         let exact_geometry_candidates = incoming_mesh_sha256
-            .as_ref()
             .map(|mesh_sha256| {
                 project
                     .components
@@ -330,67 +335,185 @@ pub fn build_reconciliation_preview(
                         component
                             .geometry_asset_id
                             .and_then(|asset_id| asset_by_id.get(&asset_id))
-                            .is_some_and(|asset| asset.mesh_sha256 == *mesh_sha256)
+                            .is_some_and(|asset| asset.mesh_sha256 == mesh_sha256)
                     })
                     .map(|component| component.id)
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
 
-        let disposition = if let Some(target) = decisions_by_occurrence.get(&occurrence.source_id) {
-            if occurrence.parent_occurrence_id.is_some() {
-                return Err(ReconciliationError::NestedOccurrenceNotRepresentable(
-                    occurrence.source_id.clone(),
-                ));
-            }
-            let part_index = geometry_part_index.ok_or_else(|| {
-                ReconciliationError::NoGeometryForDecision(occurrence.source_id.clone())
-            })?;
-            match target {
-                ReconciliationTarget::AddAsNew => {
-                    ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
-                        geometry_part_index: part_index,
-                    })
-                }
-                ReconciliationTarget::ExistingComponent(component_id) => {
-                    let component = component_by_id
-                        .get(component_id)
-                        .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
-                    if !selected_components.insert(*component_id) {
-                        return Err(ReconciliationError::ComponentSelectedMoreThanOnce(
-                            *component_id,
-                        ));
-                    }
-                    let existing_mesh_sha256 = component
-                        .geometry_asset_id
-                        .and_then(|asset_id| asset_by_id.get(&asset_id))
-                        .map(|asset| asset.mesh_sha256.as_str());
-                    let geometry_unchanged = existing_mesh_sha256 == incoming_mesh_sha256;
-                    let placement_unchanged =
-                        transforms_close(&component.transform, &occurrence.transform, tolerance);
+        let parent_decision = occurrence
+            .parent_occurrence_id
+            .as_deref()
+            .and_then(|parent_id| decisions_by_occurrence.get(parent_id).copied());
+        let parent_is_reconciled = occurrence.parent_occurrence_id.is_none()
+            || parent_decision.is_some();
 
-                    let action = if geometry_unchanged && placement_unchanged {
-                        ReconciliationAction::Keep {
-                            component_id: *component_id,
+        let disposition = if let Some(target) =
+            decisions_by_occurrence.get(&occurrence.source_id)
+        {
+            if !parent_is_reconciled {
+                ReconciliationDisposition::Unresolved(
+                    UnresolvedReason::ParentOccurrenceNotMapped,
+                )
+            } else {
+                match target {
+                    ReconciliationTarget::AddAsNew => {
+                        let parent_is_valid = match (
+                            occurrence.parent_occurrence_id.as_deref(),
+                            parent_decision,
+                        ) {
+                            (None, None) => true,
+                            (Some(_), Some(ReconciliationTarget::AddAsNew)) => true,
+                            (Some(_), Some(ReconciliationTarget::ExistingComponent(parent_id))) => {
+                                let parent = component_by_id
+                                    .get(parent_id)
+                                    .ok_or(ReconciliationError::ComponentNotFound(*parent_id))?;
+                                parent.kind == ComponentKind::Assembly
+                            }
+                            _ => false,
+                        };
+                        if !parent_is_valid {
+                            ReconciliationDisposition::Unresolved(
+                                UnresolvedReason::ParentComponentNotAssembly,
+                            )
+                        } else if definition.kind == ImportedDefinitionKind::Part
+                            && geometry_part_index.is_none()
+                        {
+                            ReconciliationDisposition::Unresolved(
+                                UnresolvedReason::NoDirectGeometry,
+                            )
+                        } else {
+                            ReconciliationDisposition::Planned(
+                                ReconciliationAction::AddComponent {
+                                    geometry_part_index,
+                                    parent_occurrence_id: occurrence
+                                        .parent_occurrence_id
+                                        .clone(),
+                                },
+                            )
                         }
-                    } else if geometry_unchanged {
-                        ReconciliationAction::UpdatePlacement {
-                            component_id: *component_id,
+                    }
+                    ReconciliationTarget::ExistingComponent(component_id) => {
+                        let component = component_by_id
+                            .get(component_id)
+                            .ok_or(ReconciliationError::ComponentNotFound(*component_id))?;
+                        if !selected_components.insert(*component_id) {
+                            return Err(ReconciliationError::ComponentSelectedMoreThanOnce(
+                                *component_id,
+                            ));
                         }
-                    } else {
-                        ReconciliationAction::ReplaceGeometry {
-                            component_id: *component_id,
-                            geometry_part_index: part_index,
-                            placement_changed: !placement_unchanged,
+
+                        let expected_kind = match definition.kind {
+                            ImportedDefinitionKind::Part => ComponentKind::Part,
+                            ImportedDefinitionKind::Assembly => ComponentKind::Assembly,
+                        };
+                        let expected_parent_component_id = match (
+                            occurrence.parent_occurrence_id.as_deref(),
+                            parent_decision,
+                        ) {
+                            (None, None) => Some(None),
+                            (Some(_), Some(ReconciliationTarget::ExistingComponent(parent_id))) => {
+                                let parent = component_by_id
+                                    .get(&parent_id)
+                                    .ok_or(ReconciliationError::ComponentNotFound(parent_id))?;
+                                if parent.kind == ComponentKind::Assembly {
+                                    Some(Some(parent_id))
+                                } else {
+                                    None
+                                }
+                            }
+                            // An existing child cannot be reparented implicitly
+                            // beneath a parent that this same import will create.
+                            (Some(_), Some(ReconciliationTarget::AddAsNew)) => None,
+                            _ => None,
+                        };
+
+                        if component.kind != expected_kind {
+                            ReconciliationDisposition::Unresolved(
+                                UnresolvedReason::ComponentKindMismatch,
+                            )
+                        } else if expected_parent_component_id.is_none() {
+                            let reason = match parent_decision {
+                                Some(ReconciliationTarget::AddAsNew) => {
+                                    UnresolvedReason::ExistingComponentParentWillBeCreated
+                                }
+                                Some(ReconciliationTarget::ExistingComponent(parent_id))
+                                    if component_by_id
+                                        .get(&parent_id)
+                                        .is_some_and(|parent| {
+                                            parent.kind != ComponentKind::Assembly
+                                        }) =>
+                                {
+                                    UnresolvedReason::ParentComponentNotAssembly
+                                }
+                                _ => UnresolvedReason::ParentOccurrenceNotMapped,
+                            };
+                            ReconciliationDisposition::Unresolved(reason)
+                        } else if component.parent_component_id
+                            != expected_parent_component_id.expect("checked above")
+                        {
+                            ReconciliationDisposition::Unresolved(
+                                UnresolvedReason::ParentComponentMismatch,
+                            )
+                        } else {
+                            let existing_mesh_sha256 = component
+                                .geometry_asset_id
+                                .and_then(|asset_id| asset_by_id.get(&asset_id))
+                                .map(|asset| asset.mesh_sha256.as_str());
+                            let geometry_unchanged = match incoming_mesh_sha256 {
+                                Some(incoming_hash) => {
+                                    existing_mesh_sha256 == Some(incoming_hash)
+                                }
+                                None => component.geometry_asset_id.is_none(),
+                            };
+
+                            if geometry_part_index.is_none()
+                                && component.geometry_asset_id.is_some()
+                            {
+                                ReconciliationDisposition::Unresolved(
+                                    UnresolvedReason::GeometryRemovalNotSupported,
+                                )
+                            } else {
+                                let placement_unchanged = transforms_close(
+                                    &component.transform,
+                                    &occurrence.transform,
+                                    tolerance,
+                                );
+                                let action = if geometry_unchanged && placement_unchanged {
+                                    Some(ReconciliationAction::Keep {
+                                        component_id: *component_id,
+                                    })
+                                } else if geometry_unchanged {
+                                    Some(ReconciliationAction::UpdatePlacement {
+                                        component_id: *component_id,
+                                    })
+                                } else if let Some(geometry_part_index) = geometry_part_index {
+                                    Some(ReconciliationAction::ReplaceGeometry {
+                                        component_id: *component_id,
+                                        geometry_part_index,
+                                        placement_changed: !placement_unchanged,
+                                    })
+                                } else {
+                                    None
+                                };
+                                match action {
+                                    Some(action) => ReconciliationDisposition::Planned(action),
+                                    None => ReconciliationDisposition::Unresolved(
+                                        UnresolvedReason::GeometryRemovalNotSupported,
+                                    ),
+                                }
+                            }
                         }
-                    };
-                    ReconciliationDisposition::Planned(action)
+                    }
                 }
             }
+        } else if occurrence.parent_occurrence_id.is_some() && !parent_is_reconciled {
+            ReconciliationDisposition::Unresolved(
+                UnresolvedReason::ParentOccurrenceNotMapped,
+            )
         } else if geometry_part_index.is_none() {
             ReconciliationDisposition::Unresolved(UnresolvedReason::NoDirectGeometry)
-        } else if occurrence.parent_occurrence_id.is_some() {
-            ReconciliationDisposition::Unresolved(UnresolvedReason::NestedHierarchyNotRepresentable)
         } else {
             let reason = match exact_geometry_candidates.len() {
                 0 => UnresolvedReason::NoExactGeometryCandidate,
@@ -403,7 +526,7 @@ pub fn build_reconciliation_preview(
         entries.push(ReconciliationEntry {
             occurrence_id: occurrence.source_id.clone(),
             definition_id: occurrence.definition_id.clone(),
-            display_name: definition.name.clone(),
+            display_name: occurrence.name.clone(),
             parent_occurrence_id: occurrence.parent_occurrence_id.clone(),
             geometry_part_index,
             incoming_transform: occurrence.transform.clone(),
@@ -411,6 +534,10 @@ pub fn build_reconciliation_preview(
             disposition,
         });
     }
+
+    // Make the parent lookup explicit here too; ImportedAssembly validation
+    // guarantees that all parent references exist and instantiate assemblies.
+    let _ = occurrence_by_id;
 
     Ok(ReconciliationPreview {
         base_project_sha256: project_fingerprint(project)?,
