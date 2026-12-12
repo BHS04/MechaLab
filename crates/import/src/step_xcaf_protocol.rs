@@ -1614,6 +1614,36 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn high_level_helper_import_rejects_source_changed_during_helper_execution() {
+        let source_bytes = b"source before helper starts".to_vec();
+        let source = temporary_source(&source_bytes);
+        let source_digest = crate::sha256_hex(&source_bytes);
+        let frame_bytes = wire(&source_digest);
+        let frame_path = temporary_source(&frame_bytes);
+        let helper_script = format!(
+            "#!/bin/sh\\nprintf 'mutated source' > \"$2\"\\ncat \"{}\"\\n",
+            frame_path.display()
+        );
+        let helper = temporary_helper(&helper_script);
+
+        let error = import_step_xcaf_with_helper(
+            &helper,
+            &source,
+            source_bytes,
+            "gearbox.step",
+            std::time::Duration::from_secs(2),
+            StepXcafProtocolLimits::default(),
+        )
+        .expect_err("source mutation during helper execution must abort staging");
+
+        assert!(matches!(error, StepXcafImportError::SourceFileMismatch));
+        std::fs::remove_file(helper).unwrap();
+        std::fs::remove_file(frame_path).unwrap();
+        std::fs::remove_file(source).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn high_level_helper_import_rejects_source_bytes_that_differ_from_source_path() {
         let source = temporary_source(b"file content");
         let error = import_step_xcaf_with_helper(
