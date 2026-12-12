@@ -2475,8 +2475,12 @@ mod tests {
     #[test]
     fn lineage_aware_apply_registers_definition_and_distinct_occurrence_mappings_atomically() {
         let empty_project = ProjectDocument::new("Lineage import");
-        let (_, import, mut assembly) =
+        let (_, mut import, mut assembly) =
             fixture(b"repeated mesh", b"source bytes", Transform::identity());
+        import.source_file_length_units = vec![SourceFileLengthUnit {
+            name: "INCH".to_owned(),
+            meters_per_unit: 0.0254,
+        }];
         assembly.occurrences.push(ImportedOccurrence {
             source_id: "occurrence-2".to_owned(),
             definition_id: "definition-1".to_owned(),
@@ -2501,6 +2505,8 @@ mod tests {
         let mut session = DocumentSession::new_clean(empty_project).unwrap();
         let lineage_id = Uuid::new_v4();
 
+        let mut approval = lineage_approval(lineage_id, 10);
+        approval.source_file_length_units = import.source_file_length_units.clone();
         let result = apply_reconciliation_preview_with_lineage(
             &mut session,
             0,
@@ -2508,7 +2514,7 @@ mod tests {
             &assembly,
             &reviewed,
             "mechanism.step",
-            lineage_approval(lineage_id, 10),
+            approval,
         )
         .expect("geometry and lineage should be one approved transaction");
 
@@ -2520,6 +2526,10 @@ mod tests {
         assert_eq!(lineage.source_sha256, import.source_sha256);
         assert_eq!(lineage.source_byte_length, import.source_bytes.len() as u64);
         assert_eq!(lineage.source_file_name, "mechanism.step");
+        assert_eq!(
+            lineage.source_file_length_units,
+            import.source_file_length_units
+        );
         assert_eq!(lineage.mappings.len(), 3);
 
         let definition = lineage
