@@ -1255,7 +1255,7 @@ impl MechaLabApp {
                     match result {
                         Ok((imported, assembly)) => {
                             self.apply_import_result(path, imported, assembly);
-                        },
+                        }
                         Err(error) => self.status = format!("Geometry import failed: {error}"),
                     }
                 }
