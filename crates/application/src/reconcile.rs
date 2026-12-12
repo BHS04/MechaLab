@@ -1756,8 +1756,11 @@ mod tests {
     #[test]
     fn source_snapshot_change_with_unchanged_geometry_updates_lineage_without_replacing_asset() {
         let empty_project = ProjectDocument::new("Source-only revision");
-        let (_, import, assembly) =
-            fixture(b"same geometry", b"first source snapshot", Transform::identity());
+        let (_, import, assembly) = fixture(
+            b"same geometry",
+            b"first source snapshot",
+            Transform::identity(),
+        );
         let reviewed = preview(
             &empty_project,
             &import,
@@ -1814,7 +1817,10 @@ mod tests {
             changed_source.source_sha256
         );
         assert_eq!(session.document().geometry_assets.len(), 1);
-        assert_eq!(session.document().components[0].geometry_asset_id, existing_asset_id);
+        assert_eq!(
+            session.document().components[0].geometry_asset_id,
+            existing_asset_id
+        );
         assert_eq!(session.document().import_lineages[0].approved_revision, 2);
         assert_eq!(
             session.document().import_lineages[0].source_sha256,
