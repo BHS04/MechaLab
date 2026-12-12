@@ -1348,7 +1348,20 @@ mod tests {
     #[test]
     fn explicitly_detaching_import_ownership_preserves_component_and_mechanical_dependencies() {
         let mut session = new_session();
-        let imported_component = add_component(&mut session, "Previously imported component");
+        let mut imported_component =
+            add_component(&mut session, "Previously imported component");
+        let imported_asset = test_geometry_asset();
+        imported_component.geometry_asset_id = Some(imported_asset.id);
+        let geometry_revision = session.revision();
+        session
+            .execute(
+                DocumentCommand::SetComponentGeometry {
+                    component: Box::new(imported_component.clone()),
+                    asset: Some(Box::new(imported_asset.clone())),
+                },
+                geometry_revision,
+            )
+            .expect("imported component geometry should be registered");
         let connected_component = add_component(&mut session, "Connected user component");
 
         let imported_body = AssemblyBody::new("Imported body", imported_component.id, true);
@@ -1421,6 +1434,11 @@ mod tests {
                 .any(|item| item.id == imported_component.id)
         );
         assert_eq!(document.bodies, vec![imported_body, user_body]);
+        assert_eq!(document.geometry_assets, vec![imported_asset.clone()]);
+        assert_eq!(
+            document.components[0].geometry_asset_id,
+            Some(imported_asset.id)
+        );
         assert_eq!(document.reference_frames, vec![imported_frame, user_frame]);
         assert_eq!(document.joints, vec![joint]);
         assert_eq!(document.import_lineages.len(), 1);
