@@ -13,8 +13,8 @@ pub use reconcile::{
 };
 
 use mecha_domain::{
-    AssemblyBody, AssemblyJoint, Component, GeometryAsset, ProjectDocument, ReferenceFrame,
-    Transform,
+    AssemblyBody, AssemblyJoint, Component, GeometryAsset, ImportLineage, ProjectDocument,
+    ReferenceFrame, Transform,
 };
 use mecha_project::{ProjectError, validate_project};
 use thiserror::Error;
@@ -89,6 +89,20 @@ pub enum DocumentCommand {
     RemoveAssemblyJoint {
         joint_id: Uuid,
     },
+    /// Register an approved source-import lineage as part of the same undoable
+    /// transaction as the imported component/asset records.
+    AddImportLineage {
+        lineage: Box<ImportLineage>,
+        index: Option<usize>,
+    },
+    /// Replace a lineage snapshot after an explicit reconciliation approval.
+    UpdateImportLineage {
+        lineage: Box<ImportLineage>,
+    },
+    /// Detach source provenance while leaving its project geometry/components intact.
+    RemoveImportLineage {
+        lineage_id: Uuid,
+    },
 }
 
 impl DocumentCommand {
@@ -109,6 +123,9 @@ impl DocumentCommand {
             Self::RemoveReferenceFrame { .. } => "Remove reference frame",
             Self::AddAssemblyJoint { .. } => "Add assembly joint",
             Self::RemoveAssemblyJoint { .. } => "Remove assembly joint",
+            Self::AddImportLineage { .. } => "Register import lineage",
+            Self::UpdateImportLineage { .. } => "Update import lineage",
+            Self::RemoveImportLineage { .. } => "Detach import lineage",
         }
     }
 }
@@ -464,6 +481,21 @@ fn normalize_name(name: &str, entity: &str) -> Result<String, SessionError> {
         return Err(ProjectError::InvalidProject(format!("{entity} name cannot be empty")).into());
     }
     Ok(normalized.to_owned())
+}
+
+fn import_lineage_affected_ids(lineage: &ImportLineage) -> Vec<Uuid> {
+    let mut ids = vec![lineage.id];
+    for mapping in &lineage.mappings {
+        for id in [mapping.component_id, mapping.geometry_asset_id]
+            .into_iter()
+            .flatten()
+        {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
 }
 
 fn apply_command(
@@ -866,12 +898,82 @@ fn apply_command(
                 affected_ids: vec![*joint_id],
             })
         }
+        DocumentCommand::AddImportLineage { lineage, index } => {
+            let mut lineage = (**lineage).clone();
+            lineage.name = normalize_name(&lineage.name, "import lineage")?;
+            let insertion_index = index.unwrap_or(document.import_lineages.len());
+            if insertion_index > document.import_lineages.len() {
+                return Err(ProjectError::InvalidProject(format!(
+                    "import lineage insertion index {insertion_index} is outside the lineage list (length {})",
+                    document.import_lineages.len()
+                ))
+                .into());
+            }
+            let affected_ids = import_lineage_affected_ids(&lineage);
+            let lineage_id = lineage.id;
+            document.import_lineages.insert(insertion_index, lineage);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveImportLineage { lineage_id },
+                affected_ids,
+            })
+        }
+        DocumentCommand::UpdateImportLineage { lineage } => {
+            let mut lineage = (**lineage).clone();
+            lineage.name = normalize_name(&lineage.name, "import lineage")?;
+            let index = document
+                .import_lineages
+                .iter()
+                .position(|existing| existing.id == lineage.id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "import lineage {} does not exist",
+                        lineage.id
+                    ))
+                })?;
+            let previous =
+                std::mem::replace(&mut document.import_lineages[index], lineage.clone());
+            let mut affected_ids = import_lineage_affected_ids(&previous);
+            for id in import_lineage_affected_ids(&lineage) {
+                if !affected_ids.contains(&id) {
+                    affected_ids.push(id);
+                }
+            }
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::UpdateImportLineage {
+                    lineage: Box::new(previous),
+                },
+                affected_ids,
+            })
+        }
+        DocumentCommand::RemoveImportLineage { lineage_id } => {
+            let index = document
+                .import_lineages
+                .iter()
+                .position(|lineage| lineage.id == *lineage_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "import lineage {lineage_id} does not exist"
+                    ))
+                })?;
+            let lineage = document.import_lineages.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddImportLineage {
+                    lineage: Box::new(lineage.clone()),
+                    index: Some(index),
+                },
+                affected_ids: import_lineage_affected_ids(&lineage),
+            })
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mecha_domain::{
+        GeometryFormat, ImportEntityKind, ImportIdentityMapping, ImportIdentityStability,
+        LengthUnit, UpAxis,
+    };
 
     fn new_session() -> DocumentSession {
         DocumentSession::new_clean(ProjectDocument::new("Rover"))
@@ -890,6 +992,42 @@ mod tests {
             )
             .expect("component should be added");
         component
+    }
+
+    fn test_import_lineage(component_id: Uuid) -> ImportLineage {
+        ImportLineage {
+            id: Uuid::new_v4(),
+            name: "Imported linkage".to_owned(),
+            source_file_name: "linkage.step".to_owned(),
+            source_format: GeometryFormat::Step,
+            source_sha256: "a".repeat(64),
+            source_byte_length: 1024,
+            source_unit: LengthUnit::Millimeter,
+            source_up_axis: UpAxis::Z,
+            source_document_id: Some("source-document".to_owned()),
+            importer: "mecha-import".to_owned(),
+            importer_version: "0.1.0".to_owned(),
+            identity_namespace: "step-xcaf-label-path".to_owned(),
+            identity_contract_version: "1".to_owned(),
+            identity_stability: ImportIdentityStability::SnapshotScoped,
+            snapshot_complete: true,
+            approved_revision: 1,
+            approved_at_unix_ms: 1,
+            mappings: vec![
+                ImportIdentityMapping {
+                    source_id: "definition/root".to_owned(),
+                    entity_kind: ImportEntityKind::Definition,
+                    component_id: None,
+                    geometry_asset_id: None,
+                },
+                ImportIdentityMapping {
+                    source_id: "occurrence/root/link".to_owned(),
+                    entity_kind: ImportEntityKind::Occurrence,
+                    component_id: Some(component_id),
+                    geometry_asset_id: None,
+                },
+            ],
+        }
     }
 
     fn test_geometry_asset() -> GeometryAsset {
@@ -912,6 +1050,87 @@ mod tests {
             importer_version: "0.1.0".to_owned(),
             warnings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn import_lineage_add_update_remove_and_undo_are_atomic() {
+        let mut session = new_session();
+        let component = add_component(&mut session, "Imported link");
+        let first = test_import_lineage(component.id);
+        let lineage_id = first.id;
+        let add = session
+            .execute(
+                DocumentCommand::AddImportLineage {
+                    lineage: Box::new(first.clone()),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("lineage should be registered");
+        assert!(add.changed);
+        assert_eq!(session.document().import_lineages, vec![first.clone()]);
+
+        let mut second = first.clone();
+        second.approved_revision = 2;
+        second.source_sha256 = "b".repeat(64);
+        second.source_byte_length = 2048;
+        let update = session
+            .execute(
+                DocumentCommand::UpdateImportLineage {
+                    lineage: Box::new(second.clone()),
+                },
+                session.revision(),
+            )
+            .expect("approved lineage snapshot should be updated");
+        assert!(update.changed);
+        assert_eq!(session.document().import_lineages, vec![second]);
+
+        session.undo(session.revision()).expect("update should undo");
+        assert_eq!(session.document().import_lineages, vec![first.clone()]);
+        session.redo(session.revision()).expect("update should redo");
+        assert_eq!(session.document().import_lineages[0].approved_revision, 2);
+
+        session
+            .execute(
+                DocumentCommand::RemoveImportLineage { lineage_id },
+                session.revision(),
+            )
+            .expect("lineage can be detached without deleting components");
+        assert!(session.document().import_lineages.is_empty());
+        assert_eq!(session.document().components.len(), 1);
+
+        session.undo(session.revision()).expect("detach should undo");
+        assert_eq!(session.document().import_lineages[0].id, lineage_id);
+        assert_eq!(session.document().components.len(), 1);
+    }
+
+    #[test]
+    fn invalid_import_lineage_batch_rolls_back_geometry_and_history() {
+        let mut session = new_session();
+        let component = Component::placeholder("Unregistered target");
+        let mut lineage = test_import_lineage(Uuid::new_v4());
+        lineage.mappings.retain(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence);
+        let before = session.document().clone();
+
+        let error = session
+            .execute_batch(
+                vec![
+                    DocumentCommand::AddComponent {
+                        component: component.clone(),
+                        index: None,
+                    },
+                    DocumentCommand::AddImportLineage {
+                        lineage: Box::new(lineage),
+                        index: None,
+                    },
+                ],
+                session.revision(),
+            )
+            .expect_err("lineage mapping target must resolve in candidate state");
+        assert!(matches!(error, SessionError::Project(_)));
+        assert_eq!(session.document(), &before);
+        assert!(!session.can_undo());
+        assert_eq!(session.revision(), 0);
     }
 
     #[test]
