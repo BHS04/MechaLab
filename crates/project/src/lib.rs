@@ -811,7 +811,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn v1_unknown_field_is_rejected() {
         let json = r#"{"format":"mechalab-project","schema_version":1,"project_id":"00000000-0000-4000-8000-000000000001","name":"Legacy","created_at_unix_ms":1,"components":[],"future":true}"#;
         assert!(deserialize_project(json).is_err());
