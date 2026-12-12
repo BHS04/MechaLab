@@ -1088,7 +1088,7 @@ pub fn import_step_xcaf_bundle(
     source_file_name: &str,
     limits: StepXcafProtocolLimits,
 ) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
-    use crate::{ImportedDefinition, ImportedOccurrence, ImportedPart, sha256_hex, unit_scale};
+    use crate::{ImportedDefinition, ImportedOccurrence, ImportedPart, sha256_hex};
     use mecha_domain::{GeometryFormat, Transform, UpAxis};
     use std::path::{Component, Path};
 
