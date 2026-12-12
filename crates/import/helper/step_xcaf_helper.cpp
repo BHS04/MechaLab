@@ -837,7 +837,7 @@ int write_test_fixture(const std::string& path) {
     right_subassembly_transform.SetRotation(
         gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)),
         1.57079632679489661923);
-    right_subassembly_transform.SetTranslation(gp_Vec(-40.0, 0.0, 0.0));
+    right_subassembly_transform.SetTranslationPart(gp_Vec(-40.0, 0.0, 0.0));
     const TDF_Label right_subassembly_instance = shape_tool->AddComponent(
         assembly,
         reusable_subassembly,
