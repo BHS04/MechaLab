@@ -682,6 +682,7 @@ std::optional<std::string> sha256_file(const std::string& path) {
 }
 
 int run_helper(const std::string& input_path, const std::string& source_sha256, std::FILE* wire) {
+    STEPCAFControl_Controller::Init();
     STEPCAFControl_Reader reader;
     reader.SetColorMode(true);
     reader.SetNameMode(true);
