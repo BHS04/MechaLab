@@ -583,8 +583,7 @@ pub fn run_step_xcaf_helper(
     let _ = stderr_reader.join();
 
     let output = stdout_result.ok_or(StepXcafProcessError::PipeUnavailable)??;
-    let stderr_message =
-        stderr_result.unwrap_or_else(|| "[stderr unavailable]".to_owned());
+    let stderr_message = stderr_result.unwrap_or_else(|| "[stderr unavailable]".to_owned());
     let status = status.ok_or(StepXcafProcessError::PipeUnavailable)?;
     if !status.success() {
         return Err(StepXcafProcessError::Failed {
