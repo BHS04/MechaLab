@@ -570,22 +570,36 @@ pub fn commit_import_approval(
                     ))
                     .into());
                 }
-                let body_ids: HashSet<Uuid> = session
-                    .document()
+                let document = session.document();
+                let mut detached_tree_component_ids = HashSet::from([*component_id]);
+                loop {
+                    let previous_len = detached_tree_component_ids.len();
+                    for component in &document.components {
+                        if component
+                            .parent_component_id
+                            .is_some_and(|parent_id| detached_tree_component_ids.contains(&parent_id))
+                        {
+                            detached_tree_component_ids.insert(component.id);
+                        }
+                    }
+                    if detached_tree_component_ids.len() == previous_len {
+                        break;
+                    }
+                }
+
+                let body_ids: HashSet<Uuid> = document
                     .bodies
                     .iter()
-                    .filter(|body| body.component_id == *component_id)
+                    .filter(|body| detached_tree_component_ids.contains(&body.component_id))
                     .map(|body| body.id)
                     .collect();
-                let frame_ids: HashSet<Uuid> = session
-                    .document()
+                let frame_ids: HashSet<Uuid> = document
                     .reference_frames
                     .iter()
                     .filter(|frame| body_ids.contains(&frame.body_id))
                     .map(|frame| frame.id)
                     .collect();
-                let joint_ids: HashSet<Uuid> = session
-                    .document()
+                let joint_ids: HashSet<Uuid> = document
                     .joints
                     .iter()
                     .filter(|joint| {
@@ -593,25 +607,51 @@ pub fn commit_import_approval(
                     })
                     .map(|joint| joint.id)
                     .collect();
-                let removes_detached_dependency = commands.iter().any(|command| match command {
-                    DocumentCommand::RemoveComponent {
-                        component_id: removed,
+
+                // A provenance detachment must be the only change to the
+                // managed component tree. Keep the component/subtree and all
+                // mechanical dependencies exactly as they were reviewed.
+                let modifies_detached_tree = commands.iter().any(|command| match command {
+                    DocumentCommand::AddComponent { component, .. } => component
+                        .parent_component_id
+                        .is_some_and(|parent_id| detached_tree_component_ids.contains(&parent_id)),
+                    DocumentCommand::RemoveComponent { component_id: target }
+                    | DocumentCommand::RemoveImportedGeometry { component_id: target }
+                    | DocumentCommand::RenameComponent { component_id: target, .. }
+                    | DocumentCommand::SetComponentTransform { component_id: target, .. } => {
+                        detached_tree_component_ids.contains(target)
                     }
-                    | DocumentCommand::RemoveImportedGeometry {
-                        component_id: removed,
-                    } => removed == component_id,
-                    DocumentCommand::RemoveAssemblyBody { body_id } => body_ids.contains(body_id),
+                    DocumentCommand::SetComponentGeometry { component, .. }
+                    | DocumentCommand::ImportGeometry { component, .. } => {
+                        detached_tree_component_ids.contains(&component.id)
+                    }
+                    DocumentCommand::AddAssemblyBody { body } => {
+                        detached_tree_component_ids.contains(&body.component_id)
+                    }
+                    DocumentCommand::RemoveAssemblyBody { body_id }
+                    | DocumentCommand::SetAssemblyBodyGrounded { body_id, .. } => {
+                        body_ids.contains(body_id)
+                    }
+                    DocumentCommand::AddReferenceFrame { frame } => {
+                        body_ids.contains(&frame.body_id)
+                    }
                     DocumentCommand::RemoveReferenceFrame { frame_id } => {
                         frame_ids.contains(frame_id)
+                    }
+                    DocumentCommand::AddAssemblyJoint { joint } => {
+                        body_ids.contains(&joint.body_a_id)
+                            || body_ids.contains(&joint.body_b_id)
+                            || frame_ids.contains(&joint.frame_a_id)
+                            || frame_ids.contains(&joint.frame_b_id)
                     }
                     DocumentCommand::RemoveAssemblyJoint { joint_id } => {
                         joint_ids.contains(joint_id)
                     }
                     _ => false,
                 });
-                if removes_detached_dependency {
+                if modifies_detached_tree {
                     return Err(ProjectError::InvalidProject(format!(
-                        "detachment of component {} must preserve its component, geometry, bodies, frames, and dependent joints",
+                        "detachment of component {} must not modify its component tree, geometry, bodies, frames, or dependent joints",
                         component_id
                     ))
                     .into());
