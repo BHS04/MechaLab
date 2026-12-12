@@ -41,13 +41,13 @@ impl Default for StepXcafProtocolLimits {
 
 impl StepXcafProtocolLimits {
     /// Maximum encoded frame size, including fixed framing headers. The
-    /// protocol's aggregate payload limit already includes the manifest bytes,
-    /// record IDs, and mesh payloads; only length/count prefixes are additional.
+    /// decoder's aggregate payload limit already includes the manifest, record
+    /// IDs and mesh bytes; only the fixed preamble and per-record length fields
+    /// are additional.
     #[must_use]
     pub fn max_frame_bytes(&self) -> Option<usize> {
         let record_headers = self.max_geometry_records.checked_mul(12)?;
-        self.max_manifest_bytes
-            .checked_add(self.max_total_payload_bytes)?
+        self.max_total_payload_bytes
             .checked_add(24)?
             .checked_add(record_headers)
     }
@@ -2249,10 +2249,10 @@ mod tests {
             max_geometry_records: 3,
             ..StepXcafProtocolLimits::default()
         };
-        assert_eq!(limits.max_frame_bytes(), Some(1060 + 32 * 1024 * 1024));
+        assert_eq!(limits.max_frame_bytes(), Some(1060));
         assert_eq!(
             StepXcafProtocolLimits::default().max_frame_bytes(),
-            Some(32 * 1024 * 1024 + 512 * 1024 * 1024 + 24 + 12 * 50_000)
+            Some(512 * 1024 * 1024 + 24 + 12 * 50_000)
         );
     }
 
