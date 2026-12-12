@@ -121,7 +121,7 @@ fn source_paths_are_not_persisted_as_import_filenames() {
 }
 
 #[test]
-fn schema_v3_import_lineage_round_trips_through_manifest_persistence() {
+fn schema_v5_import_lineage_round_trips_through_manifest_persistence() {
     let nonce = Uuid::new_v4();
     let path: PathBuf = std::env::temp_dir().join(format!("mechalab-lineage-{nonce}.json"));
     let mut project = project_with_lineage();
@@ -130,8 +130,8 @@ fn schema_v3_import_lineage_round_trips_through_manifest_persistence() {
     project.import_lineages[0].source_byte_length = source_object.bytes.len() as u64;
 
     save_project_with_assets(&path, &project, std::slice::from_ref(&source_object))
-        .expect("save schema v3 project and approved source snapshot");
-    let loaded = load_project(&path).expect("reload schema v3 project");
+        .expect("save schema v5 project and approved source snapshot");
+    let loaded = load_project(&path).expect("reload schema v5 project");
     assert_eq!(loaded, project);
     assert_eq!(
         loaded.import_lineages[0].mappings[1].component_id,
