@@ -488,7 +488,7 @@ std::string matrix_json(const gp_Trsf& transform) {
     return output.str();
 }
 
-void enforce_manifest_budget(const std::ostringstream& output) {
+void enforce_manifest_budget(std::ostringstream& output) {
     const std::streamoff length = output.tellp();
     if (length < 0 || length > static_cast<std::streamoff>(MAX_MANIFEST_BYTES)) {
         throw std::runtime_error("manifest byte limit exceeded");
