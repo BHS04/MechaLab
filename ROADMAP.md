@@ -23,6 +23,7 @@ Achievements:
 - [x] Define strict native project schema v1 and deterministic in-memory migration to schema v2 while preserving project/component UUIDs.
 - [x] Implement the v2 geometry asset registry, rigid bodies, reference frames, joint records, and JSON-manifest + content-addressed sidecar persistence.
 - [x] Implement digest verification, manifest-last writes, Save As sidecar copy, and v1 migration tests.
+- [x] Add schema v3 import-lineage records, source identity mappings, strict validation, and explicit v1/v2-to-v3 migration.
 - [ ] Add persistent import staging journal, crash recovery, writer arbitration, and conservative sidecar garbage collection.
 
 **Exit gate:** A short decision record contains results, limitations, build instructions, and measured resource use for each experiment.
@@ -35,8 +36,8 @@ Achievements:
 - [ ] Rust workspace builds on the Linux reference machine.
 - [ ] Desktop opens with a responsive viewport and project/document panels.
 - [ ] Create, save, close, and reopen a project.
-- [x] Strict v1 and current v2 project schemas define stable UUID identity, component records, geometry references, assembly bodies/frames/joints, SI units, and coordinate/quaternion conventions.
-- [x] Schema v1 documents migrate to v2 in memory without regenerating project/component UUIDs; the source file is rewritten only on save.
+- [x] Strict v1/v2 historical and current v3 project schemas define stable UUID identity, component records, geometry references, assembly bodies/frames/joints, SI units, and coordinate/quaternion conventions.
+- [x] Schema v1 documents migrate through v2 to v3, and v2 documents migrate to v3 in memory without regenerating existing UUIDs; the source file is rewritten only on save.
 - [x] Initial document commands use revision checks, validate candidate state before commit, support atomic multi-command batches, and provide bounded undo/redo.
 - [x] Desktop component insertion and Undo/Redo use the application command path rather than mutating document records directly.
 - [ ] Expand the application services with domain queries, change notifications, and transaction participants as geometry, assembly, and simulation operations arrive.
