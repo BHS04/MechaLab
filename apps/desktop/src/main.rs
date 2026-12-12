@@ -6,7 +6,8 @@ use mecha_application::{
     build_reconciliation_preview,
 };
 use mecha_domain::{
-    AssemblyBody, Component, ImportIdentityStability, JointType, LengthUnit, ProjectDocument,
+    AssemblyBody, Component, ImportEntityKind, ImportIdentityStability, JointType, LengthUnit,
+    ProjectDocument,
     ReferenceFrame, Transform, UpAxis,
 };
 use mecha_import::{
@@ -67,6 +68,8 @@ struct PendingReconciliationReview {
     /// None creates a new lineage; Some updates only the selected lineage.
     lineage_id: Option<Uuid>,
     lineage_name: String,
+    /// Explicitly detach source ownership while retaining the native components.
+    detached_component_ids: Vec<Uuid>,
     assembly: ImportedAssembly,
     decisions: Vec<OccurrenceDecision>,
     preview: ReconciliationPreview,
@@ -540,6 +543,7 @@ impl MechaLabApp {
             import: result,
             lineage_id: None,
             lineage_name,
+            detached_component_ids: Vec::new(),
             assembly,
             decisions,
             preview: reviewed,
@@ -590,6 +594,7 @@ impl MechaLabApp {
             identity_namespace: "mechalab-flat-import-index".to_owned(),
             identity_contract_version: "1".to_owned(),
             identity_stability: ImportIdentityStability::SnapshotScoped,
+            detached_component_ids: pending.detached_component_ids.clone(),
             // The current importer exposes flat mesh records, not a complete
             // source CAD occurrence tree. Missing records are never removals.
             snapshot_complete: false,
@@ -645,7 +650,8 @@ impl MechaLabApp {
             return;
         }
 
-        let components = self.session.document().components.clone();
+        let document = self.session.document().clone();
+        let components = document.components.clone();
         let mut open = true;
         let mut decisions_changed = false;
         let mut request_apply = false;
@@ -673,7 +679,7 @@ impl MechaLabApp {
                     pending.preview.entries.len()
                 ));
 
-                let existing_lineages = self.session.document().import_lineages.clone();
+                let existing_lineages = document.import_lineages.clone();
                 ui.group(|ui| {
                     ui.strong("Source lineage");
                     let selected_text = pending
@@ -692,6 +698,7 @@ impl MechaLabApp {
                                 )
                                 .changed()
                             {
+                                pending.detached_component_ids.clear();
                                 pending.lineage_name = pending
                                     .path
                                     .file_stem()
@@ -713,6 +720,7 @@ impl MechaLabApp {
                                     .changed()
                                 {
                                     pending.lineage_name = lineage.name.clone();
+                                    pending.detached_component_ids.clear();
                                     pending.error = None;
                                 }
                             }
@@ -727,9 +735,118 @@ impl MechaLabApp {
                         ui.colored_label(Color32::LIGHT_RED, "A lineage name is required.");
                     }
                     ui.small("Identity policy: snapshot-scoped source IDs. This importer does not guarantee stable IDs across CAD edits.");
-                    ui.small("Snapshot completeness: incomplete. Missing source records cannot be treated as removals.");
-                    ui.small("Existing managed components must remain explicitly mapped. Dependency-aware removal approval is not implemented yet.");
+                    ui.small("Snapshot completeness: incomplete. Missing source records are candidates for detachment only; they are never deleted automatically.");
                 });
+
+                let selected_component_ids: Vec<Uuid> = pending
+                    .decisions
+                    .iter()
+                    .filter_map(|decision| match decision.target {
+                        ReconciliationTarget::ExistingComponent(component_id) => Some(component_id),
+                        ReconciliationTarget::AddAsNew => None,
+                    })
+                    .collect();
+                let detachment_candidates: Vec<(String, Uuid)> = pending
+                    .lineage_id
+                    .and_then(|lineage_id| {
+                        existing_lineages.iter().find(|lineage| lineage.id == lineage_id)
+                    })
+                    .map(|lineage| {
+                        lineage
+                            .mappings
+                            .iter()
+                            .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
+                            .filter_map(|mapping| {
+                                mapping
+                                    .component_id
+                                    .map(|component_id| (mapping.source_id.clone(), component_id))
+                            })
+                            .filter(|(_, component_id)| {
+                                !selected_component_ids.contains(component_id)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                if !detachment_candidates.is_empty() {
+                    ui.group(|ui| {
+                        ui.strong("Previously managed components absent from this mapping");
+                        ui.label("Approve each detachment explicitly. Detachment removes only source ownership; it keeps the component, geometry, rigid body, frames, joints, and user edits.");
+                        for (source_id, component_id) in &detachment_candidates {
+                            let Some(component) = document
+                                .components
+                                .iter()
+                                .find(|component| component.id == *component_id)
+                            else {
+                                ui.colored_label(
+                                    Color32::LIGHT_RED,
+                                    format!("Cannot detach missing component {component_id} ({source_id})."),
+                                );
+                                continue;
+                            };
+                            let body_ids: Vec<Uuid> = document
+                                .bodies
+                                .iter()
+                                .filter(|body| body.component_id == *component_id)
+                                .map(|body| body.id)
+                                .collect();
+                            let frame_count = document
+                                .reference_frames
+                                .iter()
+                                .filter(|frame| body_ids.contains(&frame.body_id))
+                                .count();
+                            let joint_count = document
+                                .joints
+                                .iter()
+                                .filter(|joint| {
+                                    body_ids.contains(&joint.body_a_id)
+                                        || body_ids.contains(&joint.body_b_id)
+                                })
+                                .count();
+                            let mut checked =
+                                pending.detached_component_ids.contains(component_id);
+                            let label = format!(
+                                "Detach {} [{}] — {} body, {} frame, {} joint(s)",
+                                component.name,
+                                &component_id.to_string()[..8],
+                                body_ids.len(),
+                                frame_count,
+                                joint_count
+                            );
+                            if ui.checkbox(&mut checked, label).changed() {
+                                if checked {
+                                    if !pending.detached_component_ids.contains(component_id) {
+                                        pending.detached_component_ids.push(*component_id);
+                                    }
+                                } else {
+                                    pending
+                                        .detached_component_ids
+                                        .retain(|id| id != component_id);
+                                }
+                                pending.error = None;
+                            }
+                            ui.small(format!("Source occurrence: {source_id}"));
+                        }
+                        let all_detachments_approved = detachment_candidates
+                            .iter()
+                            .all(|(_, component_id)| {
+                                pending.detached_component_ids.contains(component_id)
+                            });
+                        if all_detachments_approved {
+                            ui.colored_label(
+                                Color32::LIGHT_GREEN,
+                                "All listed ownership detachments are explicitly approved.",
+                            );
+                        } else {
+                            ui.colored_label(
+                                Color32::YELLOW,
+                                "Select every detachment you approve before applying this source update.",
+                            );
+                        }
+                    });
+                } else if pending.lineage_id.is_some() {
+                    ui.weak("No previously managed component needs detachment for this mapping.");
+                }
                 ui.separator();
 
                 egui::ScrollArea::vertical()
@@ -846,7 +963,10 @@ impl MechaLabApp {
                         .add_enabled(
                             pending.error.is_none()
                                 && !pending.preview.has_unresolved_entries()
-                                && !pending.lineage_name.trim().is_empty(),
+                                && !pending.lineage_name.trim().is_empty()
+                                && detachment_candidates.iter().all(|(_, component_id)| {
+                                    pending.detached_component_ids.contains(component_id)
+                                }),
                             egui::Button::new("Apply reviewed import"),
                         )
                         .clicked()
