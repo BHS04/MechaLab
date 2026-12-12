@@ -11,7 +11,8 @@ use crate::{
 };
 use mecha_domain::{
     AssemblyBody, Component, ComponentKind, GeometryAsset, ImportEntityKind, ImportIdentityMapping,
-    ImportIdentityStability, ImportLineage, ProjectDocument, ReferenceFrame, Transform,
+    ImportIdentityStability, ImportLineage, ProjectDocument, ReferenceFrame,
+    SourceFileLengthUnit, Transform,
 };
 use mecha_import::{
     AssemblyValidationError, ImportResult, ImportedAssembly, ImportedDefinitionKind, sha256_hex,
@@ -33,6 +34,8 @@ pub struct ImportLineageApproval {
     pub identity_namespace: String,
     pub identity_contract_version: String,
     pub identity_stability: ImportIdentityStability,
+    /// Exact length-unit contexts reported by the source CAD file, if available.
+    pub source_file_length_units: Vec<SourceFileLengthUnit>,
     /// Previously managed components explicitly detached from this lineage.
     /// They remain in the project with all bodies, frames, joints and geometry.
     pub detached_component_ids: Vec<Uuid>,
@@ -1271,6 +1274,7 @@ fn apply_reconciliation_preview_internal(
             vertex_count: part.vertex_count,
             index_count: part.index_count,
             source_unit: import.source_unit,
+            source_file_length_units: approval.source_file_length_units,
             source_up_axis: import.source_up_axis,
             importer: import.importer.clone(),
             importer_version: import.importer_version.clone(),
@@ -1635,6 +1639,7 @@ mod tests {
             vertex_count: 3,
             index_count: 3,
             source_unit: LengthUnit::Meter,
+            source_file_length_units: Vec::new(),
             source_up_axis: UpAxis::Z,
             importer: "mecha-import".to_owned(),
             importer_version: "test".to_owned(),
@@ -2362,6 +2367,7 @@ mod tests {
             identity_namespace: "test-adapter-occurrence-path".to_owned(),
             identity_contract_version: "1".to_owned(),
             identity_stability: ImportIdentityStability::SnapshotScoped,
+            source_file_length_units: Vec::new(),
             detached_component_ids: Vec::new(),
             snapshot_complete: true,
             approved_at_unix_ms,
