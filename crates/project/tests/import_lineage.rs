@@ -224,6 +224,9 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
         warnings: Vec::new(),
     });
     project.import_lineages[0].mappings[0].geometry_asset_id = Some(asset_id);
+    let mut unrelated_component = Component::placeholder("Unmapped component");
+    unrelated_component.geometry_asset_id = Some(asset_id);
+    project.components.push(unrelated_component);
 
     assert!(matches!(
         validate_project(&project),
