@@ -1348,8 +1348,7 @@ mod tests {
     #[test]
     fn explicitly_detaching_import_ownership_preserves_component_and_mechanical_dependencies() {
         let mut session = new_session();
-        let mut imported_component =
-            add_component(&mut session, "Previously imported component");
+        let mut imported_component = add_component(&mut session, "Previously imported component");
         let imported_asset = test_geometry_asset();
         imported_component.geometry_asset_id = Some(imported_asset.id);
         let geometry_revision = session.revision();
