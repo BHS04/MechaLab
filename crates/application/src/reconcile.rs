@@ -855,8 +855,11 @@ fn validate_preview_for_apply(
                         "component {component_id} has a different part/assembly kind"
                     )));
                 }
-                let expected_parent =
-                    existing_parent_component_id(occurrence, &entries_by_occurrence, &components_by_id)?;
+                let expected_parent = existing_parent_component_id(
+                    occurrence,
+                    &entries_by_occurrence,
+                    &components_by_id,
+                )?;
                 if component.parent_component_id != expected_parent {
                     return Err(ReconciliationError::PreviewMismatch(format!(
                         "component {component_id} has a different parent than source occurrence {}",
@@ -908,8 +911,11 @@ fn validate_preview_for_apply(
                         "component {component_id} has a different part/assembly kind"
                     )));
                 }
-                let expected_parent =
-                    existing_parent_component_id(occurrence, &entries_by_occurrence, &components_by_id)?;
+                let expected_parent = existing_parent_component_id(
+                    occurrence,
+                    &entries_by_occurrence,
+                    &components_by_id,
+                )?;
                 if component.parent_component_id != expected_parent {
                     return Err(ReconciliationError::PreviewMismatch(format!(
                         "component {component_id} has a different parent than source occurrence {}",
