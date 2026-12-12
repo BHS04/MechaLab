@@ -7,8 +7,7 @@ use mecha_application::{
 };
 use mecha_domain::{
     AssemblyBody, Component, ImportEntityKind, ImportIdentityStability, JointType, LengthUnit,
-    ProjectDocument,
-    ReferenceFrame, Transform, UpAxis,
+    ProjectDocument, ReferenceFrame, Transform, UpAxis,
 };
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
