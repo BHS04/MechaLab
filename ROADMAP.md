@@ -17,7 +17,8 @@ Achievements:
 - [ ] Build a minimal egui/eframe + wgpu viewport and record memory/frame-time baselines.
 - [ ] Import and tessellate representative STEP geometry with Truck; document missing/unsupported cases.
 - [x] Define and test the optional Rust-side XCAF helper protocol, import adapter, immutable source staging, and bounded process-group supervisor using synthetic/fake-process fixtures.
-- [ ] Implement and build the actual Open CASCADE/XCAF helper executable; verify real STEP fixtures, names, units, hierarchy, repeated occurrences, local placements, and geometry correlations before production wiring.
+- [x] Implement and build the opt-in Open CASCADE/XCAF helper; CI compiles it and round-trips an OCCT-generated STEP assembly with UTF-8 names, one shared part definition, two distinct occurrences, local placements, and unit conversion.
+- [ ] Validate externally authored STEP files from multiple CAD systems and supported OCCT installations before switching the default STEP importer; the legacy geometry-only `step-import` path remains available.
 - [ ] Run Rapier body, contact, and joint examples on the reference machine.
 - [ ] Prototype a separate four-bar position-constraint solver; do not assume the physics engine is a CAD assembly solver.
 - [ ] Inventory MechaSim's real APIs, file formats, licensing, and execution model.
@@ -60,7 +61,8 @@ Achievements:
 - [x] Import OBJ, STL, glTF, and GLB in the default build with explicit source-unit handling where applicable and visible import errors/warnings.
 - [x] Add optional Open CASCADE STEP import for Linux builds with the `step-import` feature and native OCCT dependencies.
 - [ ] Add IGES, DXF, 3MF, Parasolid, URDF/SDF, and verified native source-application adapters.
-- [ ] Preserve source assembly hierarchy, instance placements, colors, metadata, and supported mate semantics through a validated adapter. The preferred STEP route extends the existing single-kernel XCAF helper protocol; see [ADR-0013](docs/architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md) and the [STEP XCAF helper bridge specification](docs/specifications/STEP_XCAF_HELPER_BRIDGE.md). Do not treat the current flattened mesh API as assembly reconstruction.
+- [x] Preserve STEP XCAF source hierarchy, reusable definitions, distinct occurrence identities, names, local placements, and definition-local mesh geometry through the opt-in native helper; materialize them as parented project components with lineage mappings.
+- [ ] Preserve XCAF appearance/color/layer metadata and map supported source mates/constraints through separately validated adapters. Do not infer joints from geometry or labels; see [ADR-0013](docs/architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md) and the [STEP XCAF helper bridge specification](docs/specifications/STEP_XCAF_HELPER_BRIDGE.md).
 - [ ] Create native primitive solids and a real B-rep editing path.
 - [x] Store original source files and normalized triangle meshes as immutable content-addressed sidecar objects.
 - [x] Persist component instances, rigid bodies, body-local reference frames, and six ideal joint types in schema v2.
