@@ -621,21 +621,39 @@ pub fn import_step_xcaf_with_helper(
 }
 
 fn source_path_digest(path: &std::path::Path) -> Result<String, StepXcafImportError> {
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        StepXcafImportError::Process(StepXcafProcessError::SourceFile {
+            path: path.display().to_string(),
+            message: error.to_string(),
+        })
+    })?;
+    if !metadata.is_file() {
+        return Err(StepXcafImportError::Process(
+            StepXcafProcessError::SourceFile {
+                path: path.display().to_string(),
+                message: "source is not a regular file".to_owned(),
+            },
+        ));
+    }
+    if metadata.len() == 0 {
+        return Err(StepXcafImportError::EmptySource);
+    }
+    if metadata.len() > crate::MAX_SOURCE_BYTES {
+        return Err(StepXcafImportError::Import(
+            crate::ImportError::SourceTooLarge {
+                limit: crate::MAX_SOURCE_BYTES,
+            },
+        ));
+    }
+
     let bytes = std::fs::read(path).map_err(|error| {
         StepXcafImportError::Process(StepXcafProcessError::SourceFile {
             path: path.display().to_string(),
             message: error.to_string(),
         })
     })?;
-    if bytes.is_empty() {
-        return Err(StepXcafImportError::EmptySource);
-    }
-    if bytes.len() as u64 > crate::MAX_SOURCE_BYTES {
-        return Err(StepXcafImportError::Import(
-            crate::ImportError::SourceTooLarge {
-                limit: crate::MAX_SOURCE_BYTES,
-            },
-        ));
+    if bytes.len() as u64 != metadata.len() {
+        return Err(StepXcafImportError::SourceFileMismatch);
     }
     Ok(crate::sha256_hex(&bytes))
 }
@@ -1496,7 +1514,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn helper_runner_kills_a_timed_out_process() {
-        let helper = temporary_helper("#!/bin/sh\nsleep 1\nprintf 'too late'\n");
+        let helper = temporary_helper("#!/bin/sh\nexec sleep 1\n");
         let source = temporary_source(b"step source bytes");
         let result =
             run_step_xcaf_helper(&helper, &source, std::time::Duration::from_millis(30), 128);
