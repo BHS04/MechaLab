@@ -24,6 +24,8 @@ Achievements:
 - [x] Implement the v2 geometry asset registry, rigid bodies, reference frames, joint records, and JSON-manifest + content-addressed sidecar persistence.
 - [x] Implement digest verification, manifest-last writes, Save As sidecar copy, and v1 migration tests.
 - [x] Add schema v3 import-lineage records, source identity mappings, strict validation, and explicit v1/v2-to-v3 migration.
+- [x] Add undoable lineage commands and an atomic approved-import transaction that writes source/component mappings with geometry changes.
+- [x] Persist and verify approved source snapshots in the content-addressed sidecar; include them in Save As copying.
 - [ ] Add persistent import staging journal, crash recovery, writer arbitration, and conservative sidecar garbage collection.
 
 **Exit gate:** A short decision record contains results, limitations, build instructions, and measured resource use for each experiment.
@@ -40,6 +42,9 @@ Achievements:
 - [x] Schema v1 documents migrate through v2 to v3, and v2 documents migrate to v3 in memory without regenerating existing UUIDs; the source file is rewritten only on save.
 - [x] Initial document commands use revision checks, validate candidate state before commit, support atomic multi-command batches, and provide bounded undo/redo.
 - [x] Desktop component insertion and Undo/Redo use the application command path rather than mutating document records directly.
+- [x] Add the lineage-aware reconciliation apply service and atomic import approval path.
+- [ ] Connect the desktop preview to explicit lineage create/update selection, identity policy, and approval controls.
+- [ ] Add complete removal/dependency preview and approval; keep removals disabled until dependency impacts can be represented safely.
 - [ ] Expand the application services with domain queries, change notifications, and transaction participants as geometry, assembly, and simulation operations arrive.
 - [ ] CI runs formatting, linting, and tests.
 
