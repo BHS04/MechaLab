@@ -1428,12 +1428,7 @@ mod tests {
         let helper = temporary_helper("#!/bin/sh\nprintf 'should not run'\n");
         let source = temporary_source(b"");
         assert!(matches!(
-            run_step_xcaf_helper(
-                &helper,
-                &source,
-                std::time::Duration::from_secs(2),
-                128
-            ),
+            run_step_xcaf_helper(&helper, &source, std::time::Duration::from_secs(2), 128),
             Err(StepXcafProcessError::EmptySource)
         ));
         std::fs::remove_file(helper).unwrap();
