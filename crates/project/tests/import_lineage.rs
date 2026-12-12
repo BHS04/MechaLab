@@ -361,7 +361,6 @@ fn schema_v4_migration_rejects_unexpected_v5_unit_metadata() {
     ));
 }
 
-
 #[test]
 fn schema_v5_requires_source_file_length_unit_metadata_field() {
     let project = project_with_lineage();
@@ -378,4 +377,3 @@ fn schema_v5_requires_source_file_length_unit_metadata_field() {
         Err(ProjectError::Json(_))
     ));
 }
-
