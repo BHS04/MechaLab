@@ -8,12 +8,20 @@ use mecha_domain::Transform;
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
+/// Whether a source definition is a reusable part or an assembly container.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImportedDefinitionKind {
+    Part,
+    Assembly,
+}
+
 /// A reusable source part or subassembly definition.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportedDefinition {
     /// Stable identifier assigned by the source format/document.
     pub source_id: String,
     pub name: String,
+    pub kind: ImportedDefinitionKind,
     /// Index into the import result's parts, when this definition has geometry.
     /// Subassembly definitions normally have no direct geometry.
     pub geometry_part_index: Option<usize>,
@@ -26,6 +34,8 @@ pub struct ImportedOccurrence {
     /// Stable occurrence identifier, not the definition identifier.
     pub source_id: String,
     pub definition_id: String,
+    /// Source instance name, distinct from its reusable definition name.
+    pub name: String,
     /// Parent occurrence ID; `None` marks a root occurrence.
     pub parent_occurrence_id: Option<String>,
     /// Maps occurrence-local coordinates into its parent occurrence frame.
@@ -72,6 +82,8 @@ pub enum AssemblyValidationError {
         occurrence_id: String,
         parent_id: String,
     },
+    #[error("occurrence {occurrence_id} has a parent that does not instantiate an assembly definition")]
+    ParentIsNotAssembly { occurrence_id: String },
     #[error("occurrence {0} cannot be its own parent")]
     SelfParent(String),
     #[error("occurrence hierarchy contains a cycle at {0}")]
@@ -116,6 +128,9 @@ impl ImportedAssembly {
             if occurrence.source_id.trim().is_empty() {
                 return Err(AssemblyValidationError::EmptyOccurrenceId);
             }
+            if occurrence.name.trim().is_empty() {
+                return Err(AssemblyValidationError::EmptyOccurrenceId);
+            }
             if occurrences
                 .insert(occurrence.source_id.as_str(), occurrence)
                 .is_some()
@@ -146,6 +161,24 @@ impl ImportedAssembly {
                     occurrence_id: occurrence.source_id.clone(),
                     parent_id: parent_id.to_owned(),
                 });
+            }
+        }
+
+        for occurrence in &self.occurrences {
+            if let Some(parent_id) = occurrence.parent_occurrence_id.as_deref() {
+                let parent = occurrences
+                    .get(parent_id)
+                    .expect("parent existence was checked above");
+                let parent_definition = self
+                    .definitions
+                    .iter()
+                    .find(|definition| definition.source_id == parent.definition_id)
+                    .expect("occurrence definition was checked above");
+                if parent_definition.kind != ImportedDefinitionKind::Assembly {
+                    return Err(AssemblyValidationError::ParentIsNotAssembly {
+                        occurrence_id: occurrence.source_id.clone(),
+                    });
+                }
             }
         }
 
@@ -216,6 +249,7 @@ mod tests {
         ImportedOccurrence {
             source_id: id.to_owned(),
             definition_id: definition.to_owned(),
+            name: id.to_owned(),
             parent_occurrence_id: parent.map(str::to_owned),
             transform,
         }
@@ -228,11 +262,13 @@ mod tests {
                 ImportedDefinition {
                     source_id: "subassembly-def".to_owned(),
                     name: "Gearbox".to_owned(),
+                    kind: ImportedDefinitionKind::Assembly,
                     geometry_part_index: None,
                 },
                 ImportedDefinition {
                     source_id: "gear-def".to_owned(),
                     name: "Gear".to_owned(),
+                    kind: ImportedDefinitionKind::Part,
                     geometry_part_index: Some(0),
                 },
             ],
@@ -292,6 +328,16 @@ mod tests {
         assert!(matches!(
             assembly.validate(1),
             Err(AssemblyValidationError::HierarchyCycle(_))
+        ));
+    }
+
+    #[test]
+    fn parent_occurrence_must_instantiate_an_assembly_definition() {
+        let mut assembly = valid_assembly();
+        assembly.definitions[0].kind = ImportedDefinitionKind::Part;
+        assert!(matches!(
+            assembly.validate(1),
+            Err(AssemblyValidationError::ParentIsNotAssembly { .. })
         ));
     }
 
