@@ -866,6 +866,201 @@ mod tests {
         ));
     }
 
+    fn z_rotation(angle_rad: f64) -> [f64; 4] {
+        let half = angle_rad * 0.5;
+        [0.0, 0.0, half.sin(), half.cos()]
+    }
+
+    fn x_rotation(angle_rad: f64) -> [f64; 4] {
+        let half = angle_rad * 0.5;
+        [half.sin(), 0.0, 0.0, half.cos()]
+    }
+
+    fn pose(position_m: [f64; 3], rotation_xyzw: [f64; 4]) -> MatingFramePose {
+        MatingFramePose::new(position_m, rotation_xyzw)
+    }
+
+    fn tight_mating_tolerance() -> MatingFrameTolerance {
+        MatingFrameTolerance::new(1.0e-5, 1.0e-4)
+    }
+
+    #[test]
+    fn fixed_mating_frames_require_coincident_origins_and_full_orientation() {
+        let tolerance = tight_mating_tolerance();
+        let aligned = validate_mating_frames(
+            JointKind::Fixed,
+            MatingFramePose::identity(),
+            MatingFramePose::identity(),
+            tolerance,
+        )
+        .expect("valid frames");
+        assert!(aligned.is_compatible());
+        assert_eq!(aligned.translation_residual_m, 0.0);
+        assert_eq!(aligned.orientation_residual_rad, Some(0.0));
+
+        let rotated_about_common_axis = validate_mating_frames(
+            JointKind::Fixed,
+            MatingFramePose::identity(),
+            pose([0.0; 3], z_rotation(std::f64::consts::FRAC_PI_2)),
+            tolerance,
+        )
+        .expect("valid frames");
+        assert!(!rotated_about_common_axis.is_compatible());
+        assert!(rotated_about_common_axis
+            .violations
+            .contains(&MatingFrameViolation::AngularResidual));
+    }
+
+    #[test]
+    fn revolute_joint_allows_spin_but_requires_coincident_origins_and_collinear_axes() {
+        let report = validate_mating_frames(
+            JointKind::Revolute,
+            MatingFramePose::identity(),
+            pose([0.0, 0.0, 0.0], z_rotation(std::f64::consts::FRAC_PI_2)),
+            tight_mating_tolerance(),
+        )
+        .expect("valid frames");
+        assert!(report.is_compatible());
+        assert_eq!(report.axis_residual_rad, Some(0.0));
+        assert_eq!(report.orientation_residual_rad, None);
+
+        let tilted = validate_mating_frames(
+            JointKind::Revolute,
+            MatingFramePose::identity(),
+            pose([0.0, 0.0, 0.0], x_rotation(10.0_f64.to_radians())),
+            tight_mating_tolerance(),
+        )
+        .expect("valid frames");
+        assert!(!tilted.is_compatible());
+        assert!(tilted
+            .violations
+            .contains(&MatingFrameViolation::AngularResidual));
+    }
+
+    #[test]
+    fn prismatic_joint_allows_only_translation_along_the_common_axis() {
+        let tolerance = tight_mating_tolerance();
+        let axial = validate_mating_frames(
+            JointKind::Prismatic,
+            MatingFramePose::identity(),
+            pose([0.0, 0.0, 0.025], [0.0, 0.0, 0.0, 1.0]),
+            tolerance,
+        )
+        .expect("valid frames");
+        assert!(axial.is_compatible());
+        assert_eq!(axial.translation_residual_m, 0.0);
+        assert_eq!(axial.translation_along_axis_m, Some(0.025));
+
+        let lateral = validate_mating_frames(
+            JointKind::Prismatic,
+            MatingFramePose::identity(),
+            pose([0.001, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+            tolerance,
+        )
+        .expect("valid frames");
+        assert!(!lateral.is_compatible());
+        assert!(lateral
+            .violations
+            .contains(&MatingFrameViolation::TranslationResidual));
+    }
+
+    #[test]
+    fn cylindrical_joint_allows_axial_translation_and_spin() {
+        let report = validate_mating_frames(
+            JointKind::Cylindrical,
+            MatingFramePose::identity(),
+            pose(
+                [0.0, 0.0, 0.05],
+                z_rotation(std::f64::consts::FRAC_PI_3),
+            ),
+            tight_mating_tolerance(),
+        )
+        .expect("valid frames");
+        assert!(report.is_compatible());
+        assert_eq!(report.translation_residual_m, 0.0);
+        assert_eq!(report.translation_along_axis_m, Some(0.05));
+        assert_eq!(report.axis_residual_rad, Some(0.0));
+    }
+
+    #[test]
+    fn spherical_joint_requires_coincident_origins_but_allows_free_rotation() {
+        let report = validate_mating_frames(
+            JointKind::Spherical,
+            MatingFramePose::identity(),
+            pose([0.0; 3], x_rotation(1.2)),
+            tight_mating_tolerance(),
+        )
+        .expect("valid frames");
+        assert!(report.is_compatible());
+        assert_eq!(report.orientation_residual_rad, None);
+        assert_eq!(report.axis_residual_rad, None);
+
+        let offset = validate_mating_frames(
+            JointKind::Spherical,
+            MatingFramePose::identity(),
+            pose([0.001, 0.0, 0.0], x_rotation(1.2)),
+            tight_mating_tolerance(),
+        )
+        .expect("valid frames");
+        assert!(!offset.is_compatible());
+    }
+
+    #[test]
+    fn universal_joint_requires_coincident_origins_and_perpendicular_axes() {
+        let perpendicular = validate_mating_frames(
+            JointKind::Universal,
+            MatingFramePose::identity(),
+            pose([0.0; 3], x_rotation(std::f64::consts::FRAC_PI_2)),
+            tight_mating_tolerance(),
+        )
+        .expect("valid frames");
+        assert!(perpendicular.is_compatible());
+        assert_eq!(perpendicular.axis_residual_rad, Some(0.0));
+
+        let parallel = validate_mating_frames(
+            JointKind::Universal,
+            MatingFramePose::identity(),
+            pose([0.0; 3], z_rotation(0.4)),
+            tight_mating_tolerance(),
+        )
+        .expect("valid frames");
+        assert!(!parallel.is_compatible());
+        assert!(parallel
+            .violations
+            .contains(&MatingFrameViolation::AngularResidual));
+    }
+
+    #[test]
+    fn mating_frame_validation_rejects_invalid_tolerances_positions_and_quaternions() {
+        assert_eq!(
+            validate_mating_frames(
+                JointKind::Fixed,
+                MatingFramePose::identity(),
+                MatingFramePose::identity(),
+                MatingFrameTolerance::new(-1.0, 0.01),
+            ),
+            Err(MatingFrameError::InvalidTolerance)
+        );
+        assert_eq!(
+            validate_mating_frames(
+                JointKind::Fixed,
+                pose([f64::NAN, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+                MatingFramePose::identity(),
+                tight_mating_tolerance(),
+            ),
+            Err(MatingFrameError::NonFinitePosition { frame: "frame A" })
+        );
+        assert_eq!(
+            validate_mating_frames(
+                JointKind::Fixed,
+                pose([0.0; 3], [0.0, 0.0, 0.0, 2.0]),
+                MatingFramePose::identity(),
+                tight_mating_tolerance(),
+            ),
+            Err(MatingFrameError::NonUnitQuaternion { frame: "frame A" })
+        );
+    }
+
     #[test]
     fn four_bar_solves_both_branches_and_closes_link_lengths() {
         let solver = FourBarSolver::new(FourBarDimensions::new(0.10, 0.04, 0.09, 0.08))
