@@ -1110,9 +1110,7 @@ pub fn import_step_xcaf_bundle(
 
     let importer_version = format!(
         "protocol-{}; OCCT {}; helper {}",
-        manifest.protocol_version,
-        manifest.backend.occt_version,
-        manifest.backend.helper_version
+        manifest.protocol_version, manifest.backend.occt_version, manifest.backend.helper_version
     );
     let import = crate::ImportResult {
         format: GeometryFormat::Step,
