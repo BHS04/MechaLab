@@ -1746,10 +1746,17 @@ mod tests {
     fn helper_runner_rejects_output_over_limit_and_nonzero_exit() {
         let helper = temporary_helper("#!/bin/sh\nprintf '0123456789'\n");
         let source = temporary_source(b"step source bytes");
-        assert!(matches!(
-            run_step_xcaf_helper(&helper, &source, std::time::Duration::from_secs(2), 4),
-            Err(StepXcafProcessError::OutputTooLarge { limit: 4 })
-        ));
+        let oversized = run_step_xcaf_helper(
+            &helper,
+            &source,
+            std::time::Duration::from_secs(2),
+            4,
+        )
+        .expect_err("oversized stdout must be rejected");
+        assert!(
+            matches!(oversized, StepXcafProcessError::OutputTooLarge { limit: 4 }),
+            "unexpected oversized-output error: {oversized:?}"
+        );
         std::fs::remove_file(helper).unwrap();
 
         let helper = temporary_helper("#!/bin/sh\nprintf 'helper exploded' >&2\nexit 7\n");
