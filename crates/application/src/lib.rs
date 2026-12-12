@@ -1658,14 +1658,9 @@ mod tests {
         changed_namespace.approved_revision = 2;
         changed_namespace.identity_namespace = "occt-xcaf-label-entry-path".to_owned();
         let revision = session.revision();
-        let error = commit_import_approval(
-            &mut session,
-            revision,
-            Vec::new(),
-            changed_namespace,
-            &[],
-        )
-        .expect_err("an import identity namespace must not change within a lineage");
+        let error =
+            commit_import_approval(&mut session, revision, Vec::new(), changed_namespace, &[])
+                .expect_err("an import identity namespace must not change within a lineage");
         assert!(matches!(
             error,
             SessionError::Project(ProjectError::InvalidProject(message))
@@ -1677,14 +1672,9 @@ mod tests {
         let mut changed_contract = lineage.clone();
         changed_contract.approved_revision = 2;
         changed_contract.identity_contract_version = "2".to_owned();
-        let error = commit_import_approval(
-            &mut session,
-            revision,
-            Vec::new(),
-            changed_contract,
-            &[],
-        )
-        .expect_err("an import identity contract must not change within a lineage");
+        let error =
+            commit_import_approval(&mut session, revision, Vec::new(), changed_contract, &[])
+                .expect_err("an import identity contract must not change within a lineage");
         assert!(matches!(
             error,
             SessionError::Project(ProjectError::InvalidProject(message))
