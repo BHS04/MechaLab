@@ -858,6 +858,125 @@ impl Drop for StagedStepSource {
     }
 }
 
+
+#[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+struct StagedStepHelper {
+    directory: std::path::PathBuf,
+    path: std::path::PathBuf,
+}
+
+#[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+impl StagedStepHelper {
+    fn create(bytes: &[u8]) -> Result<Self, StepXcafImportError> {
+        use std::{
+            fs::{self, OpenOptions},
+            io::Write,
+            os::unix::fs::OpenOptionsExt,
+            sync::atomic::{AtomicU64, Ordering},
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        if bytes.is_empty() {
+            return Err(StepXcafImportError::Process(
+                StepXcafProcessError::Spawn {
+                    executable: "bundled XCAF helper".to_owned(),
+                    message: "embedded helper binary is empty".to_owned(),
+                },
+            ));
+        }
+
+        let root = std::env::temp_dir();
+        let mut directory = None;
+        for _ in 0..32 {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let sequence = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let candidate = root.join(format!(
+                "mechalab-xcaf-bin-{}-{nonce}-{sequence}",
+                std::process::id()
+            ));
+            match create_private_source_directory(&candidate) {
+                Ok(()) => {
+                    directory = Some(candidate);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(StepXcafImportError::Process(
+                        StepXcafProcessError::SourceFile {
+                            path: candidate.display().to_string(),
+                            message: error.to_string(),
+                        },
+                    ));
+                }
+            }
+        }
+        let directory = directory.ok_or_else(|| {
+            StepXcafImportError::Process(StepXcafProcessError::SourceFile {
+                path: root.display().to_string(),
+                message: "could not allocate a unique helper directory".to_owned(),
+            })
+        })?;
+
+        let path = directory.join("mecha-step-xcaf-helper");
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o700)
+                .open(&path)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            let _ = fs::remove_dir_all(&directory);
+            return Err(StepXcafImportError::Process(
+                StepXcafProcessError::SourceFile {
+                    path: path.display().to_string(),
+                    message: error.to_string(),
+                },
+            ));
+        }
+
+        Ok(Self { directory, path })
+    }
+}
+
+#[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+impl Drop for StagedStepHelper {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+/// Import a STEP file through the bundled Open CASCADE/XCAF executable.
+/// This is available only with the opt-in native-helper feature. The source
+/// is still staged and verified by the same Rust process boundary as custom helpers.
+#[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+pub fn import_step_xcaf_with_bundled_helper(
+    source_path: &std::path::Path,
+    source_bytes: Vec<u8>,
+    source_file_name: &str,
+    timeout: std::time::Duration,
+    limits: StepXcafProtocolLimits,
+) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
+    const HELPER_BYTES: &[u8] =
+        include_bytes!(env!("MECHALAB_STEP_XCAF_HELPER"));
+    let helper = StagedStepHelper::create(HELPER_BYTES)?;
+    import_step_xcaf_with_helper(
+        &helper.path,
+        source_path,
+        source_bytes,
+        source_file_name,
+        timeout,
+        limits,
+    )
+}
+
 fn source_path_digest(path: &std::path::Path) -> Result<String, StepXcafImportError> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
