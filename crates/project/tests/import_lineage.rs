@@ -1,0 +1,116 @@
+use mecha_domain::{
+    Component, GeometryFormat, ImportEntityKind, ImportIdentityMapping,
+    ImportIdentityStability, ImportLineage, LengthUnit, ProjectDocument, UpAxis,
+};
+use mecha_project::{ProjectError, validate_project};
+use uuid::Uuid;
+
+fn lineage(component_id: Uuid) -> ImportLineage {
+    ImportLineage {
+        id: Uuid::new_v4(),
+        name: "Imported gearbox".into(),
+        source_file_name: "gearbox.step".into(),
+        source_format: GeometryFormat::Step,
+        source_sha256: "a".repeat(64),
+        source_byte_length: 4096,
+        source_unit: LengthUnit::Millimeter,
+        source_up_axis: UpAxis::Z,
+        source_document_id: Some("source-document-fingerprint".into()),
+        importer: "mecha-import".into(),
+        importer_version: "0.1.0".into(),
+        identity_namespace: "step-xcaf-label-path".into(),
+        identity_contract_version: "1".into(),
+        identity_stability: ImportIdentityStability::SnapshotScoped,
+        snapshot_complete: true,
+        approved_revision: 1,
+        approved_at_unix_ms: 1,
+        mappings: vec![
+            ImportIdentityMapping {
+                source_id: "definition/root-assembly".into(),
+                entity_kind: ImportEntityKind::Definition,
+                component_id: None,
+                geometry_asset_id: None,
+            },
+            ImportIdentityMapping {
+                source_id: "occurrence/root-assembly/gear-left".into(),
+                entity_kind: ImportEntityKind::Occurrence,
+                component_id: Some(component_id),
+                geometry_asset_id: None,
+            },
+        ],
+    }
+}
+
+fn project_with_lineage() -> ProjectDocument {
+    let mut project = ProjectDocument::new("Lineage validation");
+    let component = Component::placeholder("Gear left");
+    let mut source = lineage(component.id);
+    source.snapshot_complete = false;
+    project.components.push(component);
+    project.import_lineages.push(source);
+    project
+}
+
+#[test]
+fn valid_snapshot_scoped_lineage_and_incomplete_snapshot_are_accepted() {
+    let project = project_with_lineage();
+    validate_project(&project).expect("valid import lineage");
+    assert!(!project.import_lineages[0].snapshot_complete);
+}
+
+#[test]
+fn occurrence_mapping_must_reference_an_existing_component() {
+    let mut project = ProjectDocument::new("Missing mapping target");
+    project
+        .import_lineages
+        .push(lineage(Uuid::new_v4()));
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("references missing component")
+    ));
+}
+
+#[test]
+fn one_component_cannot_be_claimed_by_two_import_lineages() {
+    let mut project = project_with_lineage();
+    let component_id = project.components[0].id;
+    let mut second = lineage(component_id);
+    second.name = "Second source".into();
+    second.source_file_name = "other.step".into();
+    second.source_sha256 = "b".repeat(64);
+    second.id = Uuid::new_v4();
+    project.import_lineages.push(second);
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("claimed by multiple import occurrence mappings")
+    ));
+}
+
+#[test]
+fn duplicate_source_identity_in_one_namespace_is_rejected() {
+    let mut project = project_with_lineage();
+    let duplicate = project.import_lineages[0].mappings[1].clone();
+    project.import_lineages[0].mappings.push(duplicate);
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("duplicate Occurrence source identity")
+    ));
+}
+
+#[test]
+fn source_paths_are_not_persisted_as_import_filenames() {
+    let mut project = project_with_lineage();
+    project.import_lineages[0].source_file_name = "../../outside.step".into();
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("source filename must be a basename")
+    ));
+}
