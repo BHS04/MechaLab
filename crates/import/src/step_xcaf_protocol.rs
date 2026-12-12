@@ -947,10 +947,7 @@ impl StagedStepHelper {
             // descriptor is gone, avoiding both ETXTBSY and a non-executable
             // 0400 image produced by set_readonly(true).
             drop(file);
-            fs::set_permissions(
-                &staging_path,
-                fs::Permissions::from_mode(0o500),
-            )?;
+            fs::set_permissions(&staging_path, fs::Permissions::from_mode(0o500))?;
             fs::rename(&staging_path, &path)?;
             fs::File::open(&directory)?.sync_all()?;
             Ok(())
