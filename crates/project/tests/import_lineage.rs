@@ -3,7 +3,8 @@ use mecha_domain::{
     ImportLineage, LengthUnit, ProjectDocument, UpAxis,
 };
 use mecha_project::{
-    AssetObject, ProjectError, load_project, save_project_with_assets, validate_project,
+    AssetObject, ProjectError, load_project, save_project_with_assets,
+    save_project_with_assets_from, validate_project,
 };
 use std::{fs, path::PathBuf};
 use uuid::Uuid;
@@ -150,4 +151,36 @@ fn schema_v3_import_lineage_round_trips_through_manifest_persistence() {
 
     fs::remove_file(&path).expect("remove temporary manifest");
     let _ = fs::remove_dir_all(mecha_project::asset_store_path(&path));
+}
+
+#[test]
+fn save_as_copies_the_approved_lineage_source_snapshot() {
+    let source_path = std::env::temp_dir().join(format!("mechalab-lineage-source-{}.json", Uuid::new_v4()));
+    let destination_path =
+        std::env::temp_dir().join(format!("mechalab-lineage-copy-{}.json", Uuid::new_v4()));
+    let mut project = project_with_lineage();
+    let source_object = AssetObject::from_bytes(b"save-as source snapshot".to_vec());
+    project.import_lineages[0].source_sha256 = source_object.sha256.clone();
+    project.import_lineages[0].source_byte_length = source_object.bytes.len() as u64;
+
+    save_project_with_assets(&source_path, &project, &[source_object.clone()])
+        .expect("write source project and lineage source");
+    save_project_with_assets_from(&destination_path, &project, &[], Some(&source_path))
+        .expect("copy lineage source object during Save As");
+
+    let loaded = load_project(&destination_path).expect("destination should verify");
+    assert_eq!(loaded, project);
+    let copied_source = mecha_project::asset_store_path(&destination_path)
+        .join("sha256")
+        .join(&source_object.sha256[..2])
+        .join(&source_object.sha256);
+    assert_eq!(
+        fs::read(copied_source).expect("read copied approved source"),
+        source_object.bytes
+    );
+
+    fs::remove_file(&source_path).unwrap();
+    fs::remove_file(&destination_path).unwrap();
+    let _ = fs::remove_dir_all(mecha_project::asset_store_path(&source_path));
+    let _ = fs::remove_dir_all(mecha_project::asset_store_path(&destination_path));
 }
