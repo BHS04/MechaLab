@@ -13,7 +13,8 @@ pub use reconcile::{
 };
 
 use mecha_domain::{
-    AssemblyBody, AssemblyJoint, Component, GeometryAsset, ImportLineage, ProjectDocument,
+    AssemblyBody, AssemblyJoint, Component, GeometryAsset, ImportEntityKind, ImportLineage,
+    ProjectDocument,
     ReferenceFrame, Transform,
 };
 use mecha_project::{ProjectError, validate_project};
@@ -524,6 +525,25 @@ pub fn commit_import_approval(
                     lineage.id, current.approved_revision, next_revision
                 ))
                 .into());
+            }
+            for previous in current
+                .mappings
+                .iter()
+                .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
+            {
+                let component_id = previous
+                    .component_id
+                    .expect("validated occurrence mappings always target a component");
+                if !lineage.mappings.iter().any(|mapping| {
+                    mapping.entity_kind == ImportEntityKind::Occurrence
+                        && mapping.component_id == Some(component_id)
+                }) {
+                    return Err(ProjectError::InvalidProject(format!(
+                        "import lineage {} omits previously managed component {}; an explicit removal approval path is required",
+                        lineage.id, component_id
+                    ))
+                    .into());
+                }
             }
             DocumentCommand::UpdateImportLineage {
                 lineage: Box::new(lineage),
@@ -1185,6 +1205,64 @@ mod tests {
             session.document().import_lineages[0].source_sha256,
             "b".repeat(64)
         );
+    }
+
+    #[test]
+    fn reviewed_import_approval_cannot_silently_drop_previous_occurrence_ownership() {
+        let mut session = new_session();
+        let first_component = add_component(&mut session, "Previously imported");
+        let first = test_import_lineage(first_component.id);
+        let lineage_id = first.id;
+        commit_import_approval(
+            &mut session,
+            session.revision(),
+            Vec::new(),
+            first.clone(),
+        )
+        .expect("first lineage approval should commit");
+
+        let second_component = Component::placeholder("Newly imported");
+        session
+            .execute(
+                DocumentCommand::AddComponent {
+                    component: second_component.clone(),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("second component should exist before test update");
+
+        let mut incomplete = first;
+        incomplete.approved_revision = 2;
+        incomplete.source_sha256 = "c".repeat(64);
+        incomplete.mappings.retain(|mapping| {
+            mapping.entity_kind == ImportEntityKind::Definition
+        });
+        incomplete.mappings.push(ImportIdentityMapping {
+            source_id: "occurrence/new".to_owned(),
+            entity_kind: ImportEntityKind::Occurrence,
+            definition_source_id: Some("definition/root".to_owned()),
+            component_id: Some(second_component.id),
+            geometry_asset_id: None,
+        });
+        let before = session.document().clone();
+        let revision = session.revision();
+
+        let error = commit_import_approval(
+            &mut session,
+            revision,
+            Vec::new(),
+            incomplete,
+        )
+        .expect_err("removed occurrence must not be forgotten without explicit approval");
+        assert!(matches!(
+            error,
+            SessionError::Project(ProjectError::InvalidProject(message))
+                if message.contains("explicit removal approval path is required")
+        ));
+        assert_eq!(session.document(), &before);
+        assert_eq!(session.revision(), revision);
+        assert_eq!(session.document().import_lineages[0].id, lineage_id);
     }
 
     #[test]
