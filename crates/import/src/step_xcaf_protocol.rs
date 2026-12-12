@@ -357,6 +357,10 @@ pub enum StepXcafImportError {
     UnsupportedCoordinateConvention(String),
     #[error("STEP/XCAF source bytes do not match the manifest fingerprint")]
     SourceDigestMismatch,
+    #[error("STEP/XCAF source file is empty")]
+    EmptySource,
+    #[error("STEP/XCAF source filename must be a non-empty basename: {0}")]
+    InvalidSourceFileName(String),
     #[error("STEP/XCAF geometry payload is missing or duplicated: {0}")]
     GeometryPayloadMismatch(String),
 }
@@ -376,13 +380,32 @@ pub fn import_step_xcaf_bundle(
     limits: StepXcafProtocolLimits,
 ) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
     use crate::{ImportedDefinition, ImportedOccurrence, make_part, sha256_hex, unit_scale};
-    use mecha_domain::{GeometryFormat, LengthUnit, Transform, UpAxis};
+    use mecha_domain::{GeometryFormat, UpAxis};
+    use std::path::{Component, Path};
 
-    if source_bytes.is_empty() || source_bytes.len() as u64 > crate::MAX_SOURCE_BYTES {
+    if source_bytes.is_empty() {
+        return Err(StepXcafImportError::EmptySource);
+    }
+    if source_bytes.len() as u64 > crate::MAX_SOURCE_BYTES {
         return Err(crate::ImportError::SourceTooLarge {
             limit: crate::MAX_SOURCE_BYTES,
         }
         .into());
+    }
+    let source_path = Path::new(source_file_name);
+    if source_file_name.trim().is_empty()
+        || source_file_name == "."
+        || source_file_name == ".."
+        || source_file_name.contains('/')
+        || source_file_name.contains(char::from(92))
+        || !matches!(
+            source_path.components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(_)]
+        )
+    {
+        return Err(StepXcafImportError::InvalidSourceFileName(
+            source_file_name.to_owned(),
+        ));
     }
     let source_sha256 = sha256_hex(&source_bytes);
     if !source_sha256.eq_ignore_ascii_case(&bundle.manifest.source_document_sha256) {
@@ -513,7 +536,10 @@ pub fn import_step_xcaf_bundle(
             source_id: occurrence.source_id.clone(),
             definition_id: occurrence.definition_id.clone(),
             parent_occurrence_id: occurrence.parent_occurrence_id.clone(),
-            transform: transform_from_matrix(&occurrence.transform_local_to_parent, meters_per_unit),
+            transform: transform_from_matrix(
+                &occurrence.transform_local_to_parent,
+                meters_per_unit,
+            )?,
         });
     }
 
@@ -541,9 +567,6 @@ pub fn import_step_xcaf_bundle(
         warnings,
         parts,
     };
-    let _ = source_file_name;
-    let _ = LengthUnit::Unknown;
-    let _ = Transform::identity();
     Ok((import, imported_assembly))
 }
 
@@ -605,29 +628,45 @@ fn decode_mesh_payload(
 
     let mut positions = Vec::with_capacity(vertex_count);
     for chunk in bytes[MESH_HEADER_BYTES..MESH_HEADER_BYTES + vertex_bytes].chunks_exact(12) {
-        positions.push([
-            f32::from_le_bytes(chunk[0..4].try_into().expect("fixed-size coordinate")),
-            f32::from_le_bytes(chunk[4..8].try_into().expect("fixed-size coordinate")),
-            f32::from_le_bytes(chunk[8..12].try_into().expect("fixed-size coordinate")),
-        ]);
+        let x = f32::from_le_bytes(
+            chunk[0..4]
+                .try_into()
+                .map_err(|_| StepXcafProtocolError::InvalidMesh("vertex x".to_owned()))?,
+        );
+        let y = f32::from_le_bytes(
+            chunk[4..8]
+                .try_into()
+                .map_err(|_| StepXcafProtocolError::InvalidMesh("vertex y".to_owned()))?,
+        );
+        let z = f32::from_le_bytes(
+            chunk[8..12]
+                .try_into()
+                .map_err(|_| StepXcafProtocolError::InvalidMesh("vertex z".to_owned()))?,
+        );
+        positions.push([x, y, z]);
     }
     let mut indices = Vec::with_capacity(index_count);
     for chunk in bytes[MESH_HEADER_BYTES + vertex_bytes..].chunks_exact(4) {
         indices.push(u32::from_le_bytes(
-            chunk.try_into().expect("fixed-size triangle index"),
+            chunk
+                .try_into()
+                .map_err(|_| StepXcafProtocolError::InvalidMesh("triangle index".to_owned()))?,
         ));
     }
     Ok((positions, indices))
 }
 
-fn transform_from_matrix(matrix: &[[f64; 4]; 4], meters_per_unit: f64) -> mecha_domain::Transform {
+fn transform_from_matrix(
+    matrix: &[[f64; 4]; 4],
+    meters_per_unit: f64,
+) -> Result<mecha_domain::Transform, StepXcafImportError> {
     let rotation = [
         [matrix[0][0], matrix[0][1], matrix[0][2]],
         [matrix[1][0], matrix[1][1], matrix[1][2]],
         [matrix[2][0], matrix[2][1], matrix[2][2]],
     ];
-    let quaternion = quaternion_from_rotation_matrix(rotation);
-    mecha_domain::Transform {
+    let quaternion = quaternion_from_rotation_matrix(rotation)?;
+    Ok(mecha_domain::Transform {
         position_m: [
             matrix[0][3] * meters_per_unit,
             matrix[1][3] * meters_per_unit,
@@ -635,10 +674,12 @@ fn transform_from_matrix(matrix: &[[f64; 4]; 4], meters_per_unit: f64) -> mecha_
         ],
         rotation_xyzw: quaternion,
         scale: [1.0, 1.0, 1.0],
-    }
+    })
 }
 
-fn quaternion_from_rotation_matrix(matrix: [[f64; 3]; 3]) -> [f64; 4] {
+fn quaternion_from_rotation_matrix(
+    matrix: [[f64; 3]; 3],
+) -> Result<[f64; 4], StepXcafImportError> {
     let trace = matrix[0][0] + matrix[1][1] + matrix[2][2];
     let (x, y, z, w) = if trace > 0.0 {
         let scale = (trace + 1.0).sqrt() * 2.0;
@@ -674,7 +715,13 @@ fn quaternion_from_rotation_matrix(matrix: [[f64; 3]; 3]) -> [f64; 4] {
         )
     };
     let norm = (x * x + y * y + z * z + w * w).sqrt();
-    [x / norm, y / norm, z / norm, w / norm]
+    if !norm.is_finite() || norm <= f64::EPSILON {
+        return Err(StepXcafProtocolError::InvalidTransform(
+            "rotation matrix could not be converted to a quaternion".to_owned(),
+        )
+        .into());
+    }
+    Ok([x / norm, y / norm, z / norm, w / norm])
 }
 
 fn valid_sha256(value: &str) -> bool {
