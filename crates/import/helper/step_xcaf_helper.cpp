@@ -551,8 +551,7 @@ int run_helper(const std::string& input_path, const std::string& source_sha256, 
     NCollection_Sequence<TCollection_AsciiString> solid_angle_units;
     reader.ChangeReader().FileUnits(length_units, angle_units, solid_angle_units);
     if (length_units.IsEmpty()) {
-        std::fprintf(stderr, "STEP/XCAF helper: the source file declares no length unit.
-");
+        std::fprintf(stderr, "STEP/XCAF helper: the source file declares no length unit.\n");
         return 2;
     }
     std::vector<FileUnit> file_units;
