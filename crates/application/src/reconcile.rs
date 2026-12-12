@@ -1048,7 +1048,7 @@ fn apply_reconciliation_preview_internal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mecha_domain::{GeometryFormat, LengthUnit, UpAxis};
+    use mecha_domain::{GeometryFormat, ImportIdentityStability, LengthUnit, UpAxis};
     use mecha_import::{ImportedDefinition, ImportedOccurrence, ImportedPart};
 
     fn canonical_mesh(tag: &[u8]) -> Vec<u8> {
@@ -1596,6 +1596,160 @@ mod tests {
             1
         );
         assert_eq!(session.document().reference_frames.len(), 2);
+    }
+
+    fn lineage_approval(lineage_id: Uuid, approved_at_unix_ms: u64) -> ImportLineageApproval {
+        ImportLineageApproval {
+            lineage_id,
+            name: "Imported mechanism".to_owned(),
+            identity_namespace: "test-adapter-occurrence-path".to_owned(),
+            identity_contract_version: "1".to_owned(),
+            identity_stability: ImportIdentityStability::SnapshotScoped,
+            snapshot_complete: true,
+            approved_at_unix_ms,
+        }
+    }
+
+    #[test]
+    fn lineage_aware_apply_registers_definition_and_distinct_occurrence_mappings_atomically() {
+        let empty_project = ProjectDocument::new("Lineage import");
+        let (_, import, mut assembly) =
+            fixture(b"repeated mesh", b"source bytes", Transform::identity());
+        assembly.occurrences.push(ImportedOccurrence {
+            source_id: "occurrence-2".to_owned(),
+            definition_id: "definition-1".to_owned(),
+            parent_occurrence_id: None,
+            transform: Transform {
+                position_m: [0.25, 0.0, 0.0],
+                ..Transform::identity()
+            },
+        });
+        let decisions = vec![
+            OccurrenceDecision {
+                occurrence_id: "occurrence-1".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+            OccurrenceDecision {
+                occurrence_id: "occurrence-2".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+        ];
+        let reviewed = preview(&empty_project, &import, &assembly, &decisions).unwrap();
+        let mut session = DocumentSession::new_clean(empty_project).unwrap();
+        let lineage_id = Uuid::new_v4();
+
+        let result = apply_reconciliation_preview_with_lineage(
+            &mut session,
+            0,
+            &import,
+            &assembly,
+            &reviewed,
+            "mechanism.step",
+            lineage_approval(lineage_id, 10),
+        )
+        .expect("geometry and lineage should be one approved transaction");
+
+        assert_eq!(result.receipt.revision, 1);
+        assert_eq!(session.document().import_lineages.len(), 1);
+        let lineage = &session.document().import_lineages[0];
+        assert_eq!(lineage.id, lineage_id);
+        assert_eq!(lineage.approved_revision, 1);
+        assert_eq!(lineage.source_sha256, import.source_sha256);
+        assert_eq!(lineage.source_byte_length, import.source_bytes.len() as u64);
+        assert_eq!(lineage.source_file_name, "mechanism.step");
+        assert_eq!(lineage.mappings.len(), 3);
+
+        let definition = lineage
+            .mappings
+            .iter()
+            .find(|mapping| mapping.entity_kind == ImportEntityKind::Definition)
+            .unwrap();
+        assert_eq!(
+            definition.geometry_asset_id,
+            session.document().components[0].geometry_asset_id
+        );
+        assert_eq!(definition.component_id, None);
+
+        let occurrence_mappings: Vec<_> = lineage
+            .mappings
+            .iter()
+            .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
+            .collect();
+        assert_eq!(occurrence_mappings.len(), 2);
+        let mapped_components: HashSet<_> = occurrence_mappings
+            .iter()
+            .map(|mapping| mapping.component_id.unwrap())
+            .collect();
+        assert_eq!(mapped_components.len(), 2);
+        assert_eq!(mapped_components, result.added_component_ids.iter().copied().collect());
+
+        // Import approval and project mutation are exactly one undo step.
+        session.undo(session.revision()).unwrap();
+        assert!(session.document().components.is_empty());
+        assert!(session.document().import_lineages.is_empty());
+        assert!(session.document().geometry_assets.is_empty());
+    }
+
+    #[test]
+    fn reapproval_updates_only_the_explicit_lineage_and_advances_its_revision() {
+        let empty_project = ProjectDocument::new("Lineage revision");
+        let (_, import, assembly) =
+            fixture(b"initial mesh", b"initial source", Transform::identity());
+        let first_preview = preview(
+            &empty_project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .unwrap();
+        let mut session = DocumentSession::new_clean(empty_project).unwrap();
+        let lineage_id = Uuid::new_v4();
+        let first = apply_reconciliation_preview_with_lineage(
+            &mut session,
+            0,
+            &import,
+            &assembly,
+            &first_preview,
+            "revision.step",
+            lineage_approval(lineage_id, 10),
+        )
+        .unwrap();
+        let component_id = first.added_component_ids[0];
+
+        let mut changed_import = import.clone();
+        changed_import.source_bytes = b"updated source".to_vec();
+        changed_import.source_sha256 = sha256_hex(&changed_import.source_bytes);
+        changed_import.parts[0].mesh_bytes = canonical_mesh(b"updated mesh");
+        let second_preview = preview(
+            session.document(),
+            &changed_import,
+            &assembly,
+            &decision(ReconciliationTarget::ExistingComponent(component_id)),
+        )
+        .unwrap();
+        let second = apply_reconciliation_preview_with_lineage(
+            &mut session,
+            session.revision(),
+            &changed_import,
+            &assembly,
+            &second_preview,
+            "revision.step",
+            lineage_approval(lineage_id, 20),
+        )
+        .expect("explicitly selected lineage should advance");
+
+        assert_eq!(second.receipt.revision, 2);
+        assert_eq!(session.document().import_lineages.len(), 1);
+        assert_eq!(session.document().import_lineages[0].id, lineage_id);
+        assert_eq!(session.document().import_lineages[0].approved_revision, 2);
+        assert_eq!(
+            session.document().import_lineages[0].source_sha256,
+            changed_import.source_sha256
+        );
+        assert_eq!(
+            session.document().import_lineages[0].mappings[1].component_id,
+            Some(component_id)
+        );
     }
 
     #[test]
