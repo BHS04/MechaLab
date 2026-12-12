@@ -531,9 +531,12 @@ pub fn commit_import_approval(
                 .iter()
                 .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
             {
-                let component_id = previous
-                    .component_id
-                    .expect("validated occurrence mappings always target a component");
+                let component_id = previous.component_id.ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "import lineage {} contains an occurrence without a component target",
+                        lineage.id
+                    ))
+                })?;
                 if !lineage.mappings.iter().any(|mapping| {
                     mapping.entity_kind == ImportEntityKind::Occurrence
                         && mapping.component_id == Some(component_id)
@@ -1213,22 +1216,24 @@ mod tests {
         let first_component = add_component(&mut session, "Previously imported");
         let first = test_import_lineage(first_component.id);
         let lineage_id = first.id;
+        let first_revision = session.revision();
         commit_import_approval(
             &mut session,
-            session.revision(),
+            first_revision,
             Vec::new(),
             first.clone(),
         )
         .expect("first lineage approval should commit");
 
         let second_component = Component::placeholder("Newly imported");
+        let second_revision = session.revision();
         session
             .execute(
                 DocumentCommand::AddComponent {
                     component: second_component.clone(),
                     index: None,
                 },
-                session.revision(),
+                second_revision,
             )
             .expect("second component should exist before test update");
 
