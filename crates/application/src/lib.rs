@@ -1143,7 +1143,9 @@ mod tests {
         assert_eq!(session.document().import_lineages, vec![lineage.clone()]);
         assert!(session.can_undo());
 
-        session.undo(session.revision()).expect("approval should undo as one step");
+        session
+            .undo(session.revision())
+            .expect("approval should undo as one step");
         assert!(session.document().components.is_empty());
         assert!(session.document().import_lineages.is_empty());
     }
@@ -1177,7 +1179,10 @@ mod tests {
         commit_import_approval(&mut session, 1, Vec::new(), lineage.clone())
             .expect("second approval should advance exactly one revision");
         assert_eq!(session.document().import_lineages[0].approved_revision, 2);
-        assert_eq!(session.document().import_lineages[0].source_sha256, "b".repeat(64));
+        assert_eq!(
+            session.document().import_lineages[0].source_sha256,
+            "b".repeat(64)
+        );
     }
 
     #[test]
