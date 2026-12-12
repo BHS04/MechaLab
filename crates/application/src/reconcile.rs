@@ -2,9 +2,9 @@
 //! against an existing MechaLab project.
 //!
 //! Exact geometry hashes are candidate signals, not persistent source identity.
-//! The project schema does not yet store CAD occurrence IDs or component parents,
-//! so this module never auto-matches, never removes components, and refuses to
-//! plan edits to nested occurrences that cannot be represented losslessly.
+//! Schema v3 persists source definition/occurrence identity mappings, but does
+//! not yet persist arbitrary nested assembly parentage. This module never
+//! auto-matches, never removes components, and refuses lossy nested edits.
 
 use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError, commit_import_approval};
 use mecha_domain::{
@@ -1727,9 +1727,10 @@ mod tests {
             &decision(ReconciliationTarget::ExistingComponent(component_id)),
         )
         .unwrap();
+        let second_expected_revision = session.revision();
         let second = apply_reconciliation_preview_with_lineage(
             &mut session,
-            session.revision(),
+            second_expected_revision,
             &changed_import,
             &assembly,
             &second_preview,
