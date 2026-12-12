@@ -1056,10 +1056,28 @@ mod tests {
             r#"{{"format":"mechalab-project","schema_version":3,"project_id":"{project_id}","name":"V3","created_at_unix_ms":1,"components":[{{"id":"{component_id}","name":"Base","kind":"placeholder","transform":{{"position_m":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}},"geometry_asset_id":null}}],"geometry_assets":[],"bodies":[],"reference_frames":[],"joints":[],"import_lineages":[]}}"#
         );
         let project = deserialize_project(&json).expect("migrate v3");
-        assert_eq!(project.schema_version, 4);
+        assert_eq!(project.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(project.project_id, project_id);
         assert_eq!(project.components[0].id, component_id);
         assert_eq!(project.components[0].parent_component_id, None);
+    }
+
+    #[test]
+    fn v4_migration_adds_empty_source_file_unit_metadata() {
+        let project_id = Uuid::new_v4();
+        let json = format!(
+            r#"{{"format":"mechalab-project","schema_version":4,"project_id":"{project_id}","name":"V4","created_at_unix_ms":1,"components":[],"geometry_assets":[],"bodies":[],"reference_frames":[],"joints":[],"import_lineages":[{{"id":"00000000-0000-4000-8000-000000000001","name":"Legacy import","source_file_name":"legacy.step","source_format":"step","source_sha256":"{}","source_byte_length":10,"source_unit":"millimeter","source_up_axis":"z","source_document_id":null,"importer":"legacy","importer_version":"1","identity_namespace":"snapshot","identity_contract_version":"1","identity_stability":"snapshot_scoped","snapshot_complete":false,"approved_revision":1,"approved_at_unix_ms":1,"mappings":[]}}]}}"#,
+            "a".repeat(64)
+        );
+        let project = deserialize_project(&json).expect("migrate schema v4");
+        assert_eq!(project.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(project.import_lineages.len(), 1);
+        assert!(
+            project.import_lineages[0]
+                .source_file_length_units
+                .is_empty()
+        );
+        validate_project(&project).expect("migrated schema v5 project validates");
     }
 
     #[test]
