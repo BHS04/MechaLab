@@ -211,7 +211,6 @@ fn migrate_v2_value(mut value: Value) -> Result<Value, ProjectError> {
     Ok(value)
 }
 
-
 /// Upgrade the strict schema-v3 manifest to schema v4. Existing components
 /// remain roots; the new parent reference is explicitly null for every record.
 fn migrate_v3_value(mut value: Value) -> Result<Value, ProjectError> {
