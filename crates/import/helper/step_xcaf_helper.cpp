@@ -361,6 +361,9 @@ std::size_t ensure_definition(const TDF_Label& label, BuildState& state) {
     }
 
     Definition definition;
+    if (entry.size() > MAX_RECORD_ID_BYTES - 2U) {
+        throw std::runtime_error("definition source ID limit exceeded");
+    }
     definition.source_id = "D:" + entry;
     definition.name = display_name(label, "Definition " + entry);
     definition.kind = XCAFDoc_ShapeTool::IsAssembly(label) ? "assembly" : "part";
@@ -402,6 +405,9 @@ void add_occurrence(const TDF_Label& definition_label,
     }
     if (occurrence_id.size() > MAX_RECORD_ID_BYTES) {
         throw std::runtime_error("occurrence source ID limit exceeded");
+    }
+    if (occurrence_name.size() > MAX_MANIFEST_BYTES / 4U) {
+        throw std::runtime_error("occurrence name exceeds manifest budget");
     }
 
     const std::string entry = label_entry(definition_label);
@@ -465,6 +471,13 @@ std::string matrix_json(const gp_Trsf& transform) {
     return output.str();
 }
 
+void enforce_manifest_budget(const std::ostringstream& output) {
+    const std::streamoff length = output.tellp();
+    if (length < 0 || length > static_cast<std::streamoff>(MAX_MANIFEST_BYTES)) {
+        throw std::runtime_error("manifest byte limit exceeded");
+    }
+}
+
 std::string build_manifest(const std::string& source_sha256,
                            const std::string& document_length_unit,
                            const std::vector<FileUnit>& file_units,
@@ -499,6 +512,7 @@ std::string build_manifest(const std::string& source_sha256,
         }
         output << ",\"appearance_status\":\"not_supported\",\"source_label\":\""
                << json_escape(definition.source_label) << "\"}";
+        enforce_manifest_budget(output);
     }
     output << "],\"occurrences\":[";
     for (std::size_t index = 0; index < state.occurrences.size(); ++index) {
@@ -531,8 +545,10 @@ std::string build_manifest(const std::string& source_sha256,
                << "\",\"mesh_encoding\":\"MLMESH01\",\"vertex_count\":" << geometry.vertex_count
                << ",\"index_count\":" << geometry.index_count
                << ",\"payload_byte_length\":" << geometry.payload.size() << '}';
+        enforce_manifest_budget(output);
     }
     output << "]}";
+    enforce_manifest_budget(output);
     return output.str();
 }
 
