@@ -2120,8 +2120,7 @@ mod tests {
             .iter()
             .copied()
             .filter(|occurrence| {
-                occurrence.parent_occurrence_id.as_deref()
-                    == Some(left_module.source_id.as_str())
+                occurrence.parent_occurrence_id.as_deref() == Some(left_module.source_id.as_str())
                     || occurrence.parent_occurrence_id.as_deref()
                         == Some(right_module.source_id.as_str())
             })
