@@ -1,6 +1,6 @@
 use mecha_domain::{
-    Component, GeometryFormat, ImportEntityKind, ImportIdentityMapping,
-    ImportIdentityStability, ImportLineage, LengthUnit, ProjectDocument, UpAxis,
+    Component, GeometryFormat, ImportEntityKind, ImportIdentityMapping, ImportIdentityStability,
+    ImportLineage, LengthUnit, ProjectDocument, UpAxis,
 };
 use mecha_project::{ProjectError, validate_project};
 use uuid::Uuid;
@@ -61,9 +61,7 @@ fn valid_snapshot_scoped_lineage_and_incomplete_snapshot_are_accepted() {
 #[test]
 fn occurrence_mapping_must_reference_an_existing_component() {
     let mut project = ProjectDocument::new("Missing mapping target");
-    project
-        .import_lineages
-        .push(lineage(Uuid::new_v4()));
+    project.import_lineages.push(lineage(Uuid::new_v4()));
 
     assert!(matches!(
         validate_project(&project),
