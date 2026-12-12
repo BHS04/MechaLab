@@ -1,12 +1,12 @@
 # Native Project Document Schema v3
 
-**Status:** Implemented in the desktop foundation branch.  
+**Status:** Historical schema; migrated in memory through v4 to current schema v5.  
 **Format identifier:** `mechalab-project`  
 **Schema version:** `3`  
 **Manifest:** UTF-8 JSON with a `.json` extension.  
 **Geometry sidecar:** sibling directory formed by appending `.assets` to the manifest filename.
 
-Schema v3 adds persistent import lineage and source-identity mappings to the strict v2 project document. Existing v1 and v2 projects are migrated in memory; their source files are not rewritten until a successful save. V1 migration is sequential (v1 → v2 → v3), and v2 migration adds an empty `import_lineages` collection. Existing project, component, geometry asset, body, frame and joint UUIDs are preserved.
+Schema v3 added persistent import lineage and source-identity mappings to the strict v2 project document. It is retained as a historical contract. Current projects migrate sequentially through schema v4 and schema v5; source files are not rewritten until a successful save. Existing project, component, geometry asset, body, frame, joint and lineage UUIDs are preserved.
 
 ## 1. Document additions
 
@@ -89,9 +89,10 @@ If `snapshot_complete` is false, records absent from a later parse must not be c
 
 - **V1 → V2:** Existing migration adds geometry references and empty geometry/body/frame/joint collections, preserving project and component UUIDs.
 - **V2 → V3:** Adds an empty `import_lineages` array and increments the schema version, preserving every existing v2 record and UUID.
-- **V3:** Strictly deserializes all lineage and mapping fields; unknown fields are rejected.
+- **V3 → V4:** Adds a null parent-component reference to each component while preserving the source assembly/component hierarchy semantics available at that schema boundary.
+- **V4 → V5:** Adds an empty `source_file_length_units` array to every existing lineage.
 
-The loader never rewrites a source project during migration. The next successful save writes v3. A failed migration or validation leaves the source file unchanged.
+The loader never rewrites a source project during migration. The next successful save writes the current schema v5. A failed migration or validation leaves the source file unchanged.
 
 ## 6. Explicit limitations
 
