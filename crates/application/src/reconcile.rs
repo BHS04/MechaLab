@@ -198,30 +198,34 @@ pub fn build_import_detachment_preview(
         return Vec::new();
     };
 
-    let body_ids_by_component: HashMap<Uuid, Vec<Uuid>> = {
-        let mut grouped: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-        for body in &project.bodies {
-            grouped.entry(body.component_id).or_default().push(body.id);
-        }
-        grouped
-    };
+    // Aggregate dependencies once, then project the counts onto each candidate.
+    let mut body_counts: HashMap<Uuid, usize> = HashMap::new();
+    let mut component_by_body: HashMap<Uuid, Uuid> = HashMap::new();
+    for body in &project.bodies {
+        *body_counts.entry(body.component_id).or_default() += 1;
+        component_by_body.insert(body.id, body.component_id);
+    }
 
-    let frame_counts_by_body: HashMap<Uuid, usize> = {
-        let mut grouped: HashMap<Uuid, usize> = HashMap::new();
-        for frame in &project.reference_frames {
-            *grouped.entry(frame.body_id).or_default() += 1;
+    let mut frame_counts: HashMap<Uuid, usize> = HashMap::new();
+    for frame in &project.reference_frames {
+        if let Some(component_id) = component_by_body.get(&frame.body_id) {
+            *frame_counts.entry(*component_id).or_default() += 1;
         }
-        grouped
-    };
+    }
 
-    let joint_counts_by_body: HashMap<Uuid, usize> = {
-        let mut grouped: HashMap<Uuid, usize> = HashMap::new();
-        for joint in &project.joints {
-            *grouped.entry(joint.body_a_id).or_default() += 1;
-            *grouped.entry(joint.body_b_id).or_default() += 1;
+    let mut joint_counts: HashMap<Uuid, usize> = HashMap::new();
+    for joint in &project.joints {
+        let component_a = component_by_body.get(&joint.body_a_id).copied();
+        let component_b = component_by_body.get(&joint.body_b_id).copied();
+        if let Some(component_id) = component_a {
+            *joint_counts.entry(component_id).or_default() += 1;
         }
-        grouped
-    };
+        if let Some(component_id) = component_b
+            && Some(component_id) != component_a
+        {
+            *joint_counts.entry(component_id).or_default() += 1;
+        }
+    }
 
     let components_by_id: HashMap<Uuid, &Component> = project
         .components
@@ -244,42 +248,13 @@ pub fn build_import_detachment_preview(
         let Some(component) = components_by_id.get(&component_id) else {
             continue;
         };
-        let body_ids = body_ids_by_component.get(&component_id);
-        let body_count = body_ids.map_or(0, Vec::len);
-        let frame_count = body_ids.map_or(0, |ids| {
-            ids.iter()
-                .map(|body_id| frame_counts_by_body.get(body_id).copied().unwrap_or(0))
-                .sum()
-        });
-        let joint_count = body_ids.map_or(0, |ids| {
-            let connected_joint_endpoints: usize = ids
-                .iter()
-                .map(|body_id| {
-                    joint_counts_by_body
-                        .get(body_id)
-                        .copied()
-                        .unwrap_or(0)
-                })
-                .sum();
-            // Count unique joints, not body endpoints. A joint whose two bodies
-            // both belong to this component is counted once.
-            let internal_joint_count = project
-                .joints
-                .iter()
-                .filter(|joint| {
-                    ids.contains(&joint.body_a_id) && ids.contains(&joint.body_b_id)
-                })
-                .count();
-            connected_joint_endpoints.saturating_sub(internal_joint_count)
-        });
-
         candidates.push(ImportDetachmentCandidate {
             source_occurrence_id: mapping.source_id.clone(),
             component_id,
             component_name: component.name.clone(),
-            body_count,
-            frame_count,
-            joint_count,
+            body_count: body_counts.get(&component_id).copied().unwrap_or(0),
+            frame_count: frame_counts.get(&component_id).copied().unwrap_or(0),
+            joint_count: joint_counts.get(&component_id).copied().unwrap_or(0),
         });
     }
 
