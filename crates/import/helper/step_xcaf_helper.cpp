@@ -69,6 +69,7 @@ constexpr std::size_t MAX_GEOMETRY_RECORDS = 50'000;
 constexpr std::size_t MAX_RECORD_ID_BYTES = 4096;
 constexpr std::size_t MAX_MESH_RECORD_BYTES = 128U * 1024U * 1024U;
 constexpr std::size_t MAX_TOTAL_PAYLOAD_BYTES = 512U * 1024U * 1024U;
+constexpr std::uint64_t MAX_SOURCE_FILE_BYTES = 512ULL * 1024ULL * 1024ULL;
 constexpr std::size_t MAX_VERTICES_PER_MESH = (MAX_MESH_RECORD_BYTES - 24U) / 16U;
 constexpr const char* MESH_MAGIC = "MLMESH01";
 
@@ -653,13 +654,23 @@ std::optional<std::string> sha256_file(const std::string& path) {
     }
 
     std::array<unsigned char, 64U * 1024U> buffer{};
+    std::uint64_t total_bytes = 0;
     while (input) {
         input.read(reinterpret_cast<char*>(buffer.data()),
                    static_cast<std::streamsize>(buffer.size()));
         const std::streamsize count = input.gcount();
-        if (count > 0 &&
-            EVP_DigestUpdate(context.get(), buffer.data(), static_cast<std::size_t>(count)) != 1) {
-            return std::nullopt;
+        if (count > 0) {
+            const auto chunk_bytes = static_cast<std::uint64_t>(count);
+            if (chunk_bytes > MAX_SOURCE_FILE_BYTES - total_bytes) {
+                return std::nullopt;
+            }
+            total_bytes += chunk_bytes;
+            if (EVP_DigestUpdate(
+                    context.get(),
+                    buffer.data(),
+                    static_cast<std::size_t>(count)) != 1) {
+                return std::nullopt;
+            }
         }
     }
     if (!input.eof()) {
