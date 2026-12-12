@@ -2399,21 +2399,40 @@ mod tests {
     fn adapter_allows_file_unit_and_transferred_document_unit_to_differ() {
         let source_bytes = b"synthetic STEP source with OCCT-normalized units".to_vec();
         let mut bundle = decoded_bundle_for(&source_bytes);
-        bundle.manifest.file_length_units = vec![StepXcafFileUnit {
-            name: "INCH".to_owned(),
-            meters_per_unit: 0.0254,
-        }];
+        bundle.manifest.file_length_units = vec![
+            StepXcafFileUnit {
+                name: "INCH".to_owned(),
+                meters_per_unit: 0.0254,
+            },
+            StepXcafFileUnit {
+                name: "MILLIMETER".to_owned(),
+                meters_per_unit: 0.001,
+            },
+        ];
         bundle.manifest.document_length_unit = "millimeter".to_owned();
 
         let (import, assembly) = import_step_xcaf_bundle(
             bundle,
             source_bytes,
-            "inch-source-mm-document.step",
+            "mixed-file-units-mm-document.step",
             StepXcafProtocolLimits::default(),
         )
         .expect("file units need not equal OCCT's transferred document unit");
 
-        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Inch);
+        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Unknown);
+        assert_eq!(
+            import.source_file_length_units,
+            vec![
+                mecha_domain::SourceFileLengthUnit {
+                    name: "INCH".to_owned(),
+                    meters_per_unit: 0.0254,
+                },
+                mecha_domain::SourceFileLengthUnit {
+                    name: "MILLIMETER".to_owned(),
+                    meters_per_unit: 0.001,
+                },
+            ]
+        );
         assert_eq!(import.parts.len(), 1);
         let mesh_x = f32::from_le_bytes(import.parts[0].mesh_bytes[36..40].try_into().unwrap());
         assert!((mesh_x - 0.001).abs() < 1.0e-8);
