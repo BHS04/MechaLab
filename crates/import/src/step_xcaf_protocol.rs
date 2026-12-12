@@ -1123,15 +1123,13 @@ pub fn import_step_xcaf_bundle(
         ));
     }
 
-    let (source_unit, meters_per_unit) =
+    let (document_unit, meters_per_document_unit) =
         parse_document_length_unit(&manifest.document_length_unit)?;
-    // The file's declared source units and OCCT's transferred document
-    // unit are distinct metadata. OCCT may normalize source geometry into a
-    // system/document unit, so these factors are not required to match.
-    if manifest.file_length_units.is_empty() {
-        return Err(StepXcafProtocolError::InvalidField("source file length units").into());
-    }
-    let scale = unit_scale(source_unit)?;
+    // STEP file units are provenance. OCCT may normalize transferred geometry
+    // into its own document unit, which is the scale used for mesh/placement
+    // coordinates. Keep those two facts separate.
+    let source_unit = parse_source_file_length_unit(&manifest.file_length_units)?;
+    let scale = unit_scale(document_unit)?;
 
     let records: HashMap<&str, &StepXcafGeometryRecord> = manifest
         .geometry_records
@@ -1170,6 +1168,11 @@ pub fn import_step_xcaf_bundle(
     ];
     for diagnostic in &manifest.diagnostics {
         warnings.push(format!("{}: {}", diagnostic.code, diagnostic.message));
+    }
+    if source_unit == mecha_domain::LengthUnit::Unknown {
+        warnings.push(
+            "The STEP source declares multiple or unsupported length units; source-unit metadata is unknown. Geometry was scaled using the OCCT document unit.".to_owned(),
+        );
     }
     if let Some(schema) = manifest.step_schema.as_deref() {
         warnings.push(format!("Source STEP schema: {schema}."));
@@ -1251,7 +1254,7 @@ pub fn import_step_xcaf_bundle(
             parent_occurrence_id: occurrence.parent_occurrence_id.clone(),
             transform: transform_from_matrix(
                 &occurrence.transform_local_to_parent,
-                meters_per_unit,
+                meters_per_document_unit,
             )?,
         });
     }
@@ -1279,6 +1282,40 @@ pub fn import_step_xcaf_bundle(
         parts,
     };
     Ok((import, imported_assembly))
+}
+
+fn parse_source_file_length_unit(
+    units: &[StepXcafFileUnit],
+) -> Result<mecha_domain::LengthUnit, StepXcafImportError> {
+    use mecha_domain::LengthUnit;
+
+    let first = units
+        .first()
+        .ok_or(StepXcafProtocolError::InvalidField("source file length units"))?;
+    let first_factor = first.meters_per_unit;
+    let equivalent = units.iter().all(|unit| {
+        let tolerance = 1.0e-12_f64.max(first_factor.abs() * 1.0e-9);
+        (unit.meters_per_unit - first_factor).abs() <= tolerance
+    });
+    if !equivalent {
+        return Ok(LengthUnit::Unknown);
+    }
+
+    let candidates = [
+        (1.0, LengthUnit::Meter),
+        (0.001, LengthUnit::Millimeter),
+        (0.01, LengthUnit::Centimeter),
+        (0.0254, LengthUnit::Inch),
+        (0.3048, LengthUnit::Foot),
+    ];
+    Ok(candidates
+        .into_iter()
+        .find(|(factor, _)| {
+            let tolerance = 1.0e-12_f64.max(factor.abs() * 1.0e-9);
+            (first_factor - factor).abs() <= tolerance
+        })
+        .map(|(_, unit)| unit)
+        .unwrap_or(LengthUnit::Unknown))
 }
 
 fn parse_document_length_unit(
@@ -2243,8 +2280,40 @@ mod tests {
         )
         .expect("file units need not equal OCCT's transferred document unit");
 
-        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
+        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Inch);
         assert_eq!(import.parts.len(), 1);
+        let mesh_x = f32::from_le_bytes(import.parts[0].mesh_bytes[36..40].try_into().unwrap());
+        assert!((mesh_x - 0.001).abs() < 1.0e-8);
+        assert!((assembly.occurrences[1].transform.position_m[0] - 0.01).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn adapter_marks_mixed_source_file_units_unknown_without_changing_geometry_scale() {
+        let source_bytes = b"synthetic STEP file with mixed representation units".to_vec();
+        let mut bundle = decoded_bundle_for(&source_bytes);
+        bundle.manifest.file_length_units = vec![
+            StepXcafFileUnit {
+                name: "INCH".to_owned(),
+                meters_per_unit: 0.0254,
+            },
+            StepXcafFileUnit {
+                name: "MILLI_METRE".to_owned(),
+                meters_per_unit: 0.001,
+            },
+        ];
+
+        let (import, assembly) = import_step_xcaf_bundle(
+            bundle,
+            source_bytes,
+            "mixed-units.step",
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("mixed file units are provenance, not a geometry-scale failure");
+
+        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Unknown);
+        assert!(
+            import.warnings.iter().any(|warning| warning.contains("multiple or unsupported length units"))
+        );
         let mesh_x = f32::from_le_bytes(import.parts[0].mesh_bytes[36..40].try_into().unwrap());
         assert!((mesh_x - 0.001).abs() < 1.0e-8);
         assert!((assembly.occurrences[1].transform.position_m[0] - 0.01).abs() < 1.0e-12);
