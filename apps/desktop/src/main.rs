@@ -679,8 +679,9 @@ impl MechaLabApp {
             identity_contract_version: pending.identity_contract_version.clone(),
             identity_stability: ImportIdentityStability::SnapshotScoped,
             detached_component_ids: pending.detached_component_ids.clone(),
-            // The current importer exposes flat mesh records, not a complete
-            // source CAD occurrence tree. Missing records are never removals.
+            // XCAF hierarchy and definition reuse are retained, but the helper
+            // has not yet proven every source product/occurrence is represented.
+            // Missing records therefore remain non-destructive by default.
             snapshot_complete: false,
             approved_at_unix_ms,
         };
