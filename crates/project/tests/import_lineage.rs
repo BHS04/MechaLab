@@ -191,8 +191,7 @@ fn save_as_copies_the_approved_lineage_source_snapshot() {
 #[test]
 fn occurrence_mapping_must_resolve_its_source_definition() {
     let mut project = project_with_lineage();
-    project.import_lineages[0].mappings[1].definition_source_id =
-        Some("missing-definition".into());
+    project.import_lineages[0].mappings[1].definition_source_id = Some("missing-definition".into());
 
     assert!(matches!(
         validate_project(&project),
