@@ -6,16 +6,35 @@
 //! so this module never auto-matches, never removes components, and refuses to
 //! plan edits to nested occurrences that cannot be represented losslessly.
 
-use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
+use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError, commit_import_approval};
 use mecha_domain::{
-    AssemblyBody, Component, ComponentKind, GeometryAsset, ProjectDocument, ReferenceFrame,
-    Transform,
+    AssemblyBody, Component, ComponentKind, GeometryAsset, ImportEntityKind,
+    ImportIdentityMapping, ImportIdentityStability, ImportLineage, ProjectDocument,
+    ReferenceFrame, Transform,
 };
 use mecha_import::{AssemblyValidationError, ImportResult, ImportedAssembly, sha256_hex};
 use mecha_project::{AssetObject, ProjectError, validate_project};
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use uuid::Uuid;
+
+/// User-selected import lineage identity policy for an approved reconciliation.
+///
+/// The caller must explicitly select an existing lineage ID to update, or a
+/// fresh UUID to create a separate lineage. The service never chooses a
+/// lineage from a filename, display name, or geometry similarity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImportLineageApproval {
+    pub lineage_id: Uuid,
+    pub name: String,
+    pub identity_namespace: String,
+    pub identity_contract_version: String,
+    pub identity_stability: ImportIdentityStability,
+    /// False means future imports cannot infer removals from missing records.
+    pub snapshot_complete: bool,
+    /// Explicit timestamp supplied by the approving application/UI.
+    pub approved_at_unix_ms: u64,
+}
 
 /// Explicit numeric tolerances used only to compare placements in a preview.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -700,6 +719,10 @@ fn validate_preview_for_apply(
 /// session revision is checked by DocumentSession immediately before mutation.
 /// Immutable source/mesh objects are returned only after the command batch has
 /// committed; callers then add them to their pending-save buffer.
+/// Apply a reviewed reconciliation as document commands without managing
+/// persistent source lineage. Prefer
+/// `apply_reconciliation_preview_with_lineage` for imports that should be
+/// repeatable and traceable as a managed source.
 pub fn apply_reconciliation_preview(
     session: &mut DocumentSession,
     expected_revision: u64,
@@ -707,6 +730,50 @@ pub fn apply_reconciliation_preview(
     assembly: &ImportedAssembly,
     preview: &ReconciliationPreview,
     source_file_name: &str,
+) -> Result<ReconciliationApplyResult, ReconciliationError> {
+    apply_reconciliation_preview_internal(
+        session,
+        expected_revision,
+        import,
+        assembly,
+        preview,
+        source_file_name,
+        None,
+    )
+}
+
+/// Apply the reviewed CAD changes and register/update source lineage in the
+/// same atomic DocumentSession transaction. The supplied lineage UUID is an
+/// explicit user choice; an existing ID updates only that lineage, while an
+/// unused ID creates a new one.
+pub fn apply_reconciliation_preview_with_lineage(
+    session: &mut DocumentSession,
+    expected_revision: u64,
+    import: &ImportResult,
+    assembly: &ImportedAssembly,
+    preview: &ReconciliationPreview,
+    source_file_name: &str,
+    approval: ImportLineageApproval,
+) -> Result<ReconciliationApplyResult, ReconciliationError> {
+    apply_reconciliation_preview_internal(
+        session,
+        expected_revision,
+        import,
+        assembly,
+        preview,
+        source_file_name,
+        Some(approval),
+    )
+}
+
+fn apply_reconciliation_preview_internal(
+    session: &mut DocumentSession,
+    expected_revision: u64,
+    import: &ImportResult,
+    assembly: &ImportedAssembly,
+    preview: &ReconciliationPreview,
+    source_file_name: &str,
+    lineage_approval: Option<ImportLineageApproval>,
 ) -> Result<ReconciliationApplyResult, ReconciliationError> {
     validate_import_result(import)?;
     validate_source_file_name(source_file_name)?;
@@ -774,11 +841,24 @@ pub fn apply_reconciliation_preview(
     let mut commands = Vec::new();
     let mut added_component_ids = Vec::new();
     let mut updated_component_ids = Vec::new();
+    let mut occurrence_components = HashMap::with_capacity(preview.entries.len());
+    let mut occurrence_assets = HashMap::with_capacity(preview.entries.len());
     let mut grounded_available = project.bodies.is_empty();
 
     for entry in &preview.entries {
         match &entry.disposition {
-            ReconciliationDisposition::Planned(ReconciliationAction::Keep { .. }) => {}
+            ReconciliationDisposition::Planned(ReconciliationAction::Keep { component_id }) => {
+                let component = project
+                    .components
+                    .iter()
+                    .find(|component| component.id == *component_id)
+                    .expect("preview validation guarantees mapped component exists");
+                occurrence_components.insert(entry.occurrence_id.clone(), *component_id);
+                occurrence_assets.insert(
+                    entry.occurrence_id.clone(),
+                    component.geometry_asset_id,
+                );
+            }
             ReconciliationDisposition::Planned(ReconciliationAction::UpdatePlacement {
                 component_id,
             }) => {
@@ -787,6 +867,13 @@ pub fn apply_reconciliation_preview(
                     transform: entry.incoming_transform.clone(),
                 });
                 updated_component_ids.push(*component_id);
+                occurrence_components.insert(entry.occurrence_id.clone(), *component_id);
+                let existing_asset = project
+                    .components
+                    .iter()
+                    .find(|component| component.id == *component_id)
+                    .and_then(|component| component.geometry_asset_id);
+                occurrence_assets.insert(entry.occurrence_id.clone(), existing_asset);
             }
             ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry {
                 component_id,
@@ -815,6 +902,8 @@ pub fn apply_reconciliation_preview(
                     asset: asset_record,
                 });
                 updated_component_ids.push(*component_id);
+                occurrence_components.insert(entry.occurrence_id.clone(), *component_id);
+                occurrence_assets.insert(entry.occurrence_id.clone(), Some(asset.id));
             }
             ReconciliationDisposition::Planned(ReconciliationAction::AddComponent {
                 geometry_part_index,
@@ -846,6 +935,8 @@ pub fn apply_reconciliation_preview(
                 grounded_available = false;
                 let frame = ReferenceFrame::new("Origin", body.id, Transform::identity());
                 added_component_ids.push(component.id);
+                occurrence_components.insert(entry.occurrence_id.clone(), component.id);
+                occurrence_assets.insert(entry.occurrence_id.clone(), Some(asset.id));
                 commands.push(DocumentCommand::ImportGeometry {
                     component: Box::new(component),
                     asset: asset_record,
@@ -860,7 +951,92 @@ pub fn apply_reconciliation_preview(
         }
     }
 
-    let receipt = session.execute_batch(commands, expected_revision)?;
+    let receipt = if let Some(approval) = lineage_approval {
+        let mut mappings = Vec::with_capacity(
+            assembly.definitions.len() + assembly.occurrences.len(),
+        );
+
+        for definition in &assembly.definitions {
+            let mut mapped_asset = None;
+            for occurrence in assembly
+                .occurrences
+                .iter()
+                .filter(|occurrence| occurrence.definition_id == definition.source_id)
+            {
+                if let Some(Some(asset_id)) = occurrence_assets.get(&occurrence.source_id) {
+                    match mapped_asset {
+                        Some(existing) if existing != *asset_id => {
+                            return Err(ReconciliationError::PreviewMismatch(format!(
+                                "occurrences of definition {} resolve to different geometry assets",
+                                definition.source_id
+                            )));
+                        }
+                        _ => mapped_asset = Some(*asset_id),
+                    }
+                }
+            }
+            mappings.push(ImportIdentityMapping {
+                source_id: definition.source_id.clone(),
+                entity_kind: ImportEntityKind::Definition,
+                component_id: None,
+                geometry_asset_id: mapped_asset,
+            });
+        }
+
+        for occurrence in &assembly.occurrences {
+            let component_id = occurrence_components
+                .get(&occurrence.source_id)
+                .copied()
+                .ok_or_else(|| {
+                    ReconciliationError::PreviewMismatch(format!(
+                        "occurrence {} has no approved component mapping",
+                        occurrence.source_id
+                    ))
+                })?;
+            mappings.push(ImportIdentityMapping {
+                source_id: occurrence.source_id.clone(),
+                entity_kind: ImportEntityKind::Occurrence,
+                component_id: Some(component_id),
+                geometry_asset_id: None,
+            });
+        }
+
+        let approved_revision = project
+            .import_lineages
+            .iter()
+            .find(|lineage| lineage.id == approval.lineage_id)
+            .map(|lineage| lineage.approved_revision.checked_add(1))
+            .transpose()
+            .map_err(|_| {
+                ProjectError::InvalidProject(
+                    "import lineage approval revision is exhausted".to_owned(),
+                )
+            })?
+            .unwrap_or(1);
+        let lineage = ImportLineage {
+            id: approval.lineage_id,
+            name: approval.name,
+            source_file_name: source_file_name.trim().to_owned(),
+            source_format: import.format,
+            source_sha256: import.source_sha256.clone(),
+            source_byte_length: import.source_bytes.len() as u64,
+            source_unit: import.source_unit,
+            source_up_axis: import.source_up_axis,
+            source_document_id: assembly.source_document_id.clone(),
+            importer: import.importer.clone(),
+            importer_version: import.importer_version.clone(),
+            identity_namespace: approval.identity_namespace,
+            identity_contract_version: approval.identity_contract_version,
+            identity_stability: approval.identity_stability,
+            snapshot_complete: approval.snapshot_complete,
+            approved_revision,
+            approved_at_unix_ms: approval.approved_at_unix_ms,
+            mappings,
+        };
+        commit_import_approval(session, expected_revision, commands, lineage)?
+    } else {
+        session.execute_batch(commands, expected_revision)?
+    };
     Ok(ReconciliationApplyResult {
         receipt,
         staged_asset_objects: objects_by_hash.into_values().collect(),
