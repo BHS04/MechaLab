@@ -602,10 +602,8 @@ pub fn validate_mating_frames(
     let axis_b = rotate_vector(frame_b.rotation_xyzw, [0.0, 0.0, 1.0]);
     let axis_dot = dot(axis_a, axis_b).abs().clamp(0.0, 1.0);
     let axis_angle = axis_dot.acos();
-    let orientation_angle = quaternion_angular_distance(
-        frame_a.rotation_xyzw,
-        frame_b.rotation_xyzw,
-    );
+    let orientation_angle =
+        quaternion_angular_distance(frame_a.rotation_xyzw, frame_b.rotation_xyzw);
 
     let (translation_residual_m, orientation_residual_rad, axis_residual_rad, axial_offset) =
         match joint_kind {
@@ -614,7 +612,12 @@ pub fn validate_mating_frames(
             JointKind::Prismatic | JointKind::Cylindrical => {
                 let along_axis = dot(delta, axis_a);
                 let perpendicular = subtract(delta, scale(axis_a, along_axis));
-                (norm(perpendicular), None, Some(axis_angle), Some(along_axis))
+                (
+                    norm(perpendicular),
+                    None,
+                    Some(axis_angle),
+                    Some(along_axis),
+                )
             }
             JointKind::Spherical => (norm(delta), None, None, None),
             JointKind::Universal => (
@@ -906,9 +909,11 @@ mod tests {
         )
         .expect("valid frames");
         assert!(!rotated_about_common_axis.is_compatible());
-        assert!(rotated_about_common_axis
-            .violations
-            .contains(&MatingFrameViolation::AngularResidual));
+        assert!(
+            rotated_about_common_axis
+                .violations
+                .contains(&MatingFrameViolation::AngularResidual)
+        );
     }
 
     #[test]
@@ -932,9 +937,11 @@ mod tests {
         )
         .expect("valid frames");
         assert!(!tilted.is_compatible());
-        assert!(tilted
-            .violations
-            .contains(&MatingFrameViolation::AngularResidual));
+        assert!(
+            tilted
+                .violations
+                .contains(&MatingFrameViolation::AngularResidual)
+        );
     }
 
     #[test]
@@ -959,9 +966,11 @@ mod tests {
         )
         .expect("valid frames");
         assert!(!lateral.is_compatible());
-        assert!(lateral
-            .violations
-            .contains(&MatingFrameViolation::TranslationResidual));
+        assert!(
+            lateral
+                .violations
+                .contains(&MatingFrameViolation::TranslationResidual)
+        );
     }
 
     #[test]
@@ -969,10 +978,7 @@ mod tests {
         let report = validate_mating_frames(
             JointKind::Cylindrical,
             MatingFramePose::identity(),
-            pose(
-                [0.0, 0.0, 0.05],
-                z_rotation(std::f64::consts::FRAC_PI_3),
-            ),
+            pose([0.0, 0.0, 0.05], z_rotation(std::f64::consts::FRAC_PI_3)),
             tight_mating_tolerance(),
         )
         .expect("valid frames");
@@ -1025,9 +1031,11 @@ mod tests {
         )
         .expect("valid frames");
         assert!(!parallel.is_compatible());
-        assert!(parallel
-            .violations
-            .contains(&MatingFrameViolation::AngularResidual));
+        assert!(
+            parallel
+                .violations
+                .contains(&MatingFrameViolation::AngularResidual)
+        );
     }
 
     #[test]
