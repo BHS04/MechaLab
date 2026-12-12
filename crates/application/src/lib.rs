@@ -7,9 +7,9 @@
 pub mod reconcile;
 pub use reconcile::{
     ImportDetachmentCandidate, ImportLineageApproval, OccurrenceDecision, ReconciliationAction,
-    ReconciliationApplyResult, ReconciliationDisposition, ReconciliationEntry,
-    ReconciliationError, ReconciliationPreview, ReconciliationTarget, ReconciliationTolerance,
-    UnresolvedReason, apply_reconciliation_preview, apply_reconciliation_preview_with_lineage,
+    ReconciliationApplyResult, ReconciliationDisposition, ReconciliationEntry, ReconciliationError,
+    ReconciliationPreview, ReconciliationTarget, ReconciliationTolerance, UnresolvedReason,
+    apply_reconciliation_preview, apply_reconciliation_preview_with_lineage,
     build_import_detachment_preview, build_reconciliation_preview,
 };
 
