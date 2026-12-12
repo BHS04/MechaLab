@@ -325,6 +325,10 @@ mod tests {
             Err(AssemblyValidationError::MissingParent { .. })
         ));
 
+        // Make the would-be parent definitions assemblies so this fixture
+        // isolates cycle detection instead of failing parent-kind validation.
+        assembly.definitions[1].kind = ImportedDefinitionKind::Assembly;
+        assembly.definitions[1].geometry_part_index = None;
         assembly.occurrences[1].parent_occurrence_id = Some("gear-right".to_owned());
         assembly.occurrences[2].parent_occurrence_id = Some("gear-left".to_owned());
         assert!(matches!(
