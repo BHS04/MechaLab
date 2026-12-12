@@ -10,6 +10,7 @@ default = []
 step-import = ["dep:tridi-step"]
 step-assembly-poc = ["dep:stepq"]
 step-xcaf-protocol-poc = ["dep:serde", "dep:serde_json", "dep:libc"]
+step-xcaf-native-helper = ["step-xcaf-protocol-poc"]
 
 [dependencies]
 gltf.workspace = true
@@ -23,3 +24,6 @@ thiserror.workspace = true
 tobj.workspace = true
 tridi-step = { workspace = true, optional = true }
 stepq = { workspace = true, optional = true }
+
+[build-dependencies]
+cc.workspace = true
