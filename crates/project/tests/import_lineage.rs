@@ -187,3 +187,48 @@ fn save_as_copies_the_approved_lineage_source_snapshot() {
     let _ = fs::remove_dir_all(mecha_project::asset_store_path(&source_path));
     let _ = fs::remove_dir_all(mecha_project::asset_store_path(&destination_path));
 }
+
+#[test]
+fn occurrence_mapping_must_resolve_its_source_definition() {
+    let mut project = project_with_lineage();
+    project.import_lineages[0].mappings[1].definition_source_id =
+        Some("missing-definition".into());
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("references missing source definition")
+    ));
+}
+
+#[test]
+fn occurrence_component_geometry_must_match_its_source_definition() {
+    use mecha_domain::{GeometryAsset, GeometryFormat};
+
+    let mut project = project_with_lineage();
+    let asset_id = Uuid::new_v4();
+    project.geometry_assets.push(GeometryAsset {
+        id: asset_id,
+        name: "Definition geometry".into(),
+        source_file_name: "definition.obj".into(),
+        source_format: GeometryFormat::Obj,
+        source_sha256: "a".repeat(64),
+        source_byte_length: 1,
+        mesh_sha256: "b".repeat(64),
+        mesh_byte_length: 1,
+        vertex_count: 3,
+        index_count: 3,
+        source_unit: LengthUnit::Millimeter,
+        source_up_axis: UpAxis::Z,
+        importer: "mecha-import".into(),
+        importer_version: "0.1.0".into(),
+        warnings: Vec::new(),
+    });
+    project.import_lineages[0].mappings[0].geometry_asset_id = Some(asset_id);
+
+    assert!(matches!(
+        validate_project(&project),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("component geometry does not match source definition")
+    ));
+}
