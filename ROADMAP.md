@@ -43,7 +43,7 @@ Achievements:
 - [x] Initial document commands use revision checks, validate candidate state before commit, support atomic multi-command batches, and provide bounded undo/redo.
 - [x] Desktop component insertion and Undo/Redo use the application command path rather than mutating document records directly.
 - [x] Add the lineage-aware reconciliation apply service and atomic import approval path.
-- [ ] Connect the desktop preview to explicit lineage create/update selection, identity policy, and approval controls.
+- [x] Connect the desktop preview to explicit create-new/update-existing lineage selection, source identity policy disclosure, and approval controls.
 - [ ] Add complete removal/dependency preview and approval; keep removals disabled until dependency impacts can be represented safely.
 - [ ] Expand the application services with domain queries, change notifications, and transaction participants as geometry, assembly, and simulation operations arrive.
 - [ ] CI runs formatting, linting, and tests.
