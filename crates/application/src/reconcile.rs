@@ -1010,9 +1010,7 @@ fn validate_preview_for_apply(
                         occurrence.source_id
                     )));
                 }
-                if component.kind != expected_kind
-                    && component.kind != ComponentKind::Placeholder
-                {
+                if component.kind != expected_kind && component.kind != ComponentKind::Placeholder {
                     return Err(ReconciliationError::PreviewMismatch(format!(
                         "component {component_id} has a different part/assembly kind"
                     )));
