@@ -2060,6 +2060,13 @@ mod tests {
         assert!(import.parts[0].vertex_count >= 36);
         assert_eq!(assembly.definitions.len(), 2);
         assert_eq!(assembly.occurrences.len(), 3);
+        assert_eq!(assembly.occurrences[0].name, "Fixture assembly Ω");
+        assert!(
+            assembly.occurrences.iter().any(|occurrence| occurrence.name == "Left instance Ω")
+        );
+        assert!(
+            assembly.occurrences.iter().any(|occurrence| occurrence.name == "Right instance Ω")
+        );
 
         let child_occurrences: Vec<_> = assembly
             .occurrences
