@@ -1,6 +1,6 @@
 # CAD Interoperability and Kinematic Assistance
 
-**Status:** Living architecture and delivery contract. STEP/XCAF hierarchy import, schema-v5 provenance, reviewed reconciliation and non-destructive detachment are implemented behind the optional Linux native-helper feature. Other format adapters, editable B-rep persistence, source mates, general constraint solving and motion analysis remain planned until their acceptance gates pass.
+**Status:** Living architecture and delivery contract. Opt-in Linux STEP/IGES XCAF tessellated import, schema-v5 provenance, reviewed reconciliation and non-destructive detachment are implemented behind the native-helper feature. External IGES vendor coverage, appearance/color preservation, editable B-rep persistence, source mates, general constraint solving and motion analysis remain open until their acceptance gates pass.
 
 ## 1. Product contract
 
@@ -20,7 +20,7 @@ An import operation must tell the user which level was achieved. Never imply tha
 |---|---|---|
 | Visual geometry | Triangle meshes, units, coordinate conversion | STL, OBJ, glTF, GLB, 3MF |
 | Solid geometry | B-rep solids and faces/edges where the backend supports it | STEP AP203/AP214/AP242, IGES, Parasolid |
-| Assembly structure | Product hierarchy, part instances, names, placements, units, colors and supported metadata | STEP assembly/product structure; application adapters |
+| Assembly structure | Product hierarchy, part instances, names, placements and units; appearance and other metadata only where an adapter explicitly verifies preservation | STEP assembly/product structure; application adapters |
 | Kinematic intent | Grounded component, joints/mates, joint limits, coordinate systems and motion drivers | Source-application adapter or explicitly mapped companion manifest |
 | Parametric editability | Native features, sketches, constraints, dimensions and dependency history | Native application adapter; never inferred from a mesh |
 
@@ -31,7 +31,7 @@ Every import report must list preserved, converted, omitted, and unsupported dat
 ### First-class neutral formats
 
 - **STEP (.step/.stp):** Keep as the preferred mechanical CAD exchange route. Target AP242 first, while accepting common AP203/AP214 files. Preserve product hierarchy, instance placements, names, units, colors and supported metadata when the backend exposes them. Keep B-rep as a separate geometry representation from the display tessellation.
-- **IGES (.igs/.iges):** Add as a geometry exchange route for legacy surfaces/curves. Report healing and sewing outcomes; do not silently claim a watertight solid.
+- **IGES (.igs/.iges):** Basic opt-in OCCT/XCAF tessellated import is implemented, including global-section unit provenance and XCAF hierarchy where present. Expand the external IGES fixture corpus and explicitly report healing/sewing outcomes before making topology or watertight-solid claims. The current route does not promise editable B-rep.
 - **Parasolid (.x_t/.x_b):** Candidate high-value solid exchange route, subject to kernel availability and licensing review.
 - **3MF (.3mf):** Add for manufacturing/mesh workflows, preserving units and component transforms where available.
 - **DXF (.dxf):** Separate 2D importer for layers, blocks, polylines, arcs, circles and closed profiles. It must not be routed through the 3D triangle importer. Sketch/profile creation is a separate operation with explicit plane and units.
@@ -58,7 +58,7 @@ The import crate now defines a backend-independent `ImportedAssembly` staging mo
 - The optional geometry-part index is an explicit adapter-provided mapping. Array order, display-name similarity, and centroid proximity are not accepted as proof of source-solid identity.
 - `ImportedAssembly::validate` checks unique IDs, definition and parent references, geometry index bounds, hierarchy cycles, finite transform values, unit quaternions, and non-zero scale components.
 
-This is an interchange staging contract, separate from the persisted project schema. The optional native STEP/XCAF route now maps validated definitions and occurrences into schema-v5 parented components and records source definition/occurrence identities in the import lineage. Repeated part occurrences share the definition geometry asset while retaining distinct component/component-instance UUIDs. The current legacy geometry-only STEP route and mesh formats still produce flat imports. Neither route reconstructs source mates or editable parametric feature history. Adapters must not populate geometry mappings until they can correlate source geometry and source definitions deterministically.
+This is an interchange staging contract, separate from the persisted project schema. The optional native STEP/IGES XCAF route now maps validated definitions and occurrences into schema-v5 parented components and records source definition/occurrence identities in the import lineage. Repeated part occurrences share the definition geometry asset while retaining distinct component/component-instance UUIDs. The current legacy geometry-only STEP route and mesh formats still produce flat imports. Neither route reconstructs source mates or editable parametric feature history. Adapters must not populate geometry mappings until they can correlate source geometry and source definitions deterministically.
 
 ## 5. Assembly interchange package
 
@@ -167,13 +167,14 @@ Expose reviewed document queries, import-preview operations, validation and kine
 ## 10. Delivery order and acceptance gates
 
 1. Complete and test schema v5 persistence and current OBJ/STL/glTF/GLB plus optional native STEP/XCAF import.
-2. Verify STEP assembly hierarchy/placement preservation with representative files; record actual kernel limitations.
-3. Add round-trip fixtures for STEP and a FreeCAD adapter package with explicit provenance and a companion assembly manifest.
-4. Add 3MF and IGES after format-specific test corpora exist; build DXF as a separate sketch/profile workstream.
-5. Add mating-frame residual diagnostics and visual frame inspection.
-6. Add a bounded planar loop-constraint solver and compare it against analytical four-bar fixtures through toggle positions.
-7. Add joint drivers, motion timeline, velocity and acceleration analysis.
-8. Expand MCP/tool contracts only as the corresponding deterministic services become stable.
+2. Verify STEP assembly hierarchy/placement preservation with generated and externally authored fixtures; record actual kernel limitations.
+3. Add a broader IGES fixture corpus from independent source applications and validate surface/solid healing outcomes without implying watertightness from tessellation alone.
+4. Add a FreeCAD adapter package with explicit provenance and a companion assembly manifest; add 3MF and keep DXF as a separate sketch/profile workstream.
+5. Add visual appearance/color/layer staging and persistence only after defining instance-vs-definition overrides and a versioned migration.
+6. Add mating-frame residual diagnostics and visual frame inspection.
+7. Add a bounded planar loop-constraint solver and compare it against analytical four-bar fixtures through toggle positions.
+8. Add joint drivers, motion timeline, velocity and acceleration analysis.
+9. Expand MCP/tool contracts only as the corresponding deterministic services become stable.
 
 A format is not considered supported because a file picker accepts its extension. It is supported only when representative fixtures, explicit information-loss reporting, resource-limit tests, malformed-file tests, and documented build/runtime dependencies pass.
 
