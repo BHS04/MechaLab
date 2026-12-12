@@ -2093,6 +2093,12 @@ mod tests {
             .expect("right reusable subassembly occurrence");
         assert!((left_module.transform.position_m[0] - 0.04).abs() < 1.0e-8);
         assert!((right_module.transform.position_m[0] + 0.04).abs() < 1.0e-8);
+        let half_sqrt = std::f64::consts::FRAC_1_SQRT_2;
+        let right_rotation = right_module.transform.rotation_xyzw;
+        assert!(right_rotation[0].abs() < 1.0e-8);
+        assert!(right_rotation[1].abs() < 1.0e-8);
+        assert!((right_rotation[2] - half_sqrt).abs() < 1.0e-8);
+        assert!((right_rotation[3] - half_sqrt).abs() < 1.0e-8);
 
         let part_definition_id = assembly
             .definitions
