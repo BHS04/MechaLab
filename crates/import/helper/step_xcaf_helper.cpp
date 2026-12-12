@@ -7,6 +7,9 @@
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPControl_Reader.hxx>
 #include <Standard_Version.hxx>
+#include <Standard_Failure.hxx>
+#include <TCollection_AsciiString.hxx>
+#include <gp_Trsf.hxx>
 #include <TColStd_SequenceOfAsciiString.hxx>
 #include <TDataStd_Name.hxx>
 #include <TDF_LabelSequence.hxx>
@@ -545,6 +548,11 @@ int run_helper(const std::string& input_path, const std::string& source_sha256, 
     TColStd_SequenceOfAsciiString angle_units;
     TColStd_SequenceOfAsciiString solid_angle_units;
     reader.ChangeReader().FileUnits(length_units, angle_units, solid_angle_units);
+    if (length_units.IsEmpty()) {
+        std::fprintf(stderr, "STEP/XCAF helper: the source file declares no length unit.
+");
+        return 2;
+    }
     std::vector<FileUnit> file_units;
     for (Standard_Integer index = 1; index <= length_units.Length(); ++index) {
         const std::string name = length_units.Value(index).ToCString();
