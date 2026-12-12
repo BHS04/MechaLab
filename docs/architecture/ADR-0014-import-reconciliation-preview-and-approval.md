@@ -1,6 +1,6 @@
 # ADR-0014 — Import Reconciliation, Preview, and Approval
 
-**Status:** Partially implemented in schema v3 and the application reconciliation service; desktop lineage selection, destructive-removal planning, and full nested assembly persistence remain open.
+**Status:** Schema v3 lineage persistence, atomic application approval, and desktop lineage selection are implemented. Dependency-aware removal planning and lossless nested assembly persistence remain open.
 
 ## Implementation status (2026-12-12)
 
@@ -12,11 +12,12 @@ Implemented on `work/desktop-foundation`:
 - Content-addressed persistence of each lineage's exact approved source file; load verifies the source digest/length and Save As copies the object.
 - Undoable lineage add/update/detach commands and an atomic `commit_import_approval` application service.
 - `apply_reconciliation_preview_with_lineage`, which commits approved CAD component/geometry changes and their source mappings in one revision. It also retains a changed source file when geometry and placement are unchanged, without duplicating the mesh.
+- Desktop review controls that explicitly create a new lineage or select an existing lineage to update; the current flat importer exposes snapshot-scoped identity as a fixed policy and marks the parsed snapshot incomplete.
 - Tests for migrations, validation, mapping generation, monotonic lineage revision, atomic undo/rollback, source-only updates, sidecar load verification, and Save As.
 
 Still open:
 
-- The desktop must let the user select an existing lineage to update or choose a new lineage ID/name and identity policy; the service deliberately refuses to infer this from filenames.
+- The desktop currently supports explicit new/existing lineage selection, but it does not yet provide a hierarchical source tree or dependency-aware removal decisions.
 - The preview currently does not produce a complete, user-confirmable removal/dependency plan.
 - Cross-revision stable IDs remain adapter-declared; STEP/XCAF IDs remain snapshot-scoped.
 - Schema v3 does not persist arbitrary nested occurrence parentage. Nested source structures remain blocked from lossy apply.
@@ -28,7 +29,7 @@ MechaLab now has a format-neutral `ImportedAssembly` staging model with reusable
 
 A raw source identifier is not automatically a durable identity. In particular, STEP/XCAF label-derived IDs are scoped to the exact source-document fingerprint and are not guaranteed to survive a CAD edit. Names, array order, centroids, and approximate geometry similarity are not identity contracts.
 
-Schema v2 stores components, geometry assets, bodies, frames, and joints, but it does not persist a source-import lineage or the source-to-MechaLab identity mapping needed for safe repeat imports.
+At the time this decision was drafted, schema v2 stored components, geometry assets, bodies, frames, and joints but no import lineage. Schema v3 now persists source snapshots and identity mappings; it still does not persist arbitrary nested occurrence parentage.
 
 ## Decision
 
@@ -47,7 +48,7 @@ A failed parse, validation, preview, approval, revision check, or application tr
 
 ## Import lineage and identity
 
-Introduce a versioned project-level import-lineage record in the next schema evolution. Do not retrofit undocumented fields into schema v2.
+Introduce a versioned project-level import-lineage record in a new schema revision. Do not retrofit undocumented fields into schema v2; the implementation now uses schema v3.
 
 Each lineage records:
 - A MechaLab UUID identifying the import lineage.
