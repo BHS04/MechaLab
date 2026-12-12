@@ -1847,12 +1847,26 @@ mod tests {
     }
 
     fn manifest_json(source_sha256: &str, payload_length: usize) -> Vec<u8> {
+        manifest_json_for_format(source_sha256, payload_length, "step")
+    }
+
+    fn manifest_json_for_format(
+        source_sha256: &str,
+        payload_length: usize,
+        source_format: &str,
+    ) -> Vec<u8> {
+        let step_schema = if source_format == "step" {
+            "\"AP214\""
+        } else {
+            "null"
+        };
         format!(
             r#"{{
-                "protocol_version":1,
+                "protocol_version":2,
+                "source_format":"{source_format}",
                 "source_document_sha256":"{source_sha256}",
-                "backend":{{"occt_version":"7.8.1","helper_version":"mecha-xcaf-1"}},
-                "step_schema":"AP214",
+                "backend":{{"occt_version":"7.8.1","helper_version":"mecha-xcaf-2"}},
+                "step_schema":{step_schema},
                 "file_length_units":[{{"name":"MILLI_METRE","meters_per_unit":0.001}}],
                 "document_length_unit":"millimeter",
                 "coordinate_convention":"right_handed_z_up",
@@ -1873,8 +1887,12 @@ mod tests {
     }
 
     fn wire(source_sha256: &str) -> Vec<u8> {
+        wire_for_format(source_sha256, "step")
+    }
+
+    fn wire_for_format(source_sha256: &str, source_format: &str) -> Vec<u8> {
         let mesh = mesh_bytes();
-        let manifest = manifest_json(source_sha256, mesh.len());
+        let manifest = manifest_json_for_format(source_sha256, mesh.len(), source_format);
         let mut frame = Vec::new();
         frame.extend_from_slice(MAGIC);
         frame.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
@@ -2409,6 +2427,32 @@ mod tests {
         .expect_err("source digest mismatch must fail before launching helper");
         assert!(matches!(error, StepXcafImportError::SourceFileMismatch));
         std::fs::remove_file(source).unwrap();
+    }
+
+    #[test]
+    fn adapter_maps_iges_manifest_to_iges_geometry_format() {
+        let source_bytes = b"sample IGES source bytes".to_vec();
+        let digest = crate::sha256_hex(&source_bytes);
+        let bundle = decode_step_xcaf_bundle(
+            &wire_for_format(&digest, "iges"),
+            &digest,
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("IGES XCAF manifest should decode");
+        assert_eq!(bundle.manifest.source_format, XcafSourceFormat::Iges);
+        assert!(bundle.manifest.step_schema.is_none());
+
+        let (import, assembly) = import_step_xcaf_bundle(
+            bundle,
+            source_bytes,
+            "gearbox.iges",
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("IGES XCAF bundle should adapt");
+        assert_eq!(import.format, mecha_domain::GeometryFormat::Iges);
+        assert_eq!(assembly.definitions.len(), 2);
+        assert_eq!(assembly.occurrences.len(), 3);
+        assert_eq!(import.parts.len(), 1);
     }
 
     #[test]
