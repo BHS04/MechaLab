@@ -515,6 +515,16 @@ pub fn commit_import_approval(
         .find(|current| current.id == lineage.id);
     let lineage_command = match existing {
         Some(current) => {
+            if lineage.identity_namespace != current.identity_namespace
+                || lineage.identity_contract_version != current.identity_contract_version
+                || lineage.identity_stability != current.identity_stability
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "import lineage {} identity namespace and contract must remain unchanged; create a new lineage to change source identity semantics",
+                    lineage.id
+                ))
+                .into());
+            }
             let next_revision = current.approved_revision.checked_add(1).ok_or_else(|| {
                 ProjectError::InvalidProject(format!(
                     "import lineage {} approval revision is exhausted",
@@ -1627,6 +1637,61 @@ mod tests {
         ));
         assert_eq!(session.document(), &before);
         assert_eq!(session.revision(), revision);
+    }
+
+    #[test]
+    fn import_lineage_update_rejects_a_different_identity_namespace_or_contract() {
+        let mut session = new_session();
+        let component = add_component(&mut session, "Imported component");
+        let lineage = test_import_lineage(component.id);
+        let first_revision = session.revision();
+        commit_import_approval(
+            &mut session,
+            first_revision,
+            Vec::new(),
+            lineage.clone(),
+            &[],
+        )
+        .expect("initial lineage should commit");
+
+        let mut changed_namespace = lineage.clone();
+        changed_namespace.approved_revision = 2;
+        changed_namespace.identity_namespace = "occt-xcaf-label-entry-path".to_owned();
+        let revision = session.revision();
+        let error = commit_import_approval(
+            &mut session,
+            revision,
+            Vec::new(),
+            changed_namespace,
+            &[],
+        )
+        .expect_err("an import identity namespace must not change within a lineage");
+        assert!(matches!(
+            error,
+            SessionError::Project(ProjectError::InvalidProject(message))
+                if message.contains("identity namespace and contract must remain unchanged")
+        ));
+        assert_eq!(session.revision(), revision);
+        assert_eq!(session.document().import_lineages[0], lineage);
+
+        let mut changed_contract = lineage.clone();
+        changed_contract.approved_revision = 2;
+        changed_contract.identity_contract_version = "2".to_owned();
+        let error = commit_import_approval(
+            &mut session,
+            revision,
+            Vec::new(),
+            changed_contract,
+            &[],
+        )
+        .expect_err("an import identity contract must not change within a lineage");
+        assert!(matches!(
+            error,
+            SessionError::Project(ProjectError::InvalidProject(message))
+                if message.contains("identity namespace and contract must remain unchanged")
+        ));
+        assert_eq!(session.revision(), revision);
+        assert_eq!(session.document().import_lineages[0], lineage);
     }
 
     #[test]
