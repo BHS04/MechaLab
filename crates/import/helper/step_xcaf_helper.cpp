@@ -406,8 +406,8 @@ void add_occurrence(const TDF_Label& definition_label,
     if (occurrence_id.size() > MAX_RECORD_ID_BYTES) {
         throw std::runtime_error("occurrence source ID limit exceeded");
     }
-    if (occurrence_name.size() > MAX_MANIFEST_BYTES / 4U) {
-        throw std::runtime_error("occurrence name exceeds manifest budget");
+    if (occurrence_name.size() > MAX_RECORD_ID_BYTES) {
+        throw std::runtime_error("occurrence name exceeds 4096 bytes");
     }
 
     const std::string entry = label_entry(definition_label);
@@ -529,12 +529,14 @@ std::string build_manifest(const std::string& source_sha256,
         output << ",\"name\":\"" << json_escape(occurrence.name)
                << "\",\"transform_local_to_parent\":" << matrix_json(occurrence.local_to_parent)
                << ",\"placement_status\":\"resolved\"}";
+        enforce_manifest_budget(output);
     }
     output << "],\"diagnostics\":[";
     for (std::size_t index = 0; index < state.diagnostics.size(); ++index) {
         if (index != 0) output << ',';
         output << "{\"code\":\"" << json_escape(state.diagnostics[index])
                << "\",\"message\":\"No usable tessellation was produced for this source record.\"}";
+        enforce_manifest_budget(output);
     }
     output << "],\"geometry_records\":[";
     for (std::size_t index = 0; index < state.geometry.size(); ++index) {
@@ -689,8 +691,8 @@ int run_helper(const std::string& input_path, const std::string& source_sha256, 
     TColStd_SequenceOfAsciiString angle_units;
     TColStd_SequenceOfAsciiString solid_angle_units;
     reader.ChangeReader().FileUnits(length_units, angle_units, solid_angle_units);
-    if (length_units.IsEmpty()) {
-        std::fprintf(stderr, "STEP/XCAF helper: the source file declares no length unit.\n");
+    if (length_units.IsEmpty() || length_units.Length() > 32) {
+        std::fprintf(stderr, "STEP/XCAF helper: the source file has missing or excessive length-unit metadata.\n");
         return 2;
     }
     std::vector<FileUnit> file_units;
