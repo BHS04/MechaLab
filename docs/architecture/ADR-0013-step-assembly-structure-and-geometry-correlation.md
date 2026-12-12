@@ -8,11 +8,12 @@ Implemented in the optional `step-xcaf-protocol-poc` feature:
 
 - A versioned, length-delimited decoder for the helper manifest and geometry frames, with configured resource limits, source digest verification, hierarchy/reference checks, rigid-transform validation, and geometry mapping checks.
 - A Rust-side adapter that converts a decoded bundle into MechaLab `ImportResult` and `ImportedAssembly` values.
+- A bounded process supervisor that starts a configured helper executable directly, passes `--input <source-path>`, caps stdout, drains bounded stderr diagnostics, and terminates a helper that exceeds its deadline. Fake-process tests cover success, output overflow, non-zero exit, timeout, and empty input.
 - Definition-local mesh conversion from the declared STEP document unit into meters, and local-to-parent occurrence translation conversion into meters exactly once.
 - Matrix-to-`[x,y,z,w]` quaternion conversion with rigid-transform validation.
 - Synthetic tests for repeated instances sharing one definition mesh, 10 mm local translations, millimeter mesh vertices, identity and 90-degree rotation quaternions, source digest/file-name validation, unsupported coordinate conventions, and inconsistent unit metadata.
 
-This is not yet the production STEP importer. The feature does not launch a helper process, does not execute Open CASCADE, and the production `step-import` path remains the existing geometry-only `tridi-step` importer. No real STEP fixture has passed the XCAF adapter gate yet. The helper must return the exact manifest/payload contract described below before the adapter may be wired into production.
+This is not yet the production STEP importer. The supervisor can launch a configured helper process, but no MechaLab-compatible OCCT helper executable has been implemented or bundled, and the production `step-import` path remains the existing geometry-only `tridi-step` importer. No real STEP fixture has passed the XCAF adapter gate yet. The helper must return the exact manifest/payload contract described below before the adapter may be wired into production.
 
 ## Context
 
