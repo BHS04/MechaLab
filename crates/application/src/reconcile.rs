@@ -1263,16 +1263,17 @@ fn apply_reconciliation_preview_internal(
                 geometry_part_index,
                 parent_occurrence_id,
             }) => {
-                let parent_component_id = parent_occurrence_id
-                    .as_deref()
-                    .map(|parent_id| {
-                        occurrence_components.get(parent_id).copied().ok_or_else(|| {
-                            ReconciliationError::PreviewMismatch(format!(
-                                "parent occurrence {parent_id} has not been created or mapped"
-                            ))
+                let parent_component_id =
+                    parent_occurrence_id
+                        .as_deref()
+                        .map(|parent_id| {
+                            occurrence_components.get(parent_id).copied().ok_or_else(|| {
+                                ReconciliationError::PreviewMismatch(format!(
+                                    "parent occurrence {parent_id} has not been created or mapped"
+                                ))
+                            })
                         })
-                    })
-                    .transpose()?;
+                        .transpose()?;
                 let definition = definitions_by_id
                     .get(entry.definition_id.as_str())
                     .expect("preview validation guarantees source definition exists");
@@ -1285,10 +1286,8 @@ fn apply_reconciliation_preview_internal(
 
                 match definition.kind {
                     ImportedDefinitionKind::Assembly => {
-                        let mut component = Component::assembly(
-                            component_name,
-                            entry.incoming_transform.clone(),
-                        );
+                        let mut component =
+                            Component::assembly(component_name, entry.incoming_transform.clone());
                         component.parent_component_id = parent_component_id;
                         let component_id = component.id;
                         commands.push(DocumentCommand::AddComponent {
