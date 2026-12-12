@@ -119,15 +119,15 @@ fn v1_manifest_is_not_rewritten_until_a_successful_save() {
     fs::write(&path, &legacy).expect("write v1 fixture");
 
     let loaded = load_project(&path).expect("load migrated project");
-    assert_eq!(loaded.schema_version, 2);
+    assert_eq!(loaded.schema_version, 3);
     assert_eq!(loaded.project_id, project_id);
     assert_eq!(loaded.components[0].id, component_id);
     assert_eq!(fs::read_to_string(&path).expect("read legacy file"), legacy);
 
     save_project(&path, &loaded).expect("save migrated project");
-    let saved = fs::read_to_string(&path).expect("read saved v2 file");
-    assert!(saved.contains(r#""schema_version": 2"#));
-    assert_eq!(load_project(&path).expect("reload v2"), loaded);
+    let saved = fs::read_to_string(&path).expect("read saved v3 file");
+    assert!(saved.contains(r#""schema_version": 3"#));
+    assert_eq!(load_project(&path).expect("reload v3"), loaded);
 }
 
 #[test]
