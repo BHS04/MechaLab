@@ -344,6 +344,52 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         validate_transform(&component.transform, &format!("component {}", component.id))?;
     }
 
+    let components_by_id: HashMap<Uuid, &Component> = project
+        .components
+        .iter()
+        .map(|component| (component.id, component))
+        .collect();
+    for component in &project.components {
+        if let Some(parent_id) = component.parent_component_id {
+            if parent_id == component.id {
+                return Err(ProjectError::InvalidProject(format!(
+                    "component {} cannot be its own parent",
+                    component.id
+                )));
+            }
+            let parent = components_by_id.get(&parent_id).ok_or_else(|| {
+                ProjectError::InvalidProject(format!(
+                    "component {} references missing parent component {}",
+                    component.id, parent_id
+                ))
+            })?;
+            if parent.kind != mecha_domain::ComponentKind::Assembly {
+                return Err(ProjectError::InvalidProject(format!(
+                    "component {} parent {} is not an assembly component",
+                    component.id, parent_id
+                )));
+            }
+        }
+    }
+
+    // Every component belongs to a forest rooted at parentless components.
+    // Detect cycles by following the single-parent chain from each node.
+    for component in &project.components {
+        let mut visited_ancestors = HashSet::new();
+        let mut ancestor_id = component.parent_component_id;
+        while let Some(parent_id) = ancestor_id {
+            if parent_id == component.id || !visited_ancestors.insert(parent_id) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "component hierarchy contains a cycle involving {}",
+                    component.id
+                )));
+            }
+            ancestor_id = components_by_id
+                .get(&parent_id)
+                .and_then(|parent| parent.parent_component_id);
+        }
+    }
+
     for asset in &project.geometry_assets {
         validate_name(&asset.name, "geometry asset")?;
         validate_name(&asset.source_file_name, "geometry source filename")?;
