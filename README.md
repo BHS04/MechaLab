@@ -54,7 +54,9 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — long-term components, ports, units, and identity.
 - [Native project schema v1](docs/specifications/PROJECT_SCHEMA_V1.md) — historical v1 contract and migration source.
 - [Native project schema v2](docs/specifications/PROJECT_SCHEMA_V2.md) — historical geometry, assembly, and sidecar persistence contract.
-- [Native project schema v3](docs/specifications/PROJECT_SCHEMA_V3.md) — current import-lineage and source-identity contract.
+- [Native project schema v3](docs/specifications/PROJECT_SCHEMA_V3.md) — historical import-lineage and source-identity contract.
+- [Native project schema v4](docs/specifications/PROJECT_SCHEMA_V4.md) — historical parent-component hierarchy contract.
+- [Native project schema v5](docs/specifications/PROJECT_SCHEMA_V5.md) — current source-unit provenance and strict migration contract.
 - [Geometry import formats](docs/specifications/IMPORT_FORMATS.md) — supported interchange formats, unit rules, and limitations.
 - [Document commands](docs/specifications/DOCUMENT_COMMANDS.md) — revision checks, atomic mutation, undo/redo, and savepoints.
 - [Kinematics](docs/specifications/KINEMATICS.md) — deterministic mobility analysis and planar four-bar position solving.
