@@ -993,9 +993,7 @@ impl MechaLabApp {
                     .decisions
                     .iter()
                     .filter_map(|decision| match decision.target {
-                        ReconciliationTarget::ExistingComponent(component_id) => {
-                            Some(component_id)
-                        }
+                        ReconciliationTarget::ExistingComponent(component_id) => Some(component_id),
                         ReconciliationTarget::AddAsNew => None,
                     })
                     .collect();
