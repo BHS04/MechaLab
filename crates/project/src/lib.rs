@@ -626,6 +626,24 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 lineage.id
             )));
         }
+        if lineage.source_file_length_units.len() > 256 {
+            return Err(ProjectError::InvalidProject(format!(
+                "import lineage {} has too many source-file length-unit contexts",
+                lineage.id
+            )));
+        }
+        for unit in &lineage.source_file_length_units {
+            if unit.name.trim().is_empty()
+                || unit.name.len() > 128
+                || !unit.meters_per_unit.is_finite()
+                || unit.meters_per_unit <= 0.0
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "import lineage {} has invalid source-file length-unit metadata",
+                    lineage.id
+                )));
+            }
+        }
 
         let mut source_keys = HashSet::new();
         let mut definition_assets = HashMap::new();
