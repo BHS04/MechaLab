@@ -14,7 +14,8 @@
 #include <TCollection_ExtendedString.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
-#include <NCollection_Sequence.hxx>
+#include <TColStd_SequenceOfAsciiString.hxx>
+#include <TDF_LabelSequence.hxx>
 #include <TDataStd_Name.hxx>
 #include <TDF_Tool.hxx>
 #include <TDocStd_Document.hxx>
@@ -414,7 +415,7 @@ void add_occurrence(const TDF_Label& definition_label,
         throw std::runtime_error("recursive assembly definition cycle");
     }
 
-    NCollection_Sequence<TDF_Label> components;
+    TDF_LabelSequence components;
     XCAFDoc_ShapeTool::GetComponents(definition_label, components);
     for (Standard_Integer index = 1; index <= components.Length(); ++index) {
         const TDF_Label component = components.Value(index);
@@ -661,9 +662,9 @@ int run_helper(const std::string& input_path, const std::string& source_sha256, 
         return 2;
     }
 
-    NCollection_Sequence<TCollection_AsciiString> length_units;
-    NCollection_Sequence<TCollection_AsciiString> angle_units;
-    NCollection_Sequence<TCollection_AsciiString> solid_angle_units;
+    TColStd_SequenceOfAsciiString length_units;
+    TColStd_SequenceOfAsciiString angle_units;
+    TColStd_SequenceOfAsciiString solid_angle_units;
     reader.ChangeReader().FileUnits(length_units, angle_units, solid_angle_units);
     if (length_units.IsEmpty()) {
         std::fprintf(stderr, "STEP/XCAF helper: the source file declares no length unit.\n");
@@ -682,7 +683,7 @@ int run_helper(const std::string& input_path, const std::string& source_sha256, 
 
     BuildState state;
     Handle(XCAFDoc_ShapeTool) shape_tool = XCAFDoc_DocumentTool::ShapeTool(document->Main());
-    NCollection_Sequence<TDF_Label> free_shapes;
+    TDF_LabelSequence free_shapes;
     shape_tool->GetFreeShapes(free_shapes);
     if (free_shapes.IsEmpty()) {
         std::fprintf(stderr, "STEP/XCAF helper: the document contains no free shapes.\n");
