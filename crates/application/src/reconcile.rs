@@ -276,6 +276,11 @@ impl ReconciliationPreview {
             .iter()
             .any(|entry| matches!(entry.disposition, ReconciliationDisposition::Unresolved(_)))
     }
+
+    #[must_use]
+    pub fn is_fully_resolved(&self) -> bool {
+        !self.has_unresolved_entries()
+    }
 }
 
 #[derive(Debug, Error)]
@@ -1274,7 +1279,6 @@ fn apply_reconciliation_preview_internal(
             vertex_count: part.vertex_count,
             index_count: part.index_count,
             source_unit: import.source_unit,
-            source_file_length_units: approval.source_file_length_units,
             source_up_axis: import.source_up_axis,
             importer: import.importer.clone(),
             importer_version: import.importer_version.clone(),
@@ -1640,7 +1644,6 @@ mod tests {
             vertex_count: 3,
             index_count: 3,
             source_unit: LengthUnit::Meter,
-            source_file_length_units: Vec::new(),
             source_up_axis: UpAxis::Z,
             importer: "mecha-import".to_owned(),
             importer_version: "test".to_owned(),
