@@ -10,6 +10,8 @@ const COMMON_LIBS: &[&str] = &[
     "TKG3d",
     "TKGeomBase",
     "TKGeomAlgo",
+    "TKPrim",
+    "TKBO",
     "TKBRep",
     "TKTopAlgo",
     "TKShHealing",
