@@ -610,12 +610,7 @@ pub fn import_step_xcaf_with_helper(
     // Never hand the mutable user-selected source path to the helper. It gets
     // a private, read-only temporary copy of the exact bytes staged by MechaLab.
     let staged_source = StagedStepSource::create(source_file_name, &source_bytes)?;
-    let frame = run_step_xcaf_helper_with_limits(
-        executable,
-        &staged_source.path,
-        timeout,
-        limits,
-    )?;
+    let frame = run_step_xcaf_helper_with_limits(executable, &staged_source.path, timeout, limits)?;
 
     // The helper is expected to be read-only. Detect accidental/malicious
     // mutation of its private snapshot before associating output with it.
@@ -632,10 +627,7 @@ struct StagedStepSource {
 }
 
 impl StagedStepSource {
-    fn create(
-        source_file_name: &str,
-        source_bytes: &[u8],
-    ) -> Result<Self, StepXcafImportError> {
+    fn create(source_file_name: &str, source_bytes: &[u8]) -> Result<Self, StepXcafImportError> {
         use std::{
             fs::{self, OpenOptions},
             io::Write,
@@ -710,10 +702,7 @@ impl StagedStepSource {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if let Err(error) = fs::set_permissions(
-                &directory,
-                fs::Permissions::from_mode(0o700),
-            ) {
+            if let Err(error) = fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)) {
                 let _ = fs::remove_dir_all(&directory);
                 return Err(StepXcafImportError::Process(
                     StepXcafProcessError::SourceFile {
