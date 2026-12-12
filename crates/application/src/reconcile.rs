@@ -1860,8 +1860,11 @@ mod tests {
 
     #[test]
     fn mixed_keep_and_add_occurrences_reuse_one_definition_asset() {
-        let (project, import, mut assembly) =
-            fixture(b"shared definition", b"new source bytes", Transform::identity());
+        let (project, import, mut assembly) = fixture(
+            b"shared definition",
+            b"new source bytes",
+            Transform::identity(),
+        );
         let existing_component_id = project.components[0].id;
         assembly.occurrences.push(ImportedOccurrence {
             source_id: "occurrence-2".to_owned(),
@@ -1922,11 +1925,16 @@ mod tests {
             .iter()
             .filter(|mapping| mapping.entity_kind == ImportEntityKind::Occurrence)
             .collect();
-        assert_eq!(definition.geometry_asset_id, session.document().components[0].geometry_asset_id);
+        assert_eq!(
+            definition.geometry_asset_id,
+            session.document().components[0].geometry_asset_id
+        );
         assert_eq!(occurrences.len(), 2);
-        assert!(occurrences.iter().all(|mapping| {
-            mapping.definition_source_id.as_deref() == Some("definition-1")
-        }));
+        assert!(
+            occurrences
+                .iter()
+                .all(|mapping| { mapping.definition_source_id.as_deref() == Some("definition-1") })
+        );
     }
 
     #[test]
