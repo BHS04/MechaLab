@@ -669,9 +669,7 @@ pub fn import_step_xcaf_with_helper(
     import_step_xcaf_bundle(bundle, source_bytes, source_file_name, limits)
 }
 
-fn create_private_source_directory(
-    path: &std::path::Path,
-) -> std::io::Result<()> {
+fn create_private_source_directory(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
