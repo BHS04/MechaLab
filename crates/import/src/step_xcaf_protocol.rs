@@ -933,15 +933,16 @@ impl StagedStepHelper {
                 .open(&staging_path)?;
             file.write_all(bytes)?;
             file.sync_all()?;
-            let mut permissions = file.metadata()?.permissions();
-            permissions.set_readonly(true);
-            file.set_permissions(permissions)?;
-            file.sync_all()?;
 
-            // Publish only after the complete read-only inode is closed. A
-            // same-directory rename is atomic, so no caller can observe or
-            // execute a partially written helper image.
+            // Publish only after the complete helper image is closed. Apply
+            // the exact owner-only read/execute mode by path after the write
+            // descriptor is gone, avoiding both ETXTBSY and a non-executable
+            // 0400 image produced by set_readonly(true).
             drop(file);
+            fs::set_permissions(
+                &staging_path,
+                fs::Permissions::from_mode(0o500),
+            )?;
             fs::rename(&staging_path, &path)?;
             fs::File::open(&directory)?.sync_all()?;
             Ok(())
