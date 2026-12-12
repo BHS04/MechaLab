@@ -14,7 +14,7 @@ pub use assembly::{
     ImportedOccurrence,
 };
 
-use mecha_domain::{GeometryFormat, LengthUnit, Transform, UpAxis};
+use mecha_domain::{GeometryFormat, LengthUnit, SourceFileLengthUnit, Transform, UpAxis};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -65,6 +65,8 @@ pub struct ImportResult {
     pub source_bytes: Vec<u8>,
     pub source_sha256: String,
     pub source_unit: LengthUnit,
+    /// Original CAD-file unit contexts, before any OCCT document-unit normalization.
+    pub source_file_length_units: Vec<SourceFileLengthUnit>,
     pub source_up_axis: UpAxis,
     pub importer: String,
     pub importer_version: String,
@@ -563,6 +565,7 @@ pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, 
         source_bytes,
         source_sha256,
         source_unit,
+        source_file_length_units: Vec::new(),
         source_up_axis,
         importer: "mecha-import".to_owned(),
         importer_version: IMPORTER_VERSION.to_owned(),
