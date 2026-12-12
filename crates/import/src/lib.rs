@@ -89,6 +89,10 @@ pub enum ImportError {
     )]
     StepBackendUnavailable,
     #[error(
+        "IGES import requires the optional native OCCT/XCAF helper on Linux. Build with the step-xcaf-native-helper feature."
+    )]
+    IgesBackendUnavailable,
+    #[error(
         "A source length unit must be selected explicitly for {0} files; unit guessing is disabled."
     )]
     UnitRequired(&'static str),
@@ -547,6 +551,7 @@ pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, 
                 warnings,
             )
         }
+        "igs" | "iges" => return Err(ImportError::IgesBackendUnavailable),
         "step" | "stp" => {
             let (parts, warnings) = load_step(path, options)?;
             (
