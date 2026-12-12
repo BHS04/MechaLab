@@ -1950,7 +1950,8 @@ mod tests {
                 .open(&path)
             {
                 Ok(mut file) => {
-                    file.write_all(script.as_bytes()).expect("write fake helper");
+                    file.write_all(script.as_bytes())
+                        .expect("write fake helper");
                     file.sync_all().expect("sync fake helper");
                     drop(file);
                     return path;
