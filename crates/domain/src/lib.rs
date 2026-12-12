@@ -158,6 +158,7 @@ pub struct GeometryAsset {
 #[serde(rename_all = "snake_case")]
 pub enum GeometryFormat {
     Step,
+    Iges,
     Stl,
     Obj,
     Gltf,
