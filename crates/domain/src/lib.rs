@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph while keeping v1 migration deterministic.
@@ -79,6 +79,11 @@ pub struct Component {
     pub parent_component_id: Option<Uuid>,
     #[serde(default)]
     pub geometry_asset_id: Option<Uuid>,
+    /// Per-instance display appearance. This is intentionally separate from
+    /// shared geometry assets because repeated occurrences may be styled
+    /// independently in a later editing workflow.
+    #[serde(default)]
+    pub appearance: Option<ComponentAppearance>,
 }
 
 impl Component {
@@ -91,6 +96,7 @@ impl Component {
             transform: Transform::identity(),
             parent_component_id: None,
             geometry_asset_id: None,
+            appearance: None,
         }
     }
 
@@ -107,6 +113,7 @@ impl Component {
             transform,
             parent_component_id: None,
             geometry_asset_id: Some(geometry_asset_id),
+            appearance: None,
         }
     }
 
@@ -119,7 +126,26 @@ impl Component {
             transform,
             parent_component_id: None,
             geometry_asset_id: None,
+            appearance: None,
         }
+    }
+}
+
+/// Display-only appearance currently imported from uniform XCAF definition
+/// colors. Values are normalized sRGB channels in [0, 1], including alpha.
+/// This is not a physical material, texture, or per-face appearance model.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentAppearance {
+    pub base_color_srgba: [f32; 4],
+}
+
+impl ComponentAppearance {
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.base_color_srgba
+            .iter()
+            .all(|channel| channel.is_finite() && (0.0..=1.0).contains(channel))
     }
 }
 
