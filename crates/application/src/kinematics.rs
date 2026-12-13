@@ -10,9 +10,9 @@ use mecha_domain::{
     AssemblyBody, Component, JointType, ProjectDocument, ReferenceFrame, Transform,
 };
 use mecha_kinematics::{
-    AssemblyModel, Body as KinematicBody, Joint as KinematicJoint, JointKind, MatingFrameError,
-    MatingFramePose, MatingFrameReport, MatingFrameTolerance, MobilityError, MobilityReport,
-    KinematicMode, analyze_mobility, validate_mating_frames,
+    AssemblyModel, Body as KinematicBody, Joint as KinematicJoint, JointKind, KinematicMode,
+    MatingFrameError, MatingFramePose, MatingFrameReport, MatingFrameTolerance, MobilityError,
+    MobilityReport, analyze_mobility, validate_mating_frames,
 };
 use mecha_project::validate_project;
 use thiserror::Error;
@@ -147,30 +147,34 @@ pub fn validate_project_mating_frames(
     let mut reports = Vec::with_capacity(project.joints.len());
 
     for joint in &project.joints {
-        let body_a = bodies_by_id.get(&joint.body_a_id).ok_or(
-            ProjectKinematicsError::MissingBody {
-                joint_id: joint.id,
-                body_id: joint.body_a_id,
-            },
-        )?;
-        let body_b = bodies_by_id.get(&joint.body_b_id).ok_or(
-            ProjectKinematicsError::MissingBody {
-                joint_id: joint.id,
-                body_id: joint.body_b_id,
-            },
-        )?;
-        let frame_a = frames_by_id.get(&joint.frame_a_id).ok_or(
-            ProjectKinematicsError::MissingFrame {
-                joint_id: joint.id,
-                frame_id: joint.frame_a_id,
-            },
-        )?;
-        let frame_b = frames_by_id.get(&joint.frame_b_id).ok_or(
-            ProjectKinematicsError::MissingFrame {
-                joint_id: joint.id,
-                frame_id: joint.frame_b_id,
-            },
-        )?;
+        let body_a =
+            bodies_by_id
+                .get(&joint.body_a_id)
+                .ok_or(ProjectKinematicsError::MissingBody {
+                    joint_id: joint.id,
+                    body_id: joint.body_a_id,
+                })?;
+        let body_b =
+            bodies_by_id
+                .get(&joint.body_b_id)
+                .ok_or(ProjectKinematicsError::MissingBody {
+                    joint_id: joint.id,
+                    body_id: joint.body_b_id,
+                })?;
+        let frame_a =
+            frames_by_id
+                .get(&joint.frame_a_id)
+                .ok_or(ProjectKinematicsError::MissingFrame {
+                    joint_id: joint.id,
+                    frame_id: joint.frame_a_id,
+                })?;
+        let frame_b =
+            frames_by_id
+                .get(&joint.frame_b_id)
+                .ok_or(ProjectKinematicsError::MissingFrame {
+                    joint_id: joint.id,
+                    frame_id: joint.frame_b_id,
+                })?;
 
         validate_frame_ownership(joint.id, frame_a, body_a.id)?;
         validate_frame_ownership(joint.id, frame_b, body_b.id)?;
@@ -258,9 +262,7 @@ fn component_world_transform(
             break;
         }
         if !active.insert(id) {
-            return Err(ProjectKinematicsError::ComponentHierarchyCycle {
-                component_id: id,
-            });
+            return Err(ProjectKinematicsError::ComponentHierarchyCycle { component_id: id });
         }
         if path.len() >= MAX_PROJECT_COMPONENT_HIERARCHY_DEPTH {
             return Err(ProjectKinematicsError::ComponentHierarchyTooDeep {
@@ -428,11 +430,8 @@ mod tests {
     #[test]
     fn mating_frame_query_rejects_invalid_tolerance_even_without_joints() {
         let project = ProjectDocument::new("No joints");
-        let error = validate_project_mating_frames(
-            &project,
-            MatingFrameTolerance::new(-1.0, 0.01),
-        )
-        .expect_err("negative tolerance is invalid for an empty assembly too");
+        let error = validate_project_mating_frames(&project, MatingFrameTolerance::new(-1.0, 0.01))
+            .expect_err("negative tolerance is invalid for an empty assembly too");
         assert_eq!(
             error,
             ProjectKinematicsError::MatingFrame(MatingFrameError::InvalidTolerance)
@@ -573,7 +572,9 @@ mod tests {
         let mut project = ProjectDocument::new("Frame ownership");
         let component_a = Component::placeholder("A");
         let component_b = Component::placeholder("B");
-        project.components.extend([component_a.clone(), component_b.clone()]);
+        project
+            .components
+            .extend([component_a.clone(), component_b.clone()]);
         let body_a = AssemblyBody::new("Body A", component_a.id, true);
         let body_b = AssemblyBody::new("Body B", component_b.id, false);
         let frame_a = ReferenceFrame::new("A", body_a.id, Transform::identity());
@@ -609,7 +610,9 @@ mod tests {
         frame_a.transform.scale = [1.0, 2.0, 1.0];
         let frame_b = ReferenceFrame::new("B", body_b.id, Transform::identity());
         project.bodies.extend([body_a.clone(), body_b.clone()]);
-        project.reference_frames.extend([frame_a.clone(), frame_b.clone()]);
+        project
+            .reference_frames
+            .extend([frame_a.clone(), frame_b.clone()]);
         project.joints.push(AssemblyJoint::new(
             "Bad frame scale",
             JointType::Fixed,
