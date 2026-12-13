@@ -1447,24 +1447,22 @@ mod tests {
 
     #[test]
     fn gltf_external_resources_have_an_aggregate_size_limit() {
-        let path = temp_file(
-            "gltf",
-            br#"{
-  "asset": {"version": "2.0"},
+        let path = temp_file("gltf", b"placeholder");
+        let stem = path.file_stem().and_then(|value| value.to_str()).unwrap();
+        let first_name = format!("{stem}-buffer-a.bin");
+        let second_name = format!("{stem}-buffer-b.bin");
+        let first = path.with_file_name(&first_name);
+        let second = path.with_file_name(&second_name);
+        let model = format!(
+            r#"{{
+  "asset": {{"version": "2.0"}},
   "buffers": [
-    {"uri": "buffer-a.bin", "byteLength": 1},
-    {"uri": "buffer-b.bin", "byteLength": 1}
+    {{"uri": "{first_name}", "byteLength": 1}},
+    {{"uri": "{second_name}", "byteLength": 1}}
   ]
-}"#,
+}}"#
         );
-        let first = path.with_file_name(format!(
-            "{}-buffer-a.bin",
-            path.file_stem().and_then(|stem| stem.to_str()).unwrap()
-        ));
-        let second = path.with_file_name(format!(
-            "{}-buffer-b.bin",
-            path.file_stem().and_then(|stem| stem.to_str()).unwrap()
-        ));
+        fs::write(&path, model).expect("write external-resource glTF fixture");
         fs::File::create(&first)
             .unwrap()
             .set_len(300 * 1024 * 1024)
@@ -1475,7 +1473,7 @@ mod tests {
             .expect("create sparse second resource");
 
         let error = validate_gltf_external_resources(&path)
-            .expect_err("external resource aggregate must stay below one GiB");
+            .expect_err("external resource aggregate must stay below 512 MiB");
         assert!(matches!(
             error,
             ImportError::ExternalResourcesTotalTooLarge {
