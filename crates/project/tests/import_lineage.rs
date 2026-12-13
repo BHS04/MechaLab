@@ -298,7 +298,10 @@ fn schema_v5_components_migrate_to_v6_without_changing_identity() {
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(migrated.components[0].appearance, None);
-    assert_eq!(migrated.import_lineages[0].id, project.import_lineages[0].id);
+    assert_eq!(
+        migrated.import_lineages[0].id,
+        project.import_lineages[0].id
+    );
     assert_eq!(migrated.geometry_assets, project.geometry_assets);
 }
 
@@ -322,9 +325,8 @@ fn schema_v6_component_appearance_round_trips_and_validates() {
         [0.0, 0.0, 1.01, 1.0],
     ] {
         let mut invalid = project.clone();
-        invalid.components[0].appearance = Some(mecha_domain::ComponentAppearance {
-            base_color_srgba,
-        });
+        invalid.components[0].appearance =
+            Some(mecha_domain::ComponentAppearance { base_color_srgba });
         assert!(matches!(
             validate_project(&invalid),
             Err(ProjectError::InvalidProject(message))
