@@ -1,51 +1,70 @@
-# Viewport Rendering — Initial Geometry Preview
+# Viewport Rendering — WGPU Mesh Inspection
 
-**Status:** Implemented bounded CPU fallback and the first depth-buffered WGPU viewport pass. GPU asset residency, frustum culling, depth-correct picking, topology selection, and measured performance gates remain open.
+**Status:** Implemented bounded CPU fallback, a depth-buffered WGPU pass, shared definition-local GPU mesh residency, per-instance transforms/appearance, deterministic LRU eviction, and source-wide local AABB fitting. Camera-frustum culling, depth-correct picking, topology selection, depth-aware overlays, and measured performance gates remain open.
 
 ## Current implementation
 
-The desktop viewport reads the canonical `MLMESH01` triangle-mesh objects referenced by project geometry assets. Imported meshes can be consumed from the in-memory staging objects immediately; reopened projects lazily load only referenced geometry through `load_project_geometry_mesh`, which verifies the sidecar object against its manifest digest and byte length.
+The desktop viewport reads canonical `MLMESH01` triangle-mesh objects referenced by project geometry assets. Imported meshes can be consumed from in-memory staging objects; reopened projects lazily load only referenced geometry through `load_project_geometry_mesh`, which verifies the sidecar object against its manifest digest and byte length.
 
-The current viewport:
+The viewport currently:
 
-- Decodes vertex/index counts and validates payload length, index bounds, finite coordinates, and face-appearance ranges.
-- Applies the full nested component transform chain (scale, quaternion rotation, translation) to geometry in SI coordinates.
-- Uses per-instance uniform appearance when present; otherwise it displays persisted definition-local per-face sRGBA ranges.
-- Provides orbit, pan, zoom, standard view presets, and reset controls with a camera-relative XYZ triad. The CPU fallback draws a grid; the initial WGPU pass currently overlays only the XYZ triad.
-- Supports approximate CPU screen-space triangle picking; in WGPU mode the picker is explicitly labelled approximate and is not yet depth-correct.
-- Uses a bounded display LOD per mesh and a hard frame triangle budget; large source meshes are sampled for display while the immutable source mesh remains unchanged in the project.
-- Keeps a shared preview cache within a fixed triangle budget and prioritizes the selected component. A changed mesh SHA invalidates the old cached preview; stale background load results cannot replace the new content.
+- Validates mesh headers, counts, payload lengths, index bounds, finite source vertices, and face-appearance ranges before making a preview mesh.
+- Applies the full nested component transform chain (scale, quaternion rotation, translation) in SI coordinates. The GPU path supplies a model matrix and inverse-transpose normal matrix per component instance.
+- Displays persisted definition-local per-face sRGBA ranges and supports component-level appearance overrides as per-instance uniforms.
+- Provides orbit, pan, zoom, standard view presets, reset controls, and a camera-relative XYZ triad. The CPU fallback draws the grid; the WGPU pass currently overlays the axes only.
+- Uses approximate CPU screen-space triangle picking. In WGPU mode this remains explicitly labelled approximate and is not depth-correct.
+- Uses deterministic triangle-sampling LOD, a hard frame triangle budget, and a bounded CPU preview cache. The immutable source geometry is not modified by display sampling.
+- Computes a conservative local AABB over every source vertex during decode. On normal WGPU frames, it transforms the eight AABB corners per component to fit the scene; it does not transform every sampled triangle on the CPU just to update camera bounds.
+- Shares one GPU definition mesh across repeated component instances. Instance-specific model/normal transforms, appearance overrides, and selection highlighting are applied at draw time.
 
 ## Resource budgets
 
-The current desktop preview defaults are:
+The current desktop preview and WGPU defaults are:
 
 | Limit | Value |
 |---|---:|
 | Display triangles per asset | 100,000 |
-| Cached display triangles | 1,000,000 |
+| Cached CPU display triangles | 1,000,000 |
 | Triangles submitted per frame | 250,000 |
+| GPU mesh cache | 256 MiB |
+| GPU component instances per frame | 16,384 |
+| Offscreen WGPU target | 1600 × 900 |
 | Parser vertex ceiling | 20,000,000 |
 | Parser index ceiling | 60,000,000 |
 
-These are safety ceilings, not measured performance guarantees. A preview cache limit does not limit the authoritative project asset size. Geometry not admitted to the preview cache remains in the content-addressed project sidecar and can still be used by other services.
+These are safety ceilings, not measured performance guarantees. A preview-cache limit does not limit the authoritative project asset size. Geometry not admitted to the CPU or GPU preview caches remains in the content-addressed project sidecar and can still be used by other services.
 
-## Rendering implementation and limitations
+## WGPU renderer and cache
 
-The desktop uses eframe's WGPU renderer when available and retains the bounded CPU preview as a fallback. The WGPU path adds a dedicated offscreen render pass with an `Rgba8UnormSrgb` color target, `Depth32Float` attachment, explicit view-projection uniform, depth comparison/write, and an egui composite callback. Its fixed 1600×900 target is independent of the window's physical pixel size; the viewport panel keeps the same 16:9 aspect ratio.
+The desktop uses eframe's WGPU renderer when available and retains the bounded CPU preview as a fallback. The WGPU path uses an offscreen `Rgba8UnormSrgb` color target and `Depth32Float` attachment, explicit view-projection uniforms, depth testing/writes, and an egui composite callback. The viewport panel maintains a 16:9 aspect ratio for the fixed 1600 × 900 render target.
 
-The WGPU path reuses one bounded frame vertex buffer sized for 250,000 triangles (21,000,000 bytes). The buffer is updated with `queue.write_buffer` each frame. Definition-local face colors are uploaded as unmultiplied sRGBA and converted to linear color in WGSL. The scene vertices are still transformed, shaded, and assembled into a per-frame CPU byte array; GPU-resident content-hash-keyed mesh buffers are not implemented yet. This is a depth-tested hybrid renderer, not yet a fully GPU-resident CAD renderer.
+Definition-local mesh data is uploaded in a 40-byte vertex layout containing position, normal, and straight-alpha sRGBA face color. The WGSL shader transforms positions and normals per instance, performs lighting and selection highlighting, and converts sRGB color to linear output. Component-level appearance overrides are not baked into the shared geometry buffer.
 
-The initial WGPU pass does not yet render the grid, preserve a dedicated wire/edge overlay, or provide a GPU ID/depth pick target. Component picking still uses the approximate CPU screen-space path on click frames and can disagree with depth-tested visibility where geometry overlaps. It does not provide persistent topological face/edge/vertex selection.
-Per-face appearance is displayed from the triangle-index ranges currently persisted in schema v8. This does not make those ranges persistent topological face identities after source geometry changes.
+GPU cache keys are the tuple:
+
+1. Immutable source `mesh_sha256`.
+2. Canonical SHA-256 digest of the face-appearance index ranges and colors.
+3. The deterministic display-LOD sampling stride.
+
+This prevents reuse when source geometry, definition face styling, or sampled display detail differs. Repeated component instances sharing the same key reuse the same GPU vertex buffer. The GPU cache has a hard 256 MiB cap and deterministic least-recently-used eviction; resources needed by the current frame are marked active before new uploads can trigger eviction. Per-instance dynamic uniforms are aligned to the active adapter's uniform-buffer offset requirement.
+
+The full-source AABB is independent of display LOD, so omitted triangles do not shrink the camera-fit bounds. The exact sampled triangle list is still transformed on click frames for the approximate CPU picker, and the CPU fallback continues to transform and painter-sort its preview triangles.
+
+## Remaining limitations
+
+- No camera-frustum culling is implemented yet. AABB data currently supports scene fitting, not rejection of off-screen instances.
+- Component picking is approximate screen-space CPU picking and can disagree with depth-tested visibility where triangles overlap. There is no GPU ID/depth pick target yet.
+- Sampled display triangles are not persistent B-rep topology. Face/edge/vertex selection must use a separate topology identity contract and must never treat preview triangle indices as authoritative.
+- The WGPU path has not yet restored the grid or added depth-aware wire/edge overlays. The CPU fallback still renders its grid.
+- Face appearance is currently rendered from persisted schema-v8 triangle-index ranges. Those ranges are not persistent topological face identities after source geometry changes.
+- No frame-time, first-mesh latency, upload-byte, peak host/GPU memory, cache-hit, or eviction benchmark has been published. Current budgets are defensive bounds, not a performance claim.
 
 ## Next renderer gates
 
-1. **GPU mesh residency:** move definition-local mesh vertex/index buffers into a bounded cache keyed by the immutable `mesh_sha256`; share one mesh across repeated component instances, apply per-instance model transforms at draw time, and define deterministic eviction.
-2. **Visibility and LOD:** add camera frustum culling and a deterministic LOD strategy that preserves critical small features where feasible. The current display LOD is triangle sampling, not a spatially aware simplifier.
-3. **Depth-correct selection:** add a GPU ID/depth pick pass that returns owning component identity. Define a future topology selection contract separately; sampled display triangles must never be treated as authoritative CAD topology.
-4. **Viewport overlays:** restore a depth-aware grid and edge/wire overlay without allowing overlays to corrupt scene depth.
-5. **Performance gates:** measure frame time, peak host/GPU memory, first-mesh latency, upload bytes, cache hit/eviction behavior, and frame-budget saturation on the named low-memory reference machine before publishing performance claims.
-6. **Regression scenes:** cover nested assemblies, repeated/shared definitions, mirrored/non-uniform component transforms, overlapping/intersecting surfaces, large triangle counts, face appearances, and GPU cache invalidation when a mesh SHA changes.
+1. **Visibility and LOD:** add camera-frustum culling using transformed bounds, then improve triangle sampling with a spatially aware LOD strategy that preserves critical small features where feasible.
+2. **Depth-correct selection:** add a GPU ID/depth pick pass that returns owning component identity. Define persistent topology selection separately; sampled display triangles must never be treated as authoritative CAD topology.
+3. **Viewport overlays:** restore a depth-aware grid and add edge/wire overlays without allowing overlays to corrupt scene depth.
+4. **Performance gates:** measure frame time, peak host/GPU memory, first-mesh latency, upload bytes, cache hit/eviction behavior, and frame-budget saturation on the named low-memory reference machine before publishing performance claims.
+5. **Regression scenes:** cover nested assemblies, repeated/shared definitions, mirrored and non-uniform component transforms, overlapping/intersecting surfaces, large triangle counts, face appearances, LOD-specific cache keys, and GPU cache invalidation when the source SHA or face-style digest changes.
 
-The current renderer is an inspection preview only. It does not create or edit B-rep geometry, solve constraints, infer joints, or replace the engineering document as the source of truth.
+The viewport is an inspection renderer only. It does not create or edit B-rep geometry, solve constraints, infer joints, or replace the engineering document as the source of truth.
