@@ -2673,6 +2673,7 @@ mod tests {
             importer: "mecha-import".into(),
             importer_version: "0.1.0".into(),
             warnings: vec![],
+            face_appearances: vec![],
             cylindrical_features: vec![GeometryCylindricalFeature {
                 source_id: "face:1".to_owned(),
                 axis_origin_m: [0.0, 0.0, 0.01],
@@ -3320,6 +3321,7 @@ mod tests {
             importer: "fixture".to_owned(),
             importer_version: "1".to_owned(),
             warnings: Vec::new(),
+            face_appearances: Vec::new(),
             cylindrical_features: Vec::new(),
         };
         let mut project = ProjectDocument::new("Streamed Save As source");
