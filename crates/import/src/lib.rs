@@ -456,8 +456,10 @@ fn load_gltf(path: &Path) -> Result<(Vec<ImportedPart>, Vec<String>), ImportErro
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    for node in scene.nodes() {
-        walk_gltf_node(node, identity, &buffers, &mut parts, &mut warnings)?;
+    for scene in scenes {
+        for node in scene.nodes() {
+            walk_gltf_node(node, identity, &buffers, &mut parts, &mut warnings)?;
+        }
     }
     if parts.is_empty() {
         return Err(ImportError::NoGeometry);
