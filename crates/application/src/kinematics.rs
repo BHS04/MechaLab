@@ -1372,7 +1372,7 @@ mod tests {
         component.transform.scale = [2.0, 1.0, 1.0];
         project.components.push(component.clone());
         let body = AssemblyBody::new("Body", component.id, true);
-        project.bodies.push(body);
+        project.bodies.push(body.clone());
 
         // A joint-free project is still valid and needs no frame traversal.
         assert!(
