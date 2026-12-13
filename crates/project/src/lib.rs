@@ -2189,6 +2189,85 @@ mod tests {
     }
 
     #[test]
+    fn optimistic_save_rejects_a_stale_manifest_without_replacing_newer_work() {
+        let path = temp_path();
+        let initial = ProjectDocument::new("Initial version");
+        save_project(&path, &initial).expect("write initial project");
+        let (loaded, fingerprint) =
+            load_project_with_fingerprint(&path).expect("load with fingerprint");
+        assert_eq!(loaded, initial);
+        assert_eq!(
+            manifest_expectation(&path).expect("inspect manifest"),
+            ManifestExpectation::Sha256(fingerprint.clone())
+        );
+
+        let mut newer = initial.clone();
+        newer.name = "Newer version".to_owned();
+        let new_fingerprint = save_project_with_assets_from_checked(
+            &path,
+            &newer,
+            &[],
+            None,
+            ManifestExpectation::Sha256(fingerprint.clone()),
+        )
+        .expect("first writer should advance the manifest");
+
+        let mut stale = initial;
+        stale.name = "Stale process version".to_owned();
+        assert!(matches!(
+            save_project_with_assets_from_checked(
+                &path,
+                &stale,
+                &[],
+                None,
+                ManifestExpectation::Sha256(fingerprint.clone()),
+            ),
+            Err(ProjectError::ExternalModification {
+                expected: Some(expected),
+                actual: Some(actual),
+            }) if expected == fingerprint && actual == new_fingerprint
+        ));
+
+        let (on_disk, on_disk_fingerprint) =
+            load_project_with_fingerprint(&path).expect("load latest version");
+        assert_eq!(on_disk, newer);
+        assert_eq!(on_disk_fingerprint, new_fingerprint);
+        cleanup_project(&path);
+    }
+
+    #[test]
+    fn optimistic_save_to_a_missing_target_rejects_a_file_created_after_save_as_selection() {
+        let path = temp_path();
+        assert_eq!(
+            manifest_expectation(&path).expect("new target expectation"),
+            ManifestExpectation::Missing
+        );
+
+        let external = ProjectDocument::new("Created by another process");
+        save_project(&path, &external).expect("simulate external file creation");
+
+        let stale_save = ProjectDocument::new("Old Save As snapshot");
+        assert!(matches!(
+            save_project_with_assets_from_checked(
+                &path,
+                &stale_save,
+                &[],
+                None,
+                ManifestExpectation::Missing,
+            ),
+            Err(ProjectError::ExternalModification {
+                expected: None,
+                actual: Some(_),
+            })
+        ));
+        assert_eq!(
+            load_project(&path).expect("load external version"),
+            external
+        );
+        cleanup_project(&path);
+    }
+
+    #[test]
     fn v1_starter_project_migrates() {
         let contents = include_str!("../../../examples/desktop-foundation/sample-project.json");
         let project = deserialize_project(contents).expect("migrate starter");
