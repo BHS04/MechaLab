@@ -974,8 +974,8 @@ mod tests {
 
     use super::{
         GpuMeshKey, GpuPickRequest, PickReadbackState, finish_pick_generation,
-        prefers_cpu_preview_for_adapter, resolve_pick_request_for_frame,
-        resolve_picked_component, start_pick_generation, wgpu,
+        prefers_cpu_preview_for_adapter, resolve_pick_request_for_frame, resolve_picked_component,
+        start_pick_generation, wgpu,
     };
     use naga::{
         front::wgsl,
