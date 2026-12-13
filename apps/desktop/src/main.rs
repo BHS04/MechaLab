@@ -1,4 +1,5 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
+mod viewport;
 use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
     MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
@@ -8,7 +9,8 @@ use mecha_application::{
     build_reconciliation_preview, preview_mating_frame_correction, validate_project_mating_frames,
 };
 use mecha_domain::{
-    AssemblyBody, Component, ImportEntityKind, ImportIdentityStability, JointType, LengthUnit,
+    AssemblyBody, Component, GeometryAsset, ImportEntityKind, ImportIdentityStability, JointType,
+    LengthUnit,
     ProjectDocument, ReferenceFrame, Transform, UpAxis,
 };
 use mecha_import::{
@@ -24,8 +26,9 @@ use mecha_project::{
 };
 use rfd::FileDialog;
 use std::{
+    collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    sync::{mpsc::{self, Receiver, Sender, TryRecvError}, Arc},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -74,6 +77,10 @@ enum ProjectTaskResult {
         path: PathBuf,
         result: Result<(ImportResult, Option<ImportedAssembly>), String>,
         import_journal: Option<(PathBuf, Uuid)>,
+    },
+    GeometryLoaded {
+        asset_id: Uuid,
+        result: Result<(GeometryAsset, AssetObject), String>,
     },
 }
 
@@ -124,6 +131,9 @@ struct MechaLabApp {
     four_bar_input_angle_deg: f64,
     four_bar_branch: AssemblyBranch,
     staged_asset_objects: Vec<AssetObject>,
+    viewport_mesh_cache: HashMap<Uuid, Arc<viewport::ViewportMesh>>,
+    viewport_mesh_requested: HashSet<Uuid>,
+    viewport_camera: viewport::ViewportCamera,
     show_import_settings: bool,
     pending_import_path: Option<PathBuf>,
     import_unit: LengthUnit,
@@ -176,6 +186,9 @@ impl Default for MechaLabApp {
             four_bar_input_angle_deg: 60.0,
             four_bar_branch: AssemblyBranch::PositiveNormal,
             staged_asset_objects: Vec::new(),
+            viewport_mesh_cache: HashMap::new(),
+            viewport_mesh_requested: HashSet::new(),
+            viewport_camera: viewport::ViewportCamera::default(),
             show_import_settings: false,
             pending_import_path: None,
             import_unit: LengthUnit::Unknown,
@@ -1520,6 +1533,43 @@ impl MechaLabApp {
                         Err(error) => self.status = format!("Geometry import failed: {error}"),
                     }
                 }
+                Ok(ProjectTaskResult::GeometryLoaded { asset_id, result }) => {
+                    match result {
+                        Ok((asset, object)) => {
+                            self.viewport_mesh_requested.remove(&asset_id);
+                            let still_current = self
+                                .session
+                                .document()
+                                .geometry_assets
+                                .iter()
+                                .find(|current| current.id == asset_id)
+                                .is_some_and(|current| {
+                                    current.mesh_sha256 == asset.mesh_sha256
+                                        && current.mesh_byte_length == asset.mesh_byte_length
+                                });
+                            if still_current {
+                                match viewport::ViewportMesh::decode(&asset, &object.bytes) {
+                                    Ok(mesh) => {
+                                        self.viewport_mesh_cache.insert(asset_id, Arc::new(mesh));
+                                    }
+                                    Err(error) => {
+                                        self.viewport_mesh_requested.insert(asset_id);
+                                        self.status = format!(
+                                            "Viewport could not decode geometry {}: {error}",
+                                            asset.name
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            // Keep the request marker to avoid retrying a corrupt or
+                            // missing sidecar object every frame.
+                            self.viewport_mesh_requested.insert(asset_id);
+                            self.status = format!("Viewport geometry load failed: {error}");
+                        }
+                    }
+                }
                 Ok(ProjectTaskResult::Opened {
                     path,
                     result,
@@ -1536,6 +1586,9 @@ impl MechaLabApp {
                                 self.current_file = Some(path.clone());
                                 self.current_file_sha256 = Some(manifest_sha256);
                                 self.staged_asset_objects.clear();
+                                self.viewport_mesh_cache.clear();
+                                self.viewport_mesh_requested.clear();
+                                self.viewport_camera = viewport::ViewportCamera::default();
                                 self.pending_document_action = None;
                                 self.show_unsaved_dialog = false;
                                 let (import_records, import_recovery_error) = match import_recovery
@@ -2735,71 +2788,79 @@ impl MechaLabApp {
         }
     }
 
-    fn draw_viewport(&self, ui: &mut egui::Ui) {
-        let available = ui.available_size();
-        let (rect, _) = ui.allocate_exact_size(available, egui::Sense::hover());
-        let painter = ui.painter_at(rect);
+    fn ensure_viewport_meshes(&mut self) {
+        let document = self.session.document();
+        let required_assets: Vec<GeometryAsset> = document
+            .components
+            .iter()
+            .filter_map(|component| component.geometry_asset_id)
+            .filter_map(|asset_id| {
+                document
+                    .geometry_assets
+                    .iter()
+                    .find(|asset| asset.id == asset_id)
+                    .cloned()
+            })
+            .collect();
 
-        painter.rect_filled(rect, egui::CornerRadius::ZERO, Color32::from_gray(22));
+        for asset in required_assets {
+            if self
+                .viewport_mesh_cache
+                .get(&asset.id)
+                .is_some_and(|mesh| mesh.source_sha256 == asset.mesh_sha256)
+                || self.viewport_mesh_requested.contains(&asset.id)
+            {
+                continue;
+            }
 
-        let grid_spacing = 32.0;
-        let grid_stroke = Stroke::new(1.0, Color32::from_gray(38));
+            if let Some(object) = self
+                .staged_asset_objects
+                .iter()
+                .find(|object| object.sha256 == asset.mesh_sha256)
+            {
+                match viewport::ViewportMesh::decode(&asset, &object.bytes) {
+                    Ok(mesh) => {
+                        self.viewport_mesh_cache.insert(asset.id, Arc::new(mesh));
+                    }
+                    Err(error) => {
+                        self.viewport_mesh_requested.insert(asset.id);
+                        self.status = format!(
+                            "Viewport could not decode geometry {}: {error}",
+                            asset.name
+                        );
+                    }
+                }
+                continue;
+            }
 
-        let mut x = rect.left();
-        while x <= rect.right() {
-            painter.line_segment(
-                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                grid_stroke,
-            );
-            x += grid_spacing;
+            let Some(path) = self.current_file.clone() else {
+                continue;
+            };
+            self.viewport_mesh_requested.insert(asset.id);
+            let asset_id = asset.id;
+            let task_tx = self.task_tx.clone();
+            let spawn_result = thread::Builder::new()
+                .name("mechalab-viewport-mesh-load".to_owned())
+                .spawn(move || {
+                    let result = mecha_project::load_project_geometry_mesh(&path, asset_id)
+                        .map_err(|error| error.to_string());
+                    let _ = task_tx.send(ProjectTaskResult::GeometryLoaded { asset_id, result });
+                });
+            if let Err(error) = spawn_result {
+                self.viewport_mesh_requested.remove(&asset_id);
+                self.status = format!("Could not start viewport mesh loader: {error}");
+            }
         }
+    }
 
-        let mut y = rect.top();
-        while y <= rect.bottom() {
-            painter.line_segment(
-                [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                grid_stroke,
-            );
-            y += grid_spacing;
-        }
-
-        let center = rect.center();
-        painter.line_segment(
-            [
-                egui::pos2(rect.left(), center.y),
-                egui::pos2(rect.right(), center.y),
-            ],
-            Stroke::new(1.5, Color32::from_rgb(65, 105, 145)),
-        );
-        painter.line_segment(
-            [
-                egui::pos2(center.x, rect.top()),
-                egui::pos2(center.x, rect.bottom()),
-            ],
-            Stroke::new(1.5, Color32::from_rgb(145, 85, 65)),
-        );
-
-        painter.text(
-            rect.left_top() + Vec2::new(14.0, 14.0),
-            Align2::LEFT_TOP,
-            "3D VIEWPORT",
-            FontId::proportional(13.0),
-            Color32::from_gray(190),
-        );
-
-        painter.text(
-            center + Vec2::new(0.0, 22.0),
-            Align2::CENTER_TOP,
-            "Geometry renderer not connected yet",
-            FontId::proportional(15.0),
-            Color32::from_gray(150),
-        );
-        painter.text(
-            center + Vec2::new(0.0, 44.0),
-            Align2::CENTER_TOP,
-            "This workspace currently manages project data and components.",
-            FontId::proportional(12.0),
-            Color32::from_gray(110),
+    fn draw_viewport(&mut self, ui: &mut egui::Ui) {
+        self.ensure_viewport_meshes();
+        viewport::draw(
+            ui,
+            self.session.document(),
+            &self.viewport_mesh_cache,
+            &mut self.viewport_camera,
+            self.selected_component,
         );
     }
 }
