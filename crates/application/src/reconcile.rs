@@ -2301,6 +2301,7 @@ mod tests {
             kind: ImportedDefinitionKind::Assembly,
             geometry_part_index: None,
             appearance: None,
+            cylindrical_features: Vec::new(),
         });
 
         let left_module_transform = Transform {
