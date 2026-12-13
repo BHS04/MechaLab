@@ -31,6 +31,36 @@ use std::{
 };
 use uuid::Uuid;
 
+fn update_import_journal_stage(
+    journal: &Option<(PathBuf, Uuid)>,
+    stage: mecha_project::ImportTransactionStage,
+    detail: Option<String>,
+) -> Result<(), String> {
+    if let Some((project_path, transaction_id)) = journal {
+        mecha_project::update_import_transaction(
+            project_path,
+            *transaction_id,
+            stage,
+            detail,
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn discard_import_journal(journal: &Option<(PathBuf, Uuid)>) {
+    if let Some((project_path, transaction_id)) = journal {
+        let _ = mecha_project::update_import_transaction(
+            project_path,
+            *transaction_id,
+            mecha_project::ImportTransactionStage::Cancelled,
+            Some("The user cancelled import review.".to_owned()),
+        );
+        let _ = mecha_project::remove_import_transaction(project_path, *transaction_id);
+    }
+}
+
 enum ProjectTaskResult {
     OpenPathSelected(Option<PathBuf>),
     SavePathSelected(Result<Option<(PathBuf, ManifestExpectation)>, String>),
@@ -624,9 +654,16 @@ impl MechaLabApp {
         path: PathBuf,
         result: ImportResult,
         source_assembly: Option<ImportedAssembly>,
+        import_journal: Option<(PathBuf, Uuid)>,
     ) {
         if result.parts.is_empty() {
-            self.status = "The importer returned no usable geometry.".to_owned();
+            let detail = "The importer returned no usable geometry.".to_owned();
+            let _ = update_import_journal_stage(
+                &import_journal,
+                mecha_project::ImportTransactionStage::Failed,
+                Some(detail.clone()),
+            );
+            self.status = detail;
             return;
         }
 
@@ -697,7 +734,13 @@ impl MechaLabApp {
         ) {
             Ok(preview) => preview,
             Err(error) => {
-                self.status = format!("Import preview rejected; project unchanged: {error}");
+                let detail = format!("Import preview rejected; project unchanged: {error}");
+                let _ = update_import_journal_stage(
+                    &import_journal,
+                    mecha_project::ImportTransactionStage::Failed,
+                    Some(detail.clone()),
+                );
+                self.status = detail;
                 return;
             }
         };
@@ -717,6 +760,7 @@ impl MechaLabApp {
         self.pending_reconciliation = Some(PendingReconciliationReview {
             path,
             import: result,
+            import_journal,
             lineage_id: None,
             lineage_name,
             detached_component_ids: Vec::new(),
