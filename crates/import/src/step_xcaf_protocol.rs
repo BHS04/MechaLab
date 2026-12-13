@@ -2356,6 +2356,22 @@ mod tests {
         );
         assert_eq!(import.parts.len(), 1);
         assert!(import.parts[0].vertex_count >= 36);
+        assert!(
+            import.parts[0].face_appearances.len() >= 2,
+            "native XCAF helper must preserve differently colored face ranges"
+        );
+        assert!(
+            import.parts[0]
+                .face_appearances
+                .iter()
+                .all(|appearance| appearance.is_valid(import.parts[0].index_count)),
+            "native face-color ranges must address valid complete triangles"
+        );
+        assert_ne!(
+            import.parts[0].face_appearances[0].base_color_srgba,
+            import.parts[0].face_appearances[1].base_color_srgba,
+            "fixture face colors must remain distinct after STEP round-trip"
+        );
         let cylinder_definition = assembly
             .definitions
             .iter()
