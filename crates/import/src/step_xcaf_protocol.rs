@@ -1898,7 +1898,7 @@ mod tests {
                 "coordinate_convention":"right_handed_z_up",
                 "definitions":[
                     {{"source_id":"root-def","name":"Gearbox","kind":"assembly","geometry_record_id":null,"appearance_status":"not_present","source_label":"0:1"}},
-                    {{"source_id":"gear-def","name":"Gear","kind":"part","geometry_record_id":"mesh-gear","appearance_status":"not_supported","source_label":"0:1:1"}}
+                    {{"source_id":"gear-def","name":"Gear","kind":"part","geometry_record_id":"mesh-gear","appearance_status":"preserved","surface_color_rgba_srgb":[0.2,0.4,0.8,1.0],"source_label":"0:1:1"}}
                 ],
                 "occurrences":[
                     {{"source_id":"root-occ","definition_id":"root-def","parent_occurrence_id":null,"name":"Gearbox","transform_local_to_parent":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]],"placement_status":"resolved"}},
@@ -2558,6 +2558,55 @@ mod tests {
         .expect_err("source digest mismatch must fail before launching helper");
         assert!(matches!(error, StepXcafImportError::SourceFileMismatch));
         std::fs::remove_file(source).unwrap();
+    }
+
+    #[test]
+    fn adapter_preserves_uniform_definition_surface_color_and_rejects_invalid_channels() {
+        let source_bytes = b"synthetic STEP with color".to_vec();
+        let digest = crate::sha256_hex(&source_bytes);
+        let bundle = decode_step_xcaf_bundle(
+            &wire(&digest),
+            &digest,
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("colored manifest should decode");
+
+        let (_, assembly) = import_step_xcaf_bundle(
+            bundle,
+            source_bytes.clone(),
+            "colored.step",
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("colored definition should adapt");
+        assert_eq!(assembly.definitions[0].appearance, None);
+        assert_eq!(
+            assembly.definitions[1].appearance,
+            Some(mecha_domain::ComponentAppearance {
+                base_color_srgba: [0.2, 0.4, 0.8, 1.0],
+            })
+        );
+
+        let mut invalid_bundle = decode_step_xcaf_bundle(
+            &wire(&digest),
+            &digest,
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("fixture should decode");
+        invalid_bundle.manifest.definitions[1].surface_color_rgba_srgb =
+            Some([0.2, f32::NAN, 0.8, 1.0]);
+        assert!(matches!(
+            import_step_xcaf_bundle(
+                invalid_bundle,
+                source_bytes,
+                "invalid-color.step",
+                StepXcafProtocolLimits::default()
+            ),
+            Err(StepXcafImportError::Protocol(
+                StepXcafProtocolError::InvalidField(
+                    "definition surface color must be normalized sRGBA"
+                )
+            ))
+        ));
     }
 
     #[test]
