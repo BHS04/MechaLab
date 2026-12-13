@@ -367,9 +367,9 @@ fn target_mating_frame_pose(
     let position = match kind {
         JointType::Prismatic | JointType::Cylindrical => {
             let signed_axial_offset = if moving_is_a {
-                dot(scale(delta, -1.0), moving_axis)
+                dot(scale(delta, -1.0), target_axis)
             } else {
-                dot(delta, stationary_axis)
+                dot(delta, target_axis)
             };
             let offset = scale(target_axis, signed_axial_offset);
             if moving_is_a {
@@ -849,6 +849,19 @@ mod tests {
         assert_eq!(proposal.affected_component_ids, vec![moving_component.id]);
         assert_eq!(proposal.affected_joint_ids, vec![joint.id]);
         assert_eq!(project, before);
+
+        let reverse_proposal = preview_mating_frame_correction(
+            &project,
+            17,
+            joint.id,
+            fixed_body.id,
+            MatingFrameTolerance::default(),
+        )
+        .expect("the opposite joint endpoint can be selected as the moving body");
+        assert_eq!(reverse_proposal.stationary_body_id, moving_body.id);
+        assert_eq!(reverse_proposal.moving_component_id, fixed_component.id);
+        assert!(reverse_proposal.proposed_report.is_compatible());
+        assert!((reverse_proposal.proposed_component_transform.position_m[0] - 0.005).abs() < 1.0e-12);
     }
 
     #[test]
@@ -859,8 +872,8 @@ mod tests {
         moving_component.transform.position_m = [0.004, 0.0, 0.025];
         moving_component.transform.rotation_xyzw = [
             0.0,
-            0.0,
             std::f64::consts::FRAC_1_SQRT_2,
+            0.0,
             std::f64::consts::FRAC_1_SQRT_2,
         ];
         project
