@@ -127,6 +127,10 @@ pub struct StepXcafDefinition {
     pub kind: StepXcafDefinitionKind,
     pub geometry_record_id: Option<String>,
     pub appearance_status: StepXcafAppearanceStatus,
+    /// Uniform source-definition surface/base color in normalized sRGB RGBA.
+    /// Null when the source definition has no supported uniform color.
+    #[serde(default)]
+    pub surface_color_rgba_srgb: Option<[f32; 4]>,
     pub source_label: String,
 }
 
@@ -1117,6 +1121,7 @@ pub fn import_step_xcaf_bundle(
     limits: StepXcafProtocolLimits,
 ) -> Result<(crate::ImportResult, crate::ImportedAssembly), StepXcafImportError> {
     use crate::{ImportedDefinition, ImportedOccurrence, ImportedPart, sha256_hex};
+    use mecha_domain::ComponentAppearance;
     use mecha_domain::{GeometryFormat, SourceFileLengthUnit, Transform, UpAxis};
     use std::path::{Component, Path};
 
@@ -1275,6 +1280,9 @@ pub fn import_step_xcaf_bundle(
                 StepXcafDefinitionKind::Assembly => crate::ImportedDefinitionKind::Assembly,
             },
             geometry_part_index,
+            appearance: definition
+                .surface_color_rgba_srgb
+                .map(|base_color_srgba| ComponentAppearance { base_color_srgba }),
         });
     }
 
@@ -1541,6 +1549,18 @@ fn validate_manifest(
 
     let mut definitions = HashMap::with_capacity(manifest.definitions.len());
     for definition in &manifest.definitions {
+        if definition
+            .surface_color_rgba_srgb
+            .is_some_and(|color| {
+                color
+                    .iter()
+                    .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
+            })
+        {
+            return Err(StepXcafProtocolError::InvalidField(
+                "definition surface color must be normalized sRGBA",
+            ));
+        }
         if definition.source_id.trim().is_empty()
             || definition.name.trim().is_empty()
             || definition.source_label.trim().is_empty()
