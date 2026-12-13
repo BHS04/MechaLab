@@ -1426,7 +1426,8 @@ fn copy_object_for_transaction(
     let temporary = PathBuf::from(temporary_name);
 
     let copy_result = (|| -> Result<(), ProjectError> {
-        let mut input = File::open(&source).map_err(|source_error| io_error(&source, source_error))?;
+        let mut input =
+            File::open(&source).map_err(|source_error| io_error(&source, source_error))?;
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -2371,7 +2372,10 @@ mod tests {
         )
         .expect("stream source assets into Save As target");
 
-        assert_eq!(load_project(&target_path).expect("load copied project"), project);
+        assert_eq!(
+            load_project(&target_path).expect("load copied project"),
+            project
+        );
         verify_object(
             &asset_store_path(&target_path),
             &source_object.sha256,
