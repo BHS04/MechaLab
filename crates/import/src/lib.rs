@@ -342,11 +342,11 @@ fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
             return Err(ImportError::ExternalResourceTooLarge(candidate));
         }
         if checked_resources.insert(candidate) {
-            total_resource_bytes = total_resource_bytes
-                .checked_add(metadata.len())
-                .ok_or(ImportError::ExternalResourcesTotalTooLarge {
+            total_resource_bytes = total_resource_bytes.checked_add(metadata.len()).ok_or(
+                ImportError::ExternalResourcesTotalTooLarge {
                     limit: MAX_TOTAL_EXTERNAL_RESOURCE_BYTES,
-                })?;
+                },
+            )?;
             if total_resource_bytes > MAX_TOTAL_EXTERNAL_RESOURCE_BYTES {
                 return Err(ImportError::ExternalResourcesTotalTooLarge {
                     limit: MAX_TOTAL_EXTERNAL_RESOURCE_BYTES,
@@ -907,10 +907,12 @@ fn load_gltf_with_assembly(
     validate_gltf_external_resources(path)?;
     let (document, buffers, _images) =
         gltf::import(path).map_err(|error| ImportError::InvalidModel(error.to_string()))?;
-    let scene = document
-        .default_scene()
-        .or_else(|| document.scenes().next())
-        .ok_or_else(|| ImportError::InvalidModel("glTF document has no scene".to_owned()))?;
+    let scenes: Vec<_> = document.scenes().collect();
+    if scenes.is_empty() {
+        return Err(ImportError::InvalidModel(
+            "glTF document has no scene".to_owned(),
+        ));
+    }
 
     let mut parts = Vec::new();
     let mut warnings = vec![
@@ -1242,10 +1244,7 @@ mod tests {
         assert_eq!(assembly.definitions.len(), 1);
         assert_eq!(assembly.occurrences.len(), 1);
         assert!(assembly.occurrences[0].source_id.starts_with("scene:0/"));
-        assert_eq!(
-            assembly.definitions[0].geometry_part_index,
-            Some(0)
-        );
+        assert_eq!(assembly.definitions[0].geometry_part_index, Some(0));
 
         fs::remove_file(path).unwrap();
     }
