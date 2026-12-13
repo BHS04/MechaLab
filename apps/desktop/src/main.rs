@@ -1582,11 +1582,15 @@ impl MechaLabApp {
                                 if budget == 0 {
                                     self.status = "Viewport preview cache is full; remaining geometry stays available in the project and is not loaded into memory.".to_owned();
                                 } else {
-                                    match viewport::ViewportMesh::decode_with_budget(
-                                        &asset,
-                                        &object.bytes,
-                                        budget,
-                                    ) {
+                                    match if budget == viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET {
+                                        viewport::ViewportMesh::decode(&asset, &object.bytes)
+                                    } else {
+                                        viewport::ViewportMesh::decode_with_budget(
+                                            &asset,
+                                            &object.bytes,
+                                            budget,
+                                        )
+                                    } {
                                         Ok(mesh) => {
                                             self.viewport_mesh_cache.insert(asset_id, mesh);
                                         }
@@ -2909,7 +2913,11 @@ impl MechaLabApp {
                 .iter()
                 .find(|object| object.sha256 == asset.mesh_sha256)
             {
-                match viewport::ViewportMesh::decode_with_budget(&asset, &object.bytes, budget) {
+                match if budget == viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET {
+                viewport::ViewportMesh::decode(&asset, &object.bytes)
+            } else {
+                viewport::ViewportMesh::decode_with_budget(&asset, &object.bytes, budget)
+            } {
                     Ok(mesh) => {
                         self.viewport_mesh_cache.insert(asset.id, mesh);
                     }
