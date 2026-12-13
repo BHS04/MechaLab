@@ -254,6 +254,47 @@ fn compare_suggestions(a: &JointSuggestion, b: &JointSuggestion) -> Ordering {
         .then_with(|| a.occurrence_b_id.cmp(&b.occurrence_b_id))
         .then_with(|| a.feature_a_id.cmp(&b.feature_a_id))
         .then_with(|| a.feature_b_id.cmp(&b.feature_b_id))
+        .then_with(|| a.definition_a_id.cmp(&b.definition_a_id))
+        .then_with(|| a.definition_b_id.cmp(&b.definition_b_id))
+        .then_with(|| {
+            a.evidence
+                .axis_angle_rad
+                .total_cmp(&b.evidence.axis_angle_rad)
+        })
+        .then_with(|| {
+            a.evidence
+                .axis_offset_m
+                .total_cmp(&b.evidence.axis_offset_m)
+        })
+        .then_with(|| {
+            a.evidence
+                .radius_difference_m
+                .total_cmp(&b.evidence.radius_difference_m)
+        })
+        .then_with(|| {
+            a.evidence
+                .tolerance
+                .max_axis_angle_rad
+                .total_cmp(&b.evidence.tolerance.max_axis_angle_rad)
+        })
+        .then_with(|| {
+            a.evidence
+                .tolerance
+                .max_axis_offset_m
+                .total_cmp(&b.evidence.tolerance.max_axis_offset_m)
+        })
+        .then_with(|| {
+            a.evidence
+                .tolerance
+                .max_radius_difference_m
+                .total_cmp(&b.evidence.tolerance.max_radius_difference_m)
+        })
+        .then_with(|| {
+            a.evidence
+                .tolerance
+                .min_axial_overlap_m
+                .total_cmp(&b.evidence.tolerance.min_axial_overlap_m)
+        })
 }
 
 struct RankedSuggestion(JointSuggestion);
