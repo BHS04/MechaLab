@@ -105,7 +105,7 @@ fn resolve_pick_request_for_frame(
 
     if request.is_none() {
         if let Some((queued_request, queued_ids)) = state.queued.take()
-            && queued_ids == current_component_ids
+            && queued_ids.as_slice() == current_component_ids
             && is_valid(queued_request)
         {
             request = Some(queued_request);
