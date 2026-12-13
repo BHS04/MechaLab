@@ -37,13 +37,8 @@ fn update_import_journal_stage(
     detail: Option<String>,
 ) -> Result<(), String> {
     if let Some((project_path, transaction_id)) = journal {
-        mecha_project::update_import_transaction(
-            project_path,
-            *transaction_id,
-            stage,
-            detail,
-        )
-        .map(|_| ())
+        mecha_project::update_import_transaction(project_path, *transaction_id, stage, detail)
+            .map(|_| ())
         .map_err(|error| error.to_string())?;
     }
     Ok(())
@@ -1543,11 +1538,11 @@ impl MechaLabApp {
                                 self.staged_asset_objects.clear();
                                 self.pending_document_action = None;
                                 self.show_unsaved_dialog = false;
-                                let (import_records, import_recovery_error) =
-                                    match import_recovery {
-                                        Ok(records) => (records, None),
-                                        Err(error) => (Vec::new(), Some(error)),
-                                    };
+                                let (import_records, import_recovery_error) = match import_recovery
+                                {
+                                    Ok(records) => (records, None),
+                                    Err(error) => (Vec::new(), Some(error)),
+                                };
                                 self.import_transactions = import_records;
                                 self.show_import_recovery = !self.import_transactions.is_empty();
                                 let interrupted_count = self
@@ -2886,7 +2881,10 @@ impl eframe::App for MechaLabApp {
                 }
                 if !self.import_transactions.is_empty()
                     && ui
-                        .button(format!("Import recovery ({})", self.import_transactions.len()))
+                        .button(format!(
+                            "Import recovery ({})",
+                            self.import_transactions.len()
+                        ))
                         .clicked()
                 {
                     self.show_import_recovery = true;
