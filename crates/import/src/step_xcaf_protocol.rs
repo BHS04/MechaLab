@@ -1998,7 +1998,7 @@ mod tests {
                 "coordinate_convention":"right_handed_z_up",
                 "definitions":[
                     {{"source_id":"root-def","name":"Gearbox","kind":"assembly","geometry_record_id":null,"appearance_status":"not_present","source_label":"0:1","cylindrical_features":[]}},
-                    {{"source_id":"gear-def","name":"Gear","kind":"part","geometry_record_id":"mesh-gear","appearance_status":"preserved","surface_color_rgba_srgb":[0.2,0.4,0.8,1.0],"source_label":"0:1:1","cylindrical_features":[{"source_id":"face:1","axis_origin":[10.0,20.0,30.0],"axis_direction":[0.0,0.0,1.0],"radius":5.0,"axial_extent":[0.0,10.0]}]}}
+                    {{"source_id":"gear-def","name":"Gear","kind":"part","geometry_record_id":"mesh-gear","appearance_status":"preserved","surface_color_rgba_srgb":[0.2,0.4,0.8,1.0],"source_label":"0:1:1","cylindrical_features":[{{"source_id":"face:1","axis_origin":[10.0,20.0,30.0],"axis_direction":[0.0,0.0,1.0],"radius":5.0,"axial_extent":[0.0,10.0]}}]}}
                 ],
                 "occurrences":[
                     {{"source_id":"root-occ","definition_id":"root-def","parent_occurrence_id":null,"name":"Gearbox","transform_local_to_parent":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]],"placement_status":"resolved"}},
