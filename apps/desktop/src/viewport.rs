@@ -4,6 +4,8 @@ use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
 use mecha_domain::{Component, GeometryAsset, ProjectDocument, Transform};
 use uuid::Uuid;
 
+use crate::viewport_gpu::{GpuViewportRenderer, ViewportDrawData};
+
 const MESH_MAGIC: &[u8; 8] = b"MLMESH01";
 const MESH_HEADER_BYTES: usize = 24;
 const MAX_VIEWPORT_VERTICES: usize = 20_000_000;
@@ -265,6 +267,35 @@ pub fn draw(
     camera: &mut ViewportCamera,
     selected_component: &mut Option<Uuid>,
 ) {
+    draw_internal(ui, project, mesh_cache, camera, selected_component, None);
+}
+
+pub fn draw_gpu(
+    ui: &mut egui::Ui,
+    project: &ProjectDocument,
+    mesh_cache: &HashMap<Uuid, ViewportMesh>,
+    camera: &mut ViewportCamera,
+    selected_component: &mut Option<Uuid>,
+    gpu: &GpuViewportRenderer,
+) {
+    draw_internal(
+        ui,
+        project,
+        mesh_cache,
+        camera,
+        selected_component,
+        Some(gpu),
+    );
+}
+
+fn draw_internal(
+    ui: &mut egui::Ui,
+    project: &ProjectDocument,
+    mesh_cache: &HashMap<Uuid, ViewportMesh>,
+    camera: &mut ViewportCamera,
+    selected_component: &mut Option<Uuid>,
+    gpu: Option<&GpuViewportRenderer>,
+) {
     ui.horizontal(|ui| {
         ui.label("View:");
         if ui.small_button("Isometric").clicked() {
@@ -281,7 +312,15 @@ pub fn draw(
         }
     });
     let available = ui.available_size().max(Vec2::splat(120.0));
-    let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
+    let target_aspect = crate::viewport_gpu::TARGET_WIDTH as f32
+        / crate::viewport_gpu::TARGET_HEIGHT as f32;
+    let viewport_size = if available.x / available.y.max(1.0) > target_aspect {
+        Vec2::new(available.y * target_aspect, available.y)
+    } else {
+        Vec2::new(available.x, available.x / target_aspect)
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(viewport_size, egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, egui::CornerRadius::ZERO, Color32::from_gray(22));
 
@@ -322,6 +361,10 @@ pub fn draw(
     let mut source_triangle_count = 0usize;
     let mut bounds_min = [f64::INFINITY; 2];
     let mut bounds_max = [f64::NEG_INFINITY; 2];
+    let mut bounds_depth_min = f64::INFINITY;
+    let mut bounds_depth_max = f64::NEG_INFINITY;
+    let mut gpu_vertex_bytes = Vec::new();
+    let mut gpu_vertex_count = 0usize;
     let mut remaining_budget = MAX_VIEWPORT_TRIANGLES_PER_FRAME;
 
     for component in &project.components {
@@ -364,6 +407,18 @@ pub fn draw(
                 .map(|appearance| srgba_color(appearance.base_color_srgba))
                 .unwrap_or(triangle.base_color);
             let color = shade_color(base_color, shade, *selected_component == Some(component.id));
+            if gpu.is_some() {
+                for point in points {
+                    for coordinate in point {
+                        gpu_vertex_bytes.extend_from_slice(&(coordinate as f32).to_le_bytes());
+                    }
+                    for channel in color.to_array() {
+                        gpu_vertex_bytes
+                            .extend_from_slice(&(f32::from(channel) / 255.0).to_le_bytes());
+                    }
+                    gpu_vertex_count += 1;
+                }
+            }
             let center = scale(add(add(a, b), c), 1.0 / 3.0);
             let mut projected = [egui::Pos2::ZERO; 3];
             for (index, point) in points.iter().enumerate() {
@@ -372,6 +427,8 @@ pub fn draw(
                 bounds_min[1] = bounds_min[1].min(view_point[1]);
                 bounds_max[0] = bounds_max[0].max(view_point[0]);
                 bounds_max[1] = bounds_max[1].max(view_point[1]);
+                bounds_depth_min = bounds_depth_min.min(view_point[2]);
+                bounds_depth_max = bounds_depth_max.max(view_point[2]);
                 projected[index] = egui::pos2(view_point[0] as f32, view_point[1] as f32);
             }
             triangles.push(ProjectedTriangle {
@@ -433,21 +490,44 @@ pub fn draw(
         }
     }
 
-    let mut render_mesh = egui::epaint::Mesh::default();
-    for triangle in &triangles {
-        let first_index = render_mesh.vertices.len() as u32;
-        for point in triangle.points {
-            render_mesh.vertices.push(egui::epaint::Vertex {
-                pos: project_screen(point),
-                uv: egui::epaint::WHITE_UV,
-                color: triangle.color,
-            });
+    if let Some(gpu) = gpu {
+        if let Ok(vertex_count) = u32::try_from(gpu_vertex_count) {
+            let view_projection = camera_view_projection(
+                basis,
+                center,
+                bounds_depth_min,
+                bounds_depth_max,
+                rect,
+                screen_center,
+                scale,
+            );
+            gpu.add_callback(
+                &painter,
+                rect,
+                ViewportDrawData {
+                    vertex_bytes: gpu_vertex_bytes,
+                    vertex_count,
+                    view_projection,
+                },
+            );
         }
-        render_mesh
-            .indices
-            .extend_from_slice(&[first_index, first_index + 1, first_index + 2]);
+    } else {
+        let mut render_mesh = egui::epaint::Mesh::default();
+        for triangle in &triangles {
+            let first_index = render_mesh.vertices.len() as u32;
+            for point in triangle.points {
+                render_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: project_screen(point),
+                    uv: egui::epaint::WHITE_UV,
+                    color: triangle.color,
+                });
+            }
+            render_mesh
+                .indices
+                .extend_from_slice(&[first_index, first_index + 1, first_index + 2]);
+        }
+        painter.add(egui::Shape::mesh(render_mesh));
     }
-    painter.add(egui::Shape::mesh(render_mesh));
 
     painter.text(
         rect.left_top() + Vec2::new(12.0, 10.0),
@@ -469,6 +549,60 @@ pub fn draw(
         FontId::proportional(11.0),
         Color32::from_gray(145),
     );
+}
+
+fn camera_view_projection(
+    basis: CameraBasis,
+    center: [f64; 2],
+    min_depth: f64,
+    max_depth: f64,
+    rect: egui::Rect,
+    screen_center: egui::Pos2,
+    pixels_per_unit: f32,
+) -> [[f32; 4]; 4] {
+    let width = f64::from(rect.width().max(1.0));
+    let height = f64::from(rect.height().max(1.0));
+    let scale_x = 2.0 * f64::from(pixels_per_unit) / width;
+    let scale_y = 2.0 * f64::from(pixels_per_unit) / height;
+    let translate_x = 2.0 * f64::from(screen_center.x - rect.center().x) / width
+        - scale_x * center[0];
+    let translate_y = -2.0 * f64::from(screen_center.y - rect.center().y) / height
+        - scale_y * center[1];
+    let depth_range = (max_depth - min_depth).max(0.01);
+
+    let rows = [
+        [
+            scale_x * basis.right[0],
+            scale_x * basis.right[1],
+            scale_x * basis.right[2],
+            translate_x,
+        ],
+        [
+            scale_y * basis.up[0],
+            scale_y * basis.up[1],
+            scale_y * basis.up[2],
+            translate_y,
+        ],
+        [
+            -basis.view[0] / depth_range,
+            -basis.view[1] / depth_range,
+            -basis.view[2] / depth_range,
+            1.0 + min_depth / depth_range,
+        ],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+
+    [
+        [rows[0][0] as f32, rows[1][0] as f32, rows[2][0] as f32, 0.0],
+        [rows[0][1] as f32, rows[1][1] as f32, rows[2][1] as f32, 0.0],
+        [rows[0][2] as f32, rows[1][2] as f32, rows[2][2] as f32, 0.0],
+        [
+            rows[0][3] as f32,
+            rows[1][3] as f32,
+            rows[2][3] as f32,
+            1.0,
+        ],
+    ]
 }
 
 fn point_in_triangle(point: egui::Pos2, triangle: [egui::Pos2; 3]) -> bool {
@@ -742,6 +876,51 @@ mod tests {
 
         camera.set_preset(CameraPreset::Right);
         assert!((camera_basis(&camera).view[0] - 1.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn camera_view_projection_maps_center_and_reverses_depth_for_depth_test() {
+        let camera = ViewportCamera::default();
+        let basis = camera_basis(&camera);
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            Vec2::new(1600.0, 900.0),
+        );
+        let matrix = camera_view_projection(
+            basis,
+            [2.0, -3.0],
+            -5.0,
+            5.0,
+            rect,
+            rect.center(),
+            100.0,
+        );
+        let transform = |point: [f32; 3]| {
+            let vector = [point[0], point[1], point[2], 1.0];
+            let mut output = [0.0; 4];
+            for row in 0..4 {
+                for column in 0..4 {
+                    output[row] += matrix[column][row] * vector[column];
+                }
+            }
+            output
+        };
+        let center = transform([
+            (basis.right[0] * 2.0 + basis.up[0] * -3.0) as f32,
+            (basis.right[1] * 2.0 + basis.up[1] * -3.0) as f32,
+            (basis.right[2] * 2.0 + basis.up[2] * -3.0) as f32,
+        ]);
+        assert!(center[0].abs() < 1.0e-5);
+        assert!(center[1].abs() < 1.0e-5);
+        assert!((center[2] - 0.5).abs() < 1.0e-5);
+
+        let farther = transform([0.0, 0.0, 0.0])[2];
+        let nearer = transform([
+            basis.view[0] as f32,
+            basis.view[1] as f32,
+            basis.view[2] as f32,
+        ])[2];
+        assert!(nearer < farther);
     }
 
     #[test]
