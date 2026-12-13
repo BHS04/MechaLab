@@ -2204,8 +2204,7 @@ mod tests {
 
         project.geometry_assets[0].cylindrical_features[0].radius_m = 0.005;
         let duplicate = project.geometry_assets[0].cylindrical_features[0].clone();
-        project
-            .geometry_assets[0]
+        project.geometry_assets[0]
             .cylindrical_features
             .push(duplicate);
         assert!(matches!(
