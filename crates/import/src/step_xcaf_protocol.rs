@@ -2376,6 +2376,77 @@ mod tests {
 
     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
     #[test]
+    fn bundled_native_helper_imports_external_mayo_iges_fixture_with_source_units() {
+        const SOURCE_BYTES: &[u8] =
+            include_bytes!("../tests/fixtures/iges/mayo_cube.iges");
+        let placeholder = temporary_source(SOURCE_BYTES);
+        let source = placeholder.with_extension("iges");
+        std::fs::rename(&placeholder, &source).expect("rename external IGES fixture");
+
+        let (import, assembly) = import_xcaf_with_bundled_helper(
+            &source,
+            SOURCE_BYTES.to_vec(),
+            "mayo-cube.iges",
+            std::time::Duration::from_secs(30),
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("native helper should import an externally authored Mayo IGES fixture");
+
+        assert_eq!(import.format, mecha_domain::GeometryFormat::Iges);
+        assert_eq!(import.source_bytes, SOURCE_BYTES);
+        assert_eq!(import.source_sha256, crate::sha256_hex(SOURCE_BYTES));
+        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
+        assert!(
+            import.source_file_length_units.iter().any(|unit| {
+                unit.name.eq_ignore_ascii_case("MM")
+                    && (unit.meters_per_unit - 0.001).abs() < 1.0e-12
+            }),
+            "the original IGES global-section millimeter units must be retained: {:?}",
+            import.source_file_length_units
+        );
+        assert!(!import.parts.is_empty(), "external IGES must produce mesh geometry");
+        assert!(
+            import.parts.iter().all(|part| {
+                part.vertex_count > 0
+                    && part.index_count > 0
+                    && part.mesh_bytes.starts_with(MESH_MAGIC)
+            }),
+            "every imported IGES part must contain a canonical triangle mesh"
+        );
+        assert!(!assembly.definitions.is_empty());
+        assert!(!assembly.occurrences.is_empty());
+        assert!(
+            assembly.definitions.iter().any(|definition| {
+                definition.kind == crate::ImportedDefinitionKind::Part
+                    && definition.geometry_part_index.is_some()
+            }),
+            "the XCAF graph must correlate at least one external part definition to geometry"
+        );
+
+        // The source uses millimeters. Its definition mesh must be staged in
+        // meters; the import boundary must not apply the original file scale a
+        // second time after OCCT's document-unit normalization.
+        let mut maximum_coordinate_m = 0.0_f32;
+        for part in &import.parts {
+            let (positions, _) = decode_mesh_payload(&part.mesh_bytes)
+                .expect("adapted IGES mesh must decode");
+            for point in positions {
+                maximum_coordinate_m = maximum_coordinate_m
+                    .max(point[0].abs())
+                    .max(point[1].abs())
+                    .max(point[2].abs());
+            }
+        }
+        assert!(
+            maximum_coordinate_m < 1.0,
+            "a small millimeter-scale fixture must not be magnified into meter-scale coordinates; max={maximum_coordinate_m}"
+        );
+
+        std::fs::remove_file(source).expect("remove external IGES fixture copy");
+    }
+
+    #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+    #[test]
     fn bundled_native_helper_imports_occt_iges_xcaf_document() {
         use std::process::Command;
 
