@@ -1165,6 +1165,75 @@ mod tests {
     }
 
     #[test]
+    fn glb_import_preserves_embedded_mesh_geometry_and_scene_hierarchy() {
+        let path = temp_file("glb", b"placeholder");
+        let mut binary = Vec::new();
+        for coordinate in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            binary.extend_from_slice(&coordinate.to_le_bytes());
+        }
+
+        let json = r#"{
+  "asset": {"version": "2.0", "generator": "MechaLab GLB fixture"},
+  "scene": 0,
+  "scenes": [{"name": "Embedded scene", "nodes": [0]}],
+  "nodes": [{"name": "Embedded triangle", "mesh": 0}],
+  "meshes": [{"name": "Embedded mesh", "primitives": [{"attributes": {"POSITION": 0}}]}],
+  "buffers": [{"byteLength": 36}],
+  "bufferViews": [{"buffer": 0, "byteLength": 36}],
+  "accessors": [{
+    "bufferView": 0,
+    "componentType": 5126,
+    "count": 3,
+    "type": "VEC3",
+    "min": [0, 0, 0],
+    "max": [1, 1, 0]
+  }]
+}"#;
+        let mut json_bytes = json.as_bytes().to_vec();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        while !binary.len().is_multiple_of(4) {
+            binary.push(0);
+        }
+
+        let total_length = 12 + 8 + json_bytes.len() + 8 + binary.len();
+        let mut glb = Vec::with_capacity(total_length);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2_u32.to_le_bytes());
+        glb.extend_from_slice(&(total_length as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F534A_u32.to_le_bytes());
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(binary.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E4942_u32.to_le_bytes());
+        glb.extend_from_slice(&binary);
+        fs::write(&path, glb).expect("write embedded GLB fixture");
+
+        let (import, assembly) = import_file_with_assembly(&path, ImportOptions::default())
+            .expect("GLB should use the hierarchy-preserving importer");
+        let assembly = assembly.expect("GLB scene hierarchy should be available");
+        assembly
+            .validate(import.parts.len())
+            .expect("valid GLB staging graph");
+
+        assert_eq!(import.format, GeometryFormat::Glb);
+        assert_eq!(import.source_unit, LengthUnit::Meter);
+        assert_eq!(import.source_up_axis, UpAxis::Y);
+        assert_eq!(import.parts.len(), 1);
+        assert_eq!(import.parts[0].vertex_count, 3);
+        assert_eq!(assembly.definitions.len(), 1);
+        assert_eq!(assembly.occurrences.len(), 1);
+        assert!(assembly.occurrences[0].source_id.starts_with("scene:0/"));
+        assert_eq!(
+            assembly.definitions[0].geometry_part_index,
+            Some(0)
+        );
+
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn gltf_import_preserves_uniform_pbr_base_color_on_reusable_mesh_definition() {
         let path = temp_file("gltf", b"placeholder");
         let binary_path = path.with_extension("bin");
