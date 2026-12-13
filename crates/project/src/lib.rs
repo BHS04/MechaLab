@@ -1382,51 +1382,31 @@ pub fn save_project_with_assets_from(
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
 
-    let store = asset_store_path(path);
+    // Validate every staged object before writing a journal. This ensures a
+    // malformed in-memory staging buffer cannot leave an unrecoverable journal.
     for object in objects {
-        write_object(&store, object)?;
+        let actual = sha256_hex(&object.bytes);
+        if !is_sha256(&object.sha256) || actual != object.sha256 {
+            return Err(ProjectError::AssetHashMismatch {
+                expected: object.sha256.clone(),
+                actual,
+            });
+        }
     }
 
-    if let Some(source_path) = source_project {
-        let source_store = asset_store_path(source_path);
-        for asset in &project.geometry_assets {
-            for (digest, byte_length) in [
-                (&asset.source_sha256, asset.source_byte_length),
-                (&asset.mesh_sha256, asset.mesh_byte_length),
-            ] {
-                let destination = object_path(&store, digest);
-                if !destination.exists() {
-                    verify_object(&source_store, digest, byte_length)?;
-                    let bytes = fs::read(object_path(&source_store, digest))
-                        .map_err(|source| io_error(&object_path(&source_store, digest), source))?;
-                    write_object(
-                        &store,
-                        &AssetObject {
-                            sha256: digest.clone(),
-                            bytes,
-                        },
-                    )?;
-                }
-            }
-        }
-        for lineage in &project.import_lineages {
-            let digest = &lineage.source_sha256;
-            let destination = object_path(&store, digest);
-            if !destination.exists() {
-                verify_object(&source_store, digest, lineage.source_byte_length)?;
-                let bytes = fs::read(object_path(&source_store, digest))
-                    .map_err(|source| io_error(&object_path(&source_store, digest), source))?;
-                write_object(
-                    &store,
-                    &AssetObject {
-                        sha256: digest.clone(),
-                        bytes,
-                    },
-                )?;
-            }
-        }
+    let mut lock_paths = vec![path];
+    if let Some(source_path) = source_project
+        && source_path != path
+    {
+        lock_paths.push(source_path);
     }
-    verify_project_objects(path, project)?;
+    let _locks = acquire_project_locks(&lock_paths)?;
+    recover_project_transactions_locked(path)?;
+    if let Some(source_path) = source_project
+        && source_path != path
+    {
+        recover_project_transactions_locked(source_path)?;
+    }
 
     let serialized = serde_json::to_vec_pretty(project)?;
     if serialized.len() as u64 > MAX_MANIFEST_BYTES {
@@ -1434,29 +1414,129 @@ pub fn save_project_with_assets_from(
             "manifest exceeds 64 MiB".to_owned(),
         ));
     }
-    let name = path
+    let target_manifest_sha256 = sha256_hex(&serialized);
+    let manifest_file_name = path
         .file_name()
         .ok_or_else(|| ProjectError::InvalidProject("project path has no file name".to_owned()))?
-        .to_string_lossy();
-    let temp_path = parent.join(format!(".{name}.{}.tmp", Uuid::new_v4()));
-    let result = (|| -> Result<(), ProjectError> {
-        let mut file = File::create(&temp_path).map_err(|source| io_error(&temp_path, source))?;
-        file.write_all(&serialized)
-            .map_err(|source| io_error(&temp_path, source))?;
-        file.sync_all()
-            .map_err(|source| io_error(&temp_path, source))?;
-        fs::rename(&temp_path, path).map_err(|source| io_error(path, source))?;
-        if let Ok(directory) = File::open(parent) {
-            directory
-                .sync_all()
-                .map_err(|source| io_error(parent, source))?;
+        .to_string_lossy()
+        .into_owned();
+    let transaction_id = Uuid::new_v4();
+    let manifest_temp_file_name =
+        format!(".{manifest_file_name}.{transaction_id}.tmp");
+    let manifest_temp_path = parent.join(&manifest_temp_file_name);
+    let previous_manifest_sha256 = manifest_sha256_if_present(path)?;
+
+    let mut protected_by_digest: BTreeMap<String, u64> = project_object_references(project)
+        .into_iter()
+        .map(|object| (object.sha256, object.byte_length))
+        .collect();
+    for object in objects {
+        protected_by_digest.insert(object.sha256.clone(), object.bytes.len() as u64);
+    }
+    let journal = SaveTransactionJournal {
+        schema_version: 1,
+        transaction_id,
+        manifest_file_name,
+        previous_manifest_sha256,
+        target_manifest_sha256,
+        manifest_temp_file_name,
+        protected_objects: protected_by_digest
+            .into_iter()
+            .map(|(sha256, byte_length)| JournalObject {
+                sha256,
+                byte_length,
+            })
+            .collect(),
+        created_objects: Vec::new(),
+    };
+    let journal_file = journal_path(path, transaction_id);
+    // The journal itself is durable before the first content-addressed object
+    // can be published. A crash before this point cannot leave untracked writes.
+    write_journal_atomic(&journal_file, &journal)?;
+
+    let store = asset_store_path(path);
+    let mut journal = journal;
+    let save_result = (|| -> Result<(), ProjectError> {
+        for object in objects {
+            write_object_for_transaction(&store, object, &journal_file, &mut journal)?;
         }
+
+        if let Some(source_path) = source_project {
+            let source_store = asset_store_path(source_path);
+            for asset in &project.geometry_assets {
+                for (digest, byte_length) in [
+                    (&asset.source_sha256, asset.source_byte_length),
+                    (&asset.mesh_sha256, asset.mesh_byte_length),
+                ] {
+                    let destination = object_path(&store, digest);
+                    if !destination.exists() {
+                        verify_object(&source_store, digest, byte_length)?;
+                        let source_object_path = object_path(&source_store, digest);
+                        let bytes = fs::read(&source_object_path)
+                            .map_err(|source| io_error(&source_object_path, source))?;
+                        write_object_for_transaction(
+                            &store,
+                            &AssetObject {
+                                sha256: digest.clone(),
+                                bytes,
+                            },
+                            &journal_file,
+                            &mut journal,
+                        )?;
+                    }
+                }
+            }
+            for lineage in &project.import_lineages {
+                let digest = &lineage.source_sha256;
+                let destination = object_path(&store, digest);
+                if !destination.exists() {
+                    verify_object(&source_store, digest, lineage.source_byte_length)?;
+                    let source_object_path = object_path(&source_store, digest);
+                    let bytes = fs::read(&source_object_path)
+                        .map_err(|source| io_error(&source_object_path, source))?;
+                    write_object_for_transaction(
+                        &store,
+                        &AssetObject {
+                            sha256: digest.clone(),
+                            bytes,
+                        },
+                        &journal_file,
+                        &mut journal,
+                    )?;
+                }
+            }
+        }
+        verify_project_objects(path, project)?;
+
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&manifest_temp_path)
+            .map_err(|source| io_error(&manifest_temp_path, source))?;
+        file.write_all(&serialized)
+            .map_err(|source| io_error(&manifest_temp_path, source))?;
+        file.sync_all()
+            .map_err(|source| io_error(&manifest_temp_path, source))?;
+        fs::rename(&manifest_temp_path, path).map_err(|source| io_error(path, source))?;
+        sync_directory(parent)?;
         Ok(())
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
+
+    match save_result {
+        Ok(()) => {
+            // If journal deletion itself fails, the new manifest is already
+            // durable. Leave the journal for the next load/save to recognize
+            // as committed and clean up; do not report a false save failure.
+            let _ = remove_journal(&journal_file);
+            Ok(())
+        }
+        Err(error) => {
+            // Preserve the journal for deterministic recovery on the next
+            // project open. The old manifest remains authoritative unless
+            // its digest is exactly the new target digest.
+            Err(error)
+        }
     }
-    result
 }
 pub fn save_project(path: &Path, project: &ProjectDocument) -> Result<(), ProjectError> {
     save_project_with_assets(path, project, &[])
