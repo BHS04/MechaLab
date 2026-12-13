@@ -610,7 +610,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                         0.0
                     },
                     if instance.selected { 1.0 } else { 0.0 },
-                    0.0,
+                    (index + 1) as f32,
                     0.0,
                 ];
                 for value in flags {
@@ -668,6 +668,137 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             );
             render_pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
             render_pass.draw(0..mesh.vertex_count, 0..1);
+        }
+        drop(render_pass);
+
+        // Run the integer-ID pass only in response to a click. It reuses the
+        // visible scene depth buffer, preserving occlusion without per-frame
+        // readback or a synchronous device wait.
+        if let Some(request) = self.draw_data.pick_request
+            && request.x < TARGET_WIDTH
+            && request.y < TARGET_HEIGHT
+            && let (Some(pipeline), Some(pick_view), Some(pick_texture), Some(readback)) = (
+                resources.pick_pipeline.as_ref(),
+                resources.pick_view.as_ref(),
+                resources._pick_texture.as_ref(),
+                resources.pick_readback_buffer.as_ref(),
+            )
+        {
+            let may_schedule = if let Ok(mut state) = resources.pick_state.lock() {
+                if state.in_flight {
+                    false
+                } else {
+                    state.in_flight = true;
+                    true
+                }
+            } else {
+                false
+            };
+
+            if may_schedule {
+                let mut pick_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mechalab-viewport-component-id-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: pick_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &resources.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pick_pass.set_pipeline(pipeline);
+                for (index, instance) in self
+                    .draw_data
+                    .instances
+                    .iter()
+                    .take(instance_count)
+                    .enumerate()
+                {
+                    let Some(mesh) = resources.mesh_cache.get(&instance.key) else {
+                        continue;
+                    };
+                    let dynamic_offset = (index as u64 * resources.instance_uniform_stride) as u32;
+                    pick_pass.set_bind_group(
+                        0,
+                        &resources.instance_uniform_bind_group,
+                        &[dynamic_offset],
+                    );
+                    pick_pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    pick_pass.draw(0..mesh.vertex_count, 0..1);
+                }
+                drop(pick_pass);
+
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: pick_texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: request.x,
+                            y: request.y,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(PICK_READBACK_BYTES_PER_ROW),
+                            rows_per_image: Some(1),
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+
+                let readback = Arc::clone(readback);
+                let pick_state = Arc::clone(&resources.pick_state);
+                let component_ids: Vec<uuid::Uuid> = self
+                    .draw_data
+                    .instances
+                    .iter()
+                    .take(instance_count)
+                    .map(|instance| instance.component_id)
+                    .collect();
+                let repaint_context = self.repaint_context.clone();
+                readback.slice(..).map_async(wgpu::MapMode::Read, move |map_result| {
+                    let picked_component = if map_result.is_ok() {
+                        let mapped = readback.slice(..).get_mapped_range();
+                        let encoded_id = u32::from_le_bytes([
+                            mapped[0], mapped[1], mapped[2], mapped[3],
+                        ]);
+                        drop(mapped);
+                        readback.unmap();
+                        encoded_id
+                            .checked_sub(1)
+                            .and_then(|index| component_ids.get(index as usize).copied())
+                    } else {
+                        None
+                    };
+
+                    if let Ok(mut state) = pick_state.lock() {
+                        state.completed = Some(picked_component);
+                        state.in_flight = false;
+                    }
+                    repaint_context.request_repaint();
+                });
+            }
         }
         Vec::new()
     }
