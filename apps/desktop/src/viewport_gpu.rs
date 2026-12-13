@@ -19,16 +19,22 @@ pub const MAX_GPU_MESH_CACHE_BYTES: usize = 256 * 1024 * 1024;
 const VERTEX_STRIDE: u64 = 40;
 const INSTANCE_UNIFORM_BYTES: u64 = 224;
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct GpuMeshKey {
+    pub mesh_sha256: String,
+    pub display_lod_stride: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct GpuMeshUpload {
-    pub mesh_sha256: String,
+    pub key: GpuMeshKey,
     pub vertex_bytes: Vec<u8>,
     pub vertex_count: u32,
 }
 
 #[derive(Clone, Debug)]
 pub struct GpuMeshInstance {
-    pub mesh_sha256: String,
+    pub key: GpuMeshKey,
     /// Column-major world transform from definition-local space to project space.
     pub model_matrix: [[f32; 4]; 4],
     /// Column-major inverse-transpose of the model matrix's linear 3x3 part.
@@ -49,7 +55,7 @@ pub struct ViewportDrawData {
 /// Custom WGPU renderer resources are stored inside eframe's egui renderer.
 /// The viewport remains embedded in the regular egui layout.
 pub struct GpuViewportRenderer {
-    resident_meshes: Arc<RwLock<HashSet<String>>>,
+    resident_meshes: Arc<RwLock<HashSet<GpuMeshKey>>>,
 }
 
 impl GpuViewportRenderer {
@@ -69,10 +75,10 @@ impl GpuViewportRenderer {
     }
 
     #[must_use]
-    pub fn is_mesh_resident(&self, mesh_sha256: &str) -> bool {
+    pub fn is_mesh_resident(&self, key: &GpuMeshKey) -> bool {
         self.resident_meshes
             .read()
-            .is_ok_and(|resident| resident.contains(mesh_sha256))
+            .is_ok_and(|resident| resident.contains(key))
     }
 
     pub fn add_callback(
@@ -100,10 +106,10 @@ struct GpuViewportResources {
     instance_uniform_buffer: wgpu::Buffer,
     instance_uniform_bind_group: wgpu::BindGroup,
     instance_uniform_stride: u64,
-    mesh_cache: HashMap<String, CachedGpuMesh>,
+    mesh_cache: HashMap<GpuMeshKey, CachedGpuMesh>,
     mesh_cache_bytes: usize,
     frame_index: u64,
-    resident_meshes: Arc<RwLock<HashSet<String>>>,
+    resident_meshes: Arc<RwLock<HashSet<GpuMeshKey>>>,
     composite_pipeline: wgpu::RenderPipeline,
     composite_bind_group: wgpu::BindGroup,
     _color_texture: wgpu::Texture,
@@ -361,7 +367,8 @@ impl GpuViewportResources {
         let expected = usize::try_from(upload.vertex_count)
             .ok()
             .and_then(|count| count.checked_mul(VERTEX_STRIDE as usize));
-        if upload.mesh_sha256.len() != 64
+        if upload.key.mesh_sha256.len() != 64
+            || upload.key.display_lod_stride == 0
             || expected != Some(upload.vertex_bytes.len())
             || upload.vertex_count == 0
             || upload.vertex_bytes.len() > MAX_GPU_MESH_CACHE_BYTES
@@ -369,7 +376,7 @@ impl GpuViewportResources {
             return;
         }
 
-        if let Some(existing) = self.mesh_cache.get_mut(&upload.mesh_sha256) {
+        if let Some(existing) = self.mesh_cache.get_mut(&upload.key) {
             existing.last_used_frame = self.frame_index;
             return;
         }
@@ -381,7 +388,7 @@ impl GpuViewportResources {
                 .mesh_cache
                 .iter()
                 .filter(|(_, mesh)| mesh.last_used_frame < self.frame_index)
-                .min_by_key(|(_, mesh)| mesh.last_used_frame)
+                .min_by_key(|(key, mesh)| (mesh.last_used_frame, (*key).clone()))
                 .map(|(key, _)| key.clone());
             let Some(evict_key) = evict_key else {
                 return;
@@ -402,7 +409,7 @@ impl GpuViewportResources {
         let byte_length = upload.vertex_bytes.len();
         self.mesh_cache_bytes = self.mesh_cache_bytes.saturating_add(byte_length);
         self.mesh_cache.insert(
-            upload.mesh_sha256.clone(),
+            upload.key.clone(),
             CachedGpuMesh {
                 vertex_buffer,
                 vertex_count: upload.vertex_count,
@@ -411,7 +418,7 @@ impl GpuViewportResources {
             },
         );
         if let Ok(mut resident) = self.resident_meshes.write() {
-            resident.insert(upload.mesh_sha256.clone());
+            resident.insert(upload.key.clone());
         }
     }
 
@@ -447,7 +454,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             .iter()
             .take(MAX_GPU_VIEWPORT_INSTANCES)
         {
-            if let Some(mesh) = resources.mesh_cache.get_mut(&instance.mesh_sha256) {
+            if let Some(mesh) = resources.mesh_cache.get_mut(&instance.key) {
                 mesh.last_used_frame = resources.frame_index;
             }
         }
@@ -539,7 +546,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             .take(instance_count)
             .enumerate()
         {
-            let Some(mesh) = resources.mesh_cache.get(&instance.mesh_sha256) else {
+            let Some(mesh) = resources.mesh_cache.get(&instance.key) else {
                 continue;
             };
             let dynamic_offset = (index as u64 * resources.instance_uniform_stride) as u32;
