@@ -2170,12 +2170,20 @@ impl MechaLabApp {
                                 ui.colored_label(Color32::YELLOW, "Residual remains");
                             }
                         });
+                        let moving_component_name = components
+                            .iter()
+                            .find(|component| component.id == proposal.moving_component_id)
+                            .map_or("unknown component", |component| component.name.as_str());
                         ui.small(format!(
-                            "Project revision: {}. Moving body {} while holding body {} fixed.",
+                            "Project revision: {}. Moving body {} by repositioning component '{}' while holding body {} fixed.",
                             proposal.project_revision,
                             &proposal.moving_body_id.to_string()[..8],
+                            moving_component_name,
                             &proposal.stationary_body_id.to_string()[..8]
                         ));
+                        ui.weak(
+                            "The selected component and its descendants move as one rigid subassembly; child-local placements are preserved.",
+                        );
                         ui.small(format!(
                             "Translation residual: {:.4} mm → {:.4} mm",
                             proposal.original_report.translation_residual_m * 1000.0,
