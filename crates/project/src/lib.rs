@@ -118,19 +118,15 @@ impl ProjectWriteLock {
 }
 
 fn acquire_project_locks(paths: &[&Path]) -> Result<Vec<ProjectWriteLock>, ProjectError> {
-    let mut unique_paths: BTreeSet<PathBuf> =
-        paths.iter().map(|path| project_lock_path(path)).collect();
+    let unique_paths: BTreeMap<PathBuf, PathBuf> = paths
+        .iter()
+        .map(|path| (project_lock_path(path), (*path).to_path_buf()))
+        .collect();
     let mut locks = Vec::with_capacity(unique_paths.len());
     // Stable acquisition order prevents deadlock when Save As reads one
     // project while publishing another.
-    while let Some(lock_path) = unique_paths.pop_first() {
-        let project_path = PathBuf::from(
-            lock_path
-                .as_os_str()
-                .to_string_lossy()
-                .trim_end_matches(".lock"),
-        );
-        locks.push(ProjectWriteLock::acquire(&project_path)?);
+    for project_path in unique_paths.values() {
+        locks.push(ProjectWriteLock::acquire(project_path)?);
     }
     Ok(locks)
 }
