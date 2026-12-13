@@ -78,6 +78,7 @@ fn project_with_geometry_lineage() -> ProjectDocument {
         importer_version: "0.1.0".into(),
         warnings: Vec::new(),
         cylindrical_features: Vec::new(),
+        face_appearances: Vec::new(),
     });
     project.components[0].geometry_asset_id = Some(asset_id);
     project.import_lineages[0].mappings[0].geometry_asset_id = Some(asset_id);
