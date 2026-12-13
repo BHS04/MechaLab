@@ -47,6 +47,7 @@ enum ProjectTaskResult {
     Imported {
         path: PathBuf,
         result: Result<(ImportResult, Option<ImportedAssembly>), String>,
+        import_journal: Option<(PathBuf, Uuid)>,
     },
 }
 
@@ -66,6 +67,7 @@ enum UnsavedDialogChoice {
 struct PendingReconciliationReview {
     path: PathBuf,
     import: ImportResult,
+    import_journal: Option<(PathBuf, Uuid)>,
     /// None creates a new lineage; Some updates only the selected lineage.
     lineage_id: Option<Uuid>,
     lineage_name: String,
