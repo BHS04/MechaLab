@@ -600,6 +600,7 @@ mod tests {
         };
         let same_sample = GpuMeshKey {
             mesh_sha256: "a".repeat(64),
+            face_appearance_sha256: "b".repeat(64),
             display_lod_stride: 4,
         };
 
@@ -632,7 +633,7 @@ mod tests {
         assert_eq!(cache_keys.len(), 2);
     }
 
-        fn validate_shader(label: &str, source: &str) {
+    fn validate_shader(label: &str, source: &str) {
         let module = wgsl::parse_str(source)
             .unwrap_or_else(|error| panic!("{label} WGSL parsing failed: {error}"));
         Validator::new(ValidationFlags::all(), Capabilities::all())
