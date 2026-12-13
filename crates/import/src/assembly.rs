@@ -4,7 +4,7 @@
 //! indices refer to the corresponding `ImportResult.parts` entry. This model
 //! intentionally carries no inferred mates or kinematic joints.
 
-use mecha_domain::Transform;
+use mecha_domain::{ComponentAppearance, Transform};
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
@@ -25,6 +25,9 @@ pub struct ImportedDefinition {
     /// Index into the import result's parts, when this definition has geometry.
     /// Subassembly definitions normally have no direct geometry.
     pub geometry_part_index: Option<usize>,
+    /// Optional uniform display color from the reusable source definition.
+    /// Per-face and per-occurrence appearance overrides are not represented.
+    pub appearance: Option<ComponentAppearance>,
 }
 
 /// One placed use of a definition. Repeated uses have different occurrence IDs
@@ -72,6 +75,8 @@ pub enum AssemblyValidationError {
         occurrence_id: String,
         definition_id: String,
     },
+    #[error("definition {definition_id} has invalid display appearance metadata")]
+    InvalidAppearance { definition_id: String },
     #[error("definition {definition_id} references missing geometry part index {part_index}")]
     GeometryPartOutOfRange {
         definition_id: String,
@@ -114,6 +119,14 @@ impl ImportedAssembly {
                 return Err(AssemblyValidationError::DuplicateDefinitionId(
                     definition.source_id.clone(),
                 ));
+            }
+            if definition
+                .appearance
+                .is_some_and(|appearance| !appearance.is_valid())
+            {
+                return Err(AssemblyValidationError::InvalidAppearance {
+                    definition_id: definition.source_id.clone(),
+                });
             }
             if let Some(index) = definition.geometry_part_index
                 && index >= geometry_part_count
@@ -266,12 +279,14 @@ mod tests {
                     name: "Gearbox".to_owned(),
                     kind: ImportedDefinitionKind::Assembly,
                     geometry_part_index: None,
+                    appearance: None,
                 },
                 ImportedDefinition {
                     source_id: "gear-def".to_owned(),
                     name: "Gear".to_owned(),
                     kind: ImportedDefinitionKind::Part,
                     geometry_part_index: Some(0),
+                    appearance: None,
                 },
             ],
             occurrences: vec![
