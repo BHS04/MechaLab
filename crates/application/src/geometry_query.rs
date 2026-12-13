@@ -27,7 +27,7 @@ pub struct CylindricalFeatureOccurrence {
 
 /// Why an otherwise valid local feature was omitted from a world-space query.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CylindricalFeatureSkipReason {
+pub enum CylindricalFeatureQuerySkipReason {
     /// Nested non-uniform scale or shear would turn the right circular
     /// cylinder into an elliptical or oblique cylinder.
     NonCircularWorldTransform,
@@ -38,7 +38,7 @@ pub enum CylindricalFeatureSkipReason {
 pub struct SkippedCylindricalFeature {
     pub component_id: Uuid,
     pub feature_source_id: String,
-    pub reason: CylindricalFeatureSkipReason,
+    pub reason: CylindricalFeatureQuerySkipReason,
 }
 
 /// Deterministic, read-only result of querying all cylinder descriptors in a project.
@@ -144,7 +144,7 @@ pub fn query_project_cylindrical_features(
                 None => result.skipped.push(SkippedCylindricalFeature {
                     component_id: component.id,
                     feature_source_id: feature.source_id.clone(),
-                    reason: CylindricalFeatureSkipReason::NonCircularWorldTransform,
+                    reason: CylindricalFeatureQuerySkipReason::NonCircularWorldTransform,
                 }),
             }
         }
