@@ -59,6 +59,12 @@ struct PickReadbackState {
     completed: Option<Option<uuid::Uuid>>,
 }
 
+fn resolve_picked_component(encoded_id: u32, component_ids: &[uuid::Uuid]) -> Option<uuid::Uuid> {
+    encoded_id
+        .checked_sub(1)
+        .and_then(|index| component_ids.get(index as usize).copied())
+}
+
 #[derive(Clone, Debug)]
 pub struct ViewportDrawData {
     pub mesh_uploads: Vec<GpuMeshUpload>,
@@ -787,9 +793,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                         ]);
                         drop(mapped);
                         readback.unmap();
-                        encoded_id
-                            .checked_sub(1)
-                            .and_then(|index| component_ids.get(index as usize).copied())
+                        resolve_picked_component(encoded_id, &component_ids)
                     } else {
                         None
                     };
@@ -822,11 +826,23 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
 mod tests {
     use std::collections::HashSet;
 
-    use super::GpuMeshKey;
+    use super::{GpuMeshKey, resolve_picked_component};
     use naga::{
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
     };
+
+    #[test]
+    fn component_id_zero_is_background_and_ids_map_to_submission_order() {
+        let first = uuid::Uuid::from_u128(11);
+        let second = uuid::Uuid::from_u128(22);
+        let ids = [first, second];
+
+        assert_eq!(resolve_picked_component(0, &ids), None);
+        assert_eq!(resolve_picked_component(1, &ids), Some(first));
+        assert_eq!(resolve_picked_component(2, &ids), Some(second));
+        assert_eq!(resolve_picked_component(3, &ids), None);
+    }
 
     #[test]
     fn gpu_mesh_cache_key_distinguishes_sampled_display_lods() {
