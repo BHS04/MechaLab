@@ -8,10 +8,10 @@ pub mod kinematics;
 pub mod reconcile;
 
 pub use kinematics::{
-    MatingFrameCorrectionApplyError, MatingFrameCorrectionError,
-    MatingFrameCorrectionJointImpact, MatingFrameCorrectionProposal, ProjectJointMatingFrameReport,
-    ProjectKinematicsError, analyze_project_mobility, apply_mating_frame_correction,
-    preview_mating_frame_correction, validate_project_mating_frames,
+    MatingFrameCorrectionApplyError, MatingFrameCorrectionError, MatingFrameCorrectionJointImpact,
+    MatingFrameCorrectionProposal, ProjectJointMatingFrameReport, ProjectKinematicsError,
+    analyze_project_mobility, apply_mating_frame_correction, preview_mating_frame_correction,
+    validate_project_mating_frames,
 };
 pub use reconcile::{
     ImportDetachmentCandidate, ImportLineageApproval, OccurrenceDecision, ReconciliationAction,
