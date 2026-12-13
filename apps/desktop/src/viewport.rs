@@ -199,6 +199,14 @@ fn read_f32(bytes: &[u8], offset: usize) -> Result<f32, String> {
     ))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CameraPreset {
+    Isometric,
+    Top,
+    Front,
+    Right,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ViewportCamera {
     pub yaw: f64,
@@ -207,14 +215,31 @@ pub struct ViewportCamera {
     pub pan: [f32; 2],
 }
 
+impl ViewportCamera {
+    pub fn set_preset(&mut self, preset: CameraPreset) {
+        let (yaw, pitch) = match preset {
+            CameraPreset::Isometric => (0.78, 0.48),
+            CameraPreset::Top => (0.0, std::f64::consts::FRAC_PI_2 - 0.01),
+            CameraPreset::Front => (0.0, 0.01),
+            CameraPreset::Right => (std::f64::consts::FRAC_PI_2, 0.01),
+        };
+        self.yaw = yaw;
+        self.pitch = pitch;
+        self.zoom = 1.0;
+        self.pan = [0.0, 0.0];
+    }
+}
+
 impl Default for ViewportCamera {
     fn default() -> Self {
-        Self {
+        let mut camera = Self {
             yaw: 0.78,
             pitch: 0.48,
             zoom: 1.0,
             pan: [0.0, 0.0],
-        }
+        };
+        camera.set_preset(CameraPreset::Isometric);
+        camera
     }
 }
 
@@ -684,6 +709,25 @@ fn normalize(vector: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_presets_reset_pan_and_zoom_and_point_top_camera_down_z() {
+        let mut camera = ViewportCamera {
+            yaw: 2.0,
+            pitch: 0.8,
+            zoom: 4.0,
+            pan: [120.0, -40.0],
+        };
+        camera.set_preset(CameraPreset::Top);
+        assert_eq!(camera.yaw, 0.0);
+        assert_eq!(camera.zoom, 1.0);
+        assert_eq!(camera.pan, [0.0, 0.0]);
+        let basis = camera_basis(&camera);
+        assert!(basis.view[2] > 0.999);
+
+        camera.set_preset(CameraPreset::Right);
+        assert!((camera_basis(&camera).view[0] - 1.0).abs() < 1.0e-12);
+    }
 
     #[test]
     fn point_in_triangle_accepts_inside_and_edge_points_but_rejects_outside() {
