@@ -2291,6 +2291,34 @@ mod tests {
         );
         assert_eq!(import.parts.len(), 1);
         assert!(import.parts[0].vertex_count >= 36);
+        let cylinder_definition = assembly
+            .definitions
+            .iter()
+            .find(|definition| definition.geometry_part_index == Some(0))
+            .expect("reusable cylinder definition geometry");
+        assert_eq!(
+            cylinder_definition.cylindrical_features.len(),
+            1,
+            "the native OCCT helper must extract the generated cylinder's analytic face"
+        );
+        let cylinder_feature = &cylinder_definition.cylindrical_features[0];
+        assert!(
+            (cylinder_feature.radius_m - 0.005).abs() < 1.0e-6,
+            "the five-millimeter source cylinder must be normalized to a 5 mm radius: {:?}",
+            cylinder_feature
+        );
+        assert!(
+            ((cylinder_feature.axial_extent_m[1] - cylinder_feature.axial_extent_m[0]) - 0.02)
+                .abs()
+                < 1.0e-6,
+            "the 20 mm cylinder axis extent must be normalized once: {:?}",
+            cylinder_feature
+        );
+        assert!(
+            (cylinder_feature.axis_direction[2].abs() - 1.0).abs() < 1.0e-6,
+            "the generated cylinder's axis must remain Z-parallel: {:?}",
+            cylinder_feature.axis_direction
+        );
         assert_eq!(assembly.definitions.len(), 3);
         assert_eq!(assembly.occurrences.len(), 7);
         assert_eq!(assembly.occurrences[0].name, "Fixture assembly Ω");
