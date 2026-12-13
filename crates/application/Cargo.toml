@@ -8,6 +8,7 @@ description = "Protocol-neutral document commands and application services for M
 [dependencies]
 mecha-domain = { path = "../domain" }
 mecha-import = { path = "../import" }
+mecha-kinematics = { path = "../kinematics" }
 mecha-project = { path = "../project" }
 serde_json.workspace = true
 thiserror.workspace = true
