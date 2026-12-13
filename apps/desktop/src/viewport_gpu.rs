@@ -853,6 +853,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 multiview_mask: None,
             });
             pick_pass.set_pipeline(pipeline);
+            // Only one pixel is needed for an ID query. Scissor before
+            // rasterization to avoid filling the full-size picking target.
+            pick_pass.set_scissor_rect(request.x, request.y, 1, 1);
             for (index, instance) in self
                 .draw_data
                 .instances
