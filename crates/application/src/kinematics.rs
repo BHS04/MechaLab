@@ -276,15 +276,14 @@ pub fn preview_mating_frame_correction(
         .and_then(|parent_id| components_by_id.get(&parent_id).copied())
         .filter(|parent| parent.kind == ComponentKind::Assembly)
         .unwrap_or(moving_component);
-    let correction_component_world = component_world_transform(
-        correction_component.id,
-        &components_by_id,
-        &mut world_cache,
-    )?;
+    let correction_component_world =
+        component_world_transform(correction_component.id, &components_by_id, &mut world_cache)?;
     let body_relative_to_correction_component =
         local_transform_from_world_pose(&correction_component_world, &moving_component_world);
-    let frame_relative_to_correction_component =
-        compose_rigid(&body_relative_to_correction_component, &moving_frame.transform);
+    let frame_relative_to_correction_component = compose_rigid(
+        &body_relative_to_correction_component,
+        &moving_frame.transform,
+    );
     let target_correction_component_world =
         component_pose_from_frame_pose(&target_frame, &frame_relative_to_correction_component);
 
@@ -294,8 +293,10 @@ pub fn preview_mating_frame_correction(
         }
         None => Transform::identity(),
     };
-    let proposed_local_transform =
-        local_transform_from_world_pose(&correction_parent_world, &target_correction_component_world);
+    let proposed_local_transform = local_transform_from_world_pose(
+        &correction_parent_world,
+        &target_correction_component_world,
+    );
 
     let mut candidate = project.clone();
     let candidate_component = candidate
@@ -1047,9 +1048,7 @@ mod tests {
             moving_frame.id,
         );
         project.bodies.extend([fixed_body, moving_body.clone()]);
-        project
-            .reference_frames
-            .extend([fixed_frame, moving_frame]);
+        project.reference_frames.extend([fixed_frame, moving_frame]);
         project.joints.push(joint.clone());
 
         let mut session = DocumentSession::new_unsaved(project).expect("valid project");
@@ -1423,11 +1422,9 @@ mod tests {
         assert_eq!(session.document().bodies, before.bodies);
         assert_eq!(session.document().reference_frames, before.reference_frames);
         assert_eq!(session.document().joints, before.joints);
-        let updated_reports = validate_project_mating_frames(
-            session.document(),
-            MatingFrameTolerance::default(),
-        )
-        .expect("all mating frames should still be valid");
+        let updated_reports =
+            validate_project_mating_frames(session.document(), MatingFrameTolerance::default())
+                .expect("all mating frames should still be valid");
         assert!(
             updated_reports
                 .iter()
