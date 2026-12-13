@@ -2152,9 +2152,23 @@ mod tests {
         save_project_with_assets(&path, &project, &objects).expect("save assets");
         assert_eq!(load_project(&path).expect("load assets"), project);
 
-        let object = object_path(&asset_store_path(&path), &asset.source_sha256);
-        fs::write(&object, vec![b'x'; asset.source_byte_length as usize])
-            .expect("tamper with same-length content");
+        let (loaded_asset, mesh_object) =
+            load_project_geometry_mesh(&path, asset.id).expect("load one verified mesh");
+        assert_eq!(loaded_asset, asset);
+        assert_eq!(mesh_object.sha256, asset.mesh_sha256);
+        assert_eq!(mesh_object.bytes, b"mesh-data");
+        assert!(matches!(
+            load_project_geometry_mesh(&path, Uuid::new_v4()),
+            Err(ProjectError::GeometryAssetNotFound(_))
+        ));
+
+        let object = object_path(&asset_store_path(&path), &asset.mesh_sha256);
+        fs::write(&object, vec![b'x'; asset.mesh_byte_length as usize])
+            .expect("tamper with same-length mesh content");
+        assert!(matches!(
+            load_project_geometry_mesh(&path, asset.id),
+            Err(ProjectError::AssetHashMismatch { .. })
+        ));
         assert!(matches!(
             load_project(&path),
             Err(ProjectError::AssetHashMismatch { .. })
