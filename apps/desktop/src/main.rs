@@ -1580,8 +1580,6 @@ impl MechaLabApp {
                                     .saturating_sub(cached_triangles)
                                     .min(viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET);
                                 if budget == 0 {
-                                    self.viewport_mesh_requested
-                                        .insert(asset_id, requested_mesh_sha256.clone());
                                     self.status = "Viewport preview cache is full; remaining geometry stays available in the project and is not loaded into memory.".to_owned();
                                 } else {
                                     match viewport::ViewportMesh::decode_with_budget(
@@ -2902,8 +2900,6 @@ impl MechaLabApp {
                 .saturating_sub(cached_triangles)
                 .min(viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET);
             if budget == 0 {
-                self.viewport_mesh_requested
-                    .insert(asset.id, asset.mesh_sha256.clone());
                 self.status = "Viewport preview cache is full; remaining geometry stays available in the project and is not loaded into memory.".to_owned();
                 continue;
             }
