@@ -288,7 +288,7 @@ fn schema_v4_lineages_migrate_to_v7_with_empty_source_units_appearance_and_analy
 #[test]
 fn schema_v5_components_migrate_through_v6_to_v7_without_changing_identity() {
     let project = project_with_lineage();
-    let mut value = serde_json::to_value(&project).expect("serialize schema v6 project");
+    let mut value = serde_json::to_value(&project).expect("serialize current schema v7 project");
     value["schema_version"] = serde_json::Value::from(5);
     for component in value["components"].as_array_mut().expect("component list") {
         component
