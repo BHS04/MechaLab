@@ -4,6 +4,7 @@ use mecha_domain::{
     CURRENT_SCHEMA_VERSION, Component, GeometryAsset, ImportEntityKind, PROJECT_FORMAT,
     ProjectDocument, Transform,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -925,6 +926,308 @@ pub fn asset_store_path(manifest_path: &Path) -> PathBuf {
 
 fn object_path(store: &Path, digest: &str) -> PathBuf {
     store.join("sha256").join(&digest[..2]).join(digest)
+}
+
+fn transaction_directory(manifest_path: &Path) -> PathBuf {
+    asset_store_path(manifest_path).join("transactions")
+}
+
+fn journal_path(manifest_path: &Path, transaction_id: Uuid) -> PathBuf {
+    transaction_directory(manifest_path).join(format!("{transaction_id}.json"))
+}
+
+fn sync_directory(path: &Path) -> Result<(), ProjectError> {
+    match File::open(path) {
+        Ok(directory) => directory
+            .sync_all()
+            .map_err(|source| io_error(path, source)),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+        Err(source) => Err(io_error(path, source)),
+    }
+}
+
+fn write_journal_atomic(path: &Path, journal: &SaveTransactionJournal) -> Result<(), ProjectError> {
+    let parent = path.parent().ok_or_else(|| {
+        ProjectError::InvalidProject("transaction journal path has no parent".to_owned())
+    })?;
+    fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+    let bytes = serde_json::to_vec_pretty(journal)?;
+    let mut temporary_name = path.as_os_str().to_owned();
+    temporary_name.push(format!(".{}.tmp", Uuid::new_v4()));
+    let temporary = PathBuf::from(temporary_name);
+    let result = (|| -> Result<(), ProjectError> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|source| io_error(&temporary, source))?;
+        file.write_all(&bytes)
+            .map_err(|source| io_error(&temporary, source))?;
+        file.sync_all()
+            .map_err(|source| io_error(&temporary, source))?;
+        fs::rename(&temporary, path).map_err(|source| io_error(path, source))?;
+        sync_directory(parent)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn remove_journal(path: &Path) -> Result<(), ProjectError> {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io_error(path, source)),
+    }
+    if let Some(parent) = path.parent() {
+        sync_directory(parent)?;
+    }
+    Ok(())
+}
+
+fn manifest_sha256_if_present(path: &Path) -> Result<Option<String>, ProjectError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(sha256_hex(&bytes))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(io_error(path, source)),
+    }
+}
+
+fn project_object_references(project: &ProjectDocument) -> Vec<JournalObject> {
+    let mut objects = BTreeMap::<String, u64>::new();
+    for asset in &project.geometry_assets {
+        objects.insert(asset.source_sha256.clone(), asset.source_byte_length);
+        objects.insert(asset.mesh_sha256.clone(), asset.mesh_byte_length);
+    }
+    for lineage in &project.import_lineages {
+        objects.insert(lineage.source_sha256.clone(), lineage.source_byte_length);
+    }
+    objects
+        .into_iter()
+        .map(|(sha256, byte_length)| JournalObject { sha256, byte_length })
+        .collect()
+}
+
+fn validate_journal(journal_path: &Path, journal: &SaveTransactionJournal) -> Result<(), ProjectError> {
+    if journal.schema_version != 1
+        || !is_sha256(&journal.target_manifest_sha256)
+        || journal
+            .previous_manifest_sha256
+            .as_deref()
+            .is_some_and(|digest| !is_sha256(digest))
+    {
+        return Err(ProjectError::InvalidProject(format!(
+            "save transaction journal {} has invalid version or digest metadata",
+            journal_path.display()
+        )));
+    }
+    let expected_name = format!("{}.json", journal.transaction_id);
+    if journal_path.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str()) {
+        return Err(ProjectError::InvalidProject(format!(
+            "save transaction journal {} has a mismatched transaction ID",
+            journal_path.display()
+        )));
+    }
+    for basename in [&journal.manifest_file_name, &journal.manifest_temp_file_name] {
+        let path = Path::new(basename);
+        if basename.trim().is_empty()
+            || basename == "."
+            || basename == ".."
+            || path.components().count() != 1
+            || path.file_name().and_then(|name| name.to_str()) != Some(basename.as_str())
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "save transaction journal {} contains a non-basename path",
+                journal_path.display()
+            )));
+        }
+    }
+    let mut digests = HashSet::new();
+    for object in journal.target_objects.iter().chain(&journal.created_objects) {
+        if !is_sha256(&object.sha256)
+            || !digests.insert((object.sha256.as_str(), object.byte_length))
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "save transaction journal {} contains invalid or duplicate object metadata",
+                journal_path.display()
+            )));
+        }
+    }
+    if journal.created_objects.iter().any(|created| {
+        !journal.target_objects.iter().any(|target| target == created)
+    }) {
+        return Err(ProjectError::InvalidProject(format!(
+            "save transaction journal {} marks an object as created that is not in its target manifest",
+            journal_path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn read_transaction_journals(
+    manifest_path: &Path,
+) -> Result<Vec<(PathBuf, SaveTransactionJournal)>, ProjectError> {
+    let directory = transaction_directory(manifest_path);
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(io_error(&directory, source)),
+    };
+    let mut journals = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| io_error(&directory, source))?;
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let metadata = fs::metadata(&path).map_err(|source| io_error(&path, source))?;
+        if !metadata.is_file() || metadata.len() > 4 * 1024 * 1024 {
+            return Err(ProjectError::InvalidProject(format!(
+                "save transaction journal {} is not a small regular file",
+                path.display()
+            )));
+        }
+        let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
+        let journal: SaveTransactionJournal = serde_json::from_slice(&bytes)?;
+        validate_journal(&path, &journal)?;
+        if path.file_name().and_then(|name| name.to_str())
+            != Some(format!("{}.json", journal.transaction_id).as_str())
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "save transaction journal {} has a mismatched filename",
+                path.display()
+            )));
+        }
+        if path.parent() != Some(directory.as_path()) {
+            return Err(ProjectError::InvalidProject(
+                "save transaction journal escaped its transaction directory".to_owned(),
+            ));
+        }
+        if manifest_path.file_name().and_then(|name| name.to_str())
+            != Some(journal.manifest_file_name.as_str())
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "save transaction journal {} belongs to another manifest",
+                path.display()
+            )));
+        }
+        journals.push((path, journal));
+    }
+    journals.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(journals)
+}
+
+fn referenced_objects_from_manifest(path: &Path) -> Result<HashSet<String>, ProjectError> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let contents = std::str::from_utf8(&bytes).map_err(|error| {
+                ProjectError::InvalidProject(format!(
+                    "current manifest {} is not UTF-8 during recovery: {error}",
+                    path.display()
+                ))
+            })?;
+            let project = deserialize_project(contents)?;
+            Ok(project_object_references(&project)
+                .into_iter()
+                .map(|object| object.sha256)
+                .collect())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(source) => Err(io_error(path, source)),
+    }
+}
+
+/// Recover interrupted saves while the caller owns the manifest writer lock.
+fn recover_project_transactions_locked(path: &Path) -> Result<usize, ProjectError> {
+    let journals = read_transaction_journals(path)?;
+    if journals.is_empty() {
+        return Ok(0);
+    }
+
+    let current_digest = manifest_sha256_if_present(path)?;
+    let current_references = referenced_objects_from_manifest(path)?;
+    let mut recovered = 0;
+    for (journal_file, journal) in &journals {
+        if current_digest.as_deref() == Some(journal.target_manifest_sha256.as_str()) {
+            let current = load_manifest_without_recovery(path)?;
+            verify_project_objects(path, &current)?;
+            for object in &journal.target_objects {
+                verify_object(&asset_store_path(path), &object.sha256, object.byte_length)?;
+            }
+            remove_manifest_temp_if_safe(path, &journal.manifest_temp_file_name)?;
+            remove_journal(journal_file)?;
+            recovered += 1;
+            continue;
+        }
+
+        if current_digest == journal.previous_manifest_sha256 {
+            remove_manifest_temp_if_safe(path, &journal.manifest_temp_file_name)?;
+            let protected_by_other_journals: HashSet<&str> = journals
+                .iter()
+                .filter(|(other_path, _)| other_path != journal_file)
+                .flat_map(|(_, other)| other.target_objects.iter().map(|item| item.sha256.as_str()))
+                .collect();
+            for object in &journal.created_objects {
+                if current_references.contains(&object.sha256)
+                    || protected_by_other_journals.contains(object.sha256.as_str())
+                {
+                    continue;
+                }
+                let object_file = object_path(&asset_store_path(path), &object.sha256);
+                match fs::read(&object_file) {
+                    Ok(bytes)
+                        if bytes.len() as u64 == object.byte_length
+                            && sha256_hex(&bytes) == object.sha256 =>
+                    {
+                        fs::remove_file(&object_file)
+                            .map_err(|source| io_error(&object_file, source))?;
+                    }
+                    // A missing or mismatching object is never deleted during
+                    // rollback. A later explicit GC can report/retain it.
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(source) => return Err(io_error(&object_file, source)),
+                }
+            }
+            remove_journal(journal_file)?;
+            recovered += 1;
+            continue;
+        }
+
+        return Err(ProjectError::RecoveryConflict(journal.transaction_id.to_string()));
+    }
+
+    Ok(recovered)
+}
+
+fn remove_manifest_temp_if_safe(path: &Path, basename: &str) -> Result<(), ProjectError> {
+    let temp = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join(basename);
+    if temp == path {
+        return Err(ProjectError::InvalidProject(
+            "save transaction journal points its temporary manifest at the live manifest"
+                .to_owned(),
+        ));
+    }
+    match fs::remove_file(&temp) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error(&temp, source)),
+    }
+    Ok(())
+}
+
+fn load_manifest_without_recovery(path: &Path) -> Result<ProjectDocument, ProjectError> {
+    let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err(ProjectError::InvalidProject("manifest exceeds 64 MiB".to_owned()));
+    }
+    let contents = fs::read_to_string(path).map_err(|source| io_error(path, source))?;
+    deserialize_project(&contents)
 }
 
 fn write_object(store: &Path, object: &AssetObject) -> Result<(), ProjectError> {
