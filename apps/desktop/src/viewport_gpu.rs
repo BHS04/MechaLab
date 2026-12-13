@@ -736,12 +736,48 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         }
         drop(render_pass);
 
-        // Run the integer-ID pass only in response to a click. It reuses the
-        // visible scene depth buffer, preserving occlusion without per-frame
-        // readback or a synchronous device wait.
-        if let Some(request) = self.draw_data.pick_request
-            && request.x < TARGET_WIDTH
-            && request.y < TARGET_HEIGHT
+        // Serialize access to the single readback buffer. When another click
+        // arrives while it is mapped, retain only the newest request and replay
+        // it once the prior map callback releases the buffer.
+        let current_component_ids: Vec<uuid::Uuid> = self
+            .draw_data
+            .instances
+            .iter()
+            .take(instance_count)
+            .map(|instance| instance.component_id)
+            .collect();
+        let valid_request = |request: GpuPickRequest| {
+            request.x < TARGET_WIDTH && request.y < TARGET_HEIGHT
+        };
+        let mut request_to_schedule = self.draw_data.pick_request.filter(|request| valid_request(*request));
+        if let Ok(mut state) = resources.pick_state.lock() {
+            if state.in_flight {
+                if let Some(request) = request_to_schedule {
+                    state.queued = Some((request, current_component_ids.clone()));
+                }
+                request_to_schedule = None;
+            } else {
+                if request_to_schedule.is_none() {
+                    if let Some((queued_request, queued_ids)) = state.queued.take()
+                        && queued_ids == current_component_ids
+                        && valid_request(queued_request)
+                    {
+                        request_to_schedule = Some(queued_request);
+                    }
+                } else {
+                    // A new click is newer than any older deferred click.
+                    state.queued = None;
+                }
+                if request_to_schedule.is_some() {
+                    state.in_flight = true;
+                }
+            }
+        } else {
+            request_to_schedule = None;
+        }
+
+        // The pass is click-only and shares the scene depth attachment.
+        if let Some(request) = request_to_schedule
             && let (Some(pipeline), Some(pick_view), Some(pick_texture), Some(readback)) = (
                 resources.pick_pipeline.as_ref(),
                 resources.pick_view.as_ref(),
@@ -749,110 +785,83 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 resources.pick_readback_buffer.as_ref(),
             )
         {
-            let may_schedule = if let Ok(mut state) = resources.pick_state.lock() {
-                if state.in_flight {
-                    let queued_ids = self.draw_data.instances
-                        .iter()
-                        .take(instance_count)
-                        .map(|instance| instance.component_id)
-                        .collect();
-                    state.queued = Some((request, queued_ids));
-                    false
-                } else {
-                    state.in_flight = true;
-                    true
-                }
-            } else {
-                false
-            };
-
-            if may_schedule {
-                let mut pick_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("mechalab-viewport-component-id-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: pick_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &resources.depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
+            let mut pick_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mechalab-viewport-component-id-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: pick_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &resources.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
                     }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pick_pass.set_pipeline(pipeline);
-                for (index, instance) in self
-                    .draw_data
-                    .instances
-                    .iter()
-                    .take(instance_count)
-                    .enumerate()
-                {
-                    let Some(mesh) = resources.mesh_cache.get(&instance.key) else {
-                        continue;
-                    };
-                    let dynamic_offset = (index as u64 * resources.instance_uniform_stride) as u32;
-                    pick_pass.set_bind_group(
-                        0,
-                        &resources.instance_uniform_bind_group,
-                        &[dynamic_offset],
-                    );
-                    pick_pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                    pick_pass.draw(0..mesh.vertex_count, 0..1);
-                }
-                drop(pick_pass);
-
-                encoder.copy_texture_to_buffer(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: pick_texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: request.x,
-                            y: request.y,
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: readback,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(PICK_READBACK_BYTES_PER_ROW),
-                            rows_per_image: Some(1),
-                        },
-                    },
-                    wgpu::Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pick_pass.set_pipeline(pipeline);
+            for (index, instance) in self
+                .draw_data
+                .instances
+                .iter()
+                .take(instance_count)
+                .enumerate()
+            {
+                let Some(mesh) = resources.mesh_cache.get(&instance.key) else {
+                    continue;
+                };
+                let dynamic_offset = (index as u64 * resources.instance_uniform_stride) as u32;
+                pick_pass.set_bind_group(
+                    0,
+                    &resources.instance_uniform_bind_group,
+                    &[dynamic_offset],
                 );
-
-                let _ = readback;
-                resources.pending_pick_component_ids = Some(
-                    self.draw_data
-                        .instances
-                        .iter()
-                        .take(instance_count)
-                        .map(|instance| instance.component_id)
-                        .collect(),
-                );
-                resources.pending_pick_generation = Some(request.generation);
-                resources.pending_pick_repaint_context = Some(self.repaint_context.clone());
-                // Guarantee a subsequent prepare cycle so mapping begins only
-                // after this callback's encoder has been submitted.
-                self.repaint_context.request_repaint();
+                pick_pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pick_pass.draw(0..mesh.vertex_count, 0..1);
             }
+            drop(pick_pass);
+
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: pick_texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: request.x,
+                        y: request.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(PICK_READBACK_BYTES_PER_ROW),
+                        rows_per_image: Some(1),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+
+            resources.pending_pick_component_ids = Some(current_component_ids);
+            resources.pending_pick_generation = Some(request.generation);
+            resources.pending_pick_repaint_context = Some(self.repaint_context.clone());
+            // Guarantee a subsequent prepare cycle so mapping begins only
+            // after this callback's encoder has been submitted.
+            self.repaint_context.request_repaint();
         }
         Vec::new()
     }
