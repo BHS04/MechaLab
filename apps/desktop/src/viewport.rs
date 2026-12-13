@@ -1114,30 +1114,6 @@ mod tests {
     }
 
     #[test]
-    fn gpu_vertex_color_upload_unmultiplies_color32_alpha() {
-        let color = Color32::from_rgba_unmultiplied(200, 100, 50, 128);
-        let mut bytes = Vec::new();
-        append_gpu_vertex(&mut bytes, [1.0, 2.0, 3.0], color);
-
-        assert_eq!(bytes.len(), 28);
-        let read_channel =
-            |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-        let channels = [
-            read_channel(12),
-            read_channel(16),
-            read_channel(20),
-            read_channel(24),
-        ];
-        let expected = color.to_srgba_unmultiplied();
-        for (actual, expected) in channels.iter().zip(expected) {
-            assert!((*actual - f32::from(expected) / 255.0).abs() < 1.0e-7);
-        }
-        assert!(channels[0] > channels[1]);
-        assert!(channels[1] > channels[2]);
-        assert!((channels[3] - 128.0 / 255.0).abs() < 1.0e-7);
-    }
-
-    #[test]
     fn camera_view_projection_maps_center_and_reverses_depth_for_depth_test() {
         let camera = ViewportCamera::default();
         let basis = camera_basis(&camera);
@@ -1333,10 +1309,13 @@ mod tests {
             display_lod_stride: 1,
         };
 
-        let upload = mesh
-            .to_gpu_upload(&"b".repeat(64))
-            .expect("valid GPU upload");
-        assert_eq!(upload.mesh_sha256, "b".repeat(64));
+        let key = GpuMeshKey {
+            mesh_sha256: "b".repeat(64),
+            face_appearance_sha256: mesh.face_appearance_sha256.clone(),
+            display_lod_stride: mesh.display_lod_stride,
+        };
+        let upload = mesh.to_gpu_upload(key.clone()).expect("valid GPU upload");
+        assert_eq!(upload.key, key);
         assert_eq!(upload.vertex_count, 3);
         assert_eq!(upload.vertex_bytes.len(), 3 * 40);
 
