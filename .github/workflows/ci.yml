@@ -65,3 +65,24 @@ jobs:
 
       - name: Check desktop with native STEP XCAF helper
         run: cargo check -p mechalab-desktop --features step-xcaf-native-helper
+
+  archlinux-native-occt:
+    name: Native OCCT import on Arch Linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Build and test against Arch Linux OCCT
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -w /workspace \
+            archlinux:base-devel \
+            /bin/bash -euo pipefail -c '
+              pacman -Sy --noconfirm archlinux-keyring
+              pacman -Syu --noconfirm --needed git rustup openssl opencascade
+              rustup toolchain install stable --profile minimal
+              rustup default stable
+              cargo test -p mecha-import --features step-xcaf-native-helper bundled_native_helper_
+            '
