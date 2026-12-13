@@ -1403,6 +1403,72 @@ fn write_object(store: &Path, object: &AssetObject) -> Result<bool, ProjectError
     result.map(|()| true)
 }
 
+fn copy_object_for_transaction(
+    destination_store: &Path,
+    source_store: &Path,
+    digest: &str,
+    byte_length: u64,
+    journal_file: &Path,
+    journal: &mut SaveTransactionJournal,
+) -> Result<(), ProjectError> {
+    let destination = object_path(destination_store, digest);
+    if destination.exists() {
+        verify_object(destination_store, digest, byte_length)?;
+        return Ok(());
+    }
+
+    verify_object(source_store, digest, byte_length)?;
+    let parent = destination.parent().expect("object path has parent");
+    fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+    let source = object_path(source_store, digest);
+    let mut temporary_name = destination.as_os_str().to_owned();
+    temporary_name.push(format!(".{}.tmp", Uuid::new_v4()));
+    let temporary = PathBuf::from(temporary_name);
+
+    let copy_result = (|| -> Result<(), ProjectError> {
+        let mut input = File::open(&source).map_err(|source_error| io_error(&source, source_error))?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|source_error| io_error(&temporary, source_error))?;
+        let copied = std::io::copy(&mut input, &mut output)
+            .map_err(|source_error| io_error(&temporary, source_error))?;
+        if copied != byte_length {
+            return Err(ProjectError::InvalidProject(format!(
+                "source object {digest} changed length while copying: expected {byte_length}, copied {copied}"
+            )));
+        }
+        output
+            .sync_all()
+            .map_err(|source_error| io_error(&temporary, source_error))?;
+        drop(output);
+
+        let (actual_digest, actual_length) = sha256_file(&temporary)?;
+        if actual_digest != digest || actual_length != byte_length {
+            return Err(ProjectError::AssetHashMismatch {
+                expected: digest.to_owned(),
+                actual: actual_digest,
+            });
+        }
+        fs::rename(&temporary, &destination)
+            .map_err(|source_error| io_error(&destination, source_error))?;
+        sync_directory(parent)?;
+        Ok(())
+    })();
+
+    if copy_result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    copy_result?;
+
+    journal.created_objects.push(JournalObject {
+        sha256: digest.to_owned(),
+        byte_length,
+    });
+    write_journal_atomic(journal_file, journal)
+}
+
 fn write_object_for_transaction(
     store: &Path,
     object: &AssetObject,
@@ -1638,16 +1704,11 @@ pub fn save_project_with_assets_from_checked(
                 ] {
                     let destination = object_path(&store, digest);
                     if !destination.exists() {
-                        verify_object(&source_store, digest, byte_length)?;
-                        let source_object_path = object_path(&source_store, digest);
-                        let bytes = fs::read(&source_object_path)
-                            .map_err(|source| io_error(&source_object_path, source))?;
-                        write_object_for_transaction(
+                        copy_object_for_transaction(
                             &store,
-                            &AssetObject {
-                                sha256: digest.clone(),
-                                bytes,
-                            },
+                            &source_store,
+                            digest,
+                            byte_length,
                             &journal_file,
                             &mut journal,
                         )?;
@@ -1658,16 +1719,11 @@ pub fn save_project_with_assets_from_checked(
                 let digest = &lineage.source_sha256;
                 let destination = object_path(&store, digest);
                 if !destination.exists() {
-                    verify_object(&source_store, digest, lineage.source_byte_length)?;
-                    let source_object_path = object_path(&source_store, digest);
-                    let bytes = fs::read(&source_object_path)
-                        .map_err(|source| io_error(&source_object_path, source))?;
-                    write_object_for_transaction(
+                    copy_object_for_transaction(
                         &store,
-                        &AssetObject {
-                            sha256: digest.clone(),
-                            bytes,
-                        },
+                        &source_store,
+                        digest,
+                        lineage.source_byte_length,
                         &journal_file,
                         &mut journal,
                     )?;
