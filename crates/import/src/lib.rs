@@ -511,6 +511,14 @@ fn load_step(
 /// Import one STEP, OBJ, STL, glTF, or GLB source into immutable original bytes
 /// plus one or more normalized triangle-mesh representations.
 pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, ImportError> {
+    if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("3mf"))
+    {
+        return import_3mf_file(path).map(|(import, _assembly)| import);
+    }
+
     let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
     if metadata.len() > MAX_SOURCE_BYTES {
         return Err(ImportError::SourceTooLarge {
