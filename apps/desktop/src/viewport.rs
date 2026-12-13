@@ -911,11 +911,9 @@ fn update_nearest_component_hit(
 
     // The WGPU projection maps larger camera-space view depth to smaller
     // hardware depth values, so the greatest interpolated view depth is frontmost.
-    // Resolve coincident surfaces deterministically by component UUID.
-    let replace = best_hit.is_none_or(|(depth, id)| {
-        candidate_depth > depth + 1.0e-9
-            || ((candidate_depth - depth).abs() <= 1.0e-9 && component_id < id)
-    });
+    // At equal depth, LessEqual lets the later submitted draw win; traversal
+    // follows that same instance/triangle order.
+    let replace = best_hit.is_none_or(|(depth, _)| candidate_depth >= depth - 1.0e-9);
     if replace {
         *best_hit = Some((candidate_depth, component_id));
     }
@@ -1448,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn component_picker_breaks_equal_depth_ties_deterministically() {
+    fn component_picker_resolves_equal_depth_ties_by_later_draw_order() {
         let triangle = [
             egui::pos2(0.0, 0.0),
             egui::pos2(10.0, 0.0),
@@ -1471,7 +1469,7 @@ mod tests {
             triangle,
             [4.0, 4.0, 4.0],
         );
-        assert_eq!(best_hit.map(|(_, id)| id), Some(first));
+        assert_eq!(best_hit.map(|(_, id)| id), Some(second));
     }
 
     #[test]
