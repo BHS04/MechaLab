@@ -1,6 +1,6 @@
 # CAD Interoperability and Kinematic Assistance
 
-**Status:** Living architecture and delivery contract. Opt-in Linux STEP/IGES XCAF tessellated import, schema-v6 component appearance, schema-v5+ source provenance, reviewed reconciliation and non-destructive detachment are implemented behind the native-helper feature. External IGES vendor coverage, per-face/layer/instance appearance, editable B-rep persistence, source mates, general constraint solving and motion analysis remain open until their acceptance gates pass.
+**Status:** Living architecture and delivery contract. Standard-build 3MF Core hierarchy-aware mesh import plus opt-in Linux STEP/IGES XCAF tessellated import, schema-v6 component appearance, source provenance, reviewed reconciliation and non-destructive detachment are implemented. External IGES vendor coverage, per-face/layer/instance appearance, editable B-rep persistence, source mates, general constraint solving and motion analysis remain open until their acceptance gates pass.
 
 ## 1. Product contract
 
@@ -33,7 +33,7 @@ Every import report must list preserved, converted, omitted, and unsupported dat
 - **STEP (.step/.stp):** Keep as the preferred mechanical CAD exchange route. Target AP242 first, while accepting common AP203/AP214 files. Preserve product hierarchy, instance placements, names, units, colors and supported metadata when the backend exposes them. Keep B-rep as a separate geometry representation from the display tessellation.
 - **IGES (.igs/.iges):** Basic opt-in OCCT/XCAF tessellated import is implemented, including global-section unit provenance and XCAF hierarchy where present. Expand the external IGES fixture corpus and explicitly report healing/sewing outcomes before making topology or watertight-solid claims. The current route does not promise editable B-rep.
 - **Parasolid (.x_t/.x_b):** Candidate high-value solid exchange route, subject to kernel availability and licensing review.
-- **3MF (.3mf):** Add for manufacturing/mesh workflows, preserving units and component transforms where available.
+- **3MF (.3mf):** Implemented for Core package mesh objects, reusable component resources, build items, parent-local transforms, explicit model units and uniform base-material appearance. This remains mesh-only; textures and non-uniform face/vertex material assignments are reported as omitted.
 - **DXF (.dxf):** Separate 2D importer for layers, blocks, polylines, arcs, circles and closed profiles. It must not be routed through the 3D triangle importer. Sketch/profile creation is a separate operation with explicit plane and units.
 - **URDF/SDF:** Add robot-description import/export for links, joints, origins, axes, limits and inertial metadata. Validate unsupported joint types and report losses.
 - **glTF/GLB, OBJ, STL:** Keep as visual/mesh routes; these do not provide reliable parametric history or general mate semantics.
@@ -169,7 +169,7 @@ Expose reviewed document queries, import-preview operations, validation and kine
 1. Complete and test schema v6 persistence and current OBJ/STL/glTF/GLB plus optional native STEP/IGES XCAF import.
 2. Verify STEP assembly hierarchy/placement preservation with generated and externally authored fixtures; record actual kernel limitations.
 3. Extend native XCAF appearance beyond uniform definition-level color to face/edge colors, layer-derived appearance and instance overrides only after specifying precedence and persistence; then add a broader IGES fixture corpus from independent source applications and validate surface/solid healing outcomes without implying watertightness from tessellation alone.
-4. Add a FreeCAD adapter package with explicit provenance and a companion assembly manifest; add 3MF and keep DXF as a separate sketch/profile workstream.
+4. Add a FreeCAD native-document adapter package with explicit provenance and a companion assembly manifest; keep DXF as a separate sketch/profile workstream.
 5. Add per-face/edge appearance, layer and visual-material staging/persistence only after defining instance-vs-definition overrides and a versioned migration.
 6. Add mating-frame residual diagnostics and visual frame inspection.
 7. Add a bounded planar loop-constraint solver and compare it against analytical four-bar fixtures through toggle positions.
