@@ -7,7 +7,7 @@ use mecha_domain::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::Write,
@@ -40,6 +40,10 @@ pub enum ProjectError {
     MissingAssetObject(String),
     #[error("Geometry asset object hash mismatch: expected {expected}, got {actual}")]
     AssetHashMismatch { expected: String, actual: String },
+    #[error("project is already being read or written by another process: {0}")]
+    ProjectBusy(String),
+    #[error("project save recovery found a manifest conflict for transaction {0}")]
+    RecoveryConflict(String),
 }
 
 fn io_error(path: &Path, source: std::io::Error) -> ProjectError {
@@ -53,6 +57,88 @@ fn io_error(path: &Path, source: std::io::Error) -> ProjectError {
 pub struct AssetObject {
     pub sha256: String,
     pub bytes: Vec<u8>,
+}
+
+/// Result of a conservative content-addressed sidecar collection pass.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AssetCollectionReport {
+    pub objects_removed: usize,
+    pub bytes_removed: u64,
+}
+
+/// A project save journal is written and synced before any sidecar object is
+/// published. The target reference set protects pre-existing objects during
+/// recovery; created_objects allows safe rollback of objects created by this
+/// transaction when the manifest was not committed.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SaveTransactionJournal {
+    schema_version: u32,
+    transaction_id: Uuid,
+    manifest_file_name: String,
+    previous_manifest_sha256: Option<String>,
+    target_manifest_sha256: String,
+    manifest_temp_file_name: String,
+    target_objects: Vec<JournalObject>,
+    created_objects: Vec<JournalObject>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct JournalObject {
+    sha256: String,
+    byte_length: u64,
+}
+
+struct ProjectWriteLock {
+    _file: File,
+}
+
+impl ProjectWriteLock {
+    fn acquire(path: &Path) -> Result<Self, ProjectError> {
+        let lock_path = project_lock_path(path);
+        if let Some(parent) = lock_path.parent() {
+            fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|source| io_error(&lock_path, source))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                Err(ProjectError::ProjectBusy(path.display().to_string()))
+            }
+            Err(std::fs::TryLockError::Error(source)) => Err(io_error(&lock_path, source)),
+        }
+    }
+}
+
+fn acquire_project_locks(paths: &[&Path]) -> Result<Vec<ProjectWriteLock>, ProjectError> {
+    let mut unique_paths: BTreeSet<PathBuf> =
+        paths.iter().map(|path| project_lock_path(path)).collect();
+    let mut locks = Vec::with_capacity(unique_paths.len());
+    // Stable acquisition order prevents deadlock when Save As reads one
+    // project while publishing another.
+    while let Some(lock_path) = unique_paths.pop_first() {
+        let project_path = PathBuf::from(
+            lock_path
+                .as_os_str()
+                .to_string_lossy()
+                .trim_end_matches(".lock"),
+        );
+        locks.push(ProjectWriteLock::acquire(&project_path)?);
+    }
+    Ok(locks)
+}
+
+fn project_lock_path(manifest_path: &Path) -> PathBuf {
+    let mut name = manifest_path.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
 }
 
 impl AssetObject {
