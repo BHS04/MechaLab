@@ -2269,14 +2269,12 @@ mod tests {
 
         let source_bytes = std::fs::read(&source).expect("read generated STEP fixture");
         assert!(!source_bytes.is_empty());
-        let (import, assembly) = import_step_xcaf_with_bundled_helper(
+        let (import, assembly) = crate::import_file_with_assembly(
             &source,
-            source_bytes.clone(),
-            "reused-part-assembly.step",
-            std::time::Duration::from_secs(30),
-            StepXcafProtocolLimits::default(),
+            crate::ImportOptions::default(),
         )
-        .expect("native helper should import its generated STEP assembly");
+        .expect("assembly-aware import service should dispatch to native XCAF");
+        let assembly = assembly.expect("native STEP import should preserve assembly structure");
 
         assert_eq!(import.source_bytes, source_bytes);
         assert_eq!(import.format, mecha_domain::GeometryFormat::Step);
@@ -2641,14 +2639,12 @@ mod tests {
         let source = placeholder.with_extension("iges");
         std::fs::rename(&placeholder, &source).expect("rename external IGES fixture");
 
-        let (import, assembly) = import_xcaf_with_bundled_helper(
+        let (import, assembly) = crate::import_file_with_assembly(
             &source,
-            SOURCE_BYTES.to_vec(),
-            "mayo-cube.iges",
-            std::time::Duration::from_secs(30),
-            StepXcafProtocolLimits::default(),
+            crate::ImportOptions::default(),
         )
-        .expect("native helper should import an externally authored Mayo IGES fixture");
+        .expect("assembly-aware import service should dispatch to native XCAF");
+        let assembly = assembly.expect("native IGES import should preserve assembly structure");
 
         assert_eq!(import.format, mecha_domain::GeometryFormat::Iges);
         assert_eq!(import.source_bytes, SOURCE_BYTES);
