@@ -40,6 +40,8 @@ pub enum ProjectError {
     InvalidProject(String),
     #[error("Geometry asset object is missing: {0}")]
     MissingAssetObject(String),
+    #[error("Geometry asset {0} is not present in the current project")]
+    GeometryAssetNotFound(Uuid),
     #[error("Geometry asset object hash mismatch: expected {expected}, got {actual}")]
     AssetHashMismatch { expected: String, actual: String },
     #[error("project is already being read or written by another process: {0}")]
@@ -1525,6 +1527,55 @@ fn verify_object(store: &Path, digest: &str, expected_length: u64) -> Result<(),
     Ok(())
 }
 
+fn read_verified_object(
+    store: &Path,
+    digest: &str,
+    expected_length: u64,
+) -> Result<AssetObject, ProjectError> {
+    if !is_sha256(digest) {
+        return Err(ProjectError::InvalidProject(format!(
+            "invalid content-addressed object digest {digest:?}"
+        )));
+    }
+    let path = object_path(store, digest);
+    let metadata = fs::symlink_metadata(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ProjectError::MissingAssetObject(digest.to_owned())
+        } else {
+            io_error(&path, error)
+        }
+    })?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(ProjectError::InvalidProject(format!(
+            "object {digest} is not a regular sidecar file"
+        )));
+    }
+    if metadata.len() != expected_length {
+        return Err(ProjectError::InvalidProject(format!(
+            "object {digest} has length {}, expected {expected_length}",
+            metadata.len()
+        )));
+    }
+
+    let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
+    if bytes.len() as u64 != expected_length {
+        return Err(ProjectError::InvalidProject(format!(
+            "object {digest} changed length while it was being read"
+        )));
+    }
+    let actual = sha256_hex(&bytes);
+    if actual != digest {
+        return Err(ProjectError::AssetHashMismatch {
+            expected: digest.to_owned(),
+            actual,
+        });
+    }
+    Ok(AssetObject {
+        sha256: digest.to_owned(),
+        bytes,
+    })
+}
+
 fn verify_project_objects(path: &Path, project: &ProjectDocument) -> Result<(), ProjectError> {
     let store = asset_store_path(path);
     for GeometryAsset {
@@ -1777,6 +1828,34 @@ pub fn save_project(path: &Path, project: &ProjectDocument) -> Result<(), Projec
 pub fn recover_project_transactions(path: &Path) -> Result<usize, ProjectError> {
     let _lock = ProjectWriteLock::acquire(path)?;
     recover_project_transactions_locked(path)
+}
+
+/// Load one referenced geometry mesh object from the project's content-addressed
+/// sidecar. The project lock is held for lookup and read, the asset ID must be
+/// present in the current manifest, and the returned bytes are re-hashed before
+/// they are exposed to a renderer or other consumer. This is intentionally
+/// lazy: opening a large project does not require loading every mesh into RAM.
+pub fn load_project_geometry_mesh(
+    path: &Path,
+    asset_id: Uuid,
+) -> Result<(GeometryAsset, AssetObject), ProjectError> {
+    let _lock = ProjectWriteLock::acquire(path)?;
+    recover_project_transactions_locked(path)?;
+    let project = load_manifest_without_recovery(path)?;
+    validate_project(&project)?;
+
+    let asset = project
+        .geometry_assets
+        .iter()
+        .find(|asset| asset.id == asset_id)
+        .cloned()
+        .ok_or(ProjectError::GeometryAssetNotFound(asset_id))?;
+    let object = read_verified_object(
+        &asset_store_path(path),
+        &asset.mesh_sha256,
+        asset.mesh_byte_length,
+    )?;
+    Ok((asset, object))
 }
 
 /// Load and verify a project while excluding concurrent writers. Incomplete
