@@ -4,11 +4,12 @@ use eframe::{
     egui,
     egui_wgpu::{self, wgpu},
 };
-use wgpu::util::DeviceExt as _;
 
 pub const TARGET_WIDTH: u32 = 1600;
 pub const TARGET_HEIGHT: u32 = 900;
 const VERTEX_STRIDE: u64 = 28;
+const MAX_GPU_VIEWPORT_TRIANGLES: usize = 250_000;
+const MAX_GPU_VIEWPORT_VERTEX_BYTES: usize = MAX_GPU_VIEWPORT_TRIANGLES * 3 * VERTEX_STRIDE as usize;
 const UNIFORM_BYTES: u64 = 64;
 
 #[derive(Clone, Debug)]
@@ -50,6 +51,7 @@ impl GpuViewportRenderer {
 
 struct GpuViewportResources {
     mesh_pipeline: wgpu::RenderPipeline,
+    mesh_vertex_buffer: wgpu::Buffer,
     mesh_uniform_buffer: wgpu::Buffer,
     mesh_uniform_bind_group: wgpu::BindGroup,
     composite_pipeline: wgpu::RenderPipeline,
@@ -173,6 +175,12 @@ impl GpuViewportResources {
             multiview_mask: None,
             cache: None,
         });
+        let mesh_vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mechalab-viewport-persistent-frame-vertices"),
+            size: MAX_GPU_VIEWPORT_VERTEX_BYTES as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let mesh_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mechalab-viewport-view-projection"),
             size: UNIFORM_BYTES,
@@ -270,6 +278,7 @@ impl GpuViewportResources {
 
         Self {
             mesh_pipeline,
+            mesh_vertex_buffer,
             mesh_uniform_buffer,
             mesh_uniform_bind_group,
             composite_pipeline,
@@ -303,6 +312,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         };
         if self.draw_data.vertex_count == 0
             || self.draw_data.vertex_bytes.len() != expected_vertex_bytes
+            || expected_vertex_bytes > MAX_GPU_VIEWPORT_VERTEX_BYTES
         {
             return Vec::new();
         }
@@ -310,11 +320,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             return Vec::new();
         };
 
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("mechalab-viewport-frame-vertices"),
-            contents: &self.draw_data.vertex_bytes,
-            usage: wgpu::BufferUsages::VERTEX,
-        });
+        queue.write_buffer(
+            &resources.mesh_vertex_buffer,
+            0,
+            &self.draw_data.vertex_bytes,
+        );
         let mut uniform_bytes = Vec::with_capacity(UNIFORM_BYTES as usize);
         for column in self.draw_data.view_projection {
             for value in column {
@@ -352,7 +362,12 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         });
         render_pass.set_pipeline(&resources.mesh_pipeline);
         render_pass.set_bind_group(0, &resources.mesh_uniform_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+        render_pass.set_vertex_buffer(
+            0,
+            resources
+                .mesh_vertex_buffer
+                .slice(0..expected_vertex_bytes as u64),
+        );
         render_pass.draw(0..self.draw_data.vertex_count, 0..1);
         Vec::new()
     }
