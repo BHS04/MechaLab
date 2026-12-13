@@ -1462,7 +1462,8 @@ mod tests {
 
         let ground_body = AssemblyBody::new("Ground body", ground_component.id, true);
         let moving_body = AssemblyBody::new("Assembly rigid body", moving_assembly.id, false);
-        let ground_frame = ReferenceFrame::new("Ground datum", ground_body.id, Transform::identity());
+        let ground_frame =
+            ReferenceFrame::new("Ground datum", ground_body.id, Transform::identity());
         let moving_frame =
             ReferenceFrame::new("Assembly datum", moving_body.id, Transform::identity());
         let joint = AssemblyJoint::new(
@@ -1474,7 +1475,9 @@ mod tests {
             moving_frame.id,
         );
         project.bodies.extend([ground_body, moving_body.clone()]);
-        project.reference_frames.extend([ground_frame, moving_frame]);
+        project
+            .reference_frames
+            .extend([ground_frame, moving_frame]);
         project.joints.push(joint.clone());
 
         let proposal = preview_mating_frame_correction(
@@ -1491,9 +1494,7 @@ mod tests {
             proposal.original_component_transform,
             moving_assembly.transform
         );
-        assert!(
-            (proposal.proposed_component_transform.position_m[0] + 0.015).abs() < 1.0e-12
-        );
+        assert!((proposal.proposed_component_transform.position_m[0] + 0.015).abs() < 1.0e-12);
         assert_eq!(
             proposal.affected_component_ids,
             vec![moving_assembly.id, child_part.id]
