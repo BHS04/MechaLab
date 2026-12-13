@@ -264,6 +264,9 @@ pub fn preview_mating_frame_correction(
         }
     })?;
 
+    let moving_component_world =
+        component_world_transform(moving_component.id, &components_by_id, &mut world_cache)?;
+
     // A body is often attached to a part nested inside an assembly. Correct
     // the nearest containing assembly as one rigid subassembly, preserving all
     // child-local placements; otherwise a mating correction would move only
