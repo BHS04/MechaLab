@@ -40,6 +40,8 @@
 #include <XCAFDoc_ColorType.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
+#include <UnitsMethods.hxx>
+#include <UnitsMethods_LengthUnit.hxx>
 
 #include <algorithm>
 #include <array>
@@ -856,7 +858,13 @@ int run_iges_helper(const std::string& input_path,
     }
     const IGESData_GlobalSection& global_section = model->GlobalSection();
     const auto unit_name = global_section.UnitName();
-    const double meters_per_unit = global_section.UnitValue();
+    // UnitValue is measured in the process' current OCCT Cascade length unit
+    // (millimeters by default), not inherently in meters. Convert that base
+    // unit to meters explicitly before persisting source-unit provenance.
+    const double meters_per_cascade_unit =
+        UnitsMethods::GetCasCadeLengthUnit(UnitsMethods_LengthUnit_Meter);
+    const double meters_per_unit =
+        global_section.UnitValue() * meters_per_cascade_unit;
     if (unit_name.IsNull() || !std::isfinite(meters_per_unit) || meters_per_unit <= 0.0) {
         std::fprintf(stderr, "IGES/XCAF helper: source global section has invalid unit metadata.\n");
         return 2;
