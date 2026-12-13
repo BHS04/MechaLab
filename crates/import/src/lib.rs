@@ -764,7 +764,7 @@ fn load_gltf_mesh_definition(
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| format!("glTF mesh {}", mesh.index()));
     let mut part_warnings = vec![
-        "glTF mesh materials, textures, skins, morph targets, and animations are not preserved in this import slice.".to_owned(),
+        "glTF per-primitive material assignments, metallic/roughness parameters, textures, UVs, skins, morph targets, and animations are not preserved; a uniform base-color factor may be carried as component appearance.".to_owned(),
     ];
     if primitive_count > 1 {
         part_warnings.push(format!(
