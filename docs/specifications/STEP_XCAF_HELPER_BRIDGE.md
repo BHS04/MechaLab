@@ -4,15 +4,15 @@
 
 ## Implemented native bridge
 
-The opt-in `step-xcaf-native-helper` feature now builds and embeds `mecha-step-xcaf-helper` using the system Open CASCADE development libraries. The native executable performs STEP reading, one XCAF document transfer, original source-file and transferred document-unit extraction, definition/occurrence traversal, definition-local tessellation, and bounded `MLXCAF01` framing. The Rust side stages the executable and exact source bytes privately, validates the source hash, decodes the frame, converts definition meshes and local translations into meters once, carries original file-unit contexts through `ImportResult`, extracts uniform XCAF definition-level surface/generic colors, and persists the colors on per-instance components in schema v6 when the user approves reconciliation.
+The opt-in `step-xcaf-native-helper` feature now builds and embeds `mecha-step-xcaf-helper` using the system Open CASCADE development libraries. The native executable performs STEP reading, one XCAF document transfer, original source-file and transferred document-unit extraction, definition/occurrence traversal, definition-local tessellation, analytic cylindrical-face extraction, and bounded `MLXCAF01` protocol-v3 framing. The Rust side stages the executable and exact source bytes privately, validates the source hash, decodes the frame, converts definition meshes and local translations into meters once, carries original file-unit contexts through `ImportResult`, extracts uniform XCAF definition-level surface/generic colors, and persists the colors on per-instance components in schema v6 when the user approves reconciliation.
 
-The helper is compiled and exercised by CI on Linux with OCCT development packages. The generated STEP acceptance fixture contains one assembly, one shared box definition, two separately placed occurrences, and a reusable nested subassembly instantiated twice. A separate generated IGES fixture verifies the IGES XCAF reader/writer path and global-section unit reporting. The generated test verifies the shared definition ID, distinct occurrence IDs, parent links, nested reusable-subassembly instances, local translations, a 90-degree instance rotation, millimeter-to-meter conversion, original source-file unit contexts, and UTF-8 names. The external FreeCAD-project assembly test exercises ten product definitions, one root, nine assembly-use occurrences, non-identity placements, AP214 unit provenance, mesh-to-definition mappings, and source style data. Additional native tests import an independently authored FreeCAD single-part STEP file and an externally authored Mayo IGES file, reject invalid STEP input, and reject source-digest mismatches. The IGES fixture asserts the units actually declared in its written global section rather than assuming the in-memory XCAF document unit. The complete Rust/desktop/native workflow passed on commit `4924691f3b47a0873e8026f9858abf6bc7fdf447`, including the native STEP and IGES fixtures and the desktop build with `step-xcaf-native-helper` enabled. Subsequent commits in this branch update documentation only; their CI runs are being rechecked.
+The helper is compiled and exercised by CI on Linux with OCCT development packages. The generated STEP acceptance fixture contains one assembly, one shared cylindrical definition, two separately placed occurrences, and a reusable nested subassembly instantiated twice. A separate generated IGES fixture verifies the IGES XCAF reader/writer path and global-section unit reporting. The generated test verifies the shared definition ID, distinct occurrence IDs, parent links, nested reusable-subassembly instances, local translations, a 90-degree instance rotation, millimeter-to-meter conversion, original source-file unit contexts, and UTF-8 names. The external FreeCAD-project assembly test exercises ten product definitions, one root, nine assembly-use occurrences, non-identity placements, AP214 unit provenance, mesh-to-definition mappings, and source style data. Additional native tests import an independently authored FreeCAD single-part STEP file and an externally authored Mayo IGES file, reject invalid STEP input, and reject source-digest mismatches. The IGES fixture asserts the units actually declared in its written global section rather than assuming the in-memory XCAF document unit. The complete Rust/desktop/native workflow passed on commit `4924691f3b47a0873e8026f9858abf6bc7fdf447`, including the native STEP and IGES fixtures and the desktop build with `step-xcaf-native-helper` enabled. Subsequent commits in this branch update documentation only; their CI runs are being rechecked.
 
 The native route is opt-in. A normal build does not link OCCT; `step-xcaf-native-helper` is Linux-only and requires compatible OCCT headers and libraries at build time. The existing geometry-only `step-import` feature is not removed.
 
 **Fidelity boundary:** this is still a tessellated mesh import, not editable B-rep or parametric CAD. Uniform definition-level sRGBA surface/generic color is preserved on component instances. Per-face/edge color, layer-derived colors, SHUO instance overrides, textures/visual materials, and source mates/constraints are not imported, and the helper reports snapshot completeness conservatively. XCAF definition/occurrence labels are snapshot-scoped provenance IDs, not persistent identities across source edits. The helper process boundary and source staging provide bounded execution and integrity checks, not an OS security sandbox against malicious same-user binaries.
 
-Default limits are 32 MiB manifest, 50,000 definitions, 250,000 occurrences, depth 512, 50,000 geometry records, 4 KiB record IDs, 128 MiB per mesh, and 512 MiB aggregate payload. The adapter consumes decoded geometry payloads one at a time to avoid retaining an additional full raw-payload copy throughout conversion.
+Default limits are 32 MiB manifest, 50,000 definitions, 250,000 occurrences, depth 512, 50,000 geometry records, 4,096 cylindrical features per definition, 50,000 cylindrical features per document, 4 KiB record IDs, 128 MiB per mesh, and 512 MiB aggregate payload. The adapter consumes decoded geometry payloads one at a time to avoid retaining an additional full raw-payload copy throughout conversion.
 
 No production default switch has been made: applications must opt into the native feature and install/package a compatible OCCT runtime. The remaining acceptance work is testing externally authored STEP and IGES files from multiple CAD systems, unusual/mixed units, large models, and more than one supported OCCT installation.
 
@@ -38,14 +38,14 @@ The helper returns a source-document manifest plus one mesh record for each geom
 
 The manifest contains:
 
-- protocol_version: integer version, currently 2.
+- protocol_version: integer version, currently 3.
 - source_document_sha256: hash of the exact original STEP bytes supplied to the helper.
 - backend: OCCT version, helper build ID and adapter version.
 - source_format: `step` or `iges`; step_schema is the detected AP203/AP214/AP242 identifier when available.
 - file_length_units: source unit names and conversion factors read from the STEP document.
 - document_length_unit: OCCT document/system unit used for transferred shapes.
 - coordinate_convention: source right-handed basis and explicit axis-conversion policy.
-- definitions: all referenced XCAF definitions, including assembly-only definitions; a uniform sRGB RGBA source surface/generic color may be supplied as `surface_color_rgba_srgb`.
+- definitions: all referenced XCAF definitions, including assembly-only definitions; a uniform sRGB RGBA source surface/generic color may be supplied as `surface_color_rgba_srgb`, and geometry-bearing part definitions may include bounded analytic `cylindrical_features`.
 - occurrences: one row per placed use, including root uses.
 - diagnostics: skipped/unresolved labels, unsupported data and warning codes.
 - geometry_records: exact mapping from a definition ID to one mesh-record ID.
@@ -62,9 +62,17 @@ A definition record contains:
 - geometry_record_id: optional exact reference to a local mesh record.
 - appearance_status: preserved, partially_preserved, not_supported or not_present.
 - source_label: diagnostic XCAF label path, not a stable UUID.
-- surface_color_rgba_srgb: optional uniform definition-level display color, normalized to sRGB channels; absent when no supported uniform color exists.
+- surface_color_rgba_srgb: optional uniform definition-level display color, normalized to sRGB channels; absent when no supported uniform color exists.\n- cylindrical_features: zero or more analytic cylinder-face descriptors in definition-local document units; each has an ephemeral face ID, axis origin/direction, radius, and finite axial interval.
 
 A definition may represent a compound with multiple solids. It remains one definition and one geometry record unless the downstream geometry abstraction explicitly supports multiple independently addressable bodies. Never split one source definition into fake occurrences based on the number of solids.
+
+### Analytic cylindrical feature record
+
+Protocol v3 optionally carries analytic cylindrical-face descriptors on each geometry-bearing part definition. The helper uses OCCT surface adaptors and includes the face's local placement transform. It emits only finite, trimmed cylindrical faces; unsupported or unbounded surfaces are skipped with diagnostics. Axis origin, radius, and axial interval are in the transferred document's length unit; direction is a unit vector. Rust converts all lengths to meters exactly once.
+
+A feature ID such as `face:17` is only an opaque token scoped to the exact source SHA-256 and definition. It is not stable across edits, re-exports, OCCT versions, or topology changes, and must never be used as a re-import identity key. The feature list is bounded to 4,096 entries per definition and 50,000 per document, in addition to the existing manifest and payload limits.
+
+The descriptors are evidence for the deterministic coaxial-cylinder candidate service in `mecha-kinematics`. They are not B-rep persistence, a complete topology graph, or proof of a mechanical connection. The desktop must transform definition-local features through each occurrence path and associate them with actual project component UUIDs before screening. No joint is created automatically.
 
 ### Occurrence record
 
