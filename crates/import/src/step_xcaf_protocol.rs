@@ -2380,6 +2380,123 @@ mod tests {
 
     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
     #[test]
+    fn bundled_native_helper_imports_external_freecad_project_assembly() {
+        const SOURCE: &[u8] =
+            include_bytes!("../tests/fixtures/external/freecad-sensor-assembly.step");
+        let source = temporary_source(SOURCE);
+        let (import, assembly) = import_xcaf_with_bundled_helper(
+            &source,
+            SOURCE.to_vec(),
+            "freecad-sensor-assembly.step",
+            std::time::Duration::from_secs(45),
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("native helper should import the external FreeCAD project assembly");
+
+        assert_eq!(import.source_bytes, SOURCE);
+        assert_eq!(import.source_sha256, crate::sha256_hex(SOURCE));
+        assert_eq!(import.format, mecha_domain::GeometryFormat::Step);
+        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
+        assert!(
+            import.source_file_length_units.iter().any(|unit| {
+                (unit.meters_per_unit - 0.001).abs() < 1.0e-12
+            }),
+            "the external assembly's original millimeter units must be retained: {:?}",
+            import.source_file_length_units
+        );
+
+        // The source contains ten PRODUCT_DEFINITION records and nine
+        // NEXT_ASSEMBLY_USAGE_OCCURRENCE links: one root plus nine placed uses.
+        assert_eq!(assembly.definitions.len(), 10);
+        assert_eq!(assembly.occurrences.len(), 10);
+        let roots: Vec<_> = assembly
+            .occurrences
+            .iter()
+            .filter(|occurrence| occurrence.parent_occurrence_id.is_none())
+            .collect();
+        assert_eq!(roots.len(), 1);
+        let children: Vec<_> = assembly
+            .occurrences
+            .iter()
+            .filter(|occurrence| occurrence.parent_occurrence_id.is_some())
+            .collect();
+        assert_eq!(children.len(), 9);
+
+        let definition_ids: std::collections::HashSet<_> = assembly
+            .definitions
+            .iter()
+            .map(|definition| definition.source_id.as_str())
+            .collect();
+        assert_eq!(definition_ids.len(), assembly.definitions.len());
+        let occurrence_ids: std::collections::HashSet<_> = assembly
+            .occurrences
+            .iter()
+            .map(|occurrence| occurrence.source_id.as_str())
+            .collect();
+        assert_eq!(occurrence_ids.len(), assembly.occurrences.len());
+        assert!(
+            assembly.occurrences.iter().all(|occurrence| {
+                definition_ids.contains(occurrence.definition_id.as_str())
+                    && !occurrence.name.trim().is_empty()
+                    && occurrence.transform.position_m.iter().all(|value| value.is_finite())
+                    && occurrence
+                        .transform
+                        .rotation_xyzw
+                        .iter()
+                        .all(|value| value.is_finite())
+                    && occurrence.transform.scale == [1.0, 1.0, 1.0]
+            }),
+            "every occurrence must retain a valid definition reference, name and rigid placement"
+        );
+        assert!(
+            children.iter().any(|occurrence| {
+                occurrence
+                    .transform
+                    .position_m
+                    .iter()
+                    .any(|coordinate| coordinate.abs() > 1.0e-6)
+            }),
+            "the external assembly must retain non-identity component placements"
+        );
+
+        let part_definitions: Vec<_> = assembly
+            .definitions
+            .iter()
+            .filter(|definition| {
+                definition.kind == crate::ImportedDefinitionKind::Part
+            })
+            .collect();
+        assert!(!part_definitions.is_empty());
+        let mapped_geometry: std::collections::HashSet<_> = part_definitions
+            .iter()
+            .filter_map(|definition| definition.geometry_part_index)
+            .collect();
+        assert_eq!(mapped_geometry.len(), import.parts.len());
+        assert!(
+            !import.parts.is_empty(),
+            "the external assembly must produce definition-local mesh geometry"
+        );
+        assert!(
+            import.parts.iter().all(|part| {
+                part.vertex_count > 0
+                    && part.index_count > 0
+                    && part.mesh_bytes.starts_with(MESH_MAGIC)
+            }),
+            "all mapped part definitions must produce canonical meshes"
+        );
+        assert!(
+            assembly
+                .definitions
+                .iter()
+                .any(|definition| definition.appearance.is_some()),
+            "the external AP214 assembly includes style data that should be surfaced when OCCT maps it to XCAF colors"
+        );
+
+        std::fs::remove_file(source).expect("remove external assembly source copy");
+    }
+
+    #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+    #[test]
     fn bundled_native_helper_rejects_a_mismatched_source_digest() {
         const HELPER_BYTES: &[u8] = include_bytes!(env!("MECHALAB_STEP_XCAF_HELPER"));
         let helper = StagedStepHelper::create(HELPER_BYTES).expect("stage native helper");
