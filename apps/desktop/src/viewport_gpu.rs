@@ -26,8 +26,7 @@ pub struct GpuViewportRenderer;
 
 impl GpuViewportRenderer {
     pub fn new(render_state: &egui_wgpu::RenderState) -> Self {
-        let resources =
-            GpuViewportResources::new(&render_state.device, render_state.target_format);
+        let resources = GpuViewportResources::new(&render_state.device, render_state.target_format);
         render_state
             .renderer
             .write()
