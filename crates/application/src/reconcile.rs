@@ -1353,6 +1353,7 @@ fn apply_reconciliation_preview_internal(
                 };
                 component.geometry_asset_id = Some(asset.id);
                 component.transform = entry.incoming_transform.clone();
+                component.appearance = definition.appearance;
                 let asset_record = if project
                     .geometry_assets
                     .iter()
@@ -1402,6 +1403,7 @@ fn apply_reconciliation_preview_internal(
                         let mut component =
                             Component::assembly(component_name, entry.incoming_transform.clone());
                         component.parent_component_id = parent_component_id;
+                        component.appearance = definition.appearance;
                         let component_id = component.id;
                         commands.push(DocumentCommand::AddComponent {
                             component: component.clone(),
@@ -1462,6 +1464,7 @@ fn apply_reconciliation_preview_internal(
                             entry.incoming_transform.clone(),
                         );
                         component.parent_component_id = parent_component_id;
+                        component.appearance = definition.appearance;
                         let body = AssemblyBody::new(
                             format!("{component_name} body"),
                             component.id,
