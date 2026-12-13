@@ -1944,6 +1944,354 @@ pub fn recover_project_transactions(path: &Path) -> Result<usize, ProjectError> 
     recover_project_transactions_locked(path)
 }
 
+fn import_transaction_directory(manifest_path: &Path) -> PathBuf {
+    asset_store_path(manifest_path).join("import-transactions")
+}
+
+fn import_transaction_path(manifest_path: &Path, transaction_id: Uuid) -> PathBuf {
+    import_transaction_directory(manifest_path).join(format!("{transaction_id}.json"))
+}
+
+fn unix_time_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
+}
+
+fn valid_import_source_file_name(value: &str) -> bool {
+    use std::path::Component;
+    !value.trim().is_empty()
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains(char::from(92))
+        && matches!(
+            Path::new(value).components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(_)]
+        )
+}
+
+fn validate_import_transaction_record(
+    journal_path: &Path,
+    record: &ImportTransactionRecord,
+) -> Result<(), ProjectError> {
+    if record.schema_version != 1
+        || !valid_import_source_file_name(&record.source_file_name)
+        || !is_sha256(&record.source_sha256)
+        || record.source_byte_length == 0
+        || record.source_byte_length > 512 * 1024 * 1024
+        || record.created_at_unix_ms == 0
+        || record.updated_at_unix_ms < record.created_at_unix_ms
+        || record.detail.as_ref().is_some_and(|detail| detail.len() > 4096)
+    {
+        return Err(ProjectError::InvalidProject(format!(
+            "import transaction journal {} contains invalid metadata",
+            journal_path.display()
+        )));
+    }
+    let expected_name = format!("{}.json", record.transaction_id);
+    if journal_path.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str()) {
+        return Err(ProjectError::InvalidProject(format!(
+            "import transaction journal {} has a mismatched filename",
+            journal_path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn read_import_transactions_locked(
+    manifest_path: &Path,
+) -> Result<Vec<(PathBuf, ImportTransactionRecord)>, ProjectError> {
+    let directory = import_transaction_directory(manifest_path);
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(io_error(&directory, source)),
+    };
+    let mut records = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| io_error(&directory, source))?;
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&path).map_err(|source| io_error(&path, source))?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.len() > 64 * 1024
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "import transaction journal {} is not a small regular file",
+                path.display()
+            )));
+        }
+        let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
+        if bytes.len() as u64 != metadata.len() {
+            return Err(ProjectError::InvalidProject(format!(
+                "import transaction journal {} changed while being read",
+                path.display()
+            )));
+        }
+        let record: ImportTransactionRecord = serde_json::from_slice(&bytes)?;
+        validate_import_transaction_record(&path, &record)?;
+        if path.parent() != Some(directory.as_path()) {
+            return Err(ProjectError::InvalidProject(
+                "import transaction journal escaped its transaction directory".to_owned(),
+            ));
+        }
+        records.push((path, record));
+    }
+    records.sort_by(|left, right| left.1.created_at_unix_ms.cmp(&right.1.created_at_unix_ms));
+    Ok(records)
+}
+
+fn write_import_transaction_atomic(
+    path: &Path,
+    record: &ImportTransactionRecord,
+) -> Result<(), ProjectError> {
+    let parent = path.parent().ok_or_else(|| {
+        ProjectError::InvalidProject("import transaction journal has no parent".to_owned())
+    })?;
+    fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+    validate_import_transaction_record(path, record)?;
+    let bytes = serde_json::to_vec_pretty(record)?;
+    if bytes.len() > 64 * 1024 {
+        return Err(ProjectError::InvalidProject(
+            "import transaction journal exceeds 64 KiB".to_owned(),
+        ));
+    }
+    let mut temporary_name = path.as_os_str().to_owned();
+    temporary_name.push(format!(".{}.tmp", Uuid::new_v4()));
+    let temporary = PathBuf::from(temporary_name);
+    let result = (|| -> Result<(), ProjectError> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|source| io_error(&temporary, source))?;
+        file.write_all(&bytes).map_err(|source| io_error(&temporary, source))?;
+        file.sync_all().map_err(|source| io_error(&temporary, source))?;
+        fs::rename(&temporary, path).map_err(|source| io_error(path, source))?;
+        sync_directory(parent)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn import_stage_transition_is_valid(
+    current: ImportTransactionStage,
+    next: ImportTransactionStage,
+) -> bool {
+    use ImportTransactionStage as Stage;
+    current == next
+        || matches!(
+            (current, next),
+            (Stage::Preparing, Stage::Parsing | Stage::Failed | Stage::Cancelled | Stage::Interrupted)
+                | (Stage::Parsing, Stage::AwaitingApproval | Stage::Failed | Stage::Cancelled | Stage::Interrupted)
+                | (Stage::AwaitingApproval, Stage::AppliedUnsaved | Stage::Failed | Stage::Cancelled | Stage::Interrupted)
+                | (Stage::AppliedUnsaved, Stage::Committed | Stage::Failed | Stage::Cancelled | Stage::Interrupted)
+                | (Stage::Interrupted, Stage::Parsing | Stage::Failed | Stage::Cancelled)
+        )
+}
+
+/// Persist the exact source snapshot and create an independent import-progress
+/// record. The record is synced before the content-addressed snapshot is
+/// published, so a crash can leave a detectable incomplete import but cannot
+/// leave an untracked parser snapshot.
+pub fn begin_import_transaction(
+    manifest_path: &Path,
+    source_file_name: &str,
+    source_snapshot: &AssetObject,
+) -> Result<ImportTransactionRecord, ProjectError> {
+    if !valid_import_source_file_name(source_file_name) {
+        return Err(ProjectError::InvalidProject(
+            "import source filename must be a basename".to_owned(),
+        ));
+    }
+    let actual = sha256_hex(&source_snapshot.bytes);
+    if !is_sha256(&source_snapshot.sha256) || actual != source_snapshot.sha256 {
+        return Err(ProjectError::AssetHashMismatch {
+            expected: source_snapshot.sha256.clone(),
+            actual,
+        });
+    }
+    if source_snapshot.bytes.is_empty() || source_snapshot.bytes.len() as u64 > 512 * 1024 * 1024 {
+        return Err(ProjectError::InvalidProject(
+            "import source snapshot is empty or exceeds 512 MiB".to_owned(),
+        ));
+    }
+
+    let _lock = ProjectWriteLock::acquire(manifest_path)?;
+    recover_project_transactions_locked(manifest_path)?;
+    let now = unix_time_ms().max(1);
+    let record = ImportTransactionRecord {
+        schema_version: 1,
+        transaction_id: Uuid::new_v4(),
+        source_file_name: source_file_name.to_owned(),
+        source_sha256: source_snapshot.sha256.clone(),
+        source_byte_length: source_snapshot.bytes.len() as u64,
+        stage: ImportTransactionStage::Preparing,
+        created_at_unix_ms: now,
+        updated_at_unix_ms: now,
+        detail: None,
+    };
+    let journal_path = import_transaction_path(manifest_path, record.transaction_id);
+    write_import_transaction_atomic(&journal_path, &record)?;
+    write_object(&asset_store_path(manifest_path), source_snapshot)?;
+    let mut record = record;
+    record.stage = ImportTransactionStage::Parsing;
+    record.updated_at_unix_ms = unix_time_ms().max(record.updated_at_unix_ms);
+    write_import_transaction_atomic(&journal_path, &record)?;
+    Ok(record)
+}
+
+/// Update a durable import transaction after a parser or reconciliation state
+/// transition. Invalid/terminal transitions are rejected.
+pub fn update_import_transaction(
+    manifest_path: &Path,
+    transaction_id: Uuid,
+    next_stage: ImportTransactionStage,
+    detail: Option<String>,
+) -> Result<ImportTransactionRecord, ProjectError> {
+    if detail.as_ref().is_some_and(|text| text.len() > 4096) {
+        return Err(ProjectError::InvalidProject(
+            "import transaction detail exceeds 4096 bytes".to_owned(),
+        ));
+    }
+    let _lock = ProjectWriteLock::acquire(manifest_path)?;
+    let path = import_transaction_path(manifest_path, transaction_id);
+    let metadata = fs::symlink_metadata(&path).map_err(|source| io_error(&path, source))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 64 * 1024 {
+        return Err(ProjectError::InvalidProject(
+            "import transaction journal is not a regular bounded file".to_owned(),
+        ));
+    }
+    let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
+    let mut record: ImportTransactionRecord = serde_json::from_slice(&bytes)?;
+    validate_import_transaction_record(&path, &record)?;
+    if !import_stage_transition_is_valid(record.stage, next_stage) {
+        return Err(ProjectError::InvalidProject(format!(
+            "invalid import transaction stage transition: {:?} -> {:?}",
+            record.stage, next_stage
+        )));
+    }
+    record.stage = next_stage;
+    record.updated_at_unix_ms = unix_time_ms().max(record.updated_at_unix_ms);
+    record.detail = detail;
+    write_import_transaction_atomic(&path, &record)?;
+    Ok(record)
+}
+
+/// Read and hash-verify the immutable source snapshot retained for a parser
+/// transaction. The caller can use it to offer retry after an interrupted parse.
+pub fn read_import_transaction_snapshot(
+    manifest_path: &Path,
+    transaction_id: Uuid,
+) -> Result<AssetObject, ProjectError> {
+    let _lock = ProjectWriteLock::acquire(manifest_path)?;
+    let path = import_transaction_path(manifest_path, transaction_id);
+    let metadata = fs::symlink_metadata(&path).map_err(|source| io_error(&path, source))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 64 * 1024 {
+        return Err(ProjectError::InvalidProject(
+            "import transaction journal is not a regular bounded file".to_owned(),
+        ));
+    }
+    let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
+    let record: ImportTransactionRecord = serde_json::from_slice(&bytes)?;
+    validate_import_transaction_record(&path, &record)?;
+    read_verified_object(
+        &asset_store_path(manifest_path),
+        &record.source_sha256,
+        record.source_byte_length,
+    )
+}
+
+/// Mark unfinished parser/review transactions as interrupted after process
+/// restart. If an AppliedUnsaved source is already referenced by the committed
+/// manifest, recovery recognizes it as committed instead of reporting a false
+/// interrupted import.
+pub fn recover_import_transactions(
+    manifest_path: &Path,
+) -> Result<Vec<ImportTransactionRecord>, ProjectError> {
+    let _lock = ProjectWriteLock::acquire(manifest_path)?;
+    recover_project_transactions_locked(manifest_path)?;
+    let referenced: HashSet<String> = match load_manifest_without_recovery(manifest_path) {
+        Ok(project) => project_object_references(&project)
+            .into_iter()
+            .map(|object| object.sha256)
+            .collect(),
+        Err(error) if matches!(error, ProjectError::Io { .. }) => HashSet::new(),
+        Err(error) => return Err(error),
+    };
+    let records = read_import_transactions_locked(manifest_path)?;
+    let mut recovered = Vec::with_capacity(records.len());
+    for (path, mut record) in records {
+        let has_source_snapshot =
+            verify_object(&asset_store_path(manifest_path), &record.source_sha256, record.source_byte_length)
+                .is_ok();
+        let next_stage = if record.stage == ImportTransactionStage::AppliedUnsaved
+            && referenced.contains(&record.source_sha256)
+            && has_source_snapshot
+        {
+            Some(ImportTransactionStage::Committed)
+        } else if matches!(
+            record.stage,
+            ImportTransactionStage::Preparing
+                | ImportTransactionStage::Parsing
+                | ImportTransactionStage::AwaitingApproval
+                | ImportTransactionStage::AppliedUnsaved
+        ) {
+            Some(if has_source_snapshot {
+                ImportTransactionStage::Interrupted
+            } else {
+                ImportTransactionStage::Failed
+            })
+        } else {
+            None
+        };
+        if let Some(stage) = next_stage {
+            record.stage = stage;
+            record.updated_at_unix_ms = unix_time_ms().max(record.updated_at_unix_ms);
+            record.detail = Some(match stage {
+                ImportTransactionStage::Committed => {
+                    "Import source is referenced by the committed project manifest.".to_owned()
+                }
+                ImportTransactionStage::Interrupted => {
+                    "The application stopped before import approval was saved. The exact source snapshot is retained for retry.".to_owned()
+                }
+                _ => "The parser source snapshot is missing or failed integrity verification.".to_owned(),
+            });
+            write_import_transaction_atomic(&path, &record)?;
+        }
+        recovered.push(record);
+    }
+    Ok(recovered)
+}
+
+/// Remove a transaction record after the user has discarded it or after its
+/// committed source is safely represented by the project manifest. The source
+/// object is left for explicit, hash-verified sidecar collection.
+pub fn remove_import_transaction(
+    manifest_path: &Path,
+    transaction_id: Uuid,
+) -> Result<(), ProjectError> {
+    let _lock = ProjectWriteLock::acquire(manifest_path)?;
+    let path = import_transaction_path(manifest_path, transaction_id);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io_error(&path, source)),
+    }
+    if let Some(parent) = path.parent() {
+        sync_directory(parent)?;
+    }
+    Ok(())
+}
+
 /// Load one referenced geometry mesh object from the project's content-addressed
 /// sidecar. The project lock is held for lookup and read, the asset ID must be
 /// present in the current manifest, and the returned bytes are re-hashed before
