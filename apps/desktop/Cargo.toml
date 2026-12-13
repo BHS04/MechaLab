@@ -16,6 +16,7 @@ mecha-domain = { path = "../../crates/domain" }
 mecha-kinematics = { path = "../../crates/kinematics" }
 mecha-import = { path = "../../crates/import" }
 mecha-project = { path = "../../crates/project" }
+sha2.workspace = true
 rfd.workspace = true
 uuid.workspace = true
 
