@@ -755,11 +755,7 @@ struct OccurrenceBuilder<'a> {
 }
 
 impl OccurrenceBuilder<'_> {
-    fn append(
-        &mut self,
-        seed: OccurrenceSeed,
-        depth: usize,
-    ) -> Result<(), ImportError> {
+    fn append(&mut self, seed: OccurrenceSeed, depth: usize) -> Result<(), ImportError> {
         if depth > MAX_HIERARCHY_DEPTH || self.occurrences.len() >= MAX_OCCURRENCES {
             return Err(ImportError::MeshTooLarge);
         }
