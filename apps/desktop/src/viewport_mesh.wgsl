@@ -62,3 +62,9 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         input.color_srgba.a
     );
 }
+@fragment
+fn fs_pick() -> @location(0) u32 {
+    // Zero is reserved for the cleared background. The CPU maps IDs 1..N
+    // back to stable component UUIDs for this specific draw submission.
+    return u32(uniforms.flags.z);
+}
