@@ -69,7 +69,7 @@ Achievements:
 - [x] Add optional Open CASCADE STEP import for Linux builds with the `step-import` feature and native OCCT dependencies.
 - [x] Add opt-in IGES import through the native OCCT/XCAF helper, retaining IGES global-section units separately from transferred XCAF document units.
 - [x] Add 3MF Core package import with model-unit conversion, reusable object geometry, build/component hierarchy, local transforms, and validated uniform base-material appearance.
-- [x] Add an initial bounded interactive mesh inspection viewport with nested SI transforms, per-face display appearance, camera controls, lazy verified sidecar loading, and bounded display LOD/cache/frame budgets. This is a CPU-projected egui preview, not a depth-buffered CAD renderer.
+- [x] Add an initial bounded interactive mesh inspection viewport with nested SI transforms, per-face display appearance, camera controls, approximate component picking, lazy verified sidecar loading, and bounded display LOD/cache/frame budgets. This is a CPU-projected egui preview, not a depth-buffered CAD renderer.
 - [ ] Add a dedicated depth-buffered WGPU mesh pipeline, GPU resource cache, frustum culling, component/topology picking, and measured frame/memory baselines; see [viewport rendering specification](docs/specifications/VIEWPORT_RENDERING.md).
 - [ ] Add DXF, Parasolid, URDF/SDF, and verified native source-application adapters.
 - [x] Preserve STEP and IGES XCAF source hierarchy where present, reusable definitions, distinct occurrence identities, names, local placements, and definition-local mesh geometry through the opt-in native helper; materialize them as parented project components with lineage mappings.
