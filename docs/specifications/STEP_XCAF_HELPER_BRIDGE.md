@@ -4,13 +4,13 @@
 
 ## Implemented native bridge
 
-The opt-in `step-xcaf-native-helper` feature now builds and embeds `mecha-step-xcaf-helper` using the system Open CASCADE development libraries. The native executable performs STEP reading, one XCAF document transfer, original source-file and transferred document-unit extraction, definition/occurrence traversal, definition-local tessellation, and bounded `MLXCAF01` framing. The Rust side stages the executable and exact source bytes privately, validates the source hash, decodes the frame, converts definition meshes and local translations into meters once, carries original file-unit contexts through `ImportResult`, and persists them in schema v5 `ImportLineage` when the user approves reconciliation.
+The opt-in `step-xcaf-native-helper` feature now builds and embeds `mecha-step-xcaf-helper` using the system Open CASCADE development libraries. The native executable performs STEP reading, one XCAF document transfer, original source-file and transferred document-unit extraction, definition/occurrence traversal, definition-local tessellation, and bounded `MLXCAF01` framing. The Rust side stages the executable and exact source bytes privately, validates the source hash, decodes the frame, converts definition meshes and local translations into meters once, carries original file-unit contexts through `ImportResult`, extracts uniform XCAF definition-level surface/generic colors, and persists the colors on per-instance components in schema v6 when the user approves reconciliation.
 
 The helper is compiled and exercised by CI on Linux with OCCT development packages. The generated STEP acceptance fixture contains one assembly, one shared box definition, two separately placed occurrences, and a reusable nested subassembly instantiated twice. A separate generated IGES fixture verifies the IGES XCAF reader/writer path and global-section unit reporting. The test verifies the shared definition ID, distinct occurrence IDs, parent links, nested reusable-subassembly instances, local translations, a 90-degree instance rotation, millimeter-to-meter conversion, original source-file unit contexts, and UTF-8 names. Additional native tests import an independently authored FreeCAD STEP part, reject invalid STEP input, and reject source-digest mismatches. The IGES fixture asserts the units actually declared in its written global section rather than assuming the in-memory XCAF document unit. The complete Rust/desktop/native workflow passed on commit `4924691f3b47a0873e8026f9858abf6bc7fdf447`, including the native STEP and IGES fixtures and the desktop build with `step-xcaf-native-helper` enabled. Subsequent commits in this branch update documentation only; their CI runs are being rechecked.
 
 The native route is opt-in. A normal build does not link OCCT; `step-xcaf-native-helper` is Linux-only and requires compatible OCCT headers and libraries at build time. The existing geometry-only `step-import` feature is not removed.
 
-**Fidelity boundary:** this is still a tessellated mesh import, not editable B-rep or parametric CAD. Appearance/color data is not yet emitted, source mates/constraints are not imported, and the helper reports snapshot completeness conservatively. XCAF definition/occurrence labels are snapshot-scoped provenance IDs, not persistent identities across source edits. The helper process boundary and source staging provide bounded execution and integrity checks, not an OS security sandbox against malicious same-user binaries.
+**Fidelity boundary:** this is still a tessellated mesh import, not editable B-rep or parametric CAD. Uniform definition-level sRGBA surface/generic color is preserved on component instances. Per-face/edge color, layer-derived colors, SHUO instance overrides, textures/visual materials, and source mates/constraints are not imported, and the helper reports snapshot completeness conservatively. XCAF definition/occurrence labels are snapshot-scoped provenance IDs, not persistent identities across source edits. The helper process boundary and source staging provide bounded execution and integrity checks, not an OS security sandbox against malicious same-user binaries.
 
 Default limits are 32 MiB manifest, 50,000 definitions, 250,000 occurrences, depth 512, 50,000 geometry records, 4 KiB record IDs, 128 MiB per mesh, and 512 MiB aggregate payload. The adapter consumes decoded geometry payloads one at a time to avoid retaining an additional full raw-payload copy throughout conversion.
 
@@ -100,7 +100,7 @@ A geometry record contains:
 
 The geometry is meshed from the definition shape before instance placements are applied. The mesh record must not contain any occurrence transform. If the helper cannot produce local-coordinate geometry for a definition, that definition is returned without a geometry record and receives a diagnostic; the bridge must not attach another definition's mesh.
 
-The present geometry asset format has no face/vertex appearance channels. The first bridge implementation may report colors as not retained in MechaLab, but it must preserve color-presence diagnostics. A separate mesh/appearance format revision is required before claiming face-color retention.
+The component model now stores a uniform display color independently of the shared geometry asset. Face/vertex appearance channels are still absent. The helper must not collapse differing face colors or layer/instance overrides into a false uniform component color; future face-color support requires a versioned mesh/appearance payload and explicit precedence rules.
 
 ## Proposed wire framing
 
@@ -169,7 +169,7 @@ Before switching the production STEP path:
 - Verify local-to-parent transforms and composed world transforms against known expected coordinates, including rotations and nested placements.
 - Verify source-unit handling with millimeter and non-millimeter fixtures and prove conversion occurs once.
 - Verify XCAF source label IDs produce unique definitions and occurrences for the same source file.
-- Verify colors/names are either preserved or explicitly reported as not retained.
+- Verify uniform definition-level colors are preserved on component instances and all unsupported face/layer/instance appearance is reported as not retained.
 - Verify timeout, cancellation, child crash, malformed input and each resource bound.
 - Run all fixture tests with the exact CI OCCT version and at least one supported system Open CASCADE installation.
 
