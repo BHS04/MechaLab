@@ -37,7 +37,8 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 - Bounded CPU mesh inspection and WGPU depth-buffered rendering with shared definition-local GPU buffers, nested transforms, face appearance, per-instance overrides, selection highlighting, deterministic LOD, projected-AABB culling, and bounded LRU caching.
 - WGPU component picking uses an optional `R32Uint` ID pass against the scene depth buffer. The ID pass is dispatched only on click and scissored to the clicked pixel; a single pixel is copied into a 256-byte-aligned readback buffer and mapped asynchronously after the copy frame is submitted. There is no per-frame readback or synchronous device wait.
 - Per-draw integer IDs map back to stable component UUIDs for the exact submitted instance list. Rapid clicks retain the latest queued request, stale generations cannot overwrite newer intent, empty-space clicks clear selection, and delayed results for deleted components are ignored.
-- CPU screen-space component picking remains the fallback when integer ID rendering is unavailable. The non-WGPU preview is capped at 50,000 display triangles per frame, while the WGPU scene budget remains 250,000. These are display limits only; imported/source geometry is retained.
+- CPU screen-space component picking remains the fallback when integer ID rendering is unavailable. Software WGPU adapters reported as `DeviceType::Cpu` skip the custom depth/ID renderer and use the bounded CPU preview; integrated GPUs retain the WGPU path.
+- The non-WGPU/software-adapter preview is capped at 50,000 display triangles per frame, while the WGPU scene budget remains 250,000. These are display limits only; imported/source geometry is retained.
 - Selection is component/display-mesh level only; sampled display triangles are not persistent B-rep face/edge/vertex topology.
 
 ## Next implementation priorities
