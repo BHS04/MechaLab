@@ -404,7 +404,9 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         1 => migrate_v5_value(migrate_v4_value(migrate_v3_value(migrate_v2_value(
             migrate_v1_value(value)?,
         )?)?)?)?,
-        2 => migrate_v5_value(migrate_v4_value(migrate_v3_value(migrate_v2_value(value)?)?)?)?,
+        2 => migrate_v5_value(migrate_v4_value(migrate_v3_value(migrate_v2_value(
+            value,
+        )?)?)?)?,
         3 => migrate_v5_value(migrate_v4_value(migrate_v3_value(value)?)?)?,
         4 => migrate_v5_value(migrate_v4_value(value)?)?,
         5 => migrate_v5_value(value)?,
