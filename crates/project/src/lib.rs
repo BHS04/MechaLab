@@ -2746,7 +2746,7 @@ mod tests {
                 .source_file_length_units
                 .is_empty()
         );
-        validate_project(&project).expect("migrated schema v7 project validates");
+        validate_project(&project).expect("migrated schema v8 project validates");
     }
 
     #[test]
@@ -2778,6 +2778,106 @@ mod tests {
     }
 
     #[test]
+    fn geometry_asset_rejects_invalid_or_overlapping_face_appearance_ranges() {
+        let (mut asset, _) = asset_fixture();
+        asset.face_appearances = vec![mecha_domain::GeometryFaceAppearance {
+            source_id: "face:1".to_owned(),
+            first_index: 0,
+            index_count: 3,
+            base_color_srgba: [1.0, 0.0, 0.0, 1.0],
+        }];
+        let component = Component::imported_part("Part", asset.id, Transform::identity());
+        let mut project = ProjectDocument::new("Face appearance validation");
+        project.components.push(component);
+        project.geometry_assets.push(asset);
+        validate_project(&project).expect("valid face appearance range should validate");
+
+        project.geometry_assets[0].face_appearances[0].base_color_srgba[1] = f32::NAN;
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("invalid, overlapping, or duplicate face appearance")
+        ));
+
+        project.geometry_assets[0].face_appearances[0].base_color_srgba = [1.0, 0.0, 0.0, 1.0];
+        project.geometry_assets[0].face_appearances[0].first_index = 1;
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("invalid, overlapping, or duplicate face appearance")
+        ));
+
+        project.geometry_assets[0].face_appearances[0].first_index = 0;
+        project.geometry_assets[0].face_appearances.push(
+            mecha_domain::GeometryFaceAppearance {
+                source_id: "face:2".to_owned(),
+                first_index: 0,
+                index_count: 3,
+                base_color_srgba: [0.0, 1.0, 0.0, 1.0],
+            },
+        );
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("invalid, overlapping, or duplicate face appearance")
+        ));
+    }
+
+    #[test]
+    fn v7_migration_adds_empty_face_appearances_without_changing_asset_identity() {
+        let (asset, _) = asset_fixture();
+        let asset_id = asset.id;
+        let source_hash = asset.source_sha256.clone();
+        let mesh_hash = asset.mesh_sha256.clone();
+        let mut project = ProjectDocument::new("Legacy schema v7 asset");
+        let component = Component::imported_part("Legacy part", asset_id, Transform::identity());
+        project.components.push(component);
+        project.geometry_assets.push(asset);
+        project.schema_version = 7;
+
+        let mut value = serde_json::to_value(&project).expect("serialize schema-v7 fixture");
+        value["schema_version"] = Value::from(7);
+        let assets = value["geometry_assets"]
+            .as_array_mut()
+            .expect("geometry asset array");
+        for asset in assets {
+            asset
+                .as_object_mut()
+                .expect("geometry asset object")
+                .remove("face_appearances");
+        }
+
+        let contents = serde_json::to_string(&value).expect("encode schema-v7 manifest");
+        let migrated = deserialize_project(&contents).expect("migrate schema v7");
+        assert_eq!(migrated.schema_version, 8);
+        assert_eq!(migrated.geometry_assets[0].id, asset_id);
+        assert_eq!(migrated.geometry_assets[0].source_sha256, source_hash);
+        assert_eq!(migrated.geometry_assets[0].mesh_sha256, mesh_hash);
+        assert!(
+            migrated.geometry_assets[0].face_appearances.is_empty(),
+            "schema-v7 migration must not invent source face styles"
+        );
+        validate_project(&migrated).expect("migrated schema-v8 project validates");
+    }
+
+    #[test]
+    fn v7_migration_rejects_schema_v8_face_appearance_fields() {
+        let (asset, _) = asset_fixture();
+        let mut project = ProjectDocument::new("Invalid schema v7");
+        let component = Component::imported_part("Part", asset.id, Transform::identity());
+        project.components.push(component);
+        project.geometry_assets.push(asset);
+        project.schema_version = 7;
+
+        let contents = serde_json::to_string(&project).expect("encode fixture");
+        assert!(matches!(
+            deserialize_project(&contents),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("schema v7 geometry asset contains an unknown field")
+        ));
+    }
+
+    #[test]
     fn v6_migration_adds_empty_analytic_features_without_changing_asset_identity() {
         let (asset, _) = asset_fixture();
         let asset_id = asset.id;
@@ -2802,7 +2902,7 @@ mod tests {
 
         let contents = serde_json::to_string(&value).expect("encode schema-v6 manifest");
         let migrated = deserialize_project(&contents).expect("migrate schema v6");
-        assert_eq!(migrated.schema_version, 7);
+        assert_eq!(migrated.schema_version, 8);
         assert_eq!(migrated.project_id, project.project_id);
         assert_eq!(migrated.components[0].id, component_id);
         assert_eq!(migrated.components[0].geometry_asset_id, Some(asset_id));
