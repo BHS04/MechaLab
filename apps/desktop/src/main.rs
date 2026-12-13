@@ -1551,7 +1551,14 @@ impl MechaLabApp {
 
                     match result {
                         Ok((asset, object)) => {
+                            let referenced_by_component = self
+                                .session
+                                .document()
+                                .components
+                                .iter()
+                                .any(|component| component.geometry_asset_id == Some(asset_id));
                             let still_current = request_is_current
+                                && referenced_by_component
                                 && asset.mesh_sha256 == requested_mesh_sha256
                                 && self
                                     .session
@@ -2826,6 +2833,16 @@ impl MechaLabApp {
 
     fn ensure_viewport_meshes(&mut self) {
         let document = self.session.document();
+        let referenced_asset_ids: HashSet<Uuid> = document
+            .components
+            .iter()
+            .filter_map(|component| component.geometry_asset_id)
+            .collect();
+        self.viewport_mesh_cache
+            .retain(|asset_id, _| referenced_asset_ids.contains(asset_id));
+        self.viewport_mesh_requested
+            .retain(|asset_id, _| referenced_asset_ids.contains(asset_id));
+
         let mut required_assets: Vec<GeometryAsset> = document
             .components
             .iter()
