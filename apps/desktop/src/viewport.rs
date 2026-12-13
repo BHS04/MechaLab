@@ -168,7 +168,6 @@ impl ViewportMesh {
     }
 }
 
-
 fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, String> {
     let slice = bytes
         .get(offset..offset + 8)
@@ -184,9 +183,11 @@ fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, String> {
     let slice = bytes
         .get(offset..offset + 4)
         .ok_or_else(|| "mesh index payload is truncated".to_owned())?;
-    Ok(u32::from_le_bytes(slice.try_into().map_err(|_| {
-        "mesh index payload is truncated".to_owned()
-    })?))
+    Ok(u32::from_le_bytes(
+        slice
+            .try_into()
+            .map_err(|_| "mesh index payload is truncated".to_owned())?,
+    ))
 }
 
 fn read_f32(bytes: &[u8], offset: usize) -> Result<f32, String> {
@@ -300,7 +301,8 @@ pub fn draw(
             continue;
         }
 
-        source_triangle_count = source_triangle_count.saturating_add(mesh.source_triangle_count());
+        source_triangle_count =
+            source_triangle_count.saturating_add(mesh.source_triangle_count());
         if remaining_budget == 0 {
             continue;
         }
@@ -414,7 +416,6 @@ pub fn draw(
         Color32::from_gray(145),
     );
 }
-
 
 fn draw_empty_viewport(
     painter: &egui::Painter,
@@ -580,11 +581,7 @@ fn component_world_triangle(
 ) -> Option<[[f64; 3]; 3]> {
     let mut world = [[0.0; 3]; 3];
     for (index, position) in points.iter().enumerate() {
-        let mut point = [
-            f64::from(position[0]),
-            f64::from(position[1]),
-            f64::from(position[2]),
-        ];
+        let mut point = [f64::from(position[0]), f64::from(position[1]), f64::from(position[2])];
         let mut current = Some(component);
         let mut visited = 0usize;
         while let Some(item) = current {
@@ -789,7 +786,11 @@ mod tests {
         let points = component_world_triangle(
             &child,
             &components,
-            [[0.0, 0.0, 3.0], [1.0, 0.0, 3.0], [0.0, 1.0, 3.0]],
+            [
+                [0.0, 0.0, 3.0],
+                [1.0, 0.0, 3.0],
+                [0.0, 1.0, 3.0],
+            ],
         )
         .expect("valid parent chain");
         assert_eq!(points[0], [1.0, 2.0, 3.0]);
