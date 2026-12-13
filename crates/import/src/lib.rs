@@ -647,7 +647,7 @@ fn gltf_transform_to_mecha(node: &gltf::Node<'_>) -> Result<Transform, ImportErr
 }
 
 fn load_gltf_mesh_definition(
-    mesh: gltf::Mesh<'_>,
+    mesh: &gltf::Mesh<'_>,
     buffers: &[gltf::buffer::Data],
     parts: &mut Vec<ImportedPart>,
     warnings: &mut Vec<String>,
@@ -864,7 +864,7 @@ fn load_gltf_with_assembly(
     for mesh in document.meshes() {
         let definition_id = format!("gltf-mesh-definition:{}", mesh.index());
         let geometry_part_index =
-            load_gltf_mesh_definition(mesh, &buffers, &mut parts, &mut warnings)?;
+            load_gltf_mesh_definition(&mesh, &buffers, &mut parts, &mut warnings)?;
         let name = mesh
             .name()
             .map(str::to_owned)
@@ -1158,7 +1158,9 @@ mod tests {
         let (import, assembly) = import_file_with_assembly(&path, ImportOptions::default())
             .expect("glTF scene should import");
         let assembly = assembly.expect("glTF import should preserve its node hierarchy");
-        assembly.validate(import.parts.len()).expect("valid glTF staging graph");
+        assembly
+            .validate(import.parts.len())
+            .expect("valid glTF staging graph");
 
         assert_eq!(import.format, GeometryFormat::Gltf);
         assert_eq!(import.source_unit, LengthUnit::Meter);
@@ -1260,11 +1262,7 @@ mod tests {
         let path = temp_file("gltf", b"not a valid glTF");
         let binary_path = path.with_extension("bin");
         let mut binary = Vec::new();
-        for coordinate in [
-            0.0_f32, 0.0, 0.0,
-            1.0, 0.0, 0.0,
-            0.0, 1.0, 0.0,
-        ] {
+        for coordinate in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
             binary.extend_from_slice(&coordinate.to_le_bytes());
         }
         fs::write(&binary_path, binary).unwrap();
