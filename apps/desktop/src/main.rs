@@ -474,7 +474,8 @@ impl MechaLabApp {
                 )
                 .map_err(|error| error.to_string());
                 if result.is_ok()
-                    && let Ok(records) = mecha_project::recover_import_transactions(&path)
+                    && let Ok(records) =
+                        mecha_project::finalize_committed_import_transactions(&path)
                 {
                     for record in records {
                         if record.stage == mecha_project::ImportTransactionStage::Committed {
