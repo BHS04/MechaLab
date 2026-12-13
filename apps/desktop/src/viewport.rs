@@ -786,6 +786,11 @@ fn draw_internal(
         if visible_instances.is_empty() {
             if response.clicked_by(PointerButton::Primary) {
                 *selected_component = None;
+                // Invalidate any earlier asynchronous hit; this click has no
+                // visible geometry to select in the current camera view.
+                if gpu.supports_gpu_picking() {
+                    gpu.begin_pick_request();
+                }
             }
             painter.text(
                 rect.center(),
