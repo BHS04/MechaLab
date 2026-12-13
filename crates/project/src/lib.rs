@@ -1433,6 +1433,7 @@ pub fn save_project_with_assets_from(
         source_project,
         ManifestExpectation::Any,
     )
+    .map(|_| ())
 }
 
 /// Save the project only if the current target manifest matches the state that
