@@ -721,10 +721,10 @@ fn draw_internal(
                     else {
                         continue;
                     };
-                    let camera_points = world_points.map(|point| project_camera_point(point, basis));
-                    let screen_points = camera_points.map(|point| {
-                        project_screen(egui::pos2(point[0] as f32, point[1] as f32))
-                    });
+                    let camera_points =
+                        world_points.map(|point| project_camera_point(point, basis));
+                    let screen_points = camera_points
+                        .map(|point| project_screen(egui::pos2(point[0] as f32, point[1] as f32)));
                     let depths = camera_points.map(|point| point[2]);
                     update_nearest_component_hit(
                         &mut best_hit,
@@ -883,10 +883,8 @@ fn triangle_depth_at_point(
     if !denominator.is_finite() || denominator.abs() <= f32::EPSILON {
         return None;
     }
-    let alpha = ((b.y - c.y) * (point.x - c.x) + (c.x - b.x) * (point.y - c.y))
-        / denominator;
-    let beta = ((c.y - a.y) * (point.x - c.x) + (a.x - c.x) * (point.y - c.y))
-        / denominator;
+    let alpha = ((b.y - c.y) * (point.x - c.x) + (c.x - b.x) * (point.y - c.y)) / denominator;
+    let beta = ((c.y - a.y) * (point.x - c.x) + (a.x - c.x) * (point.y - c.y)) / denominator;
     let gamma = 1.0 - alpha - beta;
     if alpha < -1.0e-4 || beta < -1.0e-4 || gamma < -1.0e-4 {
         return None;
@@ -905,9 +903,7 @@ fn update_nearest_component_hit(
     screen_points: [egui::Pos2; 3],
     vertex_depths: [f64; 3],
 ) {
-    let Some(candidate_depth) =
-        triangle_depth_at_point(pointer, screen_points, vertex_depths)
-    else {
+    let Some(candidate_depth) = triangle_depth_at_point(pointer, screen_points, vertex_depths) else {
         return;
     };
 
