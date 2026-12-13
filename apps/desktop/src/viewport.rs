@@ -129,7 +129,7 @@ impl ViewportMesh {
                 .unwrap_or(default_color);
 
             let mut points = [[0.0_f32; 3]; 3];
-            for corner in 0..3 {
+            for (corner, point) in points.iter_mut().enumerate() {
                 let index_offset = index_start + (first_index + corner) * 4;
                 let vertex_index = read_u32(bytes, index_offset)? as usize;
                 if vertex_index >= vertex_count {
@@ -138,12 +138,12 @@ impl ViewportMesh {
                     ));
                 }
                 let vertex_offset = MESH_HEADER_BYTES + vertex_index * 12;
-                for axis in 0..3 {
+                for (axis, coordinate) in point.iter_mut().enumerate() {
                     let value = read_f32(bytes, vertex_offset + axis * 4)?;
                     if !value.is_finite() {
                         return Err("mesh contains a non-finite vertex".to_owned());
                     }
-                    points[corner][axis] = value;
+                    *coordinate = value;
                 }
             }
             triangles.push(ViewportTriangle {
@@ -265,6 +265,21 @@ pub fn draw(
     camera: &mut ViewportCamera,
     selected_component: &mut Option<Uuid>,
 ) {
+    ui.horizontal(|ui| {
+        ui.label("View:");
+        if ui.small_button("Isometric").clicked() {
+            camera.set_preset(CameraPreset::Isometric);
+        }
+        if ui.small_button("Top").clicked() {
+            camera.set_preset(CameraPreset::Top);
+        }
+        if ui.small_button("Front").clicked() {
+            camera.set_preset(CameraPreset::Front);
+        }
+        if ui.small_button("Right").clicked() {
+            camera.set_preset(CameraPreset::Right);
+        }
+    });
     let available = ui.available_size().max(Vec2::splat(120.0));
     let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
