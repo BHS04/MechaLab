@@ -149,7 +149,7 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
         if object_order.len() >= MAX_OBJECTS {
             return Err(ImportError::MeshTooLarge);
         }
-        let object = parse_object(node, scale, unit.meters_per_unit, &base_materials)?;
+        let object = parse_object(node, unit.meters_per_unit, &base_materials)?;
         if objects.insert(object.id.clone(), object.clone()).is_some() {
             return Err(ImportError::InvalidModel(format!(
                 "duplicate 3MF object resource ID {}",
@@ -279,7 +279,7 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
             &occurrence_id,
             &name,
             None,
-            item.transform,
+            item.transform.clone(),
             &objects,
             &mut occurrences,
             &mut active,
@@ -497,7 +497,6 @@ fn parse_color(value: &str) -> Result<ComponentAppearance, ImportError> {
 
 fn parse_object(
     node: Node<'_, '_>,
-    scale: f32,
     meters_per_unit: f64,
     materials: &BaseMaterialMap,
 ) -> Result<ObjectRecord, ImportError> {
@@ -747,7 +746,7 @@ fn append_occurrence(
             &child_id,
             &child.name,
             Some(occurrence_id),
-            component.transform,
+            component.transform.clone(),
             objects,
             occurrences,
             active,
