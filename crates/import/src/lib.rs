@@ -711,13 +711,7 @@ fn import_file_geometry_only(
     path: &Path,
     options: ImportOptions,
 ) -> Result<ImportResult, ImportError> {
-    let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
-    if metadata.len() > MAX_SOURCE_BYTES {
-        return Err(ImportError::SourceTooLarge {
-            limit: MAX_SOURCE_BYTES,
-        });
-    }
-    let source_bytes = fs::read(path).map_err(|source| io_error(path, source))?;
+    let source_bytes = read_source_file_bounded(path)?;
     let source_sha256 = sha256_hex(&source_bytes);
     let extension = path
         .extension()
@@ -1139,14 +1133,14 @@ fn load_gltf_with_assembly(
     Ok((parts, warnings, assembly))
 }
 
-fn import_gltf_file_with_assembly(
-    path: &Path,
-    extension: &str,
-) -> Result<(ImportResult, Option<ImportedAssembly>), ImportError> {
-    let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
+fn read_source_file_bounded(path: &Path) -> Result<Vec<u8>, ImportError> {
+    use std::io::Read;
+
+    let mut file = fs::File::open(path).map_err(|source| io_error(path, source))?;
+    let metadata = file.metadata().map_err(|source| io_error(path, source))?;
     if !metadata.is_file() {
         return Err(ImportError::InvalidModel(
-            "glTF import source is not a regular file".to_owned(),
+            "import source is not a regular file".to_owned(),
         ));
     }
     if metadata.len() > MAX_SOURCE_BYTES {
@@ -1154,7 +1148,30 @@ fn import_gltf_file_with_assembly(
             limit: MAX_SOURCE_BYTES,
         });
     }
-    let source_bytes = fs::read(path).map_err(|source| io_error(path, source))?;
+
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(MAX_SOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| io_error(path, source))?;
+    if bytes.len() as u64 > MAX_SOURCE_BYTES {
+        return Err(ImportError::SourceTooLarge {
+            limit: MAX_SOURCE_BYTES,
+        });
+    }
+    if bytes.len() as u64 != metadata.len() {
+        return Err(ImportError::InvalidModel(
+            "import source changed while it was being read".to_owned(),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn import_gltf_file_with_assembly(
+    path: &Path,
+    extension: &str,
+) -> Result<(ImportResult, Option<ImportedAssembly>), ImportError> {
+    let source_bytes = read_source_file_bounded(path)?;
     if source_bytes.is_empty() {
         return Err(ImportError::InvalidModel(
             "glTF import source is empty".to_owned(),
@@ -1494,7 +1511,6 @@ mod tests {
     fn gltf_geometry_import_does_not_decode_unpreserved_texture_images() {
         let path = temp_file("gltf", b"placeholder");
         let binary_path = path.with_extension("bin");
-        let image_path = path.with_file_name("unused-texture.png");
         let binary_name = binary_path
             .file_name()
             .and_then(|name| name.to_str())
