@@ -355,6 +355,20 @@ struct CameraBasis {
     view: [f64; 3],
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ComponentWorldMatrices {
+    model: [[f32; 4]; 4],
+    normal: [[f32; 4]; 4],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CameraSpaceBounds {
+    min: [f64; 2],
+    max: [f64; 2],
+    depth_min: f64,
+    depth_max: f64,
+}
+
 pub fn draw(
     ui: &mut egui::Ui,
     project: &ProjectDocument,
@@ -490,9 +504,7 @@ fn draw_internal(
             {
                 continue;
             }
-            let Some((model_matrix, normal_matrix)) =
-                component_world_matrices(component, &component_map)
-            else {
+            let Some(world_matrices) = component_world_matrices(component, &component_map) else {
                 continue;
             };
 
@@ -524,8 +536,8 @@ fn draw_internal(
                 .unwrap_or([0.0; 4]);
             gpu_instances.push(GpuMeshInstance {
                 key: mesh_key,
-                model_matrix,
-                normal_matrix,
+                model_matrix: world_matrices.model,
+                normal_matrix: world_matrices.normal,
                 appearance_override_srgba,
                 has_appearance_override: component.appearance.is_some(),
                 selected: *selected_component == Some(component.id),
@@ -535,11 +547,11 @@ fn draw_internal(
 
             if let Some((local_min, local_max, depth_min, depth_max)) = camera_bounds {
                 for axis in 0..2 {
-                    bounds_min[axis] = bounds_min[axis].min(local_min[axis]);
-                    bounds_max[axis] = bounds_max[axis].max(local_max[axis]);
+                    bounds_min[axis] = bounds_min[axis].min(camera_bounds.min[axis]);
+                    bounds_max[axis] = bounds_max[axis].max(camera_bounds.max[axis]);
                 }
-                bounds_depth_min = bounds_depth_min.min(depth_min);
-                bounds_depth_max = bounds_depth_max.max(depth_max);
+                bounds_depth_min = bounds_depth_min.min(camera_bounds.depth_min);
+                bounds_depth_max = bounds_depth_max.max(camera_bounds.depth_max);
                 continue;
             }
         }
@@ -971,7 +983,7 @@ fn component_world_point(
 fn component_world_matrices(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
-) -> Option<([[f32; 4]; 4], [[f32; 4]; 4])> {
+) -> Option<ComponentWorldMatrices> {
     let origin = component_world_point(component, components, [0.0, 0.0, 0.0])?;
     let x = component_world_point(component, components, [1.0, 0.0, 0.0])?;
     let y = component_world_point(component, components, [0.0, 1.0, 0.0])?;
@@ -1038,7 +1050,10 @@ fn component_world_matrices(
         }
         Some(result)
     };
-    Some((to_f32(model)?, to_f32(normal)?))
+    Some(ComponentWorldMatrices {
+        model: to_f32(model)?,
+        normal: to_f32(normal)?,
+    })
 }
 
 fn component_camera_bounds(
@@ -1046,7 +1061,7 @@ fn component_camera_bounds(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
     basis: CameraBasis,
-) -> Option<([f64; 2], [f64; 2], f64, f64)> {
+) -> Option<CameraSpaceBounds> {
     if mesh
         .local_bounds_min
         .iter()
@@ -1076,7 +1091,12 @@ fn component_camera_bounds(
         }
     }
 
-    Some((bounds_min, bounds_max, depth_min, depth_max))
+    Some(CameraSpaceBounds {
+        min: bounds_min,
+        max: bounds_max,
+        depth_min,
+        depth_max,
+    })
 }
 
 fn component_world_triangle(
@@ -1435,8 +1455,10 @@ mod tests {
             ..Component::placeholder("Nested child")
         };
         let components = HashMap::from([(parent.id, &parent), (child.id, &child)]);
-        let (model, normal) =
+        let matrices =
             component_world_matrices(&child, &components).expect("valid nested transforms");
+        let model = matrices.model;
+        let normal = matrices.normal;
 
         assert_eq!(model[0], [2.0, 0.0, 0.0, 0.0]);
         assert_eq!(model[1], [0.0, 3.0, 0.0, 0.0]);
@@ -1490,16 +1512,15 @@ mod tests {
             local_bounds_max: [1.0, 1.0, 1.0],
         };
         let basis = camera_basis(&ViewportCamera::default());
-        let (minimum, maximum, depth_min, depth_max) =
-            component_camera_bounds(&mesh, &child, &components, basis)
-                .expect("valid transformed local bounds");
+        let bounds = component_camera_bounds(&mesh, &child, &components, basis)
+            .expect("valid transformed local bounds");
 
-        assert!(minimum[0].is_finite() && minimum[1].is_finite());
-        assert!(maximum[0].is_finite() && maximum[1].is_finite());
-        assert!(depth_min.is_finite() && depth_max.is_finite());
-        assert!(minimum[0] < maximum[0]);
-        assert!(minimum[1] < maximum[1]);
-        assert!(depth_min < depth_max);
+        assert!(bounds.min[0].is_finite() && bounds.min[1].is_finite());
+        assert!(bounds.max[0].is_finite() && bounds.max[1].is_finite());
+        assert!(bounds.depth_min.is_finite() && bounds.depth_max.is_finite());
+        assert!(bounds.min[0] < bounds.max[0]);
+        assert!(bounds.min[1] < bounds.max[1]);
+        assert!(bounds.depth_min < bounds.depth_max);
 
         for x in [0.0, 1.0] {
             for y in [0.0, 1.0] {
@@ -1507,12 +1528,12 @@ mod tests {
                     let world = component_world_point(&child, &components, [x, y, z])
                         .expect("finite world-space corner");
                     let view = project_camera_point(world, basis);
-                    assert!(view[0] >= minimum[0] - 1.0e-9);
-                    assert!(view[0] <= maximum[0] + 1.0e-9);
-                    assert!(view[1] >= minimum[1] - 1.0e-9);
-                    assert!(view[1] <= maximum[1] + 1.0e-9);
-                    assert!(view[2] >= depth_min - 1.0e-9);
-                    assert!(view[2] <= depth_max + 1.0e-9);
+                    assert!(view[0] >= bounds.min[0] - 1.0e-9);
+                    assert!(view[0] <= bounds.max[0] + 1.0e-9);
+                    assert!(view[1] >= bounds.min[1] - 1.0e-9);
+                    assert!(view[1] <= bounds.max[1] + 1.0e-9);
+                    assert!(view[2] >= bounds.depth_min - 1.0e-9);
+                    assert!(view[2] <= bounds.depth_max + 1.0e-9);
                 }
             }
         }
