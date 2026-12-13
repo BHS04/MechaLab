@@ -1808,6 +1808,102 @@ mod tests {
     }
 
     #[test]
+    fn transform_point_applies_xyzw_active_rotation_after_local_scale() {
+        let half_angle = std::f64::consts::FRAC_PI_4;
+        let transform = Transform {
+            position_m: [2.0, -1.0, 0.5],
+            rotation_xyzw: [0.0, 0.0, half_angle.sin(), half_angle.cos()],
+            scale: [2.0, 3.0, 4.0],
+        };
+
+        let point = transform_point(&transform, [1.0, 0.0, 0.0]);
+        assert!((point[0] - 2.0).abs() < 1.0e-12);
+        assert!((point[1] - 1.0).abs() < 1.0e-12);
+        assert!((point[2] - 0.5).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn nested_component_rotation_transforms_child_translation_and_local_point() {
+        let half_angle = std::f64::consts::FRAC_PI_4;
+        let parent = Component::assembly(
+            "Rotated parent",
+            Transform {
+                rotation_xyzw: [0.0, 0.0, half_angle.sin(), half_angle.cos()],
+                ..Transform::identity()
+            },
+        );
+        let child = Component {
+            parent_component_id: Some(parent.id),
+            transform: Transform {
+                position_m: [1.0, 0.0, 0.0],
+                ..Transform::identity()
+            },
+            ..Component::placeholder("Translated child")
+        };
+        let components = HashMap::from([(parent.id, &parent), (child.id, &child)]);
+
+        let world = component_world_point(&child, &components, [1.0, 0.0, 0.0])
+            .expect("nested transform should be valid");
+        assert!((world[0]).abs() < 1.0e-12);
+        assert!((world[1] - 2.0).abs() < 1.0e-12);
+        assert!(world[2].abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn nested_non_uniform_scale_normal_matrix_preserves_tangent_orthogonality() {
+        let parent_half_angle = 0.31;
+        let child_half_angle = -0.22;
+        let parent = Component::assembly(
+            "Scaled and rotated parent",
+            Transform {
+                rotation_xyzw: [
+                    0.0,
+                    0.0,
+                    parent_half_angle.sin(),
+                    parent_half_angle.cos(),
+                ],
+                scale: [2.0, 3.0, 0.75],
+                ..Transform::identity()
+            },
+        );
+        let child = Component {
+            parent_component_id: Some(parent.id),
+            transform: Transform {
+                rotation_xyzw: [
+                    0.0,
+                    child_half_angle.sin(),
+                    0.0,
+                    child_half_angle.cos(),
+                ],
+                scale: [1.5, 0.8, 2.2],
+                ..Transform::identity()
+            },
+            ..Component::placeholder("Nested geometry")
+        };
+        let components = HashMap::from([(parent.id, &parent), (child.id, &child)]);
+        let matrices =
+            component_world_matrices(&child, &components).expect("invertible world transform");
+
+        let origin = component_world_point(&child, &components, [0.0, 0.0, 0.0]).unwrap();
+        let tangent_x = sub(
+            component_world_point(&child, &components, [1.0, 0.0, 0.0]).unwrap(),
+            origin,
+        );
+        let tangent_y = sub(
+            component_world_point(&child, &components, [0.0, 1.0, 0.0]).unwrap(),
+            origin,
+        );
+        let normal = [
+            matrices.normal[2][0] as f64,
+            matrices.normal[2][1] as f64,
+            matrices.normal[2][2] as f64,
+        ];
+
+        assert!(dot(normal, tangent_x).abs() < 1.0e-5);
+        assert!(dot(normal, tangent_y).abs() < 1.0e-5);
+    }
+
+    #[test]
     fn component_world_triangle_applies_nested_local_transforms() {
         let parent = Component::assembly(
             "Parent",
