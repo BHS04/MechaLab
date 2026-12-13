@@ -33,6 +33,7 @@ pub const IMPORTER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_EXTERNAL_RESOURCE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_TOTAL_EXTERNAL_RESOURCE_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_TOTAL_GLTF_BUFFER_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_MESH_VERTICES: usize = 20_000_000;
 const MAX_MESH_INDICES: usize = 60_000_000;
 
@@ -113,6 +114,8 @@ pub enum ImportError {
     ExternalResourceTooLarge(PathBuf),
     #[error("Total external glTF resources exceed the configured size limit ({limit} bytes)")]
     ExternalResourcesTotalTooLarge { limit: u64 },
+    #[error("Decoded glTF buffer data exceeds the configured memory budget ({limit} bytes)")]
+    GltfBuffersTotalTooLarge { limit: u64 },
     #[error("Invalid model: {0}")]
     InvalidModel(String),
     #[error("Model contains no supported triangle geometry")]
@@ -317,20 +320,25 @@ fn hex_value(value: u8) -> Option<u8> {
 fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
     let parsed =
         gltf::Gltf::open(path).map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+    validate_gltf_external_document(path, &parsed.document)
+}
+
+fn validate_gltf_external_document(
+    path: &Path,
+    document: &gltf::Document,
+) -> Result<(), ImportError> {
     let root = path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()
         .map_err(|source| io_error(path, source))?;
-    let buffer_uris = parsed
-        .document
+    let buffer_uris = document
         .buffers()
         .filter_map(|buffer| match buffer.source() {
             gltf::buffer::Source::Uri(uri) => Some(uri),
             gltf::buffer::Source::Bin => None,
         });
-    let image_uris = parsed
-        .document
+    let image_uris = document
         .images()
         .filter_map(|image| match image.source() {
             gltf::image::Source::Uri { uri, .. } => Some(uri),
@@ -350,13 +358,11 @@ fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
         let decoded_uri = decode_gltf_uri_path(uri)
             .map_err(|_| ImportError::ExternalResourceOutsideModel(PathBuf::from(uri)))?;
         let uri = decoded_uri.as_str();
-        if uri.contains(':')
-            || uri.starts_with('/')
-            || uri.contains('\\')
-        {
-            return Err(ImportError::ExternalResourceOutsideModel(PathBuf::from(
-                uri,
-            )));
+        if uri.contains(':') || uri.starts_with('/') || uri.contains('\\') {
+            // The gltf crate also accepts file: URIs and resolves them against
+            // the process working directory instead of the model directory.
+            // Only relative paths and data: URIs are allowed.
+            return Err(ImportError::ExternalResourceOutsideModel(PathBuf::from(uri)));
         }
         let relative = Path::new(uri);
         if relative.components().any(|component| {
@@ -379,6 +385,9 @@ fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
             return Err(ImportError::ExternalResourceOutsideModel(candidate));
         }
         let metadata = fs::metadata(&candidate).map_err(|source| io_error(&candidate, source))?;
+        if !metadata.is_file() {
+            return Err(ImportError::ExternalResourceOutsideModel(candidate));
+        }
         if metadata.len() > MAX_EXTERNAL_RESOURCE_BYTES {
             return Err(ImportError::ExternalResourceTooLarge(candidate));
         }
@@ -397,6 +406,129 @@ fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
     }
     Ok(())
 }
+
+fn open_gltf_external_buffer(path: &Path) -> Result<fs::File, ImportError> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path).map_err(|source| io_error(path, source))
+}
+
+fn load_gltf_document_and_buffers(
+    path: &Path,
+    source_bytes: &[u8],
+) -> Result<(gltf::Document, Vec<gltf::buffer::Data>), ImportError> {
+    use std::io::Read;
+
+    // Parse the exact source snapshot already read and fingerprinted by the
+    // import dispatcher. Do not re-open the model document from disk.
+    let parsed = gltf::Gltf::from_slice(source_bytes)
+        .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+    validate_gltf_external_document(path, &parsed.document)?;
+
+    let root = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .map_err(|source| io_error(path, source))?;
+    let gltf::Gltf { document, blob } = parsed;
+    let mut blob = blob;
+    let mut buffers = Vec::with_capacity(document.buffers().count());
+    let mut total_buffer_bytes = 0_u64;
+
+    for buffer in document.buffers() {
+        let data = match buffer.source() {
+            gltf::buffer::Source::Bin => {
+                gltf::buffer::Data::from_source_and_blob(buffer.source(), None, &mut blob)
+                    .map_err(|error| ImportError::InvalidModel(error.to_string()))?
+            }
+            gltf::buffer::Source::Uri(uri) if uri.starts_with("data:") => {
+                gltf::buffer::Data::from_source_and_blob(buffer.source(), None, &mut blob)
+                    .map_err(|error| ImportError::InvalidModel(error.to_string()))?
+            }
+            gltf::buffer::Source::Uri(uri) => {
+                let decoded_uri = decode_gltf_uri_path(uri).map_err(|_| {
+                    ImportError::ExternalResourceOutsideModel(PathBuf::from(uri))
+                })?;
+                if decoded_uri.contains(':')
+                    || decoded_uri.starts_with('/')
+                    || decoded_uri.contains('\\')
+                {
+                    return Err(ImportError::ExternalResourceOutsideModel(
+                        PathBuf::from(decoded_uri),
+                    ));
+                }
+                let relative = Path::new(&decoded_uri);
+                let candidate = root
+                    .join(relative)
+                    .canonicalize()
+                    .map_err(|source| io_error(&root.join(relative), source))?;
+                if !candidate.starts_with(&root) {
+                    return Err(ImportError::ExternalResourceOutsideModel(candidate));
+                }
+
+                let mut file = open_gltf_external_buffer(&candidate)?;
+                let metadata = file.metadata().map_err(|source| io_error(&candidate, source))?;
+                if !metadata.is_file() {
+                    return Err(ImportError::ExternalResourceOutsideModel(candidate));
+                }
+                if metadata.len() > MAX_EXTERNAL_RESOURCE_BYTES {
+                    return Err(ImportError::ExternalResourceTooLarge(candidate));
+                }
+
+                let mut bytes = Vec::new();
+                file.by_ref()
+                    .take(MAX_EXTERNAL_RESOURCE_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|source| io_error(&candidate, source))?;
+                if bytes.len() as u64 > MAX_EXTERNAL_RESOURCE_BYTES {
+                    return Err(ImportError::ExternalResourceTooLarge(candidate));
+                }
+                if bytes.len() as u64 != metadata.len() {
+                    return Err(ImportError::InvalidModel(format!(
+                        "glTF external buffer changed while being read: {}",
+                        candidate.display()
+                    )));
+                }
+                while !bytes.len().is_multiple_of(4) {
+                    bytes.push(0);
+                }
+                gltf::buffer::Data(bytes)
+            }
+        };
+
+        if data.len() < buffer.length() {
+            return Err(ImportError::InvalidModel(format!(
+                "glTF buffer {} is shorter than its declared byteLength",
+                buffer.index()
+            )));
+        }
+        total_buffer_bytes = total_buffer_bytes
+            .checked_add(data.len() as u64)
+            .ok_or(ImportError::GltfBuffersTotalTooLarge {
+                limit: MAX_TOTAL_GLTF_BUFFER_BYTES,
+            })?;
+        if total_buffer_bytes > MAX_TOTAL_GLTF_BUFFER_BYTES {
+            return Err(ImportError::GltfBuffersTotalTooLarge {
+                limit: MAX_TOTAL_GLTF_BUFFER_BYTES,
+            });
+        }
+        buffers.push(data);
+    }
+
+    Ok((document, buffers))
+}
+
 
 fn multiply_matrix(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let mut out = [[0.0; 4]; 4];
@@ -498,10 +630,11 @@ fn walk_gltf_node(
     Ok(())
 }
 
-fn load_gltf(path: &Path) -> Result<(Vec<ImportedPart>, Vec<String>), ImportError> {
-    validate_gltf_external_resources(path)?;
-    let (document, buffers, _images) =
-        gltf::import(path).map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+fn load_gltf(
+    path: &Path,
+    source_bytes: &[u8],
+) -> Result<(Vec<ImportedPart>, Vec<String>), ImportError> {
+    let (document, buffers) = load_gltf_document_and_buffers(path, source_bytes)?;
     let mut parts = Vec::new();
     let mut warnings = Vec::new();
     let scenes: Vec<_> = document.scenes().collect();
@@ -611,7 +744,7 @@ fn import_file_geometry_only(
             vec![],
         ),
         "gltf" | "glb" => {
-            let (parts, warnings) = load_gltf(path)?;
+            let (parts, warnings) = load_gltf(path, &source_bytes)?;
             (
                 if extension == "glb" {
                     GeometryFormat::Glb
@@ -943,11 +1076,10 @@ fn append_gltf_node_occurrences(
 
 fn load_gltf_with_assembly(
     path: &Path,
+    source_bytes: &[u8],
     source_sha256: &str,
 ) -> Result<(Vec<ImportedPart>, Vec<String>, ImportedAssembly), ImportError> {
-    validate_gltf_external_resources(path)?;
-    let (document, buffers, _images) =
-        gltf::import(path).map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+    let (document, buffers) = load_gltf_document_and_buffers(path, source_bytes)?;
     let scenes: Vec<_> = document.scenes().collect();
     if scenes.is_empty() {
         return Err(ImportError::InvalidModel(
@@ -1032,7 +1164,13 @@ fn import_gltf_file_with_assembly(
         ));
     }
     let source_sha256 = sha256_hex(&source_bytes);
-    let (parts, warnings, assembly) = load_gltf_with_assembly(path, &source_sha256)?;
+    if source_bytes.len() as u64 > MAX_SOURCE_BYTES {
+        return Err(ImportError::SourceTooLarge {
+            limit: MAX_SOURCE_BYTES,
+        });
+    }
+    let (parts, warnings, assembly) =
+        load_gltf_with_assembly(path, &source_bytes, &source_sha256)?;
     let format = if extension == "glb" {
         GeometryFormat::Glb
     } else {
