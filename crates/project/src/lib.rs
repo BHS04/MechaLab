@@ -1352,8 +1352,8 @@ fn write_object(store: &Path, object: &AssetObject) -> Result<bool, ProjectError
     }
     let destination = object_path(store, &object.sha256);
     if destination.exists() {
-        let metadata = fs::symlink_metadata(&destination)
-            .map_err(|source| io_error(&destination, source))?;
+        let metadata =
+            fs::symlink_metadata(&destination).map_err(|source| io_error(&destination, source))?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err(ProjectError::InvalidProject(format!(
                 "asset object path {} is not a regular file",
