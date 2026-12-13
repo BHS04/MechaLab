@@ -75,7 +75,7 @@
 
 namespace {
 
-constexpr std::uint32_t PROTOCOL_VERSION = 3;
+constexpr std::uint32_t PROTOCOL_VERSION = 4;
 constexpr std::size_t MAX_MANIFEST_BYTES = 32U * 1024U * 1024U;
 constexpr std::size_t MAX_DEFINITIONS = 50'000;
 constexpr std::size_t MAX_OCCURRENCES = 250'000;
@@ -83,6 +83,8 @@ constexpr std::size_t MAX_HIERARCHY_DEPTH = 512;
 constexpr std::size_t MAX_GEOMETRY_RECORDS = 50'000;
 constexpr std::size_t MAX_CYLINDRICAL_FEATURES = 50'000;
 constexpr std::size_t MAX_CYLINDRICAL_FEATURES_PER_DEFINITION = 4'096;
+constexpr std::size_t MAX_FACE_APPEARANCES = 100'000;
+constexpr std::size_t MAX_FACE_APPEARANCES_PER_DEFINITION = 4'096;
 constexpr std::size_t MAX_RECORD_ID_BYTES = 4096;
 constexpr std::size_t MAX_MESH_RECORD_BYTES = 128U * 1024U * 1024U;
 constexpr std::size_t MAX_TOTAL_PAYLOAD_BYTES = 512U * 1024U * 1024U;
@@ -121,12 +123,20 @@ struct Occurrence {
     gp_Trsf local_to_parent;
 };
 
+struct FaceAppearance {
+    std::string source_id;
+    std::uint64_t first_index = 0;
+    std::uint64_t index_count = 0;
+    std::array<float, 4> base_color_srgba{};
+};
+
 struct GeometryRecord {
     std::string record_id;
     std::string definition_id;
     std::uint64_t vertex_count = 0;
     std::uint64_t index_count = 0;
     std::vector<std::uint8_t> payload;
+    std::vector<FaceAppearance> face_appearances;
 };
 
 struct BuildState {
@@ -138,6 +148,7 @@ struct BuildState {
     std::unordered_set<std::string> active_assembly_path;
     std::size_t total_mesh_bytes = 0;
     std::size_t total_cylindrical_features = 0;
+    std::size_t total_face_appearances = 0;
 };
 
 std::string label_entry(const TDF_Label& label) {
@@ -305,6 +316,8 @@ std::optional<GeometryRecord> mesh_definition(
     const std::string& record_id,
     std::vector<CylindricalFeature>& cylindrical_features,
     std::size_t& total_cylindrical_features,
+    std::size_t& total_face_appearances,
+    const Handle(XCAFDoc_ShapeTool)& shape_tool,
     std::vector<std::string>& diagnostics) {
     TopoDS_Shape shape = XCAFDoc_ShapeTool::GetShape(definition);
     if (shape.IsNull()) {
@@ -383,8 +396,11 @@ std::optional<GeometryRecord> mesh_definition(
     append_u64(record.payload, 0);
 
     std::uint64_t vertex_count = 0;
+    std::size_t mesh_face_index = 0;
     for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+        ++mesh_face_index;
         const TopoDS_Face face = TopoDS::Face(explorer.Current());
+        const std::uint64_t first_face_index = vertex_count;
         TopLoc_Location location;
         Handle(Poly_Triangulation) triangulation = BRep_Tool::Triangulation(face, location);
         if (triangulation.IsNull()) {
@@ -424,6 +440,45 @@ std::optional<GeometryRecord> mesh_definition(
                 append_f32(record.payload, y);
                 append_f32(record.payload, z);
                 ++vertex_count;
+            }
+        }
+        const std::uint64_t face_index_count = vertex_count - first_face_index;
+        if (face_index_count > 0) {
+            TDF_Label face_label;
+            if (shape_tool->FindSubShape(definition, face, face_label)) {
+                Quantity_ColorRGBA color;
+                const bool has_surface_color =
+                    XCAFDoc_ColorTool::GetColor(face_label, XCAFDoc_ColorSurf, color);
+                const bool has_generic_color = !has_surface_color
+                    && XCAFDoc_ColorTool::GetColor(face_label, XCAFDoc_ColorGen, color);
+                if (has_surface_color || has_generic_color) {
+                    if (record.face_appearances.size() >= MAX_FACE_APPEARANCES_PER_DEFINITION
+                        || total_face_appearances >= MAX_FACE_APPEARANCES) {
+                        throw std::runtime_error("face appearance limit exceeded");
+                    }
+                    const Quantity_Color& rgb = color.GetRGB();
+                    const std::array<float, 4> channels{
+                        static_cast<float>(rgb.Red()),
+                        static_cast<float>(rgb.Green()),
+                        static_cast<float>(rgb.Blue()),
+                        color.Alpha(),
+                    };
+                    if (std::any_of(channels.begin(), channels.end(), [](float channel) {
+                            return !std::isfinite(channel) || channel < 0.0F || channel > 1.0F;
+                        })) {
+                        diagnostics.push_back(
+                            "INVALID_FACE_COLOR:" + definition_id + ":face:" +
+                            std::to_string(mesh_face_index));
+                    } else {
+                        record.face_appearances.push_back({
+                            "face:" + std::to_string(mesh_face_index),
+                            first_face_index,
+                            face_index_count,
+                            channels,
+                        });
+                        ++total_face_appearances;
+                    }
+                }
             }
         }
     }
@@ -473,7 +528,10 @@ std::optional<std::array<float, 4>> definition_surface_color(const TDF_Label& la
     return channels;
 }
 
-std::size_t ensure_definition(const TDF_Label& label, BuildState& state) {
+std::size_t ensure_definition(
+    const TDF_Label& label,
+    BuildState& state,
+    const Handle(XCAFDoc_ShapeTool)& shape_tool) {
     const std::string entry = label_entry(label);
     const auto found = state.definitions_by_label.find(entry);
     if (found != state.definitions_by_label.end()) {
@@ -500,6 +558,8 @@ std::size_t ensure_definition(const TDF_Label& label, BuildState& state) {
             record_id,
             definition.cylindrical_features,
             state.total_cylindrical_features,
+            state.total_face_appearances,
+            shape_tool,
             state.diagnostics);
         if (geometry.has_value()) {
             if (state.geometry.size() >= MAX_GEOMETRY_RECORDS) {
@@ -526,7 +586,8 @@ void add_occurrence(const TDF_Label& definition_label,
                     const std::string& occurrence_name,
                     const gp_Trsf& local_to_parent,
                     std::size_t depth,
-                    BuildState& state) {
+                    BuildState& state,
+                    const Handle(XCAFDoc_ShapeTool)& shape_tool) {
     if (depth > MAX_HIERARCHY_DEPTH) {
         throw std::runtime_error("assembly hierarchy depth limit exceeded");
     }
@@ -541,7 +602,7 @@ void add_occurrence(const TDF_Label& definition_label,
     }
 
     const std::string entry = label_entry(definition_label);
-    const std::size_t definition_index = ensure_definition(definition_label, state);
+    const std::size_t definition_index = ensure_definition(definition_label, state, shape_tool);
     const std::string definition_id = state.definitions[definition_index].source_id;
     state.occurrences.push_back({
         occurrence_id,
@@ -580,7 +641,8 @@ void add_occurrence(const TDF_Label& definition_label,
             child_name,
             placement,
             depth + 1,
-            state);
+            state,
+            shape_tool);
     }
     state.active_assembly_path.erase(entry);
 }
@@ -860,7 +922,8 @@ int export_xcaf_document(const Handle(TDocStd_Document)& document,
         const std::string root_occurrence_id = "O:" + root_entry;
         const std::string root_name = display_name(root, "Root " + root_entry);
         const gp_Trsf root_placement = XCAFDoc_ShapeTool::GetLocation(root).Transformation();
-        add_occurrence(root, root_occurrence_id, std::nullopt, root_name, root_placement, 1, state);
+        add_occurrence(
+            root, root_occurrence_id, std::nullopt, root_name, root_placement, 1, state, shape_tool);
     }
 
     if (state.definitions.empty() || state.occurrences.empty()) {
