@@ -628,6 +628,12 @@ fn draw_internal(
         || !bounds_min[0].is_finite()
         || !bounds_max[0].is_finite()
     {
+        if response.clicked_by(PointerButton::Primary)
+            && let Some(renderer) = gpu
+            && renderer.supports_gpu_picking()
+        {
+            renderer.begin_pick_request();
+        }
         draw_empty_viewport(&painter, rect, project.components.len(), missing_meshes);
         return;
     }
