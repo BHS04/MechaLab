@@ -2430,15 +2430,28 @@ mod tests {
         // second time after OCCT's document-unit normalization.
         let mut maximum_coordinate_m = 0.0_f32;
         for part in &import.parts {
-            let (positions, _) =
-                decode_mesh_payload(&part.mesh_bytes).expect("adapted IGES mesh must decode");
-            for point in positions {
-                maximum_coordinate_m = maximum_coordinate_m
-                    .max(point[0].abs())
-                    .max(point[1].abs())
-                    .max(point[2].abs());
+            let bytes = &part.mesh_bytes;
+            assert_eq!(&bytes[..8], b"MLMESH01");
+            let vertex_count = usize::try_from(part.vertex_count)
+                .expect("fixture vertex count fits the platform");
+            let index_count = usize::try_from(part.index_count)
+                .expect("fixture index count fits the platform");
+            let vertex_bytes = vertex_count.checked_mul(12).expect("vertex byte count");
+            let index_bytes = index_count.checked_mul(4).expect("index byte count");
+            assert_eq!(bytes.len(), 24 + vertex_bytes + index_bytes);
+            for vertex in bytes[24..24 + vertex_bytes].chunks_exact(12) {
+                for coordinate in vertex.chunks_exact(4) {
+                    let value = f32::from_le_bytes(
+                        coordinate.try_into().expect("four-byte mesh coordinate"),
+                    );
+                    maximum_coordinate_m = maximum_coordinate_m.max(value.abs());
+                }
             }
         }
+        assert!(
+            maximum_coordinate_m > 0.005,
+            "millimeter-scale source geometry must remain non-zero after conversion"
+        );
         assert!(
             maximum_coordinate_m < 1.0,
             "a small millimeter-scale fixture must not be magnified into meter-scale coordinates; max={maximum_coordinate_m}"
