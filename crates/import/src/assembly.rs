@@ -335,6 +335,7 @@ mod tests {
                     kind: ImportedDefinitionKind::Part,
                     geometry_part_index: Some(0),
                     appearance: None,
+                    cylindrical_features: Vec::new(),
                 },
             ],
             occurrences: vec![
