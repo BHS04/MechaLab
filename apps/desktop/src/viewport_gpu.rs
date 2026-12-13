@@ -811,20 +811,31 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         // Serialize access to the single readback buffer. When another click
         // arrives while it is mapped, retain only the newest request and replay
         // it once the prior map callback releases the buffer.
-        let current_component_ids: Vec<uuid::Uuid> = self
-            .draw_data
-            .instances
-            .iter()
-            .take(instance_count)
-            .map(|instance| instance.component_id)
-            .collect();
-        let request_to_schedule = resources.pick_state.lock().ok().and_then(|mut state| {
-            resolve_pick_request_for_frame(
-                &mut state,
-                self.draw_data.pick_request,
-                &current_component_ids,
-            )
-        });
+        // Do not allocate/copy component UUIDs during ordinary frames. Build
+        // the mapping only for a pending click or a deferred click being replayed.
+        let (request_to_schedule, mut component_ids_for_pick) =
+            resources.pick_state.lock().ok().map_or((None, Vec::new()), |mut state| {
+                let needs_component_ids = (state.in_flight && self.draw_data.pick_request.is_some())
+                    || (!state.in_flight
+                        && self.draw_data.pick_request.is_none()
+                        && state.queued.is_some());
+                let component_ids = if needs_component_ids {
+                    self.draw_data
+                        .instances
+                        .iter()
+                        .take(instance_count)
+                        .map(|instance| instance.component_id)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let request = resolve_pick_request_for_frame(
+                    &mut state,
+                    self.draw_data.pick_request,
+                    &component_ids,
+                );
+                (request, component_ids)
+            });
 
         // The pass is click-only and shares the scene depth attachment.
         if let Some(request) = request_to_schedule
@@ -909,7 +920,16 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 },
             );
 
-            resources.pending_pick_component_ids = Some(current_component_ids);
+            if component_ids_for_pick.is_empty() {
+                component_ids_for_pick = self
+                    .draw_data
+                    .instances
+                    .iter()
+                    .take(instance_count)
+                    .map(|instance| instance.component_id)
+                    .collect();
+            }
+            resources.pending_pick_component_ids = Some(component_ids_for_pick);
             resources.pending_pick_generation = Some(request.generation);
             resources.pending_pick_repaint_context = Some(self.repaint_context.clone());
             // Guarantee a subsequent prepare cycle so mapping begins only
