@@ -209,8 +209,8 @@ impl GeometryFaceAppearance {
         self.source_id.len() <= 4096
             && !self.source_id.trim().is_empty()
             && self.index_count > 0
-            && self.first_index % 3 == 0
-            && self.index_count % 3 == 0
+            && self.first_index.is_multiple_of(3)
+            && self.index_count.is_multiple_of(3)
             && self
                 .first_index
                 .checked_add(self.index_count)
