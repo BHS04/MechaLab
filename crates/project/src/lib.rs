@@ -18,6 +18,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_TRANSACTION_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum ProjectError {
@@ -1138,8 +1139,11 @@ fn read_transaction_journals(
         if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
         }
-        let metadata = fs::metadata(&path).map_err(|source| io_error(&path, source))?;
-        if !metadata.is_file() || metadata.len() > 4 * 1024 * 1024 {
+        let metadata = fs::symlink_metadata(&path).map_err(|source| io_error(&path, source))?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.len() > MAX_TRANSACTION_JOURNAL_BYTES
+        {
             return Err(ProjectError::InvalidProject(format!(
                 "save transaction journal {} is not a small regular file",
                 path.display()
@@ -1176,23 +1180,33 @@ fn read_transaction_journals(
 }
 
 fn referenced_objects_from_manifest(path: &Path) -> Result<HashSet<String>, ProjectError> {
-    match fs::read(path) {
-        Ok(bytes) => {
-            let contents = std::str::from_utf8(&bytes).map_err(|error| {
-                ProjectError::InvalidProject(format!(
-                    "current manifest {} is not UTF-8 during recovery: {error}",
-                    path.display()
-                ))
-            })?;
-            let project = deserialize_project(contents)?;
-            Ok(project_object_references(&project)
-                .into_iter()
-                .map(|object| object.sha256)
-                .collect())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
-        Err(source) => Err(io_error(path, source)),
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(source) => return Err(io_error(path, source)),
+    };
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err(ProjectError::InvalidProject(
+            "manifest exceeds 64 MiB during save recovery".to_owned(),
+        ));
     }
+    let bytes = fs::read(path).map_err(|source| io_error(path, source))?;
+    if bytes.len() as u64 != metadata.len() {
+        return Err(ProjectError::InvalidProject(
+            "manifest changed while recovery was reading its references".to_owned(),
+        ));
+    }
+    let contents = std::str::from_utf8(&bytes).map_err(|error| {
+        ProjectError::InvalidProject(format!(
+            "current manifest {} is not UTF-8 during recovery: {error}",
+            path.display()
+        ))
+    })?;
+    let project = deserialize_project(contents)?;
+    Ok(project_object_references(&project)
+        .into_iter()
+        .map(|object| object.sha256)
+        .collect())
 }
 
 /// Recover interrupted saves while the caller owns the manifest writer lock.
