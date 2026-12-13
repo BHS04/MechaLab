@@ -44,8 +44,8 @@ Achievements:
 - [ ] Rust workspace builds on the Linux reference machine.
 - [ ] Desktop opens with a responsive viewport and project/document panels.
 - [ ] Create, save, close, and reopen a project.
-- [x] Strict historical v1-v4 and current v5 project schemas define stable UUID identity, component parentage, geometry references, assembly bodies/frames/joints, source import identity, original CAD unit contexts, SI units, and coordinate/quaternion conventions.
-- [x] Schema v1-v4 documents migrate sequentially to v5 in memory without regenerating existing UUIDs; the source file is rewritten only on save.
+- [x] Strict historical v1-v5 and current v6 project schemas define stable UUID identity, component parentage, geometry references, assembly bodies/frames/joints, source import identity, original CAD unit contexts, uniform component appearance, SI units, and coordinate/quaternion conventions.
+- [x] Schema v1-v5 documents migrate sequentially to v6 in memory without regenerating existing UUIDs; the source file is rewritten only on save.
 - [x] Initial document commands use revision checks, validate candidate state before commit, support atomic multi-command batches, and provide bounded undo/redo.
 - [x] Desktop component insertion and Undo/Redo use the application command path rather than mutating document records directly.
 - [x] Add the lineage-aware reconciliation apply service and atomic import approval path.
