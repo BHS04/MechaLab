@@ -1103,9 +1103,7 @@ mod tests {
             moving_frame.id,
         );
         project.bodies.extend([fixed_body, moving_body.clone()]);
-        project
-            .reference_frames
-            .extend([fixed_frame, moving_frame]);
+        project.reference_frames.extend([fixed_frame, moving_frame]);
         project.joints.push(joint.clone());
 
         let mut session = DocumentSession::new_unsaved(project).expect("valid project");
