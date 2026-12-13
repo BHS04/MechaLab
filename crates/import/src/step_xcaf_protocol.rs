@@ -1337,7 +1337,9 @@ pub fn import_step_xcaf_bundle(
                 .iter()
                 .map(|feature| crate::ImportedCylindricalFeature {
                     source_id: feature.source_id.clone(),
-                    axis_origin_m: feature.axis_origin.map(|value| value * meters_per_document_unit),
+                    axis_origin_m: feature
+                        .axis_origin
+                        .map(|value| value * meters_per_document_unit),
                     axis_direction: feature.axis_direction,
                     radius_m: feature.radius * meters_per_document_unit,
                     axial_extent_m: feature
@@ -1637,9 +1639,7 @@ fn validate_manifest(
                 definition.source_id.clone(),
             ));
         }
-        if definition.cylindrical_features.len()
-            > limits.max_cylindrical_features_per_definition
-        {
+        if definition.cylindrical_features.len() > limits.max_cylindrical_features_per_definition {
             return Err(StepXcafProtocolError::TooManyCylindricalFeatures);
         }
         total_cylindrical_features = total_cylindrical_features
@@ -2817,12 +2817,10 @@ mod tests {
         let mut manifest = decoded_bundle_for(source_bytes).manifest;
         manifest.definitions[1].cylindrical_features[0].axis_direction = [0.0, 0.0, 2.0];
         assert!(matches!(
-            validate_manifest(
-                &manifest,
-                &digest,
-                StepXcafProtocolLimits::default()
-            ),
-            Err(StepXcafProtocolError::InvalidField("definition cylindrical feature"))
+            validate_manifest(&manifest, &digest, StepXcafProtocolLimits::default()),
+            Err(StepXcafProtocolError::InvalidField(
+                "definition cylindrical feature"
+            ))
         ));
 
         let limits = StepXcafProtocolLimits {
