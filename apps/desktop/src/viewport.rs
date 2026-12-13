@@ -1092,11 +1092,7 @@ fn append_gpu_grid_vertex(output: &mut Vec<u8>, point: [f64; 3]) {
     }
 }
 
-fn gpu_grid_vertex_data(
-    extent: f64,
-    rect: egui::Rect,
-    pixels_per_unit: f32,
-) -> (Vec<u8>, u32) {
+fn gpu_grid_vertex_data(extent: f64, rect: egui::Rect, pixels_per_unit: f32) -> (Vec<u8>, u32) {
     let (step, line_count) = grid_spacing(extent, rect, pixels_per_unit);
     let vertex_count = ((line_count * 2 + 1) * 4) as u32;
     let mut bytes = Vec::with_capacity(vertex_count as usize * 40);
@@ -1454,7 +1450,8 @@ mod tests {
         assert!(vertex_count as usize <= crate::viewport_gpu::MAX_GPU_GRID_VERTICES);
         assert_eq!(bytes.len(), vertex_count as usize * 40);
 
-        let read_f32 = |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+        let read_f32 =
+            |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
         assert_eq!(read_f32(8), 0.0);
         assert_eq!(read_f32(12), 0.0);
         assert_eq!(read_f32(16), 0.0);
