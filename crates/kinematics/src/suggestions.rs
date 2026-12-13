@@ -158,7 +158,7 @@ pub enum JointSuggestionError {
 /// Return deterministic coaxial-cylinder alignment candidates.
 ///
 /// Feature coordinates must already be transformed into one common MechaLab
-/// assembly frame, in meters. Features on the same occurrence are never paired.
+/// assembly frame, in meters. Features owned by the same persisted project component UUID are never paired.
 /// The result only identifies compatible axis evidence; the caller must ask the
 /// user to choose a joint kind and mating-frame placement.
 pub fn suggest_coaxial_joint_candidates(
