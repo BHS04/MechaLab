@@ -581,7 +581,11 @@ fn component_world_triangle(
 ) -> Option<[[f64; 3]; 3]> {
     let mut world = [[0.0; 3]; 3];
     for (index, position) in points.iter().enumerate() {
-        let mut point = [f64::from(position[0]), f64::from(position[1]), f64::from(position[2])];
+        let mut point = [
+            f64::from(position[0]),
+            f64::from(position[1]),
+            f64::from(position[2]),
+        ];
         let mut current = Some(component);
         let mut visited = 0usize;
         while let Some(item) = current {
@@ -786,11 +790,7 @@ mod tests {
         let points = component_world_triangle(
             &child,
             &components,
-            [
-                [0.0, 0.0, 3.0],
-                [1.0, 0.0, 3.0],
-                [0.0, 1.0, 3.0],
-            ],
+            [[0.0, 0.0, 3.0], [1.0, 0.0, 3.0], [0.0, 1.0, 3.0]],
         )
         .expect("valid parent chain");
         assert_eq!(points[0], [1.0, 2.0, 3.0]);
