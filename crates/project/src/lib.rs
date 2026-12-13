@@ -1146,7 +1146,7 @@ mod tests {
                 .source_file_length_units
                 .is_empty()
         );
-        validate_project(&project).expect("migrated schema v5 project validates");
+        validate_project(&project).expect("migrated schema v6 project validates");
     }
 
     #[test]
