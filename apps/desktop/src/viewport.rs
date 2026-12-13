@@ -66,9 +66,7 @@ impl ViewportMesh {
         }
 
         let mut positions = Vec::with_capacity(vertex_count);
-        for vertex in bytes[MESH_HEADER_BYTES..MESH_HEADER_BYTES + vertex_bytes]
-            .chunks_exact(12)
-        {
+        for vertex in bytes[MESH_HEADER_BYTES..MESH_HEADER_BYTES + vertex_bytes].chunks_exact(12) {
             let x = read_f32(vertex, 0)? as f64;
             let y = read_f32(vertex, 4)? as f64;
             let z = read_f32(vertex, 8)? as f64;
@@ -201,10 +199,16 @@ pub fn draw(
     }
 
     let basis = camera_basis(camera);
-    let component_map: HashMap<Uuid, &Component> =
-        project.components.iter().map(|component| (component.id, component)).collect();
-    let assets: HashMap<Uuid, &GeometryAsset> =
-        project.geometry_assets.iter().map(|asset| (asset.id, asset)).collect();
+    let component_map: HashMap<Uuid, &Component> = project
+        .components
+        .iter()
+        .map(|component| (component.id, component))
+        .collect();
+    let assets: HashMap<Uuid, &GeometryAsset> = project
+        .geometry_assets
+        .iter()
+        .map(|asset| (asset.id, asset))
+        .collect();
 
     let mut world_meshes = Vec::new();
     let mut missing_meshes = 0usize;
@@ -228,7 +232,8 @@ pub fn draw(
             continue;
         }
 
-        let Some(world_positions) = component_world_positions(component, &component_map, &mesh.positions)
+        let Some(world_positions) =
+            component_world_positions(component, &component_map, &mesh.positions)
         else {
             continue;
         };
@@ -266,9 +271,18 @@ pub fn draw(
             let depth = dot(center, basis.view);
             triangles.push(ProjectedTriangle {
                 points: [
-                    egui::pos2(projected_positions[a][0] as f32, projected_positions[a][1] as f32),
-                    egui::pos2(projected_positions[b][0] as f32, projected_positions[b][1] as f32),
-                    egui::pos2(projected_positions[c][0] as f32, projected_positions[c][1] as f32),
+                    egui::pos2(
+                        projected_positions[a][0] as f32,
+                        projected_positions[a][1] as f32,
+                    ),
+                    egui::pos2(
+                        projected_positions[b][0] as f32,
+                        projected_positions[b][1] as f32,
+                    ),
+                    egui::pos2(
+                        projected_positions[c][0] as f32,
+                        projected_positions[c][1] as f32,
+                    ),
                 ],
                 depth,
                 color,
@@ -290,8 +304,7 @@ pub fn draw(
     let width = (bounds_max[0] - bounds_min[0]).max(0.01);
     let height = (bounds_max[1] - bounds_min[1]).max(0.01);
     let world_extent = width.max(height);
-    let scale = (rect.width().min(rect.height()) * 0.84 / world_extent as f32)
-        * camera.zoom as f32;
+    let scale = (rect.width().min(rect.height()) * 0.84 / world_extent as f32) * camera.zoom as f32;
     let screen_center = rect.center() + Vec2::new(camera.pan[0], camera.pan[1]);
 
     let project_screen = |point: egui::Pos2| {
@@ -301,7 +314,15 @@ pub fn draw(
         )
     };
 
-    draw_grid(&painter, rect, basis, center, world_extent, scale, screen_center);
+    draw_grid(
+        &painter,
+        rect,
+        basis,
+        center,
+        world_extent,
+        scale,
+        screen_center,
+    );
     draw_axes(&painter, basis, center, scale, screen_center);
     
     let mut triangles: Vec<ProjectedTriangle> = world_meshes.into_iter().flatten().collect();
@@ -356,12 +377,18 @@ fn draw_empty_viewport(
     let grid_stroke = Stroke::new(1.0, Color32::from_gray(38));
     let mut x = rect.left();
     while x <= rect.right() {
-        painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], grid_stroke);
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            grid_stroke,
+        );
         x += grid_spacing;
     }
     let mut y = rect.top();
     while y <= rect.bottom() {
-        painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], grid_stroke);
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            grid_stroke,
+        );
         y += grid_spacing;
     }
     let text = if component_count == 0 {
@@ -393,7 +420,11 @@ fn camera_basis(camera: &ViewportCamera) -> CameraBasis {
 }
 
 fn project_camera_point(point: [f64; 3], basis: CameraBasis) -> [f64; 3] {
-    [dot(point, basis.right), dot(point, basis.up), dot(point, basis.view)]
+    [
+        dot(point, basis.right),
+        dot(point, basis.up),
+        dot(point, basis.view),
+    ]
 }
 
 fn draw_grid(
@@ -419,10 +450,7 @@ fn draw_grid(
     let line_count = (world_span / step).ceil().clamp(2.0, 100.0) as i32;
     let stroke = Stroke::new(1.0, Color32::from_gray(35));
     let grid_point = |x: f64, y: f64| {
-        let screen = [
-            dot([x, y, 0.0], basis.right),
-            dot([x, y, 0.0], basis.up),
-        ];
+        let screen = [dot([x, y, 0.0], basis.right), dot([x, y, 0.0], basis.up)];
         egui::pos2(
             screen_center.x + ((screen[0] - center[0]) as f32) * pixels_per_unit,
             screen_center.y - ((screen[1] - center[1]) as f32) * pixels_per_unit,
@@ -444,25 +472,27 @@ fn draw_grid(
 
 fn draw_axes(
     painter: &egui::Painter,
-    _basis: CameraBasis,
+    basis: CameraBasis,
     center: [f64; 2],
     scale: f32,
     screen_center: egui::Pos2,
 ) {
     let axis_length = (1.0 / scale.max(0.001) as f64).max(0.5);
-    let origin = egui::pos2(
-        screen_center.x - center[0] as f32 * scale,
-        screen_center.y + center[1] as f32 * scale,
-    );
-    let length = axis_length as f32 * scale;
-    painter.line_segment(
-        [origin, origin + Vec2::new(length, 0.0)],
-        Stroke::new(1.5, Color32::from_rgb(165, 82, 75)),
-    );
-    painter.line_segment(
-        [origin, origin + Vec2::new(0.0, -length)],
-        Stroke::new(1.5, Color32::from_rgb(83, 145, 100)),
-    );
+    let project = |point: [f64; 3]| {
+        let projected = project_camera_point(point, basis);
+        egui::pos2(
+            screen_center.x + (projected[0] - center[0]) as f32 * scale,
+            screen_center.y - (projected[1] - center[1]) as f32 * scale,
+        )
+    };
+    let origin = project([0.0, 0.0, 0.0]);
+    for (axis, color) in [
+        ([axis_length, 0.0, 0.0], Color32::from_rgb(190, 82, 75)),
+        ([0.0, axis_length, 0.0], Color32::from_rgb(83, 165, 105)),
+        ([0.0, 0.0, axis_length], Color32::from_rgb(82, 135, 205)),
+    ] {
+        painter.line_segment([origin, project(axis)], Stroke::new(1.6, color));
+    }
 }
 
 fn face_colors(mesh: &ViewportMesh, component: &Component) -> Vec<Color32> {
