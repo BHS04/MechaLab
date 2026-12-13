@@ -765,9 +765,8 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             .take(instance_count)
             .map(|instance| instance.component_id)
             .collect();
-        let valid_request = |request: GpuPickRequest| {
-            request.x < TARGET_WIDTH && request.y < TARGET_HEIGHT
-        };
+        let valid_request =
+            |request: GpuPickRequest| request.x < TARGET_WIDTH && request.y < TARGET_HEIGHT;
         let mut request_to_schedule = self
             .draw_data
             .pick_request
