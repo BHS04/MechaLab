@@ -638,27 +638,39 @@ fn uniform_mesh_appearance(
             continue;
         };
         saw_property = true;
-        let colors = materials.get(resource_id).ok_or_else(|| {
+        let Some(colors) = materials.get(resource_id) else {
+            return Ok((
+                None,
+                Some(format!(
+                    "3MF triangle uses unsupported material resource {resource_id}; geometry was imported without that appearance."
+                )),
+            ));
+        };
+        let mut color_indices = [0_usize; 3];
+        for (slot, attribute) in ["p1", "p2", "p3"].into_iter().enumerate() {
+            if let Some(value) = triangle.attribute(attribute) {
+                color_indices[slot] = value.parse::<usize>().map_err(|error| {
+                    ImportError::InvalidModel(format!(
+                        "invalid 3MF material index in {attribute}: {error}"
+                    ))
+                })?;
+            } else if slot > 0 {
+                color_indices[slot] = color_indices[0];
+            }
+        }
+        let color = *colors.get(color_indices[0]).ok_or_else(|| {
             ImportError::InvalidModel(format!(
-                "3MF triangle references unsupported material resource {resource_id}"
+                "3MF triangle material index {} is out of range for resource {resource_id}",
+                color_indices[0]
             ))
         })?;
-        let index = triangle
-            .attribute("p1")
-            .unwrap_or("0")
-            .parse::<usize>()
-            .map_err(|error| ImportError::InvalidModel(format!("invalid 3MF material index: {error}")))?;
-        let color = *colors.get(index).ok_or_else(|| {
-            ImportError::InvalidModel(format!(
-                "3MF triangle material index {index} is out of range for resource {resource_id}"
-            ))
-        })?;
-        for per_vertex in ["p2", "p3"] {
-            if triangle
-                .attribute(per_vertex)
-                .and_then(|value| value.parse::<usize>().ok())
-                .is_some_and(|index| colors.get(index) != Some(&color))
-            {
+        for index in &color_indices[1..] {
+            let vertex_color = colors.get(*index).ok_or_else(|| {
+                ImportError::InvalidModel(format!(
+                    "3MF triangle material index {index} is out of range for resource {resource_id}"
+                ))
+            })?;
+            if vertex_color != &color {
                 varied = true;
             }
         }
