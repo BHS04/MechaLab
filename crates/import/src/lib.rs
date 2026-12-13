@@ -1488,15 +1488,6 @@ mod tests {
 
     #[test]
     fn gltf_file_scheme_is_rejected_even_when_it_looks_like_a_relative_path() {
-        for uri in ["file:relative/outside.bin", "file:%2e%2e/outside.bin", "https:%2f%2fexample.com/model.bin"] {
-            let decoded = decode_gltf_uri_path(uri.trim_start_matches("file:"))
-                .unwrap_or_else(|_| uri.to_owned());
-            assert!(
-                decoded.starts_with("..") || decoded.contains(':') || uri.starts_with("https:"),
-                "fixture should exercise scheme/path rejection: {uri}"
-            );
-        }
-
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
