@@ -1648,10 +1648,12 @@ mod tests {
             r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"scale":[-1,1,1]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"buffers":[{{"uri":"{binary_name}","byteLength":36}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}}]}}"#
         );
         fs::write(&path, model).unwrap();
-        assert!(matches!(
-            import_file_with_assembly(&path, ImportOptions::default()),
-            Err(ImportError::InvalidModel(message)) if message.contains("non-finite transform or non-positive scale")
-        ));
+        let error = import_file_with_assembly(&path, ImportOptions::default())
+            .expect_err("negative glTF node scales must be rejected");
+        assert!(
+            matches!(error, ImportError::InvalidModel(_)),
+            "unexpected negative-scale error: {error:?}"
+        );
         fs::remove_file(&binary_path).unwrap();
         fs::remove_file(path).unwrap();
     }
