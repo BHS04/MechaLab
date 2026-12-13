@@ -1145,13 +1145,17 @@ mod tests {
     #[test]
     fn generic_import_file_dispatches_3mf_using_embedded_units() {
         let path = write_temp(&package(ASSEMBLY_XML, "3D/3dmodel.model"));
-        let result = crate::import_file(&path, crate::ImportOptions::default())
-            .expect("3MF package should not require caller-supplied units");
+        let (result, assembly) =
+            crate::import_file_with_assembly(&path, crate::ImportOptions::default())
+                .expect("3MF package should not require caller-supplied units");
         fs::remove_file(path).unwrap();
         assert_eq!(result.format, GeometryFormat::ThreeMf);
         assert_eq!(result.source_unit, LengthUnit::Millimeter);
         assert_eq!(result.parts.len(), 1);
         assert_eq!(result.source_file_length_units[0].name, "millimeter");
+        let assembly = assembly.expect("3MF import should retain its component hierarchy");
+        assert_eq!(assembly.definitions.len(), 2);
+        assert_eq!(assembly.occurrences.len(), 3);
     }
 
     #[test]
