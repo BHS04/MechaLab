@@ -1675,13 +1675,13 @@ pub fn save_project_with_assets_from_checked(
         transaction_id,
         manifest_file_name,
         previous_manifest_sha256,
-        target_manifest_sha256,
+        target_manifest_sha256: target_manifest_sha256.clone(),
         manifest_temp_file_name,
         protected_objects: protected_by_digest
-            .into_iter()
+            .iter()
             .map(|(sha256, byte_length)| JournalObject {
-                sha256,
-                byte_length,
+                sha256: sha256.clone(),
+                byte_length: *byte_length,
             })
             .collect(),
         created_objects: Vec::new(),
