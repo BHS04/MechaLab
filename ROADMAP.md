@@ -64,7 +64,7 @@ Achievements:
 **Objective:** Display and assemble real mechanical components.
 
 Achievements:
-- [x] Import OBJ, STL, glTF, and GLB in the default build with explicit source-unit handling where applicable and visible import errors/warnings.
+- [x] Import OBJ, STL, glTF, and GLB in the default build. glTF/GLB preserve all scenes, nested node hierarchy, reusable mesh/node definitions, occurrence-local transforms, and uniform PBR base color where supported primitives agree; GLB embedded-buffer and multi-scene fixtures verify this path. External glTF resources are constrained by per-file and aggregate limits.
 - [x] Add optional Open CASCADE STEP import for Linux builds with the `step-import` feature and native OCCT dependencies.
 - [x] Add opt-in IGES import through the native OCCT/XCAF helper, retaining IGES global-section units separately from transferred XCAF document units.
 - [x] Add 3MF Core package import with model-unit conversion, reusable object geometry, build/component hierarchy, local transforms, and validated uniform base-material appearance.
