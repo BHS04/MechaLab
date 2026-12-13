@@ -1657,7 +1657,10 @@ fn validate_manifest(
                 || feature.source_id.len() > limits.max_record_id_bytes
                 || !feature_ids.insert(feature.source_id.as_str())
                 || feature.axis_origin.iter().any(|value| !value.is_finite())
-                || feature.axis_direction.iter().any(|value| !value.is_finite())
+                || feature
+                    .axis_direction
+                    .iter()
+                    .any(|value| !value.is_finite())
                 || (direction_length - 1.0).abs() > 1.0e-6
                 || !feature.radius.is_finite()
                 || feature.radius <= 0.0
