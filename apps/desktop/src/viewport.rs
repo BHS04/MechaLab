@@ -497,7 +497,7 @@ fn draw_internal(
 
         source_triangle_count = source_triangle_count.saturating_add(mesh.source_triangle_count());
 
-        if let Some(gpu) = gpu {
+        if gpu.is_some() {
             if mesh.triangle_count() == 0
                 || gpu_instances.len() >= crate::viewport_gpu::MAX_GPU_VIEWPORT_INSTANCES
             {
