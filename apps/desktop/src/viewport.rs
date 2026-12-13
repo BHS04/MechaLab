@@ -879,12 +879,10 @@ fn gpu_pick_request_from_pointer(
     if !rect.contains(pointer) || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return None;
     }
-    let x =
-        ((pointer.x - rect.left()) / rect.width() * crate::viewport_gpu::TARGET_WIDTH as f32)
-            .floor() as u32;
-    let y =
-        ((pointer.y - rect.top()) / rect.height() * crate::viewport_gpu::TARGET_HEIGHT as f32)
-            .floor() as u32;
+    let x = ((pointer.x - rect.left()) / rect.width() * crate::viewport_gpu::TARGET_WIDTH as f32)
+        .floor() as u32;
+    let y = ((pointer.y - rect.top()) / rect.height() * crate::viewport_gpu::TARGET_HEIGHT as f32)
+        .floor() as u32;
     Some(GpuPickRequest {
         x: x.min(crate::viewport_gpu::TARGET_WIDTH - 1),
         y: y.min(crate::viewport_gpu::TARGET_HEIGHT - 1),
@@ -1407,11 +1405,19 @@ mod tests {
 
         assert_eq!(
             gpu_pick_request_from_pointer(egui::pos2(180.0, 120.0), rect, 7),
-            Some(GpuPickRequest { x: 800, y: 450, generation: 7 }),
+            Some(GpuPickRequest {
+                x: 800,
+                y: 450,
+                generation: 7
+            }),
         );
         assert_eq!(
             gpu_pick_request_from_pointer(egui::pos2(20.1, 30.1), rect, 8),
-            Some(GpuPickRequest { x: 0, y: 0, generation: 8 }),
+            Some(GpuPickRequest {
+                x: 0,
+                y: 0,
+                generation: 8
+            }),
         );
         assert_eq!(
             gpu_pick_request_from_pointer(egui::pos2(19.0, 30.0), rect, 9),
