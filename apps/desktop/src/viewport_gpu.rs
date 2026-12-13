@@ -1,4 +1,10 @@
-use std::num::NonZeroU64;
+use std::{
+    collections::{HashMap, HashSet},
+    num::NonZeroU64,
+    sync::{Arc, RwLock},
+};
+
+use wgpu::util::DeviceExt as _;
 
 use eframe::{
     egui,
@@ -8,32 +14,65 @@ use eframe::{
 pub const TARGET_WIDTH: u32 = 1600;
 pub const TARGET_HEIGHT: u32 = 900;
 pub const MAX_GPU_VIEWPORT_TRIANGLES: usize = 250_000;
-const VERTEX_STRIDE: u64 = 28;
-const MAX_GPU_VIEWPORT_VERTEX_BYTES: usize =
-    MAX_GPU_VIEWPORT_TRIANGLES * 3 * VERTEX_STRIDE as usize;
-const UNIFORM_BYTES: u64 = 64;
+pub const MAX_GPU_VIEWPORT_INSTANCES: usize = 16_384;
+pub const MAX_GPU_MESH_CACHE_BYTES: usize = 256 * 1024 * 1024;
+const VERTEX_STRIDE: u64 = 40;
+const INSTANCE_UNIFORM_BYTES: u64 = 224;
+
+#[derive(Clone, Debug)]
+pub struct GpuMeshUpload {
+    pub mesh_sha256: String,
+    pub vertex_bytes: Vec<u8>,
+    pub vertex_count: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct GpuMeshInstance {
+    pub mesh_sha256: String,
+    /// Column-major world transform from definition-local space to project space.
+    pub model_matrix: [[f32; 4]; 4],
+    /// Column-major inverse-transpose of the model matrix's linear 3x3 part.
+    pub normal_matrix: [[f32; 4]; 4],
+    pub appearance_override_srgba: [f32; 4],
+    pub has_appearance_override: bool,
+    pub selected: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct ViewportDrawData {
-    pub vertex_bytes: Vec<u8>,
-    pub vertex_count: u32,
+    pub mesh_uploads: Vec<GpuMeshUpload>,
+    pub instances: Vec<GpuMeshInstance>,
     /// Column-major view-projection matrix.
     pub view_projection: [[f32; 4]; 4],
 }
 
 /// Custom WGPU renderer resources are stored inside eframe's egui renderer.
 /// The viewport remains embedded in the regular egui layout.
-pub struct GpuViewportRenderer;
+pub struct GpuViewportRenderer {
+    resident_meshes: Arc<RwLock<HashSet<String>>>,
+}
 
 impl GpuViewportRenderer {
     pub fn new(render_state: &egui_wgpu::RenderState) -> Self {
-        let resources = GpuViewportResources::new(&render_state.device, render_state.target_format);
+        let resident_meshes = Arc::new(RwLock::new(HashSet::new()));
+        let resources = GpuViewportResources::new(
+            &render_state.device,
+            render_state.target_format,
+            Arc::clone(&resident_meshes),
+        );
         render_state
             .renderer
             .write()
             .callback_resources
             .insert(resources);
-        Self
+        Self { resident_meshes }
+    }
+
+    #[must_use]
+    pub fn is_mesh_resident(&self, mesh_sha256: &str) -> bool {
+        self.resident_meshes
+            .read()
+            .is_ok_and(|resident| resident.contains(mesh_sha256))
     }
 
     pub fn add_callback(
@@ -49,11 +88,22 @@ impl GpuViewportRenderer {
     }
 }
 
+struct CachedGpuMesh {
+    vertex_buffer: wgpu::Buffer,
+    vertex_count: u32,
+    byte_length: usize,
+    last_used_frame: u64,
+}
+
 struct GpuViewportResources {
     mesh_pipeline: wgpu::RenderPipeline,
-    mesh_vertex_buffer: wgpu::Buffer,
-    mesh_uniform_buffer: wgpu::Buffer,
-    mesh_uniform_bind_group: wgpu::BindGroup,
+    instance_uniform_buffer: wgpu::Buffer,
+    instance_uniform_bind_group: wgpu::BindGroup,
+    instance_uniform_stride: u64,
+    mesh_cache: HashMap<String, CachedGpuMesh>,
+    mesh_cache_bytes: usize,
+    frame_index: u64,
+    resident_meshes: Arc<RwLock<HashSet<String>>>,
     composite_pipeline: wgpu::RenderPipeline,
     composite_bind_group: wgpu::BindGroup,
     _color_texture: wgpu::Texture,
@@ -63,7 +113,11 @@ struct GpuViewportResources {
 }
 
 impl GpuViewportResources {
-    fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        surface_format: wgpu::TextureFormat,
+        resident_meshes: Arc<RwLock<HashSet<String>>>,
+    ) -> Self {
         let color_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("mechalab-viewport-color"),
             size: wgpu::Extent3d {
@@ -100,16 +154,22 @@ impl GpuViewportResources {
             label: Some("mechalab-viewport-mesh-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("viewport_mesh.wgsl").into()),
         });
+        let uniform_alignment =
+            u64::from(device.limits().min_uniform_buffer_offset_alignment.max(1));
+        let instance_uniform_stride =
+            INSTANCE_UNIFORM_BYTES.div_ceil(uniform_alignment) * uniform_alignment;
+        let instance_uniform_size =
+            instance_uniform_stride * MAX_GPU_VIEWPORT_INSTANCES as u64;
         let mesh_uniform_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("mechalab-viewport-mesh-uniform-layout"),
+                label: Some("mechalab-viewport-instance-uniform-layout"),
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(UNIFORM_BYTES),
+                        has_dynamic_offset: true,
+                        min_binding_size: NonZeroU64::new(INSTANCE_UNIFORM_BYTES),
                     },
                     count: None,
                 }],
@@ -119,16 +179,21 @@ impl GpuViewportResources {
             bind_group_layouts: &[Some(&mesh_uniform_layout)],
             immediate_size: 0,
         });
-        const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] = [
+        const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] = [
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x3,
                 offset: 0,
                 shader_location: 0,
             },
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
+                format: wgpu::VertexFormat::Float32x3,
                 offset: 12,
                 shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 24,
+                shader_location: 2,
             },
         ];
         let vertex_layout = wgpu::VertexBufferLayout {
@@ -175,26 +240,25 @@ impl GpuViewportResources {
             multiview_mask: None,
             cache: None,
         });
-        let mesh_vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("mechalab-viewport-persistent-frame-vertices"),
-            size: MAX_GPU_VIEWPORT_VERTEX_BYTES as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mesh_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("mechalab-viewport-view-projection"),
-            size: UNIFORM_BYTES,
+        let instance_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mechalab-viewport-instance-uniforms"),
+            size: instance_uniform_size,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mesh_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("mechalab-viewport-mesh-uniform"),
-            layout: &mesh_uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: mesh_uniform_buffer.as_entire_binding(),
-            }],
-        });
+        let instance_uniform_bind_group =
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mechalab-viewport-instance-uniform-bind-group"),
+                layout: &mesh_uniform_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &instance_uniform_buffer,
+                        offset: 0,
+                        size: NonZeroU64::new(INSTANCE_UNIFORM_BYTES),
+                    }),
+                }],
+            });
 
         let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mechalab-viewport-composite-shader"),
@@ -278,9 +342,13 @@ impl GpuViewportResources {
 
         Self {
             mesh_pipeline,
-            mesh_vertex_buffer,
-            mesh_uniform_buffer,
-            mesh_uniform_bind_group,
+            instance_uniform_buffer,
+            instance_uniform_bind_group,
+            instance_uniform_stride,
+            mesh_cache: HashMap::new(),
+            mesh_cache_bytes: 0,
+            frame_index: 0,
+            resident_meshes,
             composite_pipeline,
             composite_bind_group,
             _color_texture: color_texture,
@@ -289,6 +357,64 @@ impl GpuViewportResources {
             depth_view,
         }
     }
+    fn insert_mesh_upload(&mut self, device: &wgpu::Device, upload: &GpuMeshUpload) {
+        let expected = usize::try_from(upload.vertex_count)
+            .ok()
+            .and_then(|count| count.checked_mul(VERTEX_STRIDE as usize));
+        if upload.mesh_sha256.len() != 64
+            || expected != Some(upload.vertex_bytes.len())
+            || upload.vertex_count == 0
+            || upload.vertex_bytes.len() > MAX_GPU_MESH_CACHE_BYTES
+        {
+            return;
+        }
+
+        if let Some(existing) = self.mesh_cache.get_mut(&upload.mesh_sha256) {
+            existing.last_used_frame = self.frame_index;
+            return;
+        }
+
+        while self.mesh_cache_bytes.saturating_add(upload.vertex_bytes.len())
+            > MAX_GPU_MESH_CACHE_BYTES
+        {
+            let evict_key = self
+                .mesh_cache
+                .iter()
+                .filter(|(_, mesh)| mesh.last_used_frame < self.frame_index)
+                .min_by_key(|(_, mesh)| mesh.last_used_frame)
+                .map(|(key, _)| key.clone());
+            let Some(evict_key) = evict_key else {
+                return;
+            };
+            if let Some(evicted) = self.mesh_cache.remove(&evict_key) {
+                self.mesh_cache_bytes = self.mesh_cache_bytes.saturating_sub(evicted.byte_length);
+                if let Ok(mut resident) = self.resident_meshes.write() {
+                    resident.remove(&evict_key);
+                }
+            }
+        }
+
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mechalab-cached-definition-mesh"),
+            contents: &upload.vertex_bytes,
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let byte_length = upload.vertex_bytes.len();
+        self.mesh_cache_bytes = self.mesh_cache_bytes.saturating_add(byte_length);
+        self.mesh_cache.insert(
+            upload.mesh_sha256.clone(),
+            CachedGpuMesh {
+                vertex_buffer,
+                vertex_count: upload.vertex_count,
+                byte_length,
+                last_used_frame: self.frame_index,
+            },
+        );
+        if let Ok(mut resident) = self.resident_meshes.write() {
+            resident.insert(upload.mesh_sha256.clone());
+        }
+    }
+
 }
 
 struct ViewportCallback {
@@ -298,40 +424,81 @@ struct ViewportCallback {
 impl egui_wgpu::CallbackTrait for ViewportCallback {
     fn prepare(
         &self,
-        _device: &wgpu::Device,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         _screen_descriptor: &egui_wgpu::ScreenDescriptor,
         encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let Some(expected_vertex_bytes) = usize::try_from(self.draw_data.vertex_count)
-            .ok()
-            .and_then(|count| count.checked_mul(VERTEX_STRIDE as usize))
-        else {
-            return Vec::new();
-        };
-        if self.draw_data.vertex_count == 0
-            || self.draw_data.vertex_bytes.len() != expected_vertex_bytes
-            || expected_vertex_bytes > MAX_GPU_VIEWPORT_VERTEX_BYTES
-        {
+        if self.draw_data.instances.is_empty() {
             return Vec::new();
         }
-        let Some(resources) = callback_resources.get::<GpuViewportResources>() else {
+        let Some(resources) = callback_resources.get_mut::<GpuViewportResources>() else {
             return Vec::new();
         };
+        resources.frame_index = resources.frame_index.saturating_add(1);
 
-        queue.write_buffer(
-            &resources.mesh_vertex_buffer,
-            0,
-            &self.draw_data.vertex_bytes,
-        );
-        let mut uniform_bytes = Vec::with_capacity(UNIFORM_BYTES as usize);
-        for column in self.draw_data.view_projection {
-            for value in column {
-                uniform_bytes.extend_from_slice(&value.to_le_bytes());
+        for upload in &self.draw_data.mesh_uploads {
+            resources.insert_mesh_upload(device, upload);
+        }
+        for instance in self
+            .draw_data
+            .instances
+            .iter()
+            .take(MAX_GPU_VIEWPORT_INSTANCES)
+        {
+            if let Some(mesh) = resources.mesh_cache.get_mut(&instance.mesh_sha256) {
+                mesh.last_used_frame = resources.frame_index;
             }
         }
-        queue.write_buffer(&resources.mesh_uniform_buffer, 0, &uniform_bytes);
+
+        let instance_count = self
+            .draw_data
+            .instances
+            .len()
+            .min(MAX_GPU_VIEWPORT_INSTANCES);
+        let uniform_size = instance_count * resources.instance_uniform_stride as usize;
+        if uniform_size > 0 {
+            let mut uniform_bytes = vec![0_u8; uniform_size];
+            for (index, instance) in self
+                .draw_data
+                .instances
+                .iter()
+                .take(instance_count)
+                .enumerate()
+            {
+                let offset = index * resources.instance_uniform_stride as usize;
+                let target = &mut uniform_bytes[offset..offset + INSTANCE_UNIFORM_BYTES as usize];
+                let mut cursor = 0;
+                for matrix in [
+                    self.draw_data.view_projection,
+                    instance.model_matrix,
+                    instance.normal_matrix,
+                ] {
+                    for column in matrix {
+                        for value in column {
+                            target[cursor..cursor + 4].copy_from_slice(&value.to_le_bytes());
+                            cursor += 4;
+                        }
+                    }
+                }
+                for value in instance.appearance_override_srgba {
+                    target[cursor..cursor + 4].copy_from_slice(&value.to_le_bytes());
+                    cursor += 4;
+                }
+                let flags = [
+                    if instance.has_appearance_override { 1.0 } else { 0.0 },
+                    if instance.selected { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ];
+                for value in flags {
+                    target[cursor..cursor + 4].copy_from_slice(&value.to_le_bytes());
+                    cursor += 4;
+                }
+            }
+            queue.write_buffer(&resources.instance_uniform_buffer, 0, &uniform_bytes);
+        }
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("mechalab-viewport-depth-pass"),
@@ -362,17 +529,27 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             multiview_mask: None,
         });
         render_pass.set_pipeline(&resources.mesh_pipeline);
-        render_pass.set_bind_group(0, &resources.mesh_uniform_bind_group, &[]);
-        render_pass.set_vertex_buffer(
-            0,
-            resources
-                .mesh_vertex_buffer
-                .slice(0..expected_vertex_bytes as u64),
-        );
-        render_pass.draw(0..self.draw_data.vertex_count, 0..1);
+        for (index, instance) in self
+            .draw_data
+            .instances
+            .iter()
+            .take(instance_count)
+            .enumerate()
+        {
+            let Some(mesh) = resources.mesh_cache.get(&instance.mesh_sha256) else {
+                continue;
+            };
+            let dynamic_offset = (index as u64 * resources.instance_uniform_stride) as u32;
+            render_pass.set_bind_group(
+                0,
+                &resources.instance_uniform_bind_group,
+                &[dynamic_offset],
+            );
+            render_pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+            render_pass.draw(0..mesh.vertex_count, 0..1);
+        }
         Vec::new()
     }
-
     fn paint(
         &self,
         _info: egui::PaintCallbackInfo,
