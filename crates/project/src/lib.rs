@@ -2042,7 +2042,7 @@ fn read_import_transactions_locked(
         }
         records.push((path, record));
     }
-    records.sort_by(|left, right| left.1.created_at_unix_ms.cmp(&right.1.created_at_unix_ms));
+    records.sort_by_key(|record| record.1.created_at_unix_ms);
     Ok(records)
 }
 
