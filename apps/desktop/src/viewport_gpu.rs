@@ -813,9 +813,13 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         // it once the prior map callback releases the buffer.
         // Do not allocate/copy component UUIDs during ordinary frames. Build
         // the mapping only for a pending click or a deferred click being replayed.
-        let (request_to_schedule, mut component_ids_for_pick) =
-            resources.pick_state.lock().ok().map_or((None, Vec::new()), |mut state| {
-                let needs_component_ids = (state.in_flight && self.draw_data.pick_request.is_some())
+        let (request_to_schedule, mut component_ids_for_pick) = resources
+            .pick_state
+            .lock()
+            .ok()
+            .map_or((None, Vec::new()), |mut state| {
+                let needs_component_ids = (state.in_flight
+                    && self.draw_data.pick_request.is_some())
                     || (!state.in_flight
                         && self.draw_data.pick_request.is_none()
                         && state.queued.is_some());
