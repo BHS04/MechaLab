@@ -718,11 +718,13 @@ mod tests {
         project.components.extend([child.clone(), parent]);
         let body = AssemblyBody::new("Pin body", child.id, true);
         project.bodies.push(body.clone());
-        project.reference_frames.push(mecha_domain::ReferenceFrame::new(
-            "Origin",
-            body.id,
-            Transform::identity(),
-        ));
+        project
+            .reference_frames
+            .push(mecha_domain::ReferenceFrame::new(
+                "Origin",
+                body.id,
+                Transform::identity(),
+            ));
         project.geometry_assets.push(asset);
 
         let result = query_project_cylindrical_features(&project).unwrap();
