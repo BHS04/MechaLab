@@ -25,10 +25,8 @@ pub struct GpuViewportRenderer;
 
 impl GpuViewportRenderer {
     pub fn new(render_state: &egui_wgpu::RenderState) -> Self {
-        let resources = GpuViewportResources::new(
-            &render_state.device,
-            render_state.target_format,
-        );
+        let resources =
+            GpuViewportResources::new(&render_state.device, render_state.target_format);
         render_state
             .renderer
             .write()
@@ -98,9 +96,7 @@ impl GpuViewportResources {
 
         let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mechalab-viewport-mesh-shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!("viewport_mesh.wgsl").into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(include_str!("viewport_mesh.wgsl").into()),
         });
         let mesh_uniform_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -116,12 +112,11 @@ impl GpuViewportResources {
                     count: None,
                 }],
             });
-        let mesh_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("mechalab-viewport-mesh-pipeline-layout"),
-                bind_group_layouts: &[Some(&mesh_uniform_layout)],
-                immediate_size: 0,
-            });
+        let mesh_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mechalab-viewport-mesh-pipeline-layout"),
+            bind_group_layouts: &[Some(&mesh_uniform_layout)],
+            immediate_size: 0,
+        });
         const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] = [
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x3,
@@ -195,32 +190,29 @@ impl GpuViewportResources {
 
         let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mechalab-viewport-composite-shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!("viewport_composite.wgsl").into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(include_str!("viewport_composite.wgsl").into()),
         });
-        let composite_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("mechalab-viewport-composite-layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+        let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mechalab-viewport-composite-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("mechalab-viewport-composite-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -303,10 +295,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let Some(expected_vertex_bytes) =
-            usize::try_from(self.draw_data.vertex_count)
-                .ok()
-                .and_then(|count| count.checked_mul(VERTEX_STRIDE as usize))
+        let Some(expected_vertex_bytes) = usize::try_from(self.draw_data.vertex_count)
+            .ok()
+            .and_then(|count| count.checked_mul(VERTEX_STRIDE as usize))
         else {
             return Vec::new();
         };
@@ -380,4 +371,3 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         render_pass.draw(0..3, 0..1);
     }
 }
-
