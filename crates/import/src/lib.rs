@@ -110,9 +110,9 @@ pub enum ImportError {
     SourceTooLarge { limit: u64 },
     #[error("External glTF resource is outside the selected model directory: {0}")]
     ExternalResourceOutsideModel(PathBuf),
-    #[error("External glTF resource exceeds the configured size limit: {0}")]
+    #[error("External glTF buffer exceeds the configured size limit: {0}")]
     ExternalResourceTooLarge(PathBuf),
-    #[error("Total external glTF resources exceed the configured size limit ({limit} bytes)")]
+    #[error("Total external glTF buffers exceed the configured size limit ({limit} bytes)")]
     ExternalResourcesTotalTooLarge { limit: u64 },
     #[error("Decoded glTF buffer data exceeds the configured memory budget ({limit} bytes)")]
     GltfBuffersTotalTooLarge { limit: u64 },
@@ -332,21 +332,18 @@ fn validate_gltf_external_document(
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()
         .map_err(|source| io_error(path, source))?;
+    // Image URIs are intentionally not resolved: this import slice does not
+    // preserve or decode texture images. Geometry buffer URIs are the only
+    // external files the importer opens.
     let buffer_uris = document
         .buffers()
         .filter_map(|buffer| match buffer.source() {
             gltf::buffer::Source::Uri(uri) => Some(uri),
             gltf::buffer::Source::Bin => None,
         });
-    let image_uris = document
-        .images()
-        .filter_map(|image| match image.source() {
-            gltf::image::Source::Uri { uri, .. } => Some(uri),
-            gltf::image::Source::View { .. } => None,
-        });
     let mut checked_resources = HashSet::new();
     let mut total_resource_bytes = 0_u64;
-    for uri in buffer_uris.chain(image_uris) {
+    for uri in buffer_uris {
         if uri.starts_with("data:") {
             continue;
         }
@@ -1507,7 +1504,8 @@ mod tests {
             binary.extend_from_slice(&coordinate.to_le_bytes());
         }
         fs::write(&binary_path, binary).expect("write geometry buffer");
-        fs::write(&image_path, b"not a decodable PNG").expect("write unsupported texture bytes");
+        // The texture URI intentionally points to a missing file. Geometry
+        // import does not resolve or decode texture images in this fidelity slice.
 
         let model = format!(
             r#"{{
@@ -1554,7 +1552,6 @@ mod tests {
             .expect("mesh definition should be present");
         assert_eq!(definition.appearance, None);
 
-        fs::remove_file(&image_path).unwrap();
         fs::remove_file(&binary_path).unwrap();
         fs::remove_file(path).unwrap();
     }
