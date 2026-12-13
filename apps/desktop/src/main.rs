@@ -1499,40 +1499,13 @@ impl MechaLabApp {
                         );
                     });
 
-                let ground = Body::new("Ground", true);
-                let crank = Body::new("Crank", false);
-                let coupler = Body::new("Coupler", false);
-                let rocker = Body::new("Rocker", false);
-                let assembly = AssemblyModel::new(
-                    KinematicMode::Planar,
-                    vec![
-                        ground.clone(),
-                        crank.clone(),
-                        coupler.clone(),
-                        rocker.clone(),
-                    ],
-                    vec![
-                        Joint::new("Ground-crank", ground.id, crank.id, JointKind::Revolute),
-                        Joint::new("Crank-coupler", crank.id, coupler.id, JointKind::Revolute),
-                        Joint::new("Coupler-rocker", coupler.id, rocker.id, JointKind::Revolute),
-                        Joint::new("Rocker-ground", rocker.id, ground.id, JointKind::Revolute),
-                    ],
-                );
-
-                match analyze_mobility(&assembly) {
-                    Ok(report) => {
-                        ui.horizontal(|ui| {
-                            ui.strong(format!(
-                                "Nominal mobility: {} DOF",
-                                report.nominal_mobility
-                            ));
-                            ui.weak("(4 ideal revolute joints, one grounded link)");
-                        });
-                    }
-                    Err(error) => {
-                        ui.colored_label(Color32::LIGHT_RED, error.to_string());
-                    }
-                }
+                // A planar four-bar has four links including ground and four
+                // one-DOF revolute pairs. Grübler–Kutzbach gives
+                // M = 3(4 - 1) - 2(4) = 1 nominal degree of freedom.
+                ui.horizontal(|ui| {
+                    ui.strong("Nominal mobility: 1 DOF");
+                    ui.weak("(planar Grübler–Kutzbach estimate for a 4R loop)");
+                });
 
                 let dimensions = FourBarDimensions::new(
                     self.four_bar_lengths_mm[0] * 0.001,
