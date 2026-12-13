@@ -2200,6 +2200,29 @@ mod tests {
     }
 
     #[test]
+    fn save_does_not_publish_staged_objects_not_referenced_by_the_target_document() {
+        let path = temp_path();
+        let project = ProjectDocument::new("No geometry references");
+        let orphan = AssetObject::from_bytes(b"staged but intentionally unused".to_vec());
+
+        save_project_with_assets_from_checked(
+            &path,
+            &project,
+            std::slice::from_ref(&orphan),
+            None,
+            ManifestExpectation::Missing,
+        )
+        .expect("save should ignore unreferenced staged data");
+
+        assert_eq!(load_project(&path).expect("load empty document"), project);
+        assert!(
+            !object_path(&asset_store_path(&path), &orphan.sha256).exists(),
+            "unused staging objects must not be published"
+        );
+        cleanup_project(&path);
+    }
+
+    #[test]
     fn optimistic_save_rejects_a_stale_manifest_without_replacing_newer_work() {
         let path = temp_path();
         let initial = ProjectDocument::new("Initial version");
