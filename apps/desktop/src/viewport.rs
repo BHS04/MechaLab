@@ -356,6 +356,7 @@ fn draw_internal(
         .collect();
 
     let mut triangles = Vec::new();
+    let retain_cpu_triangles = gpu.is_none() || response.clicked_by(PointerButton::Primary);
     let mut missing_meshes = 0usize;
     let mut source_triangle_count = 0usize;
     let mut bounds_min = [f64::INFINITY; 2];
@@ -424,17 +425,22 @@ fn draw_internal(
                 bounds_depth_max = bounds_depth_max.max(view_point[2]);
                 projected[index] = egui::pos2(view_point[0] as f32, view_point[1] as f32);
             }
-            triangles.push(ProjectedTriangle {
-                component_id: component.id,
-                points: projected,
-                depth: dot(center, basis.view),
-                color,
-            });
+            if retain_cpu_triangles {
+                triangles.push(ProjectedTriangle {
+                    component_id: component.id,
+                    points: projected,
+                    depth: dot(center, basis.view),
+                    color,
+                });
+            }
             remaining_budget -= 1;
         }
     }
 
-    if triangles.is_empty() || !bounds_min[0].is_finite() || !bounds_max[0].is_finite() {
+    if (triangles.is_empty() && gpu_vertex_count == 0)
+        || !bounds_min[0].is_finite()
+        || !bounds_max[0].is_finite()
+    {
         draw_empty_viewport(&painter, rect, project.components.len(), missing_meshes);
         return;
     }
@@ -469,18 +475,21 @@ fn draw_internal(
         draw_axes(&painter, basis, center, scale, screen_center);
     }
 
-    triangles.sort_by(|left, right| left.depth.total_cmp(&right.depth));
+    if retain_cpu_triangles {
+        triangles.sort_by(|left, right| left.depth.total_cmp(&right.depth));
 
-    // The painter draws far-to-near. Test hits in reverse order so the topmost
-    // projected triangle wins when surfaces overlap in the current CPU preview.
-    if response.clicked_by(PointerButton::Primary)
-        && let Some(pointer) = response.interact_pointer_pos()
-    {
-        for triangle in triangles.iter().rev() {
-            let screen_points = triangle.points.map(project_screen);
-            if point_in_triangle(pointer, screen_points) {
-                *selected_component = Some(triangle.component_id);
-                break;
+        // The CPU picker is only consulted on click frames in WGPU mode.
+        // On normal frames, avoid retaining a second projected copy of every
+        // triangle solely for the painter-style picking approximation.
+        if response.clicked_by(PointerButton::Primary)
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            for triangle in triangles.iter().rev() {
+                let screen_points = triangle.points.map(project_screen);
+                if point_in_triangle(pointer, screen_points) {
+                    *selected_component = Some(triangle.component_id);
+                    break;
+                }
             }
         }
     }
@@ -533,7 +542,11 @@ fn draw_internal(
         format!(
             "{} components · {} / {} source triangles shown · {} mesh asset(s) unavailable",
             project.components.len(),
-            triangles.len(),
+            if gpu.is_some() {
+                gpu_vertex_count / 3
+            } else {
+                triangles.len()
+            },
             source_triangle_count,
             missing_meshes
         ),
