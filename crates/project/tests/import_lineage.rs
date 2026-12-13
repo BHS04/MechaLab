@@ -223,6 +223,7 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
         importer: "mecha-import".into(),
         importer_version: "0.1.0".into(),
         warnings: Vec::new(),
+        cylindrical_features: Vec::new(),
     });
     project.import_lineages[0].mappings[0].geometry_asset_id = Some(asset_id);
     let mut unrelated_component = Component::placeholder("Unmapped component");
