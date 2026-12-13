@@ -1452,9 +1452,13 @@ pub fn save_project_with_assets_from(
     let target_manifest_sha256 = sha256_hex(&serialized);
     let manifest_file_name = path
         .file_name()
-        .ok_or_else(|| ProjectError::InvalidProject("project path has no file name".to_owned()))?
-        .to_string_lossy()
-        .into_owned();
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            ProjectError::InvalidProject(
+                "project filename must be valid UTF-8 for transaction recovery".to_owned(),
+            )
+        })?
+        .to_owned();
     let transaction_id = Uuid::new_v4();
     let manifest_temp_file_name = format!(".{manifest_file_name}.{transaction_id}.tmp");
     let manifest_temp_path = parent.join(&manifest_temp_file_name);
@@ -2010,6 +2014,82 @@ mod tests {
             "mismatching content must be retained"
         );
         assert_eq!(load_project(&path).unwrap(), project);
+        cleanup_project(&path);
+    }
+
+    #[test]
+    fn project_writer_lock_supports_a_relative_manifest_path() {
+        let path = PathBuf::from(format!("mechalab-relative-{}.json", Uuid::new_v4()));
+        let first = ProjectWriteLock::acquire(&path).expect("relative writer lock");
+        assert!(matches!(
+            ProjectWriteLock::acquire(&path),
+            Err(ProjectError::ProjectBusy(_))
+        ));
+        drop(first);
+        let second = ProjectWriteLock::acquire(&path).expect("relative lock releases");
+        drop(second);
+        cleanup_project(&path);
+    }
+
+    #[test]
+    fn recovery_fails_closed_when_manifest_matches_neither_transaction_version() {
+        let path = temp_path();
+        let previous = ProjectDocument::new("Previous version");
+        save_project(&path, &previous).expect("save previous version");
+        let previous_digest = manifest_sha256_if_present(&path).unwrap().unwrap();
+
+        let orphan = AssetObject::from_bytes(b"must remain during conflict".to_vec());
+        write_object(&asset_store_path(&path), &orphan).expect("publish transaction object");
+        let object = JournalObject {
+            sha256: orphan.sha256.clone(),
+            byte_length: orphan.bytes.len() as u64,
+        };
+        let transaction_id = Uuid::new_v4();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let journal = SaveTransactionJournal {
+            schema_version: 1,
+            transaction_id,
+            manifest_file_name: name.clone(),
+            previous_manifest_sha256: Some(previous_digest),
+            target_manifest_sha256: sha256_hex(b"expected next manifest"),
+            manifest_temp_file_name: format!(".{name}.{transaction_id}.tmp"),
+            protected_objects: vec![object.clone()],
+            created_objects: vec![object],
+        };
+        let journal_file = journal_path(&path, transaction_id);
+        write_journal_atomic(&journal_file, &journal).expect("persist conflicting journal");
+
+        // Simulate an external writer that ignored the project lock and
+        // replaced the manifest with a third, valid document.
+        let external = ProjectDocument::new("Unexpected external version");
+        let external_bytes = serde_json::to_vec_pretty(&external).unwrap();
+        fs::write(&path, &external_bytes).expect("replace manifest outside transaction API");
+
+        assert!(matches!(
+            recover_project_transactions(&path),
+            Err(ProjectError::RecoveryConflict(_))
+        ));
+        assert!(journal_file.exists(), "conflicting journal must be retained");
+        assert!(
+            object_path(&asset_store_path(&path), &orphan.sha256).exists(),
+            "recovery must not delete objects when manifest ownership is ambiguous"
+        );
+        cleanup_project(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_rejects_non_utf8_project_filenames_before_creating_a_journal() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let name = OsString::from_vec(vec![b'm', 0xff, b'.', b'j', b's', b'o', b'n']);
+        let path = std::env::temp_dir().join(name);
+        assert!(matches!(
+            save_project(&path, &ProjectDocument::new("Non UTF-8 name")),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("filename must be valid UTF-8")
+        ));
+        assert!(!path.exists());
         cleanup_project(&path);
     }
 
