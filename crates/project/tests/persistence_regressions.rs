@@ -132,10 +132,7 @@ fn v1_manifest_is_not_rewritten_until_a_successful_save() {
         r#""schema_version": {}"#,
         mecha_domain::CURRENT_SCHEMA_VERSION
     )));
-    assert_eq!(
-        load_project(&path).expect("reload current schema"),
-        loaded
-    );
+    assert_eq!(load_project(&path).expect("reload current schema"), loaded);
 }
 
 #[test]
