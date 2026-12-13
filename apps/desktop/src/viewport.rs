@@ -915,8 +915,9 @@ fn update_nearest_component_hit(
     screen_points: [egui::Pos2; 3],
     vertex_depths: [f64; 3],
 ) {
-    let Some(candidate_depth) = triangle_depth_at_point(pointer, screen_points, vertex_depths) else {
-        return;
+    let candidate_depth = match triangle_depth_at_point(pointer, screen_points, vertex_depths) {
+        Some(depth) => depth,
+        None => return,
     };
 
     // The WGPU projection maps larger camera-space view depth to smaller
