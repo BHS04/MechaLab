@@ -662,14 +662,9 @@ fn draw_internal(
             .zip(gpu_instance_bounds)
             .zip(gpu_instance_triangle_counts)
         {
-            if !camera_bounds_intersects_viewport(
-                camera_bounds,
-                center,
-                scale,
-                screen_center,
-                rect,
-            ) || gpu_triangle_count.saturating_add(triangle_count)
-                > MAX_VIEWPORT_TRIANGLES_PER_FRAME
+            if !camera_bounds_intersects_viewport(camera_bounds, center, scale, screen_center, rect)
+                || gpu_triangle_count.saturating_add(triangle_count)
+                    > MAX_VIEWPORT_TRIANGLES_PER_FRAME
             {
                 continue;
             }
@@ -1106,10 +1101,7 @@ fn camera_bounds_intersects_viewport(
     let min_y = screen_center.y - (bounds.max[1] - center[1]) as f32 * pixels_per_unit;
     let max_y = screen_center.y - (bounds.min[1] - center[1]) as f32 * pixels_per_unit;
 
-    max_x >= rect.left()
-        && min_x <= rect.right()
-        && max_y >= rect.top()
-        && min_y <= rect.bottom()
+    max_x >= rect.left() && min_x <= rect.right() && max_y >= rect.top() && min_y <= rect.bottom()
 }
 
 fn component_camera_bounds(
@@ -1541,10 +1533,7 @@ mod tests {
 
     #[test]
     fn camera_bounds_culling_keeps_intersecting_boxes_and_rejects_offscreen_boxes() {
-        let rect = egui::Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            Vec2::new(100.0, 100.0),
-        );
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(100.0, 100.0));
         let center = [0.0, 0.0];
         let screen_center = rect.center();
         let intersects = CameraSpaceBounds {
