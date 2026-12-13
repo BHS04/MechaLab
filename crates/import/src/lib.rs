@@ -20,6 +20,7 @@ pub use assembly::{
 use mecha_domain::{GeometryFormat, LengthUnit, SourceFileLengthUnit, Transform, UpAxis};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     io::Cursor,
     path::{Path, PathBuf},
@@ -943,6 +944,10 @@ pub fn import_file_with_assembly(
         .and_then(|extension| extension.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+
+    if matches!(extension.as_str(), "gltf" | "glb") {
+        return import_gltf_file_with_assembly(path, &extension);
+    }
 
     if extension == "3mf" {
         return import_3mf_file(path).map(|(import, assembly)| (import, Some(assembly)));
