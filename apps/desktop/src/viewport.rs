@@ -553,10 +553,15 @@ fn draw_internal(
         FontId::proportional(12.0),
         Color32::from_gray(190),
     );
+    let renderer_hint = if gpu.is_some() {
+        "WGPU depth test · approximate CPU component pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
+    } else {
+        "CPU sorted preview · approximate component pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
+    };
     painter.text(
         rect.left_bottom() + Vec2::new(12.0, -10.0),
         Align2::LEFT_BOTTOM,
-        "Click: select component · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset",
+        renderer_hint,
         FontId::proportional(11.0),
         Color32::from_gray(145),
     );
