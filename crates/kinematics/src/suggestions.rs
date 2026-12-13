@@ -379,8 +379,8 @@ mod tests {
         extent: [f64; 2],
     ) -> CylindricalAxisFeature {
         CylindricalAxisFeature {
-            source_asset_sha256:
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            source_asset_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .to_owned(),
             source_occurrence_id: occurrence.to_owned(),
             source_definition_id: definition.to_owned(),
             source_feature_id: feature.to_owned(),
