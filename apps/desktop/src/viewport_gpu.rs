@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     num::NonZeroU64,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
 };
 
 use wgpu::util::DeviceExt as _;
@@ -18,6 +18,7 @@ pub const MAX_GPU_VIEWPORT_INSTANCES: usize = 16_384;
 pub const MAX_GPU_MESH_CACHE_BYTES: usize = 256 * 1024 * 1024;
 const VERTEX_STRIDE: u64 = 40;
 const INSTANCE_UNIFORM_BYTES: u64 = 224;
+const PICK_READBACK_BYTES_PER_ROW: u32 = 256;
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct GpuMeshKey {
@@ -46,34 +47,49 @@ pub struct GpuMeshInstance {
     pub selected: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GpuPickRequest {
+    pub x: u32,
+    pub y: u32,
+}
+
+#[derive(Default)]
+struct PickReadbackState {
+    in_flight: bool,
+    completed: Option<Option<uuid::Uuid>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ViewportDrawData {
     pub mesh_uploads: Vec<GpuMeshUpload>,
     pub instances: Vec<GpuMeshInstance>,
     /// Column-major view-projection matrix.
     pub view_projection: [[f32; 4]; 4],
+    /// Set only for a click; never causes per-frame readback.
+    pub pick_request: Option<GpuPickRequest>,
 }
 
 /// Custom WGPU renderer resources are stored inside eframe's egui renderer.
 /// The viewport remains embedded in the regular egui layout.
 pub struct GpuViewportRenderer {
     resident_meshes: Arc<RwLock<HashSet<GpuMeshKey>>>,
+    pick_state: Arc<Mutex<PickReadbackState>>,
+    picking_supported: bool,
 }
 
 impl GpuViewportRenderer {
     pub fn new(render_state: &egui_wgpu::RenderState) -> Self {
         let resident_meshes = Arc::new(RwLock::new(HashSet::new()));
+        let pick_state = Arc::new(Mutex::new(PickReadbackState::default()));
         let resources = GpuViewportResources::new(
             &render_state.device,
             render_state.target_format,
             Arc::clone(&resident_meshes),
+            Arc::clone(&pick_state),
         );
-        render_state
-            .renderer
-            .write()
-            .callback_resources
-            .insert(resources);
-        Self { resident_meshes }
+        let picking_supported = resources.pick_pipeline.is_some();
+        render_state.renderer.write().callback_resources.insert(resources);
+        Self { resident_meshes, pick_state, picking_supported }
     }
 
     #[must_use]
@@ -83,15 +99,19 @@ impl GpuViewportRenderer {
             .is_ok_and(|resident| resident.contains(key))
     }
 
-    pub fn add_callback(
-        &self,
-        painter: &egui::Painter,
-        rect: egui::Rect,
-        draw_data: ViewportDrawData,
-    ) {
+    #[must_use]
+    pub fn supports_gpu_picking(&self) -> bool {
+        self.picking_supported
+    }
+
+    pub fn take_pick_result(&self) -> Option<Option<uuid::Uuid>> {
+        self.pick_state.lock().ok()?.completed.take()
+    }
+
+    pub fn add_callback(&self, painter: &egui::Painter, rect: egui::Rect, draw_data: ViewportDrawData) {
         painter.add(egui_wgpu::Callback::new_paint_callback(
             rect,
-            ViewportCallback { draw_data },
+            ViewportCallback { draw_data, repaint_context: painter.ctx().clone() },
         ));
     }
 }
@@ -118,6 +138,11 @@ struct GpuViewportResources {
     color_view: wgpu::TextureView,
     _depth_texture: wgpu::Texture,
     depth_view: wgpu::TextureView,
+    pick_pipeline: Option<wgpu::RenderPipeline>,
+    _pick_texture: Option<wgpu::Texture>,
+    pick_view: Option<wgpu::TextureView>,
+    pick_readback_buffer: Option<Arc<wgpu::Buffer>>,
+    pick_state: Arc<Mutex<PickReadbackState>>,
 }
 
 impl GpuViewportResources {
@@ -125,6 +150,7 @@ impl GpuViewportResources {
         device: &wgpu::Device,
         surface_format: wgpu::TextureFormat,
         resident_meshes: Arc<RwLock<HashSet<GpuMeshKey>>>,
+        pick_state: Arc<Mutex<PickReadbackState>>,
     ) -> Self {
         let color_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("mechalab-viewport-color"),
