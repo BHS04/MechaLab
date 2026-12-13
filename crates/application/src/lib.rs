@@ -4,6 +4,7 @@
 //! than mutating project records directly. A session is the single in-memory
 //! writer for one open project document.
 
+pub mod kinematics;
 pub mod reconcile;
 pub use reconcile::{
     ImportDetachmentCandidate, ImportLineageApproval, OccurrenceDecision, ReconciliationAction,
