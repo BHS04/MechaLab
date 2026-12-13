@@ -1961,8 +1961,8 @@ mod tests {
 
     #[test]
     fn nested_non_uniform_scale_normal_matrix_preserves_tangent_orthogonality() {
-        let parent_half_angle = 0.31;
-        let child_half_angle = -0.22;
+        let parent_half_angle: f64 = 0.31;
+        let child_half_angle: f64 = -0.22;
         let parent = Component::assembly(
             "Scaled and rotated parent",
             Transform {
