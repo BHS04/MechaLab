@@ -221,9 +221,9 @@ impl ViewportCamera {
     pub fn set_preset(&mut self, preset: CameraPreset) {
         let (yaw, pitch) = match preset {
             CameraPreset::Isometric => (0.78, 0.48),
-            CameraPreset::Top => (0.0, std::f64::consts::FRAC_PI_2 - 0.01),
-            CameraPreset::Front => (0.0, 0.01),
-            CameraPreset::Right => (std::f64::consts::FRAC_PI_2, 0.01),
+            CameraPreset::Top => (0.0, std::f64::consts::FRAC_PI_2),
+            CameraPreset::Front => (0.0, 0.0),
+            CameraPreset::Right => (std::f64::consts::FRAC_PI_2, 0.0),
         };
         self.yaw = yaw;
         self.pitch = pitch;
@@ -896,8 +896,17 @@ mod tests {
         let basis = camera_basis(&camera);
         assert!(basis.view[2] > 0.999);
 
+        camera.set_preset(CameraPreset::Front);
+        let front = camera_basis(&camera).view;
+        assert!(front[0].abs() < 1.0e-12);
+        assert!((front[1] - 1.0).abs() < 1.0e-12);
+        assert!(front[2].abs() < 1.0e-12);
+
         camera.set_preset(CameraPreset::Right);
-        assert!((camera_basis(&camera).view[0] - 1.0).abs() < 1.0e-12);
+        let right = camera_basis(&camera).view;
+        assert!((right[0] - 1.0).abs() < 1.0e-12);
+        assert!(right[1].abs() < 1.0e-12);
+        assert!(right[2].abs() < 1.0e-12);
     }
 
     #[test]
