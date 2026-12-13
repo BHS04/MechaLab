@@ -80,7 +80,7 @@ struct SaveTransactionJournal {
     previous_manifest_sha256: Option<String>,
     target_manifest_sha256: String,
     manifest_temp_file_name: String,
-    target_objects: Vec<JournalObject>,
+    protected_objects: Vec<JournalObject>,
     created_objects: Vec<JournalObject>,
 }
 
@@ -1044,7 +1044,7 @@ fn validate_journal(journal_path: &Path, journal: &SaveTransactionJournal) -> Re
         }
     }
     let mut digests = HashSet::new();
-    for object in journal.target_objects.iter().chain(&journal.created_objects) {
+    for object in journal.protected_objects.iter().chain(&journal.created_objects) {
         if !is_sha256(&object.sha256)
             || !digests.insert((object.sha256.as_str(), object.byte_length))
         {
@@ -1055,7 +1055,7 @@ fn validate_journal(journal_path: &Path, journal: &SaveTransactionJournal) -> Re
         }
     }
     if journal.created_objects.iter().any(|created| {
-        !journal.target_objects.iter().any(|target| target == created)
+        !journal.protected_objects.iter().any(|target| target == created)
     }) {
         return Err(ProjectError::InvalidProject(format!(
             "save transaction journal {} marks an object as created that is not in its target manifest",
@@ -1152,7 +1152,7 @@ fn recover_project_transactions_locked(path: &Path) -> Result<usize, ProjectErro
         if current_digest.as_deref() == Some(journal.target_manifest_sha256.as_str()) {
             let current = load_manifest_without_recovery(path)?;
             verify_project_objects(path, &current)?;
-            for object in &journal.target_objects {
+            for object in &journal.protected_objects {
                 verify_object(&asset_store_path(path), &object.sha256, object.byte_length)?;
             }
             remove_manifest_temp_if_safe(path, &journal.manifest_temp_file_name)?;
@@ -1166,7 +1166,7 @@ fn recover_project_transactions_locked(path: &Path) -> Result<usize, ProjectErro
             let protected_by_other_journals: HashSet<&str> = journals
                 .iter()
                 .filter(|(other_path, _)| other_path != journal_file)
-                .flat_map(|(_, other)| other.target_objects.iter().map(|item| item.sha256.as_str()))
+                .flat_map(|(_, other)| other.protected_objects.iter().map(|item| item.sha256.as_str()))
                 .collect();
             for object in &journal.created_objects {
                 if current_references.contains(&object.sha256)
@@ -1230,7 +1230,7 @@ fn load_manifest_without_recovery(path: &Path) -> Result<ProjectDocument, Projec
     deserialize_project(&contents)
 }
 
-fn write_object(store: &Path, object: &AssetObject) -> Result<(), ProjectError> {
+fn write_object(store: &Path, object: &AssetObject) -> Result<bool, ProjectError> {
     let actual = sha256_hex(&object.bytes);
     if !is_sha256(&object.sha256) || actual != object.sha256 {
         return Err(ProjectError::AssetHashMismatch {
@@ -1248,7 +1248,7 @@ fn write_object(store: &Path, object: &AssetObject) -> Result<(), ProjectError> 
                 actual,
             });
         }
-        return Ok(());
+        return Ok(false);
     }
 
     let parent = destination.parent().expect("object path has parent");
@@ -1267,12 +1267,29 @@ fn write_object(store: &Path, object: &AssetObject) -> Result<(), ProjectError> 
         file.sync_all()
             .map_err(|source| io_error(&temporary, source))?;
         fs::rename(&temporary, &destination).map_err(|source| io_error(&destination, source))?;
+        sync_directory(parent)?;
         Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    result
+    result.map(|()| true)
+}
+
+fn write_object_for_transaction(
+    store: &Path,
+    object: &AssetObject,
+    journal_file: &Path,
+    journal: &mut SaveTransactionJournal,
+) -> Result<(), ProjectError> {
+    if write_object(store, object)? {
+        journal.created_objects.push(JournalObject {
+            sha256: object.sha256.clone(),
+            byte_length: object.bytes.len() as u64,
+        });
+        write_journal_atomic(journal_file, journal)?;
+    }
+    Ok(())
 }
 
 fn verify_object(store: &Path, digest: &str, expected_length: u64) -> Result<(), ProjectError> {
