@@ -463,16 +463,18 @@ fn draw_internal(
         )
     };
 
-    draw_grid(
-        &painter,
-        rect,
-        basis,
-        center,
-        world_extent,
-        scale,
-        screen_center,
-    );
-    draw_axes(&painter, basis, center, scale, screen_center);
+    if gpu.is_none() {
+        draw_grid(
+            &painter,
+            rect,
+            basis,
+            center,
+            world_extent,
+            scale,
+            screen_center,
+        );
+        draw_axes(&painter, basis, center, scale, screen_center);
+    }
 
     triangles.sort_by(|left, right| left.depth.total_cmp(&right.depth));
 
@@ -510,6 +512,9 @@ fn draw_internal(
                     view_projection,
                 },
             );
+            // Keep the XYZ triad as a lightweight egui overlay; grid depth
+            // and scene visibility are now handled by the GPU pass itself.
+            draw_axes(&painter, basis, center, scale, screen_center);
         }
     } else {
         let mut render_mesh = egui::epaint::Mesh::default();
