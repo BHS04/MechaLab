@@ -81,7 +81,7 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
         });
     }
     let source_bytes = fs::read(path).map_err(|source| super::io_error(path, source))?;
-    if source_bytes.len() as u64 != metadata.len() {
+    if source_bytes.len() as u64 != metadata.len() || source_bytes.len() as u64 > MAX_SOURCE_BYTES {
         return Err(ImportError::InvalidModel(
             "3MF source changed while it was being read".to_owned(),
         ));
@@ -321,6 +321,7 @@ fn validate_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), I
         ));
     }
     let mut total = 0_u64;
+    let mut names = HashSet::with_capacity(archive.len());
     for index in 0..archive.len() {
         let entry = archive
             .by_index(index)
@@ -329,6 +330,19 @@ fn validate_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), I
         if !safe_package_path(name) {
             return Err(ImportError::InvalidModel(format!(
                 "unsafe path in 3MF package: {name:?}"
+            )));
+        }
+        if !names.insert(name.to_owned()) {
+            return Err(ImportError::InvalidModel(format!(
+                "duplicate path in 3MF package: {name:?}"
+            )));
+        }
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
+            return Err(ImportError::InvalidModel(format!(
+                "symbolic links are not allowed in 3MF packages: {name:?}"
             )));
         }
         total = total
