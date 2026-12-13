@@ -410,7 +410,10 @@ fn draw_internal(
     if let Some(renderer) = gpu
         && let Some(picked_component) = renderer.take_pick_result()
     {
-        *selected_component = picked_component;
+        // A click result can arrive one frame later. Never restore a selection
+        // for a component that has since been removed from the document.
+        *selected_component = picked_component
+            .filter(|component_id| project.components.iter().any(|component| component.id == *component_id));
     }
 
     ui.horizontal(|ui| {
