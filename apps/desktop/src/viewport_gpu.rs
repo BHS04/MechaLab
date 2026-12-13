@@ -122,7 +122,7 @@ impl GpuViewportResources {
     fn new(
         device: &wgpu::Device,
         surface_format: wgpu::TextureFormat,
-        resident_meshes: Arc<RwLock<HashSet<String>>>,
+        resident_meshes: Arc<RwLock<HashSet<GpuMeshKey>>>,
     ) -> Self {
         let color_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("mechalab-viewport-color"),
@@ -421,7 +421,6 @@ impl GpuViewportResources {
             resident.insert(upload.key.clone());
         }
     }
-
 }
 
 struct ViewportCallback {
