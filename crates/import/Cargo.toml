@@ -14,6 +14,8 @@ step-xcaf-native-helper = ["step-xcaf-protocol-poc"]
 
 [dependencies]
 gltf.workspace = true
+roxmltree.workspace = true
+zip.workspace = true
 libc = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
