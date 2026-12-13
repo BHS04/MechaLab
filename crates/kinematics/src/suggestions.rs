@@ -278,7 +278,6 @@ fn compare_features(
         + direction_dot * b.axial_extent_m[0];
     let b_end = dot(b.axis_origin_m, a.axis_direction)
         + direction_dot * b.axial_extent_m[1];
-    let overlap_start = a_start.max(a_end.min(a_start.max(a_end))).min(a_end);
     let overlap_m = a_end.min(b_start.max(b_end)) - a_start.max(b_start.min(b_end));
 
     if axis_angle_rad > tolerance.max_axis_angle_rad
@@ -455,7 +454,15 @@ mod tests {
             [0.0, 0.02],
         );
         let cases = [
-            feature("b", "db", "angle", [0.0; 3], [0.0, 0.1, 0.995], 0.01, [0.0, 0.02]),
+            feature(
+                "b",
+                "db",
+                "angle",
+                [0.0; 3],
+                [0.0, 0.1, 0.99_f64.sqrt()],
+                0.01,
+                [0.0, 0.02],
+            ),
             feature("b", "db", "offset", [0.001; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
             feature("b", "db", "radius", [0.0; 3], [0.0, 0.0, 1.0], 0.02, [0.0, 0.02]),
             feature("b", "db", "no-overlap", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.03, 0.05]),
