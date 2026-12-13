@@ -98,8 +98,16 @@ impl GpuViewportRenderer {
             Arc::clone(&pick_state),
         );
         let picking_supported = resources.pick_pipeline.is_some();
-        render_state.renderer.write().callback_resources.insert(resources);
-        Self { resident_meshes, pick_state, picking_supported }
+        render_state
+            .renderer
+            .write()
+            .callback_resources
+            .insert(resources);
+        Self {
+            resident_meshes,
+            pick_state,
+            picking_supported,
+        }
     }
 
     #[must_use]
@@ -128,10 +136,18 @@ impl GpuViewportRenderer {
         self.pick_state.lock().ok()?.completed.take()
     }
 
-    pub fn add_callback(&self, painter: &egui::Painter, rect: egui::Rect, draw_data: ViewportDrawData) {
+    pub fn add_callback(
+        &self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        draw_data: ViewportDrawData,
+    ) {
         painter.add(egui_wgpu::Callback::new_paint_callback(
             rect,
-            ViewportCallback { draw_data, repaint_context: painter.ctx().clone() },
+            ViewportCallback {
+                draw_data,
+                repaint_context: painter.ctx().clone(),
+            },
         ));
     }
 }
@@ -589,12 +605,13 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 .take()
                 .unwrap_or_else(|| self.repaint_context.clone());
             let request_generation = resources.pending_pick_generation.take().unwrap_or(0);
-            readback.slice(..).map_async(wgpu::MapMode::Read, move |map_result| {
+            readback
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |map_result| {
                 let picked_component = if map_result.is_ok() {
                     let mapped = readback.slice(..).get_mapped_range();
-                    let encoded_id = u32::from_le_bytes([
-                        mapped[0], mapped[1], mapped[2], mapped[3],
-                    ]);
+                    let encoded_id =
+                        u32::from_le_bytes([mapped[0], mapped[1], mapped[2], mapped[3]]);
                     drop(mapped);
                     readback.unmap();
                     resolve_picked_component(encoded_id, &component_ids)
@@ -749,7 +766,10 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         let valid_request = |request: GpuPickRequest| {
             request.x < TARGET_WIDTH && request.y < TARGET_HEIGHT
         };
-        let mut request_to_schedule = self.draw_data.pick_request.filter(|request| valid_request(*request));
+        let mut request_to_schedule = self
+            .draw_data
+            .pick_request
+            .filter(|request| valid_request(*request));
         if let Ok(mut state) = resources.pick_state.lock() {
             if state.in_flight {
                 if let Some(request) = request_to_schedule {
