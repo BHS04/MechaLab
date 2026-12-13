@@ -2398,9 +2398,10 @@ mod tests {
         assert_eq!(import.format, mecha_domain::GeometryFormat::Step);
         assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
         assert!(
-            import.source_file_length_units.iter().any(|unit| {
-                (unit.meters_per_unit - 0.001).abs() < 1.0e-12
-            }),
+            import
+                .source_file_length_units
+                .iter()
+                .any(|unit| { (unit.meters_per_unit - 0.001).abs() < 1.0e-12 }),
             "the external assembly's original millimeter units must be retained: {:?}",
             import.source_file_length_units
         );
@@ -2438,7 +2439,11 @@ mod tests {
             assembly.occurrences.iter().all(|occurrence| {
                 definition_ids.contains(occurrence.definition_id.as_str())
                     && !occurrence.name.trim().is_empty()
-                    && occurrence.transform.position_m.iter().all(|value| value.is_finite())
+                    && occurrence
+                        .transform
+                        .position_m
+                        .iter()
+                        .all(|value| value.is_finite())
                     && occurrence
                         .transform
                         .rotation_xyzw
@@ -2462,9 +2467,7 @@ mod tests {
         let part_definitions: Vec<_> = assembly
             .definitions
             .iter()
-            .filter(|definition| {
-                definition.kind == crate::ImportedDefinitionKind::Part
-            })
+            .filter(|definition| definition.kind == crate::ImportedDefinitionKind::Part)
             .collect();
         assert!(!part_definitions.is_empty());
         let mapped_geometry: std::collections::HashSet<_> = part_definitions
