@@ -149,7 +149,7 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
         if object_order.len() >= MAX_OBJECTS {
             return Err(ImportError::MeshTooLarge);
         }
-        let object = parse_object(node, scale, &base_materials)?;
+        let object = parse_object(node, scale, unit.meters_per_unit, &base_materials)?;
         if objects.insert(object.id.clone(), object.clone()).is_some() {
             return Err(ImportError::InvalidModel(format!(
                 "duplicate 3MF object resource ID {}",
@@ -331,11 +331,6 @@ fn validate_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), I
                 "unsafe path in 3MF package: {name:?}"
             )));
         }
-        if entry.is_symlink() {
-            return Err(ImportError::InvalidModel(format!(
-                "symbolic links are not allowed in 3MF packages: {name:?}"
-            )));
-        }
         total = total
             .checked_add(entry.size())
             .ok_or(ImportError::MeshTooLarge)?;
@@ -503,6 +498,7 @@ fn parse_color(value: &str) -> Result<ComponentAppearance, ImportError> {
 fn parse_object(
     node: Node<'_, '_>,
     scale: f32,
+    meters_per_unit: f64,
     materials: &BaseMaterialMap,
 ) -> Result<ObjectRecord, ImportError> {
     let id = required_attribute(node, "id", "3MF object")?.to_owned();
@@ -570,16 +566,6 @@ fn parse_object(
         }
         let (appearance, appearance_warning) = uniform_mesh_appearance(&triangle_nodes, materials)?;
         let mesh = RawMesh { positions, indices };
-        // Validate and encode a temporary copy here to reject malformed geometry
-        // before constructing the document graph.
-        let _ = make_part(
-            name.clone(),
-            mesh.positions.clone(),
-            mesh.indices.clone(),
-            scale,
-            UpAxis::Z,
-            Vec::new(),
-        )?;
         Ok(ObjectRecord {
             id,
             name,
@@ -597,7 +583,7 @@ fn parse_object(
             let object_id =
                 required_attribute(component, "objectid", "3MF component")?.to_owned();
             let component_index = components.len();
-            let transform = parse_transform(component.attribute("transform"), scale as f64)?;
+            let transform = parse_transform(component.attribute("transform"), meters_per_unit)?;
             components.push(ComponentRef {
                 object_id,
                 transform,
