@@ -329,7 +329,7 @@ impl GpuViewportResources {
             vertex: wgpu::VertexState {
                 module: &mesh_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Some(vertex_layout)],
+                buffers: &[Some(vertex_layout.clone())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             primitive: wgpu::PrimitiveState {
@@ -659,12 +659,20 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |map_result| {
                     let picked_component = if map_result.is_ok() {
-                        let mapped = callback_readback.slice(..).get_mapped_range();
-                        let encoded_id =
-                            u32::from_le_bytes([mapped[0], mapped[1], mapped[2], mapped[3]]);
-                        drop(mapped);
-                        callback_readback.unmap();
-                        resolve_picked_component(encoded_id, &component_ids)
+                        match callback_readback.slice(..).get_mapped_range() {
+                            Ok(mapped) => {
+                                let encoded_id = u32::from_le_bytes([
+                                    mapped[0], mapped[1], mapped[2], mapped[3],
+                                ]);
+                                drop(mapped);
+                                callback_readback.unmap();
+                                resolve_picked_component(encoded_id, &component_ids)
+                            }
+                            Err(_) => {
+                                callback_readback.unmap();
+                                None
+                            }
+                        }
                     } else {
                         None
                     };
