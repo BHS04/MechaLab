@@ -74,7 +74,8 @@ Achievements:
 - [x] Persist component instances, rigid bodies, body-local reference frames, and six ideal joint types in schema v2.
 - [x] Implement first standalone planar/spatial nominal mobility analysis with ground-connectivity and invalid-reference diagnostics (initial branch implementation).
 - [x] Implement a planar four-bar position solver returning both assembly branches and closure residual (initial branch implementation).
-- [ ] Implement mating-frame coincidence/axis compatibility checks and a bounded general position-constraint solver with Jacobian/rank and singularity handling.
+- [x] Implement project-aware mating-frame coincidence/axis compatibility checks with residuals, configurable tolerances, nested component-transform composition, and read-only desktop reporting.
+- [ ] Implement previewable mating-frame correction proposals and a bounded general position-constraint solver with Jacobian/rank and singularity handling.
 - [x] Connect persisted body/joint records to nominal planar/spatial mobility analysis and show connectivity/DOF diagnostics in the Assembly Workbench.
 - [ ] Add a driven-motion timeline, velocity/acceleration analysis, and visualize solved motion in a geometry-backed viewport.
 - [x] Add a standalone desktop Kinematics Workbench for four-bar dimensions, input pose, branch selection, nominal mobility, closure diagnostics, and schematic preview.
