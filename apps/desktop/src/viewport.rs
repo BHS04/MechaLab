@@ -603,6 +603,13 @@ fn draw_internal(
         }
     }
 
+    if (response.clicked_by(PointerButton::Primary)
+        && (triangles.is_empty() && gpu_instances.is_empty()
+            || !bounds_min[0].is_finite()
+            || !bounds_max[0].is_finite())
+    {
+        *selected_component = None;
+    }
     if (triangles.is_empty() && gpu_instances.is_empty())
         || !bounds_min[0].is_finite()
         || !bounds_max[0].is_finite()
