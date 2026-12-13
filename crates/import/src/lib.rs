@@ -20,7 +20,7 @@ pub use assembly::{
 use mecha_domain::{GeometryFormat, LengthUnit, SourceFileLengthUnit, Transform, UpAxis};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::Cursor,
     path::{Path, PathBuf},
@@ -444,10 +444,12 @@ fn load_gltf(path: &Path) -> Result<(Vec<ImportedPart>, Vec<String>), ImportErro
         gltf::import(path).map_err(|error| ImportError::InvalidModel(error.to_string()))?;
     let mut parts = Vec::new();
     let mut warnings = Vec::new();
-    let scene = document
-        .default_scene()
-        .or_else(|| document.scenes().next())
-        .ok_or_else(|| ImportError::InvalidModel("glTF document has no scene".to_owned()))?;
+    let scenes: Vec<_> = document.scenes().collect();
+    if scenes.is_empty() {
+        return Err(ImportError::InvalidModel(
+            "glTF document has no scene".to_owned(),
+        ));
+    }
     let identity = [
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -747,6 +749,7 @@ fn append_gltf_node_occurrences(
     parent_occurrence_id: Option<&str>,
     parent_path: &str,
     mesh_definition_ids: &HashMap<usize, String>,
+    node_definition_ids: &mut HashSet<usize>,
     assembly: &mut ImportedAssembly,
 ) -> Result<(), ImportError> {
     let local_path_segment = format!("node:{}", node.index());
@@ -788,14 +791,16 @@ fn append_gltf_node_occurrences(
     }
 
     let definition_id = format!("gltf-node-definition:{}", node.index());
-    assembly.definitions.push(ImportedDefinition {
-        source_id: definition_id.clone(),
-        name: name.clone(),
-        kind: ImportedDefinitionKind::Assembly,
-        geometry_part_index: None,
-        appearance: None,
-        cylindrical_features: Vec::new(),
-    });
+    if node_definition_ids.insert(node.index()) {
+        assembly.definitions.push(ImportedDefinition {
+            source_id: definition_id.clone(),
+            name: name.clone(),
+            kind: ImportedDefinitionKind::Assembly,
+            geometry_part_index: None,
+            appearance: None,
+            cylindrical_features: Vec::new(),
+        });
+    }
     assembly.occurrences.push(ImportedOccurrence {
         source_id: occurrence_id.clone(),
         definition_id,
@@ -832,6 +837,7 @@ fn append_gltf_node_occurrences(
             Some(&occurrence_id),
             &occurrence_id,
             mesh_definition_ids,
+            node_definition_ids,
             assembly,
         )?;
     }
@@ -852,7 +858,7 @@ fn load_gltf_with_assembly(
 
     let mut parts = Vec::new();
     let mut warnings = vec![
-        "glTF scene hierarchy, reusable mesh definitions, and local node transforms are preserved. Materials/textures, skins, morph targets, and animations are not imported in this slice.".to_owned(),
+        "All glTF scenes, node hierarchy, reusable mesh definitions, and local node transforms are preserved. Materials/textures, skins, morph targets, and animations are not imported in this slice.".to_owned(),
     ];
     let mut assembly = ImportedAssembly {
         source_document_id: Some(format!("gltf:{source_sha256}")),
@@ -881,8 +887,19 @@ fn load_gltf_with_assembly(
         mesh_definition_ids.insert(mesh.index(), definition_id);
     }
 
-    for root in scene.nodes() {
-        append_gltf_node_occurrences(root, None, "", &mesh_definition_ids, &mut assembly)?;
+    let mut node_definition_ids = HashSet::new();
+    for scene in scenes {
+        let scene_path = format!("scene:{}", scene.index());
+        for root in scene.nodes() {
+            append_gltf_node_occurrences(
+                root,
+                None,
+                &scene_path,
+                &mesh_definition_ids,
+                &mut node_definition_ids,
+                &mut assembly,
+            )?;
+        }
     }
 
     if parts.is_empty() {
@@ -1105,6 +1122,74 @@ mod tests {
         .unwrap();
         assert_eq!(result.format, GeometryFormat::Stl);
         assert_eq!(result.parts[0].index_count, 3);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn gltf_import_preserves_multiple_scenes_as_distinct_occurrences() {
+        let path = temp_file("gltf", b"placeholder");
+        let binary_path = path.with_extension("bin");
+        let binary_name = binary_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("UTF-8 fixture buffer filename");
+        let mut binary = Vec::new();
+        for coordinate in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            binary.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        fs::write(&binary_path, binary).expect("write glTF fixture buffer");
+
+        let model = format!(
+            r#"{{
+  "asset": {{"version": "2.0"}},
+  "scene": 0,
+  "scenes": [
+    {{"name": "Assembly view", "nodes": [0]}},
+    {{"name": "Exploded view", "nodes": [0]}}
+  ],
+  "nodes": [{{"name": "Shared occurrence", "mesh": 0}}],
+  "meshes": [{{"name": "Shared part", "primitives": [{{"attributes": {{"POSITION": 0}}}}]}}],
+  "buffers": [{{"uri": "{binary_name}", "byteLength": 36}}],
+  "bufferViews": [{{"buffer": 0, "byteLength": 36}}],
+  "accessors": [{{
+    "bufferView": 0,
+    "componentType": 5126,
+    "count": 3,
+    "type": "VEC3",
+    "min": [0, 0, 0],
+    "max": [1, 1, 0]
+  }}]
+}}"#
+        );
+        fs::write(&path, model).expect("write multi-scene glTF fixture");
+
+        let (import, assembly) = import_file_with_assembly(&path, ImportOptions::default())
+            .expect("all glTF scenes should import");
+        let assembly = assembly.expect("glTF assembly should be present");
+        assembly
+            .validate(import.parts.len())
+            .expect("multi-scene graph should be valid");
+
+        assert_eq!(assembly.definitions.len(), 1);
+        assert_eq!(assembly.occurrences.len(), 2);
+        assert_eq!(
+            assembly.occurrences[0].definition_id,
+            assembly.occurrences[1].definition_id
+        );
+        assert_ne!(
+            assembly.occurrences[0].source_id,
+            assembly.occurrences[1].source_id
+        );
+        assert!(assembly.occurrences[0].source_id.starts_with("scene:0/"));
+        assert!(assembly.occurrences[1].source_id.starts_with("scene:1/"));
+        assert!(
+            import
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("All glTF scenes"))
+        );
+
+        fs::remove_file(&binary_path).unwrap();
         fs::remove_file(path).unwrap();
     }
 
