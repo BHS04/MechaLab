@@ -998,6 +998,11 @@ fn manifest_sha256_if_present(path: &Path) -> Result<Option<String>, ProjectErro
         ));
     }
     let bytes = fs::read(path).map_err(|source| io_error(path, source))?;
+    if bytes.len() as u64 != metadata.len() {
+        return Err(ProjectError::InvalidProject(
+            "manifest changed while its save fingerprint was being read".to_owned(),
+        ));
+    }
     Ok(Some(sha256_hex(&bytes)))
 }
 
@@ -1221,6 +1226,9 @@ fn recover_project_transactions_locked(path: &Path) -> Result<usize, ProjectErro
                     {
                         fs::remove_file(&object_file)
                             .map_err(|source| io_error(&object_file, source))?;
+                        if let Some(parent) = object_file.parent() {
+                            sync_directory(parent)?;
+                        }
                     }
                     // A missing or mismatching object is never deleted during
                     // rollback. A later explicit GC can report/retain it.
@@ -1256,8 +1264,11 @@ fn remove_manifest_temp_if_safe(path: &Path, basename: &str) -> Result<(), Proje
     }
     match fs::remove_file(&temp) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(source) => return Err(io_error(&temp, source)),
+    }
+    if let Some(parent) = temp.parent() {
+        sync_directory(parent)?;
     }
     Ok(())
 }
@@ -1630,7 +1641,8 @@ pub fn collect_unreferenced_project_assets(
         {
             continue;
         }
-        let metadata = fs::metadata(&shard_path).map_err(|source| io_error(&shard_path, source))?;
+        let metadata =
+            fs::symlink_metadata(&shard_path).map_err(|source| io_error(&shard_path, source))?;
         if !metadata.is_dir() {
             continue;
         }
@@ -1646,8 +1658,8 @@ pub fn collect_unreferenced_project_assets(
                 continue;
             }
             let metadata =
-                fs::metadata(&object_path).map_err(|source| io_error(&object_path, source))?;
-            if !metadata.is_file() {
+                fs::symlink_metadata(&object_path).map_err(|source| io_error(&object_path, source))?;
+            if !metadata.is_file() || metadata.file_type().is_symlink() {
                 continue;
             }
             let bytes = fs::read(&object_path).map_err(|source| io_error(&object_path, source))?;
