@@ -2432,10 +2432,10 @@ mod tests {
         for part in &import.parts {
             let bytes = &part.mesh_bytes;
             assert_eq!(&bytes[..8], b"MLMESH01");
-            let vertex_count = usize::try_from(part.vertex_count)
-                .expect("fixture vertex count fits the platform");
-            let index_count = usize::try_from(part.index_count)
-                .expect("fixture index count fits the platform");
+            let vertex_count =
+                usize::try_from(part.vertex_count).expect("fixture vertex count fits the platform");
+            let index_count =
+                usize::try_from(part.index_count).expect("fixture index count fits the platform");
             let vertex_bytes = vertex_count.checked_mul(12).expect("vertex byte count");
             let index_bytes = index_count.checked_mul(4).expect("index byte count");
             assert_eq!(bytes.len(), 24 + vertex_bytes + index_bytes);
