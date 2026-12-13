@@ -126,9 +126,9 @@ fn v1_manifest_is_not_rewritten_until_a_successful_save() {
     assert_eq!(fs::read_to_string(&path).expect("read legacy file"), legacy);
 
     save_project(&path, &loaded).expect("save migrated project");
-    let saved = fs::read_to_string(&path).expect("read saved v5 file");
-    assert!(saved.contains(r#""schema_version": 6"#));
-    assert_eq!(load_project(&path).expect("reload v5"), loaded);
+    let saved = fs::read_to_string(&path).expect("read saved current-schema file");
+    assert!(saved.contains(r#""schema_version": 7"#));
+    assert_eq!(load_project(&path).expect("reload schema v7"), loaded);
 }
 
 #[test]
