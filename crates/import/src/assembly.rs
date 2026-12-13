@@ -28,6 +28,22 @@ pub struct ImportedDefinition {
     /// Optional uniform display color from the reusable source definition.
     /// Per-face and per-occurrence appearance overrides are not represented.
     pub appearance: Option<ComponentAppearance>,
+    /// Analytic cylindrical face descriptors in definition-local coordinates.
+    /// IDs are ephemeral and scoped to the exact source asset and definition.
+    pub cylindrical_features: Vec<ImportedCylindricalFeature>,
+}
+
+/// Analytic cylinder evidence extracted from a solid CAD definition.
+///
+/// All dimensions are in meters. The axis origin and axial interval are
+/// expressed in the reusable definition's local coordinate frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedCylindricalFeature {
+    pub source_id: String,
+    pub axis_origin_m: [f64; 3],
+    pub axis_direction: [f64; 3],
+    pub radius_m: f64,
+    pub axial_extent_m: [f64; 2],
 }
 
 /// One placed use of a definition. Repeated uses have different occurrence IDs
@@ -82,6 +98,11 @@ pub enum AssemblyValidationError {
         definition_id: String,
         part_index: usize,
     },
+    #[error("definition {definition_id} has invalid cylindrical feature {feature_id}")]
+    InvalidCylindricalFeature {
+        definition_id: String,
+        feature_id: String,
+    },
     #[error("occurrence {occurrence_id} references missing parent occurrence {parent_id}")]
     MissingParent {
         occurrence_id: String,
@@ -135,6 +156,32 @@ impl ImportedAssembly {
                     definition_id: definition.source_id.clone(),
                     part_index: index,
                 });
+            }
+            let mut feature_ids = HashSet::with_capacity(definition.cylindrical_features.len());
+            for feature in &definition.cylindrical_features {
+                let direction_length = feature
+                    .axis_direction
+                    .iter()
+                    .map(|value| value * value)
+                    .sum::<f64>()
+                    .sqrt();
+                let valid = !feature.source_id.trim().is_empty()
+                    && feature.axis_origin_m.iter().all(|value| value.is_finite())
+                    && feature.axis_direction.iter().all(|value| value.is_finite())
+                    && (direction_length - 1.0).abs() <= 1.0e-6
+                    && feature.radius_m.is_finite()
+                    && feature.radius_m > 0.0
+                    && feature.axial_extent_m.iter().all(|value| value.is_finite())
+                    && feature.axial_extent_m[0] < feature.axial_extent_m[1]
+                    && definition.geometry_part_index.is_some()
+                    && definition.kind == ImportedDefinitionKind::Part
+                    && feature_ids.insert(feature.source_id.as_str());
+                if !valid {
+                    return Err(AssemblyValidationError::InvalidCylindricalFeature {
+                        definition_id: definition.source_id.clone(),
+                        feature_id: feature.source_id.clone(),
+                    });
+                }
             }
         }
 
@@ -280,6 +327,7 @@ mod tests {
                     kind: ImportedDefinitionKind::Assembly,
                     geometry_part_index: None,
                     appearance: None,
+                    cylindrical_features: Vec::new(),
                 },
                 ImportedDefinition {
                     source_id: "gear-def".to_owned(),
