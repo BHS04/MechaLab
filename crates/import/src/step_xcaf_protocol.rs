@@ -495,12 +495,33 @@ fn run_step_xcaf_helper_inner(
         command.process_group(0);
     }
 
-    let mut child = command
-        .spawn()
-        .map_err(|error| StepXcafProcessError::Spawn {
-            executable: executable.display().to_string(),
-            message: error.to_string(),
-        })?;
+    let started = Instant::now();
+    let mut spawn_attempt = 0_u32;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            Err(error)
+                if is_transient_executable_busy(&error)
+                    && spawn_attempt < 5
+                    && started.elapsed() < timeout =>
+            {
+                // Some Linux filesystems can briefly report ETXTBSY while a
+                // just-published executable's metadata/cache transition settles.
+                // Retry only this transient OS error and remain inside the
+                // caller's overall helper deadline.
+                spawn_attempt += 1;
+                thread::sleep(std::time::Duration::from_millis(
+                    u64::from(spawn_attempt) * 10,
+                ));
+            }
+            Err(error) => {
+                return Err(StepXcafProcessError::Spawn {
+                    executable: executable.display().to_string(),
+                    message: error.to_string(),
+                });
+            }
+        }
+    };
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -565,7 +586,6 @@ fn run_step_xcaf_helper_inner(
         let _ = stderr_tx.send(message);
     });
 
-    let started = Instant::now();
     let mut status = None;
     let mut stdout_result = None;
     let mut stderr_result = None;
@@ -647,6 +667,18 @@ fn run_step_xcaf_helper_inner(
         });
     }
     Ok(output)
+}
+
+fn is_transient_executable_busy(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(libc::ETXTBSY)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
 }
 
 fn terminate_helper_process_group(child: &mut std::process::Child) {
