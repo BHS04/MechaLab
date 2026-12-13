@@ -408,13 +408,7 @@ fn draw_internal(
             let color = shade_color(base_color, shade, *selected_component == Some(component.id));
             if gpu.is_some() {
                 for point in points {
-                    for coordinate in point {
-                        gpu_vertex_bytes.extend_from_slice(&(coordinate as f32).to_le_bytes());
-                    }
-                    for channel in color.to_array() {
-                        gpu_vertex_bytes
-                            .extend_from_slice(&(f32::from(channel) / 255.0).to_le_bytes());
-                    }
+                    append_gpu_vertex(&mut gpu_vertex_bytes, point, color);
                     gpu_vertex_count += 1;
                 }
             }
@@ -553,6 +547,21 @@ fn draw_internal(
         FontId::proportional(11.0),
         Color32::from_gray(145),
     );
+}
+
+fn append_gpu_vertex(
+    output: &mut Vec<u8>,
+    position_m: [f64; 3],
+    color: Color32,
+) {
+    for coordinate in position_m {
+        output.extend_from_slice(&(coordinate as f32).to_le_bytes());
+    }
+    // Color32 stores premultiplied sRGBA. The GPU shader performs its own
+    // sRGB-to-linear conversion and the pipeline uses straight-alpha blending.
+    for channel in color.to_srgba_unmultiplied() {
+        output.extend_from_slice(&(f32::from(channel) / 255.0).to_le_bytes());
+    }
 }
 
 fn camera_view_projection(
@@ -875,6 +884,26 @@ mod tests {
 
         camera.set_preset(CameraPreset::Right);
         assert!((camera_basis(&camera).view[0] - 1.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn gpu_vertex_color_upload_unmultiplies_color32_alpha() {
+        let color = Color32::from_rgba_unmultiplied(200, 100, 50, 128);
+        let mut bytes = Vec::new();
+        append_gpu_vertex(&mut bytes, [1.0, 2.0, 3.0], color);
+
+        assert_eq!(bytes.len(), 28);
+        let channels: Vec<f32> = bytes[12..]
+            .chunks_exact(4)
+            .map(|chunk| f32::from_le_bytes(chunk.try_into().unwrap()))
+            .collect();
+        let expected = color.to_srgba_unmultiplied();
+        for (actual, expected) in channels.iter().zip(expected) {
+            assert!((*actual - f32::from(expected) / 255.0).abs() < 1.0e-7);
+        }
+        assert!(channels[0] > channels[1]);
+        assert!(channels[1] > channels[2]);
+        assert!((channels[3] - 128.0 / 255.0).abs() < 1.0e-7);
     }
 
     #[test]
