@@ -529,7 +529,6 @@ fn load_gltf_document_and_buffers(
     Ok((document, buffers))
 }
 
-
 fn multiply_matrix(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let mut out = [[0.0; 4]; 4];
     for column in 0..4 {
