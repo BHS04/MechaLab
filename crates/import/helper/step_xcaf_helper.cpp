@@ -340,9 +340,18 @@ std::optional<GeometryRecord> mesh_definition(
         const gp_Pnt origin = axis.Location();
         const gp_Dir direction = axis.Direction();
         const double radius = cylinder.Radius();
+        const std::array<double, 3> axis_origin = {
+            origin.X(), origin.Y(), origin.Z()
+        };
+        const std::array<double, 3> axis_direction = {
+            direction.X(), direction.Y(), direction.Z()
+        };
+        const auto non_finite = [](double value) { return !std::isfinite(value); };
         if (!std::isfinite(axial_scale) || axial_scale <= 0.0
             || !std::isfinite(first_v) || !std::isfinite(last_v) || first_v >= last_v
-            || !std::isfinite(radius) || radius <= 0.0) {
+            || !std::isfinite(radius) || radius <= 0.0
+            || std::any_of(axis_origin.begin(), axis_origin.end(), non_finite)
+            || std::any_of(axis_direction.begin(), axis_direction.end(), non_finite)) {
             diagnostics.push_back(
                 "CYLINDRICAL_FEATURE_SKIPPED:" + definition_id + ":face:" +
                 std::to_string(face_index));
@@ -355,8 +364,8 @@ std::optional<GeometryRecord> mesh_definition(
 
         CylindricalFeature feature;
         feature.source_id = "face:" + std::to_string(face_index);
-        feature.axis_origin = {origin.X(), origin.Y(), origin.Z()};
-        feature.axis_direction = {direction.X(), direction.Y(), direction.Z()};
+        feature.axis_origin = axis_origin;
+        feature.axis_direction = axis_direction;
         feature.radius = radius;
         feature.axial_extent = {first_v, last_v};
         cylindrical_features.push_back(std::move(feature));
