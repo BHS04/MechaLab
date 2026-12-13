@@ -67,6 +67,9 @@ jobs:
       - name: Check desktop binary
         run: cargo check -p mechalab-desktop
 
+      - name: Test desktop viewport, camera, and WGSL contracts
+        run: cargo test -p mechalab-desktop --bin mechalab viewport
+
       - name: Check desktop with native STEP XCAF helper
         run: cargo check -p mechalab-desktop --features step-xcaf-native-helper
 
