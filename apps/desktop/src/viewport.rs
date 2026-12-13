@@ -436,42 +436,52 @@ fn draw_internal(
 
         source_triangle_count = source_triangle_count.saturating_add(mesh.source_triangle_count());
 
-        if let Some(gpu) = gpu
-            && mesh.triangle_count() > 0
-            && mesh.triangle_count() <= gpu_triangle_budget
-            && gpu_instances.len() < crate::viewport_gpu::MAX_GPU_VIEWPORT_INSTANCES
-        {
-            let mesh_sha256 = asset.mesh_sha256.clone();
-            let world_matrices = component_world_matrices(component, &component_map);
-            if let Some((model_matrix, normal_matrix)) = world_matrices {
-                if !gpu.is_mesh_resident(&mesh_sha256)
-                    && gpu_uploaded_meshes.insert(mesh_sha256.clone())
-                    && let Some(upload) = mesh.to_gpu_upload(&mesh_sha256)
-                {
-                    gpu_mesh_uploads.push(upload);
-                }
-
-                let appearance_override_srgba = component
-                    .appearance
-                    .map(|appearance| appearance.base_color_srgba)
-                    .unwrap_or([0.0; 4]);
-                gpu_instances.push(GpuMeshInstance {
-                    mesh_sha256,
-                    model_matrix,
-                    normal_matrix,
-                    appearance_override_srgba,
-                    has_appearance_override: component.appearance.is_some(),
-                    selected: *selected_component == Some(component.id),
-                });
-                gpu_triangle_count = gpu_triangle_count.saturating_add(mesh.triangle_count());
-                gpu_triangle_budget -= mesh.triangle_count();
+        if let Some(gpu) = gpu {
+            if mesh.triangle_count() == 0
+                || mesh.triangle_count() > gpu_triangle_budget
+                || gpu_instances.len() >= crate::viewport_gpu::MAX_GPU_VIEWPORT_INSTANCES
+            {
+                continue;
             }
+            let Some((model_matrix, normal_matrix)) =
+                component_world_matrices(component, &component_map)
+            else {
+                continue;
+            };
+
+            let mesh_sha256 = asset.mesh_sha256.clone();
+            let mesh_is_resident = gpu.is_mesh_resident(&mesh_sha256);
+            if !mesh_is_resident && gpu_uploaded_meshes.insert(mesh_sha256.clone()) {
+                let Some(upload) = mesh.to_gpu_upload(&mesh_sha256) else {
+                    continue;
+                };
+                gpu_mesh_uploads.push(upload);
+            }
+
+            let appearance_override_srgba = component
+                .appearance
+                .map(|appearance| appearance.base_color_srgba)
+                .unwrap_or([0.0; 4]);
+            gpu_instances.push(GpuMeshInstance {
+                mesh_sha256,
+                model_matrix,
+                normal_matrix,
+                appearance_override_srgba,
+                has_appearance_override: component.appearance.is_some(),
+                selected: *selected_component == Some(component.id),
+            });
+            gpu_triangle_count = gpu_triangle_count.saturating_add(mesh.triangle_count());
+            gpu_triangle_budget -= mesh.triangle_count();
         }
 
         if remaining_budget == 0 {
             continue;
         }
-        let stride = mesh.triangle_count().div_ceil(remaining_budget).max(1);
+        let stride = if gpu.is_some() {
+            1
+        } else {
+            mesh.triangle_count().div_ceil(remaining_budget).max(1)
+        };
         for triangle in mesh.triangles.iter().step_by(stride) {
             if remaining_budget == 0 {
                 break;
@@ -1253,6 +1263,85 @@ mod tests {
             .expect("LOD sampling should remain valid");
         assert_eq!(lod.source_triangle_count(), 2);
         assert_eq!(lod.triangle_count(), 1);
+    }
+
+    #[test]
+    fn mesh_gpu_upload_keeps_definition_local_positions_normals_and_face_color() {
+        let mesh = ViewportMesh {
+            source_sha256: "a".repeat(64),
+            triangles: vec![ViewportTriangle {
+                points: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                base_color: Color32::from_rgba_unmultiplied(200, 100, 50, 128),
+            }],
+            source_triangle_count: 1,
+        };
+
+        let upload = mesh.to_gpu_upload(&"b".repeat(64)).expect("valid GPU upload");
+        assert_eq!(upload.mesh_sha256, "b".repeat(64));
+        assert_eq!(upload.vertex_count, 3);
+        assert_eq!(upload.vertex_bytes.len(), 3 * 40);
+
+        let read_f32 = |offset: usize| {
+            f32::from_le_bytes(
+                upload.vertex_bytes[offset..offset + 4]
+                    .try_into()
+                    .unwrap(),
+            )
+        };
+        assert_eq!([read_f32(0), read_f32(4), read_f32(8)], [0.0, 0.0, 0.0]);
+        assert_eq!([read_f32(12), read_f32(16), read_f32(20)], [0.0, 0.0, 1.0]);
+        let expected = mesh.triangles[0].base_color.to_srgba_unmultiplied();
+        for (index, channel) in expected.into_iter().enumerate() {
+            assert!(
+                (read_f32(24 + index * 4) - f32::from(channel) / 255.0).abs() < 1.0e-7
+            );
+        }
+        assert_eq!([read_f32(40), read_f32(44), read_f32(48)], [1.0, 0.0, 0.0]);
+        assert_eq!([read_f32(80), read_f32(84), read_f32(88)], [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn component_world_matrices_compose_nested_non_uniform_scale_and_normal_inverse_transpose() {
+        let parent = Component::assembly(
+            "Scaled parent",
+            Transform {
+                scale: [2.0, 3.0, 4.0],
+                ..Transform::identity()
+            },
+        );
+        let child = Component {
+            parent_component_id: Some(parent.id),
+            transform: Transform {
+                position_m: [1.0, 2.0, 3.0],
+                ..Transform::identity()
+            },
+            ..Component::placeholder("Nested child")
+        };
+        let components = HashMap::from([(parent.id, &parent), (child.id, &child)]);
+        let (model, normal) =
+            component_world_matrices(&child, &components).expect("valid nested transforms");
+
+        assert_eq!(model[0], [2.0, 0.0, 0.0, 0.0]);
+        assert_eq!(model[1], [0.0, 3.0, 0.0, 0.0]);
+        assert_eq!(model[2], [0.0, 0.0, 4.0, 0.0]);
+        assert_eq!(model[3], [2.0, 6.0, 12.0, 1.0]);
+        assert!((normal[0][0] - 0.5).abs() < 1.0e-6);
+        assert!((normal[1][1] - (1.0 / 3.0)).abs() < 1.0e-6);
+        assert!((normal[2][2] - 0.25).abs() < 1.0e-6);
+        assert_eq!(normal[3], [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn component_world_matrices_reject_singular_scale() {
+        let component = Component {
+            transform: Transform {
+                scale: [1.0, 0.0, 1.0],
+                ..Transform::identity()
+            },
+            ..Component::placeholder("Singular transform")
+        };
+        let components = HashMap::from([(component.id, &component)]);
+        assert!(component_world_matrices(&component, &components).is_none());
     }
 
     #[test]
