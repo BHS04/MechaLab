@@ -332,14 +332,16 @@ std::optional<GeometryRecord> mesh_definition(
             continue;
         }
 
-        const double first_v = surface.FirstVParameter();
-        const double last_v = surface.LastVParameter();
+        const double axial_scale = std::abs(surface.Trsf().ScaleFactor());
+        const double first_v = surface.FirstVParameter() * axial_scale;
+        const double last_v = surface.LastVParameter() * axial_scale;
         const gp_Cylinder cylinder = surface.Cylinder();
         const gp_Ax1 axis = cylinder.Axis();
         const gp_Pnt origin = axis.Location();
         const gp_Dir direction = axis.Direction();
         const double radius = cylinder.Radius();
-        if (!std::isfinite(first_v) || !std::isfinite(last_v) || first_v >= last_v
+        if (!std::isfinite(axial_scale) || axial_scale <= 0.0
+            || !std::isfinite(first_v) || !std::isfinite(last_v) || first_v >= last_v
             || !std::isfinite(radius) || radius <= 0.0) {
             diagnostics.push_back(
                 "CYLINDRICAL_FEATURE_SKIPPED:" + definition_id + ":face:" +
