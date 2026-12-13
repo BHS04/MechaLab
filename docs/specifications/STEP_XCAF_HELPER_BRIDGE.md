@@ -10,7 +10,7 @@ The helper is compiled and exercised by CI on Linux with OCCT development packag
 
 The native route is opt-in. A normal build does not link OCCT; `step-xcaf-native-helper` is Linux-only and requires compatible OCCT headers and libraries at build time. The existing geometry-only `step-import` feature is not removed.
 
-**Fidelity boundary:** this is still a tessellated mesh import, not editable B-rep or parametric CAD. Uniform definition-level sRGBA surface/generic color is preserved on component instances. Per-face/edge color, layer-derived colors, SHUO instance overrides, textures/visual materials, and source mates/constraints are not imported, and the helper reports snapshot completeness conservatively. XCAF definition/occurrence labels are snapshot-scoped provenance IDs, not persistent identities across source edits. The helper process boundary and source staging provide bounded execution and integrity checks, not an OS security sandbox against malicious same-user binaries.
+**Fidelity boundary:** this is still a tessellated mesh import, not editable B-rep or parametric CAD. Uniform definition-level sRGBA surface/generic color is preserved on component instances. Per-face sRGBA surface/generic color is preserved on shared geometry assets as ordered, non-overlapping triangle-index ranges; the viewport renderer does not yet consume these ranges. Edge color, layer-derived colors, SHUO instance overrides, textures/visual materials, and source mates/constraints are not imported, and the helper reports snapshot completeness conservatively. XCAF definition/occurrence labels are snapshot-scoped provenance IDs, not persistent identities across source edits. The helper process boundary and source staging provide bounded execution and integrity checks, not an OS security sandbox against malicious same-user binaries.
 
 Default limits are 32 MiB manifest, 50,000 definitions, 250,000 occurrences, depth 512, 50,000 geometry records, 4,096 cylindrical features per definition, 50,000 cylindrical features per document, 4 KiB record IDs, 128 MiB per mesh, and 512 MiB aggregate payload. The adapter consumes decoded geometry payloads one at a time to avoid retaining an additional full raw-payload copy throughout conversion.
 
@@ -71,6 +71,8 @@ A definition may represent a compound with multiple solids. It remains one defin
 
 Protocol v3 optionally carries analytic cylindrical-face descriptors on each geometry-bearing part definition. The helper uses OCCT surface adaptors and includes the face's local placement transform. It emits only finite, trimmed cylindrical faces; unsupported or unbounded surfaces are skipped with diagnostics. Axis origin, radius, and axial interval are in the transferred document's length unit; direction is a unit vector. Rust converts all lengths to meters exactly once.
 
+Protocol v4 adds `face_appearances` to each geometry record. Each entry contains an ephemeral source face token, `first_index`, `index_count`, and normalized sRGBA. Ranges address the geometry record's triangle index buffer, must be triangle-aligned, sorted, non-overlapping, bounded by the index count, and unique by source token. Uncolored faces are allowed, so gaps are valid. Ranges use the deterministic face traversal order used by the tessellator and are not stable topological identities across source edits.
+
 A feature ID such as `face:17` is only an opaque token scoped to the exact source SHA-256 and definition. It is not stable across edits, re-exports, OCCT versions, or topology changes, and must never be used as a re-import identity key. The feature list is bounded to 4,096 entries per definition and 50,000 per document, in addition to the existing manifest and payload limits.
 
 The descriptors are evidence for the deterministic coaxial-cylinder candidate service in `mecha-kinematics`. They are not B-rep persistence, a complete topology graph, or proof of a mechanical connection. The desktop must transform definition-local features through each occurrence path and associate them with actual project component UUIDs before screening. No joint is created automatically.
@@ -102,7 +104,7 @@ A geometry record contains:
 
 The geometry is meshed from the definition shape before instance placements are applied. The mesh record must not contain any occurrence transform. If the helper cannot produce local-coordinate geometry for a definition, that definition is returned without a geometry record and receives a diagnostic; the bridge must not attach another definition's mesh.
 
-The project model stores one uniform definition-level sRGBA display color per component instance, separately from shared geometry. The importer intentionally does not collapse differing face colors, layer colors, or SHUO instance overrides into a false uniform color. Per-face/edge colors and instance overrides require a versioned face/material payload plus explicit precedence rules.
+The project model stores one uniform definition-level sRGBA display color per component instance, separately from shared geometry. Schema v8 also stores per-face colors on the shared `GeometryAsset`, so repeated occurrences reuse the same source face styling. Component-level uniform appearance remains an instance override and is not overwritten by face colors. The viewport renderer still needs a material-range implementation. Layer colors, SHUO instance overrides, and edge colors require separate precedence/identity rules.
 
 ## Proposed wire framing
 
@@ -171,7 +173,8 @@ Before switching the default STEP path:
 - Verify local-to-parent transforms and composed world transforms against known expected coordinates, including rotations and nested placements.
 - Verify source-unit handling with millimeter and non-millimeter fixtures and prove conversion occurs once.
 - Verify XCAF source label IDs produce unique definitions and occurrences for the same source file.
-- Verify uniform definition-level colors are preserved on component instances and all unsupported face/layer/instance appearance is reported as not retained. (Implemented and covered by native helper fixtures.)
+- Verify uniform definition-level colors are preserved on component instances. (Implemented and covered by native helper fixtures.)
+- Verify native per-face sRGBA colors are emitted as bounded, non-overlapping triangle-index ranges, decoded, persisted in schema v8, and do not duplicate across repeated occurrences. (Importer/storage path implemented; viewport rendering remains open.)
 - Verify timeout, cancellation, child crash, malformed input and each resource bound.
 - Run all fixture tests with the exact CI OCCT version and at least one supported system Open CASCADE installation. (CI currently builds and tests against Ubuntu's packaged OCCT; other supported installations remain to be tested.)
 
