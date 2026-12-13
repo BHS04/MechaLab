@@ -167,8 +167,7 @@ impl AssetObject {
     }
 }
 
-#[must_use]
-pub fn sha256_file(path: &Path) -> Result<(String, u64), ProjectError> {
+fn sha256_file(path: &Path) -> Result<(String, u64), ProjectError> {
     let mut file = File::open(path).map_err(|source| io_error(path, source))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
@@ -192,7 +191,8 @@ pub fn sha256_file(path: &Path) -> Result<(String, u64), ProjectError> {
     Ok((digest, byte_length))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut output = String::with_capacity(64);
     for byte in digest {
