@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::Write,
@@ -1669,6 +1669,12 @@ mod tests {
         std::env::temp_dir().join(format!("mechalab-{}.json", Uuid::new_v4()))
     }
 
+    fn cleanup_project(path: &Path) {
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(project_lock_path(path));
+        let _ = fs::remove_dir_all(asset_store_path(path));
+    }
+
     fn asset_fixture() -> (GeometryAsset, Vec<AssetObject>) {
         let source = AssetObject::from_bytes(b"source-data".to_vec());
         let mesh = AssetObject::from_bytes(b"mesh-data".to_vec());
@@ -1817,8 +1823,7 @@ mod tests {
             load_project(&path),
             Err(ProjectError::AssetHashMismatch { .. })
         ));
-        fs::remove_file(&path).unwrap();
-        let _ = fs::remove_dir_all(asset_store_path(&path));
+        cleanup_project(&path);
     }
 
     #[test]
@@ -1841,7 +1846,7 @@ mod tests {
             Err(ProjectError::MissingAssetObject(_))
         ));
         assert!(!path.exists());
-        let _ = fs::remove_dir_all(asset_store_path(&path));
+        cleanup_project(&path);
     }
 
     #[test]
