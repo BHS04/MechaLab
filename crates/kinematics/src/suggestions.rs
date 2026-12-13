@@ -128,7 +128,9 @@ pub enum JointSuggestionError {
     InvalidTolerance,
     #[error("joint suggestion limits are invalid")]
     InvalidLimits,
-    #[error("cylindrical feature {feature_id:?} on occurrence {occurrence_id:?} is invalid: {reason}")]
+    #[error(
+        "cylindrical feature {feature_id:?} on occurrence {occurrence_id:?} is invalid: {reason}"
+    )]
     InvalidFeature {
         occurrence_id: String,
         feature_id: String,
@@ -216,7 +218,11 @@ pub fn suggest_coaxial_joint_candidates(
                 a.normalized_total_residual
                     .total_cmp(&b.normalized_total_residual)
             })
-            .then_with(|| b.evidence.axial_overlap_m.total_cmp(&a.evidence.axial_overlap_m))
+            .then_with(|| {
+                b.evidence
+                    .axial_overlap_m
+                    .total_cmp(&a.evidence.axial_overlap_m)
+            })
             .then_with(|| a.occurrence_a_id.cmp(&b.occurrence_a_id))
             .then_with(|| a.occurrence_b_id.cmp(&b.occurrence_b_id))
             .then_with(|| a.feature_a_id.cmp(&b.feature_a_id))
@@ -236,7 +242,9 @@ fn validate_feature(feature: &CylindricalAxisFeature) -> Result<(), JointSuggest
         || feature.source_definition_id.trim().is_empty()
         || feature.source_feature_id.trim().is_empty()
     {
-        return Err(invalid("source occurrence, definition, and feature IDs are required"));
+        return Err(invalid(
+            "source occurrence, definition, and feature IDs are required",
+        ));
     }
     if feature
         .axis_origin_m
@@ -253,7 +261,10 @@ fn validate_feature(feature: &CylindricalAxisFeature) -> Result<(), JointSuggest
     if !feature.radius_m.is_finite() || feature.radius_m <= 0.0 {
         return Err(invalid("cylinder radius must be finite and positive"));
     }
-    if feature.axial_extent_m.iter().any(|value| !value.is_finite())
+    if feature
+        .axial_extent_m
+        .iter()
+        .any(|value| !value.is_finite())
         || feature.axial_extent_m[0] >= feature.axial_extent_m[1]
     {
         return Err(invalid("axial extent must be finite and increasing"));
@@ -274,10 +285,8 @@ fn compare_features(
 
     let a_start = dot(a.axis_origin_m, a.axis_direction) + a.axial_extent_m[0];
     let a_end = dot(a.axis_origin_m, a.axis_direction) + a.axial_extent_m[1];
-    let b_start = dot(b.axis_origin_m, a.axis_direction)
-        + direction_dot * b.axial_extent_m[0];
-    let b_end = dot(b.axis_origin_m, a.axis_direction)
-        + direction_dot * b.axial_extent_m[1];
+    let b_start = dot(b.axis_origin_m, a.axis_direction) + direction_dot * b.axial_extent_m[0];
+    let b_end = dot(b.axis_origin_m, a.axis_direction) + direction_dot * b.axial_extent_m[1];
     let overlap_m = a_end.min(b_start.max(b_end)) - a_start.max(b_start.min(b_end));
 
     if axis_angle_rad > tolerance.max_axis_angle_rad
@@ -370,12 +379,7 @@ mod tests {
     }
 
     fn tolerance() -> JointSuggestionTolerance {
-        JointSuggestionTolerance::new(
-            1.0_f64.to_radians(),
-            0.0001,
-            0.0001,
-            0.005,
-        )
+        JointSuggestionTolerance::new(1.0_f64.to_radians(), 0.0001, 0.0001, 0.005)
     }
 
     #[test]
@@ -412,7 +416,11 @@ mod tests {
         assert_eq!(suggestion.occurrence_b_id, "occurrence-b");
         assert_eq!(
             suggestion.candidate_joint_kinds,
-            [JointKind::Revolute, JointKind::Prismatic, JointKind::Cylindrical]
+            [
+                JointKind::Revolute,
+                JointKind::Prismatic,
+                JointKind::Cylindrical
+            ]
         );
         assert!(suggestion.evidence.axis_angle_rad.abs() < 1.0e-12);
         assert!((suggestion.evidence.axis_offset_m - 0.00002).abs() < 1.0e-12);
@@ -423,9 +431,33 @@ mod tests {
     #[test]
     fn ignores_features_on_the_same_occurrence_and_preserves_reused_definitions() {
         let features = [
-            feature("same-instance", "shared-part", "bore-a", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
-            feature("same-instance", "shared-part", "bore-b", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
-            feature("second-instance", "shared-part", "bore-a", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
+            feature(
+                "same-instance",
+                "shared-part",
+                "bore-a",
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                0.01,
+                [0.0, 0.02],
+            ),
+            feature(
+                "same-instance",
+                "shared-part",
+                "bore-b",
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                0.01,
+                [0.0, 0.02],
+            ),
+            feature(
+                "second-instance",
+                "shared-part",
+                "bore-a",
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                0.01,
+                [0.0, 0.02],
+            ),
         ];
         let suggestions = suggest_coaxial_joint_candidates(
             &features,
@@ -437,9 +469,11 @@ mod tests {
         assert!(suggestions.iter().all(|item| {
             item.definition_a_id == "shared-part" && item.definition_b_id == "shared-part"
         }));
-        assert!(suggestions
-            .iter()
-            .all(|item| item.occurrence_a_id != item.occurrence_b_id));
+        assert!(
+            suggestions
+                .iter()
+                .all(|item| item.occurrence_a_id != item.occurrence_b_id)
+        );
     }
 
     #[test]
@@ -463,26 +497,76 @@ mod tests {
                 0.01,
                 [0.0, 0.02],
             ),
-            feature("b", "db", "offset", [0.001; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
-            feature("b", "db", "radius", [0.0; 3], [0.0, 0.0, 1.0], 0.02, [0.0, 0.02]),
-            feature("b", "db", "no-overlap", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.03, 0.05]),
+            feature(
+                "b",
+                "db",
+                "offset",
+                [0.001; 3],
+                [0.0, 0.0, 1.0],
+                0.01,
+                [0.0, 0.02],
+            ),
+            feature(
+                "b",
+                "db",
+                "radius",
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                0.02,
+                [0.0, 0.02],
+            ),
+            feature(
+                "b",
+                "db",
+                "no-overlap",
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                0.01,
+                [0.03, 0.05],
+            ),
         ];
         for other in cases {
-            assert!(suggest_coaxial_joint_candidates(
-                &[base.clone(), other],
-                tolerance(),
-                JointSuggestionLimits::default(),
-            )
-            .unwrap()
-            .is_empty());
+            assert!(
+                suggest_coaxial_joint_candidates(
+                    &[base.clone(), other],
+                    tolerance(),
+                    JointSuggestionLimits::default(),
+                )
+                .unwrap()
+                .is_empty()
+            );
         }
     }
 
     #[test]
     fn output_order_is_independent_of_feature_input_order() {
-        let a = feature("a", "da", "fa", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]);
-        let b = feature("b", "db", "fb", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]);
-        let c = feature("c", "dc", "fc", [0.00001, 0.0, 0.0], [0.0, 0.0, 1.0], 0.01001, [0.0, 0.02]);
+        let a = feature(
+            "a",
+            "da",
+            "fa",
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            0.01,
+            [0.0, 0.02],
+        );
+        let b = feature(
+            "b",
+            "db",
+            "fb",
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            0.01,
+            [0.0, 0.02],
+        );
+        let c = feature(
+            "c",
+            "dc",
+            "fc",
+            [0.00001, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            0.01001,
+            [0.0, 0.02],
+        );
         let first = suggest_coaxial_joint_candidates(
             &[a.clone(), b.clone(), c.clone()],
             tolerance(),
@@ -500,7 +584,15 @@ mod tests {
 
     #[test]
     fn invalid_features_tolerances_and_pair_budgets_are_rejected() {
-        let invalid = feature("a", "da", "fa", [0.0; 3], [0.0, 0.0, 2.0], 0.01, [0.0, 0.02]);
+        let invalid = feature(
+            "a",
+            "da",
+            "fa",
+            [0.0; 3],
+            [0.0, 0.0, 2.0],
+            0.01,
+            [0.0, 0.02],
+        );
         assert!(matches!(
             suggest_coaxial_joint_candidates(
                 &[invalid],
@@ -518,9 +610,33 @@ mod tests {
             Err(JointSuggestionError::InvalidTolerance)
         );
         let features = [
-            feature("a", "da", "fa", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
-            feature("b", "db", "fb", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
-            feature("c", "dc", "fc", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
+            feature(
+                "a",
+                "da",
+                "fa",
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                0.01,
+                [0.0, 0.02],
+            ),
+            feature(
+                "b",
+                "db",
+                "fb",
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                0.01,
+                [0.0, 0.02],
+            ),
+            feature(
+                "c",
+                "dc",
+                "fc",
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                0.01,
+                [0.0, 0.02],
+            ),
         ];
         assert!(matches!(
             suggest_coaxial_joint_candidates(
@@ -532,7 +648,10 @@ mod tests {
                     max_candidates: 10,
                 }
             ),
-            Err(JointSuggestionError::PairBudgetExceeded { actual: 3, limit: 2 })
+            Err(JointSuggestionError::PairBudgetExceeded {
+                actual: 3,
+                limit: 2
+            })
         ));
     }
 }
