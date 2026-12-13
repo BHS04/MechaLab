@@ -98,9 +98,11 @@ struct ProjectWriteLock {
 impl ProjectWriteLock {
     fn acquire(path: &Path) -> Result<Self, ProjectError> {
         let lock_path = project_lock_path(path);
-        if let Some(parent) = lock_path.parent() {
-            fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
-        }
+        let parent = lock_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
