@@ -923,10 +923,6 @@ fn update_nearest_component_hit(
     }
 }
 
-fn point_in_triangle(point: egui::Pos2, triangle: [egui::Pos2; 3]) -> bool {
-    triangle_depth_at_point(point, triangle, [0.0; 3]).is_some()
-}
-
 fn draw_empty_viewport(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -1400,9 +1396,9 @@ mod tests {
             egui::pos2(10.0, 0.0),
             egui::pos2(0.0, 10.0),
         ];
-        assert!(point_in_triangle(egui::pos2(2.0, 2.0), triangle));
-        assert!(point_in_triangle(egui::pos2(5.0, 0.0), triangle));
-        assert!(!point_in_triangle(egui::pos2(9.0, 9.0), triangle));
+        assert!(triangle_depth_at_point(egui::pos2(2.0, 2.0), triangle, [0.0; 3]).is_some());
+        assert!(triangle_depth_at_point(egui::pos2(5.0, 0.0), triangle, [0.0; 3]).is_some());
+        assert!(triangle_depth_at_point(egui::pos2(9.0, 9.0), triangle, [0.0; 3]).is_none());
     }
 
     #[test]
