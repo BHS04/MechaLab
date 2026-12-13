@@ -1,6 +1,6 @@
 # CAD Interoperability and Kinematic Assistance
 
-**Status:** Living architecture and delivery contract. Opt-in Linux STEP/IGES XCAF tessellated import, schema-v5 provenance, reviewed reconciliation and non-destructive detachment are implemented behind the native-helper feature. External IGES vendor coverage, appearance/color preservation, editable B-rep persistence, source mates, general constraint solving and motion analysis remain open until their acceptance gates pass.
+**Status:** Living architecture and delivery contract. Opt-in Linux STEP/IGES XCAF tessellated import, schema-v6 component appearance, schema-v5+ source provenance, reviewed reconciliation and non-destructive detachment are implemented behind the native-helper feature. External IGES vendor coverage, per-face/layer/instance appearance, editable B-rep persistence, source mates, general constraint solving and motion analysis remain open until their acceptance gates pass.
 
 ## 1. Product contract
 
@@ -58,7 +58,7 @@ The import crate now defines a backend-independent `ImportedAssembly` staging mo
 - The optional geometry-part index is an explicit adapter-provided mapping. Array order, display-name similarity, and centroid proximity are not accepted as proof of source-solid identity.
 - `ImportedAssembly::validate` checks unique IDs, definition and parent references, geometry index bounds, hierarchy cycles, finite transform values, unit quaternions, and non-zero scale components.
 
-This is an interchange staging contract, separate from the persisted project schema. The optional native STEP/IGES XCAF route now maps validated definitions and occurrences into schema-v5 parented components and records source definition/occurrence identities in the import lineage. Repeated part occurrences share the definition geometry asset while retaining distinct component/component-instance UUIDs. The current legacy geometry-only STEP route and mesh formats still produce flat imports. Neither route reconstructs source mates or editable parametric feature history. Adapters must not populate geometry mappings until they can correlate source geometry and source definitions deterministically.
+This is an interchange staging contract, separate from the persisted project schema. The optional native STEP/IGES XCAF route now maps validated definitions and occurrences into schema-v6 parented components and records source definition/occurrence identities in the import lineage. Repeated part occurrences share the definition geometry asset while retaining distinct component/component-instance UUIDs. The current legacy geometry-only STEP route and mesh formats still produce flat imports. Neither route reconstructs source mates or editable parametric feature history. Adapters must not populate geometry mappings until they can correlate source geometry and source definitions deterministically.
 
 ## 5. Assembly interchange package
 
@@ -168,9 +168,9 @@ Expose reviewed document queries, import-preview operations, validation and kine
 
 1. Complete and test schema v5 persistence and current OBJ/STL/glTF/GLB plus optional native STEP/XCAF import.
 2. Verify STEP assembly hierarchy/placement preservation with generated and externally authored fixtures; record actual kernel limitations.
-3. Add a broader IGES fixture corpus from independent source applications and validate surface/solid healing outcomes without implying watertightness from tessellation alone.
+3. Extend native XCAF appearance beyond uniform definition-level color to face/edge colors, layer-derived appearance and instance overrides only after specifying precedence and persistence; then add a broader IGES fixture corpus from independent source applications and validate surface/solid healing outcomes without implying watertightness from tessellation alone.
 4. Add a FreeCAD adapter package with explicit provenance and a companion assembly manifest; add 3MF and keep DXF as a separate sketch/profile workstream.
-5. Add visual appearance/color/layer staging and persistence only after defining instance-vs-definition overrides and a versioned migration.
+5. Add per-face/edge appearance, layer and visual-material staging/persistence only after defining instance-vs-definition overrides and a versioned migration.
 6. Add mating-frame residual diagnostics and visual frame inspection.
 7. Add a bounded planar loop-constraint solver and compare it against analytical four-bar fixtures through toggle positions.
 8. Add joint drivers, motion timeline, velocity and acceleration analysis.
@@ -187,7 +187,7 @@ The application layer exposes a non-mutating reconciliation preview between an i
 - The caller must explicitly choose to keep a component, update its placement, replace its geometry, or add a new component. The preview itself does not execute document commands or write project data.
 - Unmatched geometry is unresolved by default because it could be either a new component or a changed existing component.
 - No destructive component removal is inferred or planned. Absence from an import is not sufficient evidence that the user intended deletion.
-- Schema v5 persists source definition/occurrence mappings, explicit occurrence-to-definition references, component parent links, and original STEP file-unit contexts. The opt-in XCAF route can therefore represent nested occurrences without flattening; the legacy geometry-only import route remains flat.
+- Schema v6 persists per-component display appearance; schema v5+ persists source definition/occurrence mappings, explicit occurrence-to-definition references, component parent links, and original STEP/IGES file-unit contexts. The opt-in XCAF route can therefore represent nested occurrences without flattening; the legacy geometry-only import route remains flat.
 - When a reviewed update no longer maps a previously managed component, the desktop offers explicit provenance detachment with body/frame/joint dependency counts. Detachment removes source ownership only; the component, geometry and mechanical dependencies remain in the document. Source-complete destructive CAD deletion is a separate, unimplemented workflow.
 - Names, array order, centroids, and spatial proximity are not matching keys.
 
@@ -195,6 +195,6 @@ The application exposes `apply_reconciliation_preview` for unmanaged imports and
 
 The desktop "Import 3D Geometry" entry point now has two routes. Legacy importers provide flat-root geometry and continue through the generic review. With `step-xcaf-native-helper` enabled on Linux, STEP/STP imports receive the real XCAF definition/occurrence graph and open the same review with explicit new-lineage or existing-lineage selection. The preview displays the proposed Keep, Update placement, Replace geometry, or Add action for each occurrence. Duplicate mappings, unresolved parents and other invalid decisions leave Apply disabled; cancelling the window leaves the project unchanged. The lineage-aware Apply submits component/geometry changes and provenance mappings through the same one-batch service.
 
-The XCAF route preserves hierarchy, repeated definitions, distinct occurrence identities, names, local placements, and definition-local tessellated meshes. It does not preserve editable B-rep/parametric history, visual colors/layers, source mates/constraints or stable source identities across CAD edits. It has passed a generated nested-assembly round-trip and an independently authored FreeCAD STEP-part fixture in native-helper CI; broader external CAD-vendor assemblies and OCCT-version coverage remain open.
+The XCAF route preserves hierarchy, repeated definitions, distinct occurrence identities, names, local placements, definition-local tessellated meshes, and uniform definition-level sRGBA surface/generic color on component instances. It does not preserve editable B-rep/parametric history, per-face/layer/instance appearance overrides, visual-material textures, source mates/constraints or stable source identities across CAD edits. It has passed a generated nested-assembly round-trip and an independently authored FreeCAD STEP-part fixture in native-helper CI; broader external CAD-vendor assemblies and OCCT-version coverage remain open.
 
 The generic interchange package and native application adapters remain future work. They should submit a validated `ImportedAssembly` plus source metadata and reviewed mapping decisions to the same reconciliation service, rather than creating separate document-mutation logic.
