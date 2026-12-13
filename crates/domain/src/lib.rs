@@ -189,6 +189,7 @@ pub enum GeometryFormat {
     Obj,
     Gltf,
     Glb,
+    ThreeMf,
 }
 
 /// One approved import snapshot. This is provenance and identity state, not a
