@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
 const MAGIC: &[u8; 8] = b"MLXCAF01";
-const PROTOCOL_VERSION: u32 = 2;
+const PROTOCOL_VERSION: u32 = 3;
 const MESH_MAGIC: &[u8; 8] = b"MLMESH01";
 const MESH_HEADER_BYTES: usize = 24;
 
@@ -19,6 +19,8 @@ pub struct StepXcafProtocolLimits {
     pub max_occurrences: usize,
     pub max_hierarchy_depth: usize,
     pub max_geometry_records: usize,
+    pub max_cylindrical_features: usize,
+    pub max_cylindrical_features_per_definition: usize,
     pub max_record_id_bytes: usize,
     pub max_mesh_record_bytes: usize,
     pub max_total_payload_bytes: usize,
@@ -32,6 +34,8 @@ impl Default for StepXcafProtocolLimits {
             max_occurrences: 250_000,
             max_hierarchy_depth: 512,
             max_geometry_records: 50_000,
+            max_cylindrical_features: 50_000,
+            max_cylindrical_features_per_definition: 4_096,
             max_record_id_bytes: 4096,
             max_mesh_record_bytes: 128 * 1024 * 1024,
             max_total_payload_bytes: 512 * 1024 * 1024,
@@ -132,6 +136,17 @@ pub struct StepXcafDefinition {
     #[serde(default)]
     pub surface_color_rgba_srgb: Option<[f32; 4]>,
     pub source_label: String,
+    pub cylindrical_features: Vec<StepXcafCylindricalFeature>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepXcafCylindricalFeature {
+    pub source_id: String,
+    pub axis_origin: [f64; 3],
+    pub axis_direction: [f64; 3],
+    pub radius: f64,
+    pub axial_extent: [f64; 2],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
@@ -183,6 +198,8 @@ pub enum StepXcafProtocolError {
     ManifestTooLarge,
     #[error("STEP/XCAF geometry-record count exceeds the configured limit")]
     TooManyGeometryRecords,
+    #[error("STEP/XCAF cylindrical-feature count exceeds the configured limit")]
+    TooManyCylindricalFeatures,
     #[error("STEP/XCAF record ID length is invalid")]
     InvalidRecordIdLength,
     #[error("STEP/XCAF record ID is not valid UTF-8")]
@@ -1315,6 +1332,19 @@ pub fn import_step_xcaf_bundle(
             appearance: definition
                 .surface_color_rgba_srgb
                 .map(|base_color_srgba| ComponentAppearance { base_color_srgba }),
+            cylindrical_features: definition
+                .cylindrical_features
+                .iter()
+                .map(|feature| crate::ImportedCylindricalFeature {
+                    source_id: feature.source_id.clone(),
+                    axis_origin_m: feature.axis_origin.map(|value| value * meters_per_document_unit),
+                    axis_direction: feature.axis_direction,
+                    radius_m: feature.radius * meters_per_document_unit,
+                    axial_extent_m: feature
+                        .axial_extent
+                        .map(|value| value * meters_per_document_unit),
+                })
+                .collect(),
         });
     }
 
@@ -1580,6 +1610,7 @@ fn validate_manifest(
     }
 
     let mut definitions = HashMap::with_capacity(manifest.definitions.len());
+    let mut total_cylindrical_features = 0usize;
     for definition in &manifest.definitions {
         if definition.surface_color_rgba_srgb.is_some_and(|color| {
             color
@@ -1606,6 +1637,43 @@ fn validate_manifest(
                 definition.source_id.clone(),
             ));
         }
+        if definition.cylindrical_features.len()
+            > limits.max_cylindrical_features_per_definition
+        {
+            return Err(StepXcafProtocolError::TooManyCylindricalFeatures);
+        }
+        total_cylindrical_features = total_cylindrical_features
+            .checked_add(definition.cylindrical_features.len())
+            .ok_or(StepXcafProtocolError::TooManyCylindricalFeatures)?;
+        let mut feature_ids = HashSet::with_capacity(definition.cylindrical_features.len());
+        for feature in &definition.cylindrical_features {
+            let direction_length = feature
+                .axis_direction
+                .iter()
+                .map(|value| value * value)
+                .sum::<f64>()
+                .sqrt();
+            if feature.source_id.trim().is_empty()
+                || feature.source_id.len() > limits.max_record_id_bytes
+                || !feature_ids.insert(feature.source_id.as_str())
+                || feature.axis_origin.iter().any(|value| !value.is_finite())
+                || feature.axis_direction.iter().any(|value| !value.is_finite())
+                || (direction_length - 1.0).abs() > 1.0e-6
+                || !feature.radius.is_finite()
+                || feature.radius <= 0.0
+                || feature.axial_extent.iter().any(|value| !value.is_finite())
+                || feature.axial_extent[0] >= feature.axial_extent[1]
+                || definition.kind != StepXcafDefinitionKind::Part
+                || definition.geometry_record_id.is_none()
+            {
+                return Err(StepXcafProtocolError::InvalidField(
+                    "definition cylindrical feature",
+                ));
+            }
+        }
+    }
+    if total_cylindrical_features > limits.max_cylindrical_features {
+        return Err(StepXcafProtocolError::TooManyCylindricalFeatures);
     }
 
     let mut occurrences = HashMap::with_capacity(manifest.occurrences.len());
