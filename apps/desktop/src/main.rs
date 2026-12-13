@@ -225,20 +225,21 @@ impl Default for MechaLabApp {
 impl MechaLabApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        let mut app = Self::default();
-        app.viewport_gpu = cc
+        let viewport_gpu = cc
             .wgpu_render_state
             .as_ref()
             .map(viewport_gpu::GpuViewportRenderer::new);
-        if app.viewport_gpu.is_some() {
-            app.status =
-                "Ready. Depth-buffered WGPU viewport initialized; mesh uploads remain frame-local."
-                    .to_owned();
+        let status = if viewport_gpu.is_some() {
+            "Ready. Depth-buffered WGPU viewport initialized; mesh uploads remain frame-local."
+                .to_owned()
         } else {
-            app.status =
-                "Ready. WGPU is unavailable; using the bounded CPU inspection preview.".to_owned();
+            "Ready. WGPU is unavailable; using the bounded CPU inspection preview.".to_owned()
+        };
+        Self {
+            viewport_gpu,
+            status,
+            ..Self::default()
         }
-        app
     }
 
     fn request_document_action(&mut self, action: PendingDocumentAction) {
