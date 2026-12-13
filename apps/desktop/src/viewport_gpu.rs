@@ -51,12 +51,15 @@ pub struct GpuMeshInstance {
 pub struct GpuPickRequest {
     pub x: u32,
     pub y: u32,
+    pub generation: u64,
 }
 
 #[derive(Default)]
 struct PickReadbackState {
     in_flight: bool,
+    generation: u64,
     completed: Option<Option<uuid::Uuid>>,
+    queued: Option<(GpuPickRequest, Vec<uuid::Uuid>)>,
 }
 
 fn resolve_picked_component(encoded_id: u32, component_ids: &[uuid::Uuid]) -> Option<uuid::Uuid> {
@@ -111,6 +114,16 @@ impl GpuViewportRenderer {
         self.picking_supported
     }
 
+    /// Start a new user intent and invalidate any older result still in flight.
+    pub fn begin_pick_request(&self) -> u64 {
+        let Ok(mut state) = self.pick_state.lock() else {
+            return 0;
+        };
+        state.generation = state.generation.saturating_add(1);
+        state.completed = None;
+        state.generation
+    }
+
     pub fn take_pick_result(&self) -> Option<Option<uuid::Uuid>> {
         self.pick_state.lock().ok()?.completed.take()
     }
@@ -151,6 +164,7 @@ struct GpuViewportResources {
     pick_readback_buffer: Option<Arc<wgpu::Buffer>>,
     pending_pick_component_ids: Option<Vec<uuid::Uuid>>,
     pending_pick_repaint_context: Option<egui::Context>,
+    pending_pick_generation: Option<u64>,
     pick_state: Arc<Mutex<PickReadbackState>>,
 }
 
@@ -476,6 +490,7 @@ impl GpuViewportResources {
             pick_readback_buffer,
             pending_pick_component_ids: None,
             pending_pick_repaint_context: None,
+            pending_pick_generation: None,
             pick_state,
         }
     }
@@ -573,6 +588,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 .pending_pick_repaint_context
                 .take()
                 .unwrap_or_else(|| self.repaint_context.clone());
+            let request_generation = resources.pending_pick_generation.take().unwrap_or(0);
             readback.slice(..).map_async(wgpu::MapMode::Read, move |map_result| {
                 let picked_component = if map_result.is_ok() {
                     let mapped = readback.slice(..).get_mapped_range();
@@ -587,7 +603,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 };
 
                 if let Ok(mut state) = pick_state.lock() {
-                    state.completed = Some(picked_component);
+                    if state.generation == request_generation {
+                        state.completed = Some(picked_component);
+                    }
                     state.in_flight = false;
                 }
                 repaint_context.request_repaint();
@@ -733,6 +751,12 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         {
             let may_schedule = if let Ok(mut state) = resources.pick_state.lock() {
                 if state.in_flight {
+                    let queued_ids = self.draw_data.instances
+                        .iter()
+                        .take(instance_count)
+                        .map(|instance| instance.component_id)
+                        .collect();
+                    state.queued = Some((request, queued_ids));
                     false
                 } else {
                     state.in_flight = true;
@@ -823,6 +847,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                         .map(|instance| instance.component_id)
                         .collect(),
                 );
+                resources.pending_pick_generation = Some(request.generation);
                 resources.pending_pick_repaint_context = Some(self.repaint_context.clone());
                 // Guarantee a subsequent prepare cycle so mapping begins only
                 // after this callback's encoder has been submitted.
