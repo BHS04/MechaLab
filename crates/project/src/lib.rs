@@ -2198,7 +2198,7 @@ mod tests {
         ));
 
         let object = object_path(&asset_store_path(&path), &asset.mesh_sha256);
-        fs::write(&object, b"changed!").expect("tamper mesh with same byte length");
+        fs::write(&object, b"changed!!").expect("tamper mesh with same byte length");
         assert!(matches!(
             load_project_geometry_mesh(&path, asset.id),
             Err(ProjectError::AssetHashMismatch { .. })
