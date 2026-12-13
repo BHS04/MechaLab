@@ -2112,13 +2112,13 @@ mod tests {
             importer: "mecha-import".into(),
             importer_version: "0.1.0".into(),
             warnings: vec![],
-                    cylindrical_features: Vec::new(),
+            cylindrical_features: Vec::new(),
         };
         (asset, vec![source, mesh])
     }
 
     #[test]
-    fn v1_migration_preserves_ids_and_adds_empty_v5_provenance() {
+    fn v1_migration_preserves_ids_and_reaches_current_schema() {
         let project_id = Uuid::new_v4();
         let component_id = Uuid::new_v4();
         let json = format!(
@@ -2150,7 +2150,7 @@ mod tests {
     }
 
     #[test]
-    fn v3_migration_adds_root_parent_references_and_reaches_v5() {
+    fn v3_migration_adds_root_parent_references_and_reaches_current_schema() {
         let project_id = Uuid::new_v4();
         let component_id = Uuid::new_v4();
         let json = format!(
@@ -2178,7 +2178,62 @@ mod tests {
                 .source_file_length_units
                 .is_empty()
         );
-        validate_project(&project).expect("migrated schema v6 project validates");
+        validate_project(&project).expect("migrated schema v7 project validates");
+    }
+
+    #[test]
+    fn v6_migration_adds_empty_analytic_features_without_changing_asset_identity() {
+        let (asset, _) = asset_fixture();
+        let asset_id = asset.id;
+        let mut project = ProjectDocument::new("Legacy schema v6 asset");
+        let component = Component::imported_part(
+            "Legacy part",
+            asset_id,
+            Transform::identity(),
+        );
+        let component_id = component.id;
+        project.components.push(component);
+        project.geometry_assets.push(asset);
+        project.schema_version = 6;
+
+        let mut value = serde_json::to_value(&project).expect("serialize schema-v6 fixture");
+        value["schema_version"] = Value::from(6);
+        let assets = value["geometry_assets"]
+            .as_array_mut()
+            .expect("geometry asset array");
+        for asset in assets {
+            asset
+                .as_object_mut()
+                .expect("geometry asset object")
+                .remove("cylindrical_features");
+        }
+
+        let contents = serde_json::to_string(&value).expect("encode schema-v6 manifest");
+        let migrated = deserialize_project(&contents).expect("migrate schema v6");
+        assert_eq!(migrated.schema_version, 7);
+        assert_eq!(migrated.project_id, project.project_id);
+        assert_eq!(migrated.components[0].id, component_id);
+        assert_eq!(migrated.components[0].geometry_asset_id, Some(asset_id));
+        assert_eq!(migrated.geometry_assets[0].id, asset_id);
+        assert!(migrated.geometry_assets[0].cylindrical_features.is_empty());
+        validate_project(&migrated).expect("migrated schema-v7 project validates");
+    }
+
+    #[test]
+    fn v6_migration_rejects_schema_v7_feature_fields_in_legacy_manifests() {
+        let (asset, _) = asset_fixture();
+        let mut project = ProjectDocument::new("Invalid schema v6");
+        let component = Component::imported_part("Part", asset.id, Transform::identity());
+        project.components.push(component);
+        project.geometry_assets.push(asset);
+        project.schema_version = 6;
+
+        let contents = serde_json::to_string(&project).expect("encode fixture");
+        assert!(matches!(
+            deserialize_project(&contents),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("schema-v7 cylindrical feature metadata")
+        ));
     }
 
     #[test]
