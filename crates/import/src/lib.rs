@@ -347,9 +347,8 @@ fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
         // model directory. Validate that exact decoded path, including
         // encoded separators and dot segments, or a %2e%2e escape can bypass
         // the lexical path checks below.
-        let decoded_uri = decode_gltf_uri_path(uri).map_err(|_| {
-            ImportError::ExternalResourceOutsideModel(PathBuf::from(uri))
-        })?;
+        let decoded_uri = decode_gltf_uri_path(uri)
+            .map_err(|_| ImportError::ExternalResourceOutsideModel(PathBuf::from(uri)))?;
         let uri = decoded_uri.as_str();
         if uri.contains(':')
             || uri.starts_with('/')
@@ -1545,14 +1544,8 @@ mod tests {
         let uri = "..%5coutside.bin";
         let decoded = decode_gltf_uri_path(uri).expect("valid percent-encoded URI");
         assert_eq!(decoded, "..\\outside.bin");
-        assert!(matches!(
-            decode_gltf_uri_path("%"),
-            Err(())
-        ));
-        assert!(matches!(
-            decode_gltf_uri_path("%FF"),
-            Err(())
-        ));
+        assert!(matches!(decode_gltf_uri_path("%"), Err(())));
+        assert!(matches!(decode_gltf_uri_path("%FF"), Err(())));
     }
 
     #[test]
