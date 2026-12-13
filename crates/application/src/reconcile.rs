@@ -1281,8 +1281,7 @@ fn apply_reconciliation_preview_internal(
         let existing = project.geometry_assets.iter().find(|asset| {
             same_mesh(asset)
                 && (asset.cylindrical_features == cylindrical_features
-                    || (cylindrical_features.is_empty()
-                        && !asset.cylindrical_features.is_empty()))
+                    || (cylindrical_features.is_empty() && !asset.cylindrical_features.is_empty()))
                 && (asset.face_appearances == face_appearances
                     || (face_appearances.is_empty() && !asset.face_appearances.is_empty()))
         });
