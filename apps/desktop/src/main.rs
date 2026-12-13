@@ -473,6 +473,18 @@ impl MechaLabApp {
                     expected_manifest,
                 )
                 .map_err(|error| error.to_string());
+                if result.is_ok()
+                    && let Ok(records) = mecha_project::recover_import_transactions(&path)
+                {
+                    for record in records {
+                        if record.stage == mecha_project::ImportTransactionStage::Committed {
+                            let _ = mecha_project::remove_import_transaction(
+                                &path,
+                                record.transaction_id,
+                            );
+                        }
+                    }
+                }
                 let _ = task_tx.send(ProjectTaskResult::Saved {
                     path,
                     snapshot,
@@ -1578,6 +1590,80 @@ impl MechaLabApp {
                 }
             }
         }
+    }
+
+    fn draw_import_recovery(&mut self, ctx: &egui::Context) {
+        if !self.show_import_recovery {
+            return;
+        }
+
+        let mut open = true;
+        let mut discard_ids = Vec::new();
+        egui::Window::new("Import recovery")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    "These records describe parser work that did not reach a saved project state.",
+                );
+                ui.weak(
+                    "Exact source snapshots are preserved in the project sidecar. Automatic parser replay is not performed; use Import model to re-run the original source, then discard obsolete records.",
+                );
+                ui.separator();
+
+                if self.import_transactions.is_empty() {
+                    ui.weak("No outstanding import records.");
+                }
+
+                for record in &self.import_transactions {
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(&record.source_file_name);
+                            ui.label(format!("{:?}", record.stage));
+                        });
+                        ui.small(format!(
+                            "{} bytes · SHA-256 {}",
+                            record.source_byte_length,
+                            record.source_sha256
+                        ));
+                        if let Some(detail) = &record.detail {
+                            ui.label(detail);
+                        }
+                        if ui.button("Discard recovery record").clicked() {
+                            discard_ids.push(record.transaction_id);
+                        }
+                    });
+                }
+            });
+
+        self.show_import_recovery = open && !self.import_transactions.is_empty();
+        if discard_ids.is_empty() {
+            return;
+        }
+
+        let Some(project_path) = self.current_file.as_ref() else {
+            self.status = "Cannot discard import records without an open project path.".to_owned();
+            return;
+        };
+        let mut removed = 0;
+        for transaction_id in discard_ids {
+            match mecha_project::remove_import_transaction(project_path, transaction_id) {
+                Ok(()) => {
+                    removed += 1;
+                    self.import_transactions
+                        .retain(|record| record.transaction_id != transaction_id);
+                }
+                Err(error) => {
+                    self.status = format!("Could not discard import record: {error}");
+                }
+            }
+        }
+        if removed > 0 {
+            self.status = format!("Discarded {removed} import recovery record(s).");
+        }
+        self.show_import_recovery = !self.import_transactions.is_empty();
     }
 
     fn draw_unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
@@ -2797,6 +2883,13 @@ impl eframe::App for MechaLabApp {
                 {
                     self.choose_import_file();
                 }
+                if !self.import_transactions.is_empty()
+                    && ui
+                        .button(format!("Import recovery ({})", self.import_transactions.len()))
+                        .clicked()
+                {
+                    self.show_import_recovery = true;
+                }
                 if ui
                     .add_enabled(!document_locked, egui::Button::new("Kinematics"))
                     .clicked()
@@ -2924,6 +3017,7 @@ impl eframe::App for MechaLabApp {
         self.draw_unsaved_changes_dialog(&ctx);
         self.draw_import_settings(&ctx);
         self.draw_reconciliation_review(&ctx);
+        self.draw_import_recovery(&ctx);
         self.draw_assembly_workbench(&ctx);
         self.draw_kinematics_workbench(&ctx);
     }
