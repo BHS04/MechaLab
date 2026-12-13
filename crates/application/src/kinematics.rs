@@ -10,8 +10,9 @@ use mecha_domain::{
     AssemblyBody, Component, JointType, ProjectDocument, ReferenceFrame, Transform,
 };
 use mecha_kinematics::{
-    JointKind, MatingFrameError, MatingFramePose, MatingFrameReport, MatingFrameTolerance,
-    validate_mating_frames,
+    AssemblyModel, Body as KinematicBody, Joint as KinematicJoint, JointKind, MatingFrameError,
+    MatingFramePose, MatingFrameReport, MatingFrameTolerance, MobilityError, MobilityReport,
+    KinematicMode, analyze_mobility, validate_mating_frames,
 };
 use mecha_project::validate_project;
 use thiserror::Error;
@@ -33,7 +34,7 @@ pub struct ProjectJointMatingFrameReport {
 }
 
 #[derive(Debug, Error, PartialEq)]
-pub enum ProjectMatingFrameError {
+pub enum ProjectKinematicsError {
     #[error("project validation failed before mating-frame analysis: {0}")]
     InvalidProject(String),
     #[error("joint {joint_id} references missing body {body_id}")]
@@ -59,6 +60,44 @@ pub enum ProjectMatingFrameError {
     NonRigidScale { entity: &'static str, id: Uuid },
     #[error(transparent)]
     MatingFrame(#[from] MatingFrameError),
+    #[error(transparent)]
+    Mobility(#[from] MobilityError),
+}
+
+/// Analyze nominal assembly mobility from the persisted body/joint graph.
+///
+/// This applies the Grübler–Kutzbach assumptions implemented by the
+/// kinematics crate. It does not use mating-frame geometry or Jacobian rank;
+/// a zero nominal DOF is not proof that a nonlinear assembly is solvable.
+pub fn analyze_project_mobility(
+    project: &ProjectDocument,
+    mode: KinematicMode,
+) -> Result<MobilityReport, ProjectKinematicsError> {
+    validate_project(project)
+        .map_err(|error| ProjectKinematicsError::InvalidProject(error.to_string()))?;
+
+    let bodies = project
+        .bodies
+        .iter()
+        .map(|body| KinematicBody {
+            id: body.id,
+            name: body.name.clone(),
+            grounded: body.grounded,
+        })
+        .collect();
+    let joints = project
+        .joints
+        .iter()
+        .map(|joint| KinematicJoint {
+            id: joint.id,
+            name: joint.name.clone(),
+            body_a: joint.body_a_id,
+            body_b: joint.body_b_id,
+            kind: to_kinematic_joint_kind(joint.kind),
+        })
+        .collect();
+    let model = AssemblyModel::new(mode, bodies, joints);
+    Ok(analyze_mobility(&model)?)
 }
 
 /// Validate every persisted joint's mating frames in project world space.
@@ -74,9 +113,16 @@ pub enum ProjectMatingFrameError {
 pub fn validate_project_mating_frames(
     project: &ProjectDocument,
     tolerance: MatingFrameTolerance,
-) -> Result<Vec<ProjectJointMatingFrameReport>, ProjectMatingFrameError> {
+) -> Result<Vec<ProjectJointMatingFrameReport>, ProjectKinematicsError> {
+    if !tolerance.translation_m.is_finite()
+        || !tolerance.angle_rad.is_finite()
+        || tolerance.translation_m < 0.0
+        || tolerance.angle_rad < 0.0
+    {
+        return Err(MatingFrameError::InvalidTolerance.into());
+    }
     validate_project(project)
-        .map_err(|error| ProjectMatingFrameError::InvalidProject(error.to_string()))?;
+        .map_err(|error| ProjectKinematicsError::InvalidProject(error.to_string()))?;
 
     let components_by_id: HashMap<Uuid, &Component> = project
         .components
@@ -98,25 +144,25 @@ pub fn validate_project_mating_frames(
 
     for joint in &project.joints {
         let body_a = bodies_by_id.get(&joint.body_a_id).ok_or(
-            ProjectMatingFrameError::MissingBody {
+            ProjectKinematicsError::MissingBody {
                 joint_id: joint.id,
                 body_id: joint.body_a_id,
             },
         )?;
         let body_b = bodies_by_id.get(&joint.body_b_id).ok_or(
-            ProjectMatingFrameError::MissingBody {
+            ProjectKinematicsError::MissingBody {
                 joint_id: joint.id,
                 body_id: joint.body_b_id,
             },
         )?;
         let frame_a = frames_by_id.get(&joint.frame_a_id).ok_or(
-            ProjectMatingFrameError::MissingFrame {
+            ProjectKinematicsError::MissingFrame {
                 joint_id: joint.id,
                 frame_id: joint.frame_a_id,
             },
         )?;
         let frame_b = frames_by_id.get(&joint.frame_b_id).ok_or(
-            ProjectMatingFrameError::MissingFrame {
+            ProjectKinematicsError::MissingFrame {
                 joint_id: joint.id,
                 frame_id: joint.frame_b_id,
             },
@@ -126,13 +172,13 @@ pub fn validate_project_mating_frames(
         validate_frame_ownership(joint.id, frame_b, body_b.id)?;
 
         let component_a = components_by_id.get(&body_a.component_id).ok_or(
-            ProjectMatingFrameError::MissingBodyComponent {
+            ProjectKinematicsError::MissingBodyComponent {
                 body_id: body_a.id,
                 component_id: body_a.component_id,
             },
         )?;
         let component_b = components_by_id.get(&body_b.component_id).ok_or(
-            ProjectMatingFrameError::MissingBodyComponent {
+            ProjectKinematicsError::MissingBodyComponent {
                 body_id: body_b.id,
                 component_id: body_b.component_id,
             },
@@ -176,9 +222,9 @@ fn validate_frame_ownership(
     joint_id: Uuid,
     frame: &ReferenceFrame,
     expected_body_id: Uuid,
-) -> Result<(), ProjectMatingFrameError> {
+) -> Result<(), ProjectKinematicsError> {
     if frame.body_id != expected_body_id {
-        return Err(ProjectMatingFrameError::FrameBodyMismatch {
+        return Err(ProjectKinematicsError::FrameBodyMismatch {
             joint_id,
             frame_id: frame.id,
             expected_body_id,
@@ -192,7 +238,7 @@ fn component_world_transform(
     component_id: Uuid,
     components_by_id: &HashMap<Uuid, &Component>,
     cache: &mut HashMap<Uuid, Transform>,
-) -> Result<Transform, ProjectMatingFrameError> {
+) -> Result<Transform, ProjectKinematicsError> {
     if let Some(transform) = cache.get(&component_id) {
         return Ok(transform.clone());
     }
@@ -208,19 +254,19 @@ fn component_world_transform(
             break;
         }
         if !active.insert(id) {
-            return Err(ProjectMatingFrameError::ComponentHierarchyCycle {
+            return Err(ProjectKinematicsError::ComponentHierarchyCycle {
                 component_id: id,
             });
         }
         if path.len() >= MAX_PROJECT_COMPONENT_HIERARCHY_DEPTH {
-            return Err(ProjectMatingFrameError::ComponentHierarchyTooDeep {
+            return Err(ProjectKinematicsError::ComponentHierarchyTooDeep {
                 component_id,
                 max_depth: MAX_PROJECT_COMPONENT_HIERARCHY_DEPTH,
             });
         }
         let component = components_by_id
             .get(&id)
-            .ok_or(ProjectMatingFrameError::MissingComponent { component_id: id })?;
+            .ok_or(ProjectKinematicsError::MissingComponent { component_id: id })?;
         validate_unit_scale("component", component.id, component.transform.scale)?;
         path.push(id);
         cursor = component.parent_component_id;
@@ -237,20 +283,20 @@ fn component_world_transform(
     cache
         .get(&component_id)
         .cloned()
-        .ok_or(ProjectMatingFrameError::MissingComponent { component_id })
+        .ok_or(ProjectKinematicsError::MissingComponent { component_id })
 }
 
 fn validate_unit_scale(
     entity: &'static str,
     id: Uuid,
     scale: [f64; 3],
-) -> Result<(), ProjectMatingFrameError> {
+) -> Result<(), ProjectKinematicsError> {
     const SCALE_TOLERANCE: f64 = 1.0e-9;
     if scale
         .iter()
         .any(|value| !value.is_finite() || (*value - 1.0).abs() > SCALE_TOLERANCE)
     {
-        return Err(ProjectMatingFrameError::NonRigidScale { entity, id });
+        return Err(ProjectKinematicsError::NonRigidScale { entity, id });
     }
     Ok(())
 }
@@ -321,6 +367,72 @@ mod tests {
             rotation_xyzw,
             scale: [1.0; 3],
         }
+    }
+
+    #[test]
+    fn project_mobility_query_maps_saved_bodies_and_joints_into_spatial_analysis() {
+        let mut project = ProjectDocument::new("Project mobility");
+        let ground_component = Component::placeholder("Ground");
+        let link_component = Component::placeholder("Link");
+        project
+            .components
+            .extend([ground_component.clone(), link_component.clone()]);
+        let ground = AssemblyBody::new("Ground body", ground_component.id, true);
+        let link = AssemblyBody::new("Link body", link_component.id, false);
+        let frame_ground = ReferenceFrame::new("Ground datum", ground.id, Transform::identity());
+        let frame_link = ReferenceFrame::new("Link datum", link.id, Transform::identity());
+        project.bodies.extend([ground.clone(), link.clone()]);
+        project
+            .reference_frames
+            .extend([frame_ground.clone(), frame_link.clone()]);
+        project.joints.push(AssemblyJoint::new(
+            "Input revolute",
+            JointType::Revolute,
+            ground.id,
+            link.id,
+            frame_ground.id,
+            frame_link.id,
+        ));
+
+        let report =
+            analyze_project_mobility(&project, KinematicMode::Spatial).expect("valid body graph");
+        assert_eq!(report.body_count, 2);
+        assert_eq!(report.joint_count, 1);
+        assert_eq!(report.nominal_mobility, 1);
+        assert_eq!(report.connected_body_ids, vec![ground.id, link.id]);
+        assert!(report.disconnected_body_ids.is_empty());
+    }
+
+    #[test]
+    fn project_mobility_query_reports_disconnected_bodies() {
+        let mut project = ProjectDocument::new("Disconnected assembly");
+        let ground_component = Component::placeholder("Ground");
+        let loose_component = Component::placeholder("Loose");
+        project
+            .components
+            .extend([ground_component.clone(), loose_component.clone()]);
+        let ground = AssemblyBody::new("Ground body", ground_component.id, true);
+        let loose = AssemblyBody::new("Loose body", loose_component.id, false);
+        project.bodies.extend([ground.clone(), loose.clone()]);
+
+        let report =
+            analyze_project_mobility(&project, KinematicMode::Spatial).expect("valid body graph");
+        assert_eq!(report.disconnected_body_ids, vec![loose.id]);
+        assert!(report.nominal_mobility > 0);
+    }
+
+    #[test]
+    fn mating_frame_query_rejects_invalid_tolerance_even_without_joints() {
+        let project = ProjectDocument::new("No joints");
+        let error = validate_project_mating_frames(
+            &project,
+            MatingFrameTolerance::new(-1.0, 0.01),
+        )
+        .expect_err("negative tolerance is invalid for an empty assembly too");
+        assert_eq!(
+            error,
+            ProjectKinematicsError::MatingFrame(MatingFrameError::InvalidTolerance)
+        );
     }
 
     #[test]
@@ -444,7 +556,7 @@ mod tests {
 
         assert!(matches!(
             validate_project_mating_frames(&project, MatingFrameTolerance::default()),
-            Err(ProjectMatingFrameError::NonRigidScale {
+            Err(ProjectKinematicsError::NonRigidScale {
                 entity: "component",
                 ..
             })
@@ -474,7 +586,7 @@ mod tests {
 
         assert!(matches!(
             validate_project_mating_frames(&project, MatingFrameTolerance::default()),
-            Err(ProjectMatingFrameError::InvalidProject(_))
+            Err(ProjectKinematicsError::InvalidProject(_))
         ));
     }
 
@@ -502,7 +614,7 @@ mod tests {
 
         assert!(matches!(
             validate_project_mating_frames(&project, MatingFrameTolerance::default()),
-            Err(ProjectMatingFrameError::NonRigidScale {
+            Err(ProjectKinematicsError::NonRigidScale {
                 entity: "reference frame",
                 ..
             })
