@@ -1519,12 +1519,21 @@ pub fn save_project_with_assets_from_checked(
         }
     }
 
-    let mut protected_by_digest: BTreeMap<String, u64> = project_object_references(project)
+    let protected_by_digest: BTreeMap<String, u64> = project_object_references(project)
         .into_iter()
         .map(|object| (object.sha256, object.byte_length))
         .collect();
     for object in objects {
-        protected_by_digest.insert(object.sha256.clone(), object.bytes.len() as u64);
+        if let Some(expected_length) = protected_by_digest.get(&object.sha256)
+            && *expected_length != object.bytes.len() as u64
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "staged object {} has length {}, but the target manifest expects {}",
+                object.sha256,
+                object.bytes.len(),
+                expected_length
+            )));
+        }
     }
     let journal = SaveTransactionJournal {
         schema_version: 1,
@@ -1551,7 +1560,9 @@ pub fn save_project_with_assets_from_checked(
     let mut journal = journal;
     let save_result = (|| -> Result<(), ProjectError> {
         for object in objects {
-            write_object_for_transaction(&store, object, &journal_file, &mut journal)?;
+            if protected_by_digest.contains_key(&object.sha256) {
+                write_object_for_transaction(&store, object, &journal_file, &mut journal)?;
+            }
         }
 
         if let Some(source_path) = source_project {
