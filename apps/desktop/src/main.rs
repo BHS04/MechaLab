@@ -1530,7 +1530,12 @@ impl MechaLabApp {
                                 self.staged_asset_objects.clear();
                                 self.pending_document_action = None;
                                 self.show_unsaved_dialog = false;
-                                self.import_transactions = import_recovery.unwrap_or_default();
+                                let (import_records, import_recovery_error) =
+                                    match import_recovery {
+                                        Ok(records) => (records, None),
+                                        Err(error) => (Vec::new(), Some(error)),
+                                    };
+                                self.import_transactions = import_records;
                                 self.show_import_recovery = !self.import_transactions.is_empty();
                                 let interrupted_count = self
                                     .import_transactions
@@ -1548,7 +1553,7 @@ impl MechaLabApp {
                                 } else {
                                     format!("Opened project from {}", path.display())
                                 };
-                                if let Err(error) = import_recovery {
+                                if let Some(error) = import_recovery_error {
                                     self.status.push_str(&format!(
                                         " Import recovery scan failed: {error}"
                                     ));
