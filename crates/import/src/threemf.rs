@@ -270,6 +270,7 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
             kind: object.kind,
             geometry_part_index: geometry_index_by_object.get(object_id).copied(),
             appearance: object.appearance,
+            cylindrical_features: Vec::new(),
         });
     }
 
