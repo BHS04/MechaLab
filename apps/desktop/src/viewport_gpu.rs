@@ -9,7 +9,8 @@ pub const TARGET_WIDTH: u32 = 1600;
 pub const TARGET_HEIGHT: u32 = 900;
 pub const MAX_GPU_VIEWPORT_TRIANGLES: usize = 250_000;
 const VERTEX_STRIDE: u64 = 28;
-const MAX_GPU_VIEWPORT_VERTEX_BYTES: usize = MAX_GPU_VIEWPORT_TRIANGLES * 3 * VERTEX_STRIDE as usize;
+const MAX_GPU_VIEWPORT_VERTEX_BYTES: usize =
+    MAX_GPU_VIEWPORT_TRIANGLES * 3 * VERTEX_STRIDE as usize;
 const UNIFORM_BYTES: u64 = 64;
 
 #[derive(Clone, Debug)]
