@@ -1374,6 +1374,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gpu_pick_coordinates_map_viewport_pointer_to_fixed_target_pixels() {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(20.0, 30.0),
+            Vec2::new(320.0, 180.0),
+        );
+
+        assert_eq!(
+            gpu_pick_request_from_pointer(egui::pos2(180.0, 120.0), rect),
+            Some(GpuPickRequest { x: 800, y: 450 }),
+        );
+        assert_eq!(
+            gpu_pick_request_from_pointer(egui::pos2(20.1, 30.1), rect),
+            Some(GpuPickRequest { x: 0, y: 0 }),
+        );
+        assert_eq!(
+            gpu_pick_request_from_pointer(egui::pos2(19.0, 30.0), rect),
+            None,
+        );
+    }
+
+    #[test]
     fn camera_presets_reset_pan_and_zoom_and_point_top_camera_down_z() {
         let mut camera = ViewportCamera {
             yaw: 2.0,
