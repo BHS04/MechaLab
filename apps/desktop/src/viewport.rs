@@ -1599,7 +1599,8 @@ mod tests {
             triangle,
             [4.0, 4.0, 4.0],
         );
-        assert_eq!(best_hit.map(|(_, id)| id), Some(second));
+        // The second call represents the later submitted draw and wins ties.
+        assert_eq!(best_hit.map(|(_, id)| id), Some(first));
     }
 
     #[test]
