@@ -1268,6 +1268,7 @@ fn apply_reconciliation_preview_internal(
             )
             .collect();
 
+        let face_appearances = part.face_appearances.clone();
         let same_mesh = |asset: &&GeometryAsset| {
             asset.mesh_sha256 == mesh_object.sha256
                 && asset.mesh_byte_length == mesh_object.bytes.len() as u64
@@ -1277,20 +1278,14 @@ fn apply_reconciliation_preview_internal(
         // Prefer exact analytic metadata. If this adapter cannot currently
         // recognize features on an otherwise byte-identical mesh, keep any
         // previously validated feature records rather than throwing them away.
-        let existing = project
-            .geometry_assets
-            .iter()
-            .find(|asset| same_mesh(asset) && asset.cylindrical_features == cylindrical_features)
-            .or_else(|| {
-                cylindrical_features
-                    .is_empty()
-                    .then(|| {
-                        project.geometry_assets.iter().find(|asset| {
-                            same_mesh(asset) && !asset.cylindrical_features.is_empty()
-                        })
-                    })
-                    .flatten()
-            });
+        let existing = project.geometry_assets.iter().find(|asset| {
+            same_mesh(asset)
+                && (asset.cylindrical_features == cylindrical_features
+                    || (cylindrical_features.is_empty()
+                        && !asset.cylindrical_features.is_empty()))
+                && (asset.face_appearances == face_appearances
+                    || (face_appearances.is_empty() && !asset.face_appearances.is_empty()))
+        });
         if let Some(existing) = existing {
             assets_by_part.insert(*part_index, existing.clone());
             continue;
@@ -1314,6 +1309,7 @@ fn apply_reconciliation_preview_internal(
             importer: import.importer.clone(),
             importer_version: import.importer_version.clone(),
             warnings,
+            face_appearances,
             cylindrical_features,
         };
         objects_by_hash
@@ -1683,6 +1679,7 @@ mod tests {
             importer: "mecha-import".to_owned(),
             importer_version: "test".to_owned(),
             warnings: Vec::new(),
+            face_appearances: Vec::new(),
             cylindrical_features: Vec::new(),
         };
         let component =
@@ -1706,6 +1703,7 @@ mod tests {
                 mesh_bytes: mesh_bytes.clone(),
                 vertex_count: 3,
                 index_count: 3,
+                face_appearances: Vec::new(),
                 warnings: Vec::new(),
             }],
         };
