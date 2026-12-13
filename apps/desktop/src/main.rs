@@ -5,8 +5,7 @@ use mecha_application::{
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
     ReconciliationTolerance, analyze_project_mobility, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, build_import_detachment_preview,
-    build_reconciliation_preview, preview_mating_frame_correction,
-    validate_project_mating_frames,
+    build_reconciliation_preview, preview_mating_frame_correction, validate_project_mating_frames,
 };
 use mecha_domain::{
     AssemblyBody, Component, ImportEntityKind, ImportIdentityStability, JointType, LengthUnit,
@@ -2310,9 +2309,7 @@ impl MechaLabApp {
             self.mating_correction_apply_acknowledged = false;
         }
 
-        if request_correction_apply_confirmation
-            && self.pending_mating_correction.is_some()
-        {
+        if request_correction_apply_confirmation && self.pending_mating_correction.is_some() {
             self.confirm_mating_correction_apply = true;
             self.mating_correction_apply_acknowledged = false;
         }
@@ -2423,11 +2420,7 @@ impl MechaLabApp {
 
         if let Some(proposal) = approved_correction {
             let expected_revision = proposal.project_revision;
-            match apply_mating_frame_correction(
-                &mut self.session,
-                expected_revision,
-                &proposal,
-            ) {
+            match apply_mating_frame_correction(&mut self.session, expected_revision, &proposal) {
                 Ok(receipt) => {
                     self.pending_mating_correction = None;
                     self.confirm_mating_correction_apply = false;
