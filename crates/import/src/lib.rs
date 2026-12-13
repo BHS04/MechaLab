@@ -284,6 +284,36 @@ fn load_stl(bytes: &[u8], options: ImportOptions) -> Result<Vec<ImportedPart>, I
     )?])
 }
 
+fn decode_gltf_uri_path(uri: &str) -> Result<String, ()> {
+    let input = uri.as_bytes();
+    let mut decoded = Vec::with_capacity(input.len());
+    let mut index = 0;
+    while index < input.len() {
+        if input[index] != b'%' {
+            decoded.push(input[index]);
+            index += 1;
+            continue;
+        }
+        if index + 2 >= input.len() {
+            return Err(());
+        }
+        let high = hex_value(input[index + 1]).ok_or(())?;
+        let low = hex_value(input[index + 2]).ok_or(())?;
+        decoded.push((high << 4) | low);
+        index += 3;
+    }
+    String::from_utf8(decoded).map_err(|_| ())
+}
+
+fn hex_value(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
     let parsed =
         gltf::Gltf::open(path).map_err(|error| ImportError::InvalidModel(error.to_string()))?;
@@ -312,6 +342,15 @@ fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
         if uri.starts_with("data:") {
             continue;
         }
+
+        // gltf 1.4 percent-decodes relative URIs before joining them to the
+        // model directory. Validate that exact decoded path, including
+        // encoded separators and dot segments, or a %2e%2e escape can bypass
+        // the lexical path checks below.
+        let decoded_uri = decode_gltf_uri_path(uri).map_err(|_| {
+            ImportError::ExternalResourceOutsideModel(PathBuf::from(uri))
+        })?;
+        let uri = decoded_uri.as_str();
         if uri.contains("://") || uri.starts_with('/') || uri.contains('\\') {
             return Err(ImportError::ExternalResourceOutsideModel(PathBuf::from(
                 uri,
@@ -1442,6 +1481,51 @@ mod tests {
 
         fs::remove_file(&binary_path).unwrap();
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn gltf_percent_encoded_parent_traversal_is_rejected_after_uri_decoding() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("mecha-gltf-encoded-root-{nonce}"));
+        fs::create_dir(&root).unwrap();
+        let outside_name = format!("mecha-gltf-encoded-outside-{nonce}.bin");
+        let outside = root.parent().unwrap().join(&outside_name);
+        fs::write(&outside, b"outside resource").unwrap();
+        let model = root.join("scene.gltf");
+        fs::write(
+            &model,
+            format!(
+                r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"uri":"%2e%2e%2f{outside_name}","byteLength":1}}]}}"#
+            ),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            validate_gltf_external_resources(&model),
+            Err(ImportError::ExternalResourceOutsideModel(_))
+        ));
+
+        fs::remove_file(model).unwrap();
+        fs::remove_file(outside).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn gltf_percent_encoded_windows_separator_is_rejected_cross_platform() {
+        let uri = "..%5coutside.bin";
+        let decoded = decode_gltf_uri_path(uri).expect("valid percent-encoded URI");
+        assert_eq!(decoded, "..\\outside.bin");
+        assert!(matches!(
+            decode_gltf_uri_path("%"),
+            Err(())
+        ));
+        assert!(matches!(
+            decode_gltf_uri_path("%FF"),
+            Err(())
+        ));
     }
 
     #[test]
