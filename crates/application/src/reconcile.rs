@@ -2130,6 +2130,36 @@ mod tests {
     }
 
     #[test]
+    fn adding_new_component_applies_its_source_definition_appearance() {
+        let (project, import, mut assembly) =
+            fixture(b"new visual part", b"source bytes", Transform::identity());
+        let source_appearance = mecha_domain::ComponentAppearance {
+            base_color_srgba: [0.1, 0.6, 0.3, 0.75],
+        };
+        assembly.definitions[0].appearance = Some(source_appearance);
+
+        let reviewed = preview(&project, &import, &assembly, &decision(ReconciliationTarget::AddAsNew))
+            .expect("explicit Add should be planned");
+        assert!(matches!(
+            reviewed.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::AddComponent { .. })
+        ));
+
+        let mut session = DocumentSession::new_clean(project).unwrap();
+        let result = apply(&mut session, 0, &import, &assembly, &reviewed)
+            .expect("new component with source appearance should commit");
+        assert_eq!(result.added_component_ids.len(), 1);
+        let added = session
+            .document()
+            .components
+            .iter()
+            .find(|component| result.added_component_ids.contains(&component.id))
+            .expect("newly added source component");
+        assert_eq!(added.appearance, Some(source_appearance));
+        assert_eq!(added.geometry_asset_id, Some(session.document().geometry_assets[0].id));
+    }
+
+    #[test]
     fn explicit_geometry_replacement_applies_source_appearance_and_undo_restores_user_appearance() {
         let (mut project, mut import, mut assembly) =
             fixture(b"original mesh", b"source bytes", Transform::identity());
