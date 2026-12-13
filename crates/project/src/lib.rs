@@ -686,7 +686,10 @@ fn migrate_v7_value(mut value: Value) -> Result<Value, ProjectError> {
         let asset = asset.as_object_mut().ok_or_else(|| {
             ProjectError::InvalidProject("schema v7 geometry asset must be an object".to_owned())
         })?;
-        if asset.keys().any(|key| !ASSET_FIELDS_V7.contains(&key.as_str())) {
+        if asset
+            .keys()
+            .any(|key| !ASSET_FIELDS_V7.contains(&key.as_str()))
+        {
             return Err(ProjectError::InvalidProject(
                 "schema v7 geometry asset contains an unknown field".to_owned(),
             ));
@@ -715,7 +718,9 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         3 => migrate_v7_value(migrate_v6_value(migrate_v5_value(migrate_v4_value(
             migrate_v3_value(value)?,
         )?)?)?)?,
-        4 => migrate_v7_value(migrate_v6_value(migrate_v5_value(migrate_v4_value(value)?)?)?)?,
+        4 => migrate_v7_value(migrate_v6_value(migrate_v5_value(migrate_v4_value(
+            value,
+        )?)?)?)?,
         5 => migrate_v7_value(migrate_v6_value(migrate_v5_value(value)?)?)?,
         6 => migrate_v7_value(migrate_v6_value(value)?)?,
         7 => migrate_v7_value(value)?,
@@ -2808,14 +2813,14 @@ mod tests {
         ));
 
         project.geometry_assets[0].face_appearances[0].first_index = 0;
-        project.geometry_assets[0].face_appearances.push(
-            mecha_domain::GeometryFaceAppearance {
+        project.geometry_assets[0]
+            .face_appearances
+            .push(mecha_domain::GeometryFaceAppearance {
                 source_id: "face:2".to_owned(),
                 first_index: 0,
                 index_count: 3,
                 base_color_srgba: [0.0, 1.0, 0.0, 1.0],
-            },
-        );
+            });
         assert!(matches!(
             validate_project(&project),
             Err(ProjectError::InvalidProject(message))
