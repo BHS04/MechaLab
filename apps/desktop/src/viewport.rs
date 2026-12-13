@@ -764,7 +764,7 @@ fn draw_internal(
         }
 
         if visible_instances.is_empty() {
-            if pick_request.is_some() {
+            if response.clicked_by(PointerButton::Primary) {
                 *selected_component = None;
             }
             painter.text(
