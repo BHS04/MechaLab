@@ -2079,8 +2079,8 @@ pub fn collect_unreferenced_project_assets(
 mod tests {
     use super::*;
     use mecha_domain::{
-        AssemblyBody, AssemblyJoint, Component, GeometryAsset, GeometryFormat, JointType,
-        LengthUnit, ReferenceFrame, UpAxis,
+        AssemblyBody, AssemblyJoint, Component, GeometryAsset, GeometryCylindricalFeature,
+        GeometryFormat, JointType, LengthUnit, ReferenceFrame, UpAxis,
     };
 
     fn temp_path() -> PathBuf {
@@ -2112,7 +2112,13 @@ mod tests {
             importer: "mecha-import".into(),
             importer_version: "0.1.0".into(),
             warnings: vec![],
-            cylindrical_features: Vec::new(),
+            cylindrical_features: vec![GeometryCylindricalFeature {
+                source_id: "face:1".to_owned(),
+                axis_origin_m: [0.0, 0.0, 0.01],
+                axis_direction: [0.0, 0.0, 1.0],
+                radius_m: 0.005,
+                axial_extent_m: [0.0, 0.02],
+            }],
         };
         (asset, vec![source, mesh])
     }
@@ -2182,6 +2188,32 @@ mod tests {
     }
 
     #[test]
+    fn geometry_asset_rejects_invalid_or_duplicate_cylindrical_features() {
+        let (asset, _) = asset_fixture();
+        let component = Component::imported_part("Part", asset.id, Transform::identity());
+        let mut project = ProjectDocument::new("Cylindrical feature validation");
+        project.components.push(component);
+        project.geometry_assets.push(asset.clone());
+        validate_project(&project).expect("valid analytic feature should validate");
+
+        project.geometry_assets[0].cylindrical_features[0].radius_m = 0.0;
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("invalid or duplicate cylindrical feature")
+        ));
+
+        project.geometry_assets[0].cylindrical_features[0].radius_m = 0.005;
+        let duplicate = project.geometry_assets[0].cylindrical_features[0].clone();
+        project.geometry_assets[0].cylindrical_features.push(duplicate);
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("invalid or duplicate cylindrical feature")
+        ));
+    }
+
+    #[test]
     fn v6_migration_adds_empty_analytic_features_without_changing_asset_identity() {
         let (asset, _) = asset_fixture();
         let asset_id = asset.id;
@@ -2215,7 +2247,10 @@ mod tests {
         assert_eq!(migrated.components[0].id, component_id);
         assert_eq!(migrated.components[0].geometry_asset_id, Some(asset_id));
         assert_eq!(migrated.geometry_assets[0].id, asset_id);
-        assert!(migrated.geometry_assets[0].cylindrical_features.is_empty());
+        assert!(
+            migrated.geometry_assets[0].cylindrical_features.is_empty(),
+            "legacy schema v6 migration must not invent analytic feature metadata"
+        );
         validate_project(&migrated).expect("migrated schema-v7 project validates");
     }
 
