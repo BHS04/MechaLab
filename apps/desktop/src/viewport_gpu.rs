@@ -409,6 +409,9 @@ mod tests {
 
     #[test]
     fn viewport_composite_shader_parses_and_validates() {
-        validate_shader("viewport composite", include_str!("viewport_composite.wgsl"));
+        validate_shader(
+            "viewport composite",
+            include_str!("viewport_composite.wgsl"),
+        );
     }
 }
