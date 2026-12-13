@@ -2280,6 +2280,46 @@ pub fn recover_import_transactions(
     Ok(recovered)
 }
 
+/// Finalize import transactions whose approved source snapshot is now
+/// referenced by the committed manifest. Unlike restart recovery, this does
+/// not change Preparing/Parsing/AwaitingApproval records while the application
+/// is still running.
+pub fn finalize_committed_import_transactions(
+    manifest_path: &Path,
+) -> Result<Vec<ImportTransactionRecord>, ProjectError> {
+    let _lock = ProjectWriteLock::acquire(manifest_path)?;
+    recover_project_transactions_locked(manifest_path)?;
+    let referenced: HashSet<String> = if manifest_sha256_if_present(manifest_path)?.is_some() {
+        project_object_references(&load_manifest_without_recovery(manifest_path)?)
+            .into_iter()
+            .map(|object| object.sha256)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let records = read_import_transactions_locked(manifest_path)?;
+    let mut committed = Vec::new();
+    for (path, mut record) in records {
+        if record.stage == ImportTransactionStage::AppliedUnsaved
+            && referenced.contains(&record.source_sha256)
+        {
+            verify_object(
+                &asset_store_path(manifest_path),
+                &record.source_sha256,
+                record.source_byte_length,
+            )?;
+            record.stage = ImportTransactionStage::Committed;
+            record.updated_at_unix_ms = unix_time_ms().max(record.updated_at_unix_ms);
+            record.detail = Some(
+                "Import source is referenced by the committed project manifest.".to_owned(),
+            );
+            write_import_transaction_atomic(&path, &record)?;
+            committed.push(record);
+        }
+    }
+    Ok(committed)
+}
+
 /// List import transaction records without changing their lifecycle state.
 /// Use this for UI refreshes; call `recover_import_transactions` when opening a
 /// project after a process restart.
