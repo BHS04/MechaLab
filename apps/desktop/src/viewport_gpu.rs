@@ -19,7 +19,7 @@ pub const MAX_GPU_MESH_CACHE_BYTES: usize = 256 * 1024 * 1024;
 const VERTEX_STRIDE: u64 = 40;
 const INSTANCE_UNIFORM_BYTES: u64 = 224;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct GpuMeshKey {
     pub mesh_sha256: String,
     pub face_appearance_sha256: String,
