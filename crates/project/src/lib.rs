@@ -1660,11 +1660,12 @@ pub fn collect_unreferenced_project_assets(
             let Some(digest) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            if !is_sha256(&digest) || !digest.starts_with(shard_name) || protected.contains(&digest) {
+            if !is_sha256(&digest) || !digest.starts_with(shard_name) || protected.contains(&digest)
+            {
                 continue;
             }
-            let metadata =
-                fs::symlink_metadata(&object_path).map_err(|source| io_error(&object_path, source))?;
+            let metadata = fs::symlink_metadata(&object_path)
+                .map_err(|source| io_error(&object_path, source))?;
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 continue;
             }
@@ -2069,7 +2070,10 @@ mod tests {
             recover_project_transactions(&path),
             Err(ProjectError::RecoveryConflict(_))
         ));
-        assert!(journal_file.exists(), "conflicting journal must be retained");
+        assert!(
+            journal_file.exists(),
+            "conflicting journal must be retained"
+        );
         assert!(
             object_path(&asset_store_path(&path), &orphan.sha256).exists(),
             "recovery must not delete objects when manifest ownership is ambiguous"
