@@ -9,14 +9,14 @@ description = "Interchange geometry import for MechaLab"
 default = []
 step-import = ["dep:tridi-step"]
 step-assembly-poc = ["dep:stepq"]
-step-xcaf-protocol-poc = ["dep:serde", "dep:serde_json", "dep:libc"]
+step-xcaf-protocol-poc = ["dep:serde", "dep:serde_json"]
 step-xcaf-native-helper = ["step-xcaf-protocol-poc"]
 
 [dependencies]
 gltf.workspace = true
 roxmltree.workspace = true
 zip.workspace = true
-libc = { workspace = true, optional = true }
+libc.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 mecha-domain = { path = "../domain" }
