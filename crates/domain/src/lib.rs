@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph while keeping v1 migration deterministic.
@@ -178,11 +178,48 @@ pub struct GeometryAsset {
     pub importer: String,
     pub importer_version: String,
     pub warnings: Vec<String>,
+    /// Definition-local face styling ranges into the immutable mesh index
+    /// buffer. Ranges are triangle-aligned and remain independent of
+    /// per-component uniform appearance overrides.
+    #[serde(default)]
+    pub face_appearances: Vec<GeometryFaceAppearance>,
     /// Analytic, definition-local geometry descriptors extracted from the
     /// immutable source shape. These are reusable with this mesh asset across
     /// every placed component occurrence.
     #[serde(default)]
     pub cylindrical_features: Vec<GeometryCylindricalFeature>,
+}
+
+/// One contiguous triangle-index range belonging to one source face.
+///
+/// `first_index` and `index_count` address the geometry asset's index buffer;
+/// they are not vertex offsets or persistent face identities across edits.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeometryFaceAppearance {
+    pub source_id: String,
+    pub first_index: u64,
+    pub index_count: u64,
+    pub base_color_srgba: [f32; 4],
+}
+
+impl GeometryFaceAppearance {
+    #[must_use]
+    pub fn is_valid(&self, mesh_index_count: u64) -> bool {
+        self.source_id.len() <= 4096
+            && !self.source_id.trim().is_empty()
+            && self.index_count > 0
+            && self.first_index % 3 == 0
+            && self.index_count % 3 == 0
+            && self
+                .first_index
+                .checked_add(self.index_count)
+                .is_some_and(|end| end <= mesh_index_count)
+            && self
+                .base_color_srgba
+                .iter()
+                .all(|channel| channel.is_finite() && (0.0..=1.0).contains(channel))
+    }
 }
 
 /// One validated analytic cylindrical surface in definition-local SI units.
