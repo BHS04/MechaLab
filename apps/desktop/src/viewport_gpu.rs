@@ -68,6 +68,59 @@ fn resolve_picked_component(encoded_id: u32, component_ids: &[uuid::Uuid]) -> Op
         .and_then(|index| component_ids.get(index as usize).copied())
 }
 
+fn start_pick_generation(state: &mut PickReadbackState) -> u64 {
+    state.generation = state.generation.saturating_add(1);
+    state.completed = None;
+    state.queued = None;
+    state.generation
+}
+
+fn finish_pick_generation(
+    state: &mut PickReadbackState,
+    generation: u64,
+    picked_component: Option<uuid::Uuid>,
+) {
+    if state.generation == generation {
+        state.completed = Some(picked_component);
+    }
+    state.in_flight = false;
+}
+
+fn resolve_pick_request_for_frame(
+    state: &mut PickReadbackState,
+    requested: Option<GpuPickRequest>,
+    current_component_ids: &[uuid::Uuid],
+) -> Option<GpuPickRequest> {
+    let is_valid = |request: GpuPickRequest| {
+        request.x < TARGET_WIDTH && request.y < TARGET_HEIGHT
+    };
+    let mut request = requested.filter(|request| is_valid(*request));
+
+    if state.in_flight {
+        if let Some(request) = request {
+            state.queued = Some((request, current_component_ids.to_vec()));
+        }
+        return None;
+    }
+
+    if request.is_none() {
+        if let Some((queued_request, queued_ids)) = state.queued.take()
+            && queued_ids == current_component_ids
+            && is_valid(queued_request)
+        {
+            request = Some(queued_request);
+        }
+    } else {
+        // A new click is newer than any older deferred click.
+        state.queued = None;
+    }
+
+    if request.is_some() {
+        state.in_flight = true;
+    }
+    request
+}
+
 #[derive(Clone, Debug)]
 pub struct ViewportDrawData {
     pub mesh_uploads: Vec<GpuMeshUpload>,
@@ -127,10 +180,7 @@ impl GpuViewportRenderer {
         let Ok(mut state) = self.pick_state.lock() else {
             return 0;
         };
-        state.generation = state.generation.saturating_add(1);
-        state.completed = None;
-        state.queued = None;
-        state.generation
+        start_pick_generation(&mut state)
     }
 
     pub fn take_pick_result(&self) -> Option<Option<uuid::Uuid>> {
@@ -622,10 +672,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                     };
 
                     if let Ok(mut state) = pick_state.lock() {
-                        if state.generation == request_generation {
-                            state.completed = Some(picked_component);
-                        }
-                        state.in_flight = false;
+                        finish_pick_generation(&mut state, request_generation, picked_component);
                     }
                     repaint_context.request_repaint();
                 });
@@ -765,37 +812,13 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             .take(instance_count)
             .map(|instance| instance.component_id)
             .collect();
-        let valid_request =
-            |request: GpuPickRequest| request.x < TARGET_WIDTH && request.y < TARGET_HEIGHT;
-        let mut request_to_schedule = self
-            .draw_data
-            .pick_request
-            .filter(|request| valid_request(*request));
-        if let Ok(mut state) = resources.pick_state.lock() {
-            if state.in_flight {
-                if let Some(request) = request_to_schedule {
-                    state.queued = Some((request, current_component_ids.clone()));
-                }
-                request_to_schedule = None;
-            } else {
-                if request_to_schedule.is_none() {
-                    if let Some((queued_request, queued_ids)) = state.queued.take()
-                        && queued_ids == current_component_ids
-                        && valid_request(queued_request)
-                    {
-                        request_to_schedule = Some(queued_request);
-                    }
-                } else {
-                    // A new click is newer than any older deferred click.
-                    state.queued = None;
-                }
-                if request_to_schedule.is_some() {
-                    state.in_flight = true;
-                }
-            }
-        } else {
-            request_to_schedule = None;
-        }
+        let request_to_schedule = resources.pick_state.lock().ok().and_then(|mut state| {
+            resolve_pick_request_for_frame(
+                &mut state,
+                self.draw_data.pick_request,
+                &current_component_ids,
+            )
+        });
 
         // The pass is click-only and shares the scene depth attachment.
         if let Some(request) = request_to_schedule
@@ -909,6 +932,94 @@ mod tests {
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
     };
+
+    #[test]
+    fn newer_pick_generation_invalidates_old_queued_clicks() {
+        let mut state = PickReadbackState {
+            in_flight: true,
+            queued: Some((
+                GpuPickRequest {
+                    x: 2,
+                    y: 3,
+                    generation: 1,
+                },
+                vec![uuid::Uuid::from_u128(1)],
+            )),
+            ..Default::default()
+        };
+
+        assert_eq!(start_pick_generation(&mut state), 1);
+        assert_eq!(state.queued, None);
+        assert_eq!(state.completed, None);
+        assert!(state.in_flight);
+    }
+
+    #[test]
+    fn stale_gpu_result_cannot_overwrite_a_newer_click() {
+        let mut state = PickReadbackState {
+            in_flight: true,
+            generation: 2,
+            ..Default::default()
+        };
+        let component = uuid::Uuid::from_u128(42);
+
+        finish_pick_generation(&mut state, 1, Some(component));
+
+        assert_eq!(state.completed, None);
+        assert!(!state.in_flight);
+    }
+
+    #[test]
+    fn latest_click_is_queued_and_replayed_after_readback_finishes() {
+        let component = uuid::Uuid::from_u128(99);
+        let ids = [component];
+        let request = GpuPickRequest {
+            x: 25,
+            y: 75,
+            generation: 5,
+        };
+        let mut state = PickReadbackState {
+            in_flight: true,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            resolve_pick_request_for_frame(&mut state, Some(request), &ids),
+            None,
+        );
+        assert_eq!(state.queued, Some((request, ids.to_vec())));
+        assert!(state.in_flight);
+
+        state.in_flight = false;
+        assert_eq!(
+            resolve_pick_request_for_frame(&mut state, None, &ids),
+            Some(request),
+        );
+        assert_eq!(state.queued, None);
+        assert!(state.in_flight);
+    }
+
+    #[test]
+    fn queued_click_is_dropped_when_component_submission_changes() {
+        let old_component = uuid::Uuid::from_u128(1);
+        let new_component = uuid::Uuid::from_u128(2);
+        let request = GpuPickRequest {
+            x: 10,
+            y: 10,
+            generation: 4,
+        };
+        let mut state = PickReadbackState {
+            queued: Some((request, vec![old_component])),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            resolve_pick_request_for_frame(&mut state, None, &[new_component]),
+            None,
+        );
+        assert_eq!(state.queued, None);
+        assert!(!state.in_flight);
+    }
 
     #[test]
     fn component_id_zero_is_background_and_ids_map_to_submission_order() {
