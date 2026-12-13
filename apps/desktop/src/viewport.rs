@@ -902,10 +902,15 @@ mod tests {
         append_gpu_vertex(&mut bytes, [1.0, 2.0, 3.0], color);
 
         assert_eq!(bytes.len(), 28);
-        let channels: Vec<f32> = bytes[12..]
-            .chunks_exact(4)
-            .map(|chunk| f32::from_le_bytes(chunk.try_into().unwrap()))
-            .collect();
+        let read_channel = |offset: usize| {
+            f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+        };
+        let channels = [
+            read_channel(12),
+            read_channel(16),
+            read_channel(20),
+            read_channel(24),
+        ];
         let expected = color.to_srgba_unmultiplied();
         for (actual, expected) in channels.iter().zip(expected) {
             assert!((*actual - f32::from(expected) / 255.0).abs() < 1.0e-7);
