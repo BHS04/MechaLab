@@ -862,7 +862,7 @@ fn load_gltf_with_assembly(
     for mesh in document.meshes() {
         let definition_id = format!("gltf-mesh-definition:{}", mesh.index());
         let geometry_part_index =
-            load_gltf_mesh_definition(mesh.clone(), &buffers, &mut parts, &mut warnings)?;
+            load_gltf_mesh_definition(mesh, &buffers, &mut parts, &mut warnings)?;
         let name = mesh
             .name()
             .map(str::to_owned)
