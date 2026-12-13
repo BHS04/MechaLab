@@ -1,12 +1,12 @@
 # Geometry Asset Lifecycle and Import Transactions
 
-**Status:** Implemented initial JSON-manifest + sidecar asset store. A native directory/ZIP package and full recovery journal remain future work.
+**Status:** Implemented JSON-manifest + content-addressed sidecar store with schema v6, durable manifest-last save journal, cross-process project locks, optimistic stale-writer detection, interrupted-save recovery, and explicit conservative sidecar collection. A native directory/ZIP package and import-parser staging recovery remain future work.
 
 ## 1. Identity and representation
 
 A component is an engineering occurrence with a stable MechaLab UUID. A geometry asset is immutable source or derived bytes with separate identity and provenance. Multiple components can reuse equivalent content. Component transforms and assembly bodies are not embedded in mesh objects.
 
-V2 GeometryAsset records identify original source bytes and the canonical triangle-mesh object independently. Schema v3 adds import lineage/source identity, schema v4 adds parent-component hierarchy, and schema v5 preserves the original CAD file's complete length-unit contexts. A display mesh is not editable B-rep geometry or parametric feature history.
+Schema v2 GeometryAsset records identify original source bytes and the canonical triangle-mesh object independently. Schema v3 adds import lineage/source identity, schema v4 adds parent-component hierarchy, schema v5 preserves the original CAD file's complete length-unit contexts, and schema v6 stores a uniform sRGBA display appearance on each component instance. A display mesh is not editable B-rep geometry or parametric feature history.
 
 ## 2. Current storage layout
 
@@ -35,15 +35,17 @@ The application currently supports a JSON manifest plus sibling asset directory.
 7. Save publishes source and mesh objects and verifies them before committing the JSON manifest.
 8. Load verifies every referenced object's presence, byte length, and SHA-256 before accepting the project.
 
-A failed parse does not modify the active project. A failed application transaction leaves document records and undo history unchanged. Published sidecar objects can remain unreferenced if the manifest commit fails or if the user later undoes an import; they are harmless but not automatically collected yet.
+A failed parse does not modify the active project. A failed application transaction leaves document records and undo history unchanged. A failed/interrupted save is recovered from its journal on the next open/save: only objects created by a transaction whose previous manifest is still authoritative can be rolled back. Objects orphaned by undo or earlier operations remain harmless until the user explicitly runs conservative sidecar collection.
 
 ## 4. Manifest-last save and Save As
 
-The application sends immutable project snapshots and staged asset objects to the save worker. Content-addressed files are synchronized before the manifest is atomically renamed into place. The containing directory is synchronized where the platform supports it.
+The application sends immutable project snapshots and staged asset objects to the save worker. The worker acquires advisory OS writer locks in deterministic order, verifies the target manifest fingerprint against the desktop's last observed version, writes and synchronizes a transaction journal, publishes newly referenced content-addressed objects, verifies them, writes a temporary manifest, then atomically renames and synchronizes the manifest directory. A stale desktop session receives an explicit external-modification conflict; it cannot overwrite a newer manifest merely because the first writer has released its lock.
 
-Save As copies still-referenced immutable objects from the original project's sidecar into the new sidecar before committing the destination manifest. The original manifest and sidecar remain unchanged.
+The journal records the previous and target manifest SHA-256 fingerprints, target object references, and objects created by the transaction. On recovery, a target fingerprint means the save committed and only journal cleanup is needed; a previous fingerprint means the save did not commit and newly created unreferenced objects can be rolled back; any third fingerprint is treated as an ambiguous conflict and is left untouched. Save As locks both source and target projects and streams still-referenced immutable objects into the new sidecar, verifying the destination before publication. The source manifest and sidecar remain unchanged.
 
-Loading fails if an object is missing, has a different byte length, or fails SHA-256 verification. Source basenames never decide storage paths; an object is never overwritten with different bytes under a claimed digest.
+An explicit collection API performs conservative reachability-based cleanup. It retains all objects referenced by the current manifest or outstanding journals and deletes only unreferenced regular files whose bytes hash to the digest in their filename. Symlinks, temporary files, malformed names, and hash mismatches are never deleted.
+
+Loading fails if an object is missing, has a different byte length, is not a regular sidecar file, or fails SHA-256 verification. Source basenames never decide storage paths; an object is never overwritten with different bytes under a claimed digest. The journal protects save transactions, not in-flight parser/import-worker state.
 
 ## 5. Application command boundary
 
@@ -56,23 +58,26 @@ The application also has revision-checked commands for adding/removing rigid bod
 ## 6. Recovery and security boundaries
 
 Implemented:
-- SHA-256 verification for source and derived mesh objects.
+- SHA-256 verification for source and derived mesh objects, using fixed-size streaming reads for sidecar verification and collection.
 - Digest-derived object paths; the manifest carries no arbitrary filesystem path.
-- Per-object temporary file, sync, and rename before manifest publication.
+- Per-object temporary file, sync, rename, and durable journal update before manifest publication.
 - Manifest temporary sibling, sync, atomic rename, and parent-directory sync where supported.
-- V1-to-v2 read-only migration with strict legacy field validation.
+- Exclusive advisory project writer locks and optimistic manifest-fingerprint checks for separate desktop sessions.
+- Recovery for committed and interrupted manifest-last save transactions; conflicts fail closed.
+- Explicit conservative mark-and-sweep sidecar collection.
+- Save As locks source and destination and streams required sidecar objects into an independent store.
+- Sequential v1-to-v6 in-memory migration with strict legacy field validation.
 - glTF external resource traversal/absolute/URL/symlink escape checks.
 
 Not yet implemented:
-- Persistent multi-file import staging journal.
-- Automatic orphan-object garbage collection.
-- Cross-process writer arbitration or project lock.
+- Persistent parser/import-worker staging and progress recovery journal.
 - ZIP/native directory package.
-- Sandboxed importer process with explicit CPU/memory/time quotas.
-- Full crash-injection and power-loss tests.
+- Sandboxed importer process with OS-enforced CPU/memory/time quotas.
+- Full process-kill and power-loss fault-injection tests on all supported filesystems.
+- Windows/network-filesystem validation of advisory locks and atomic manifest replacement.
 
 ## 7. Schema and migration
 
-Schema v1 and v2 remain unchanged as historical contracts. V2 adds geometry metadata/references, rigid bodies, body-local reference frames, and joints; v3 adds import lineage; v4 adds component parentage; v5 preserves original CAD-file length-unit contexts. Loading v1-v4 migrates sequentially in memory to v5 while preserving existing UUIDs. The source file is not rewritten until the user saves.
+Schema v1-v5 remain unchanged as historical contracts. V2 adds geometry metadata/references, rigid bodies, body-local reference frames, and joints; v3 adds import lineage; v4 adds component parentage; v5 preserves original CAD-file length-unit contexts; v6 adds optional uniform sRGBA component appearance. Loading v1-v5 migrates sequentially in memory to v6 while preserving existing UUIDs. The source file is not rewritten until the user saves.
 
 See [PROJECT_SCHEMA_V1.md](PROJECT_SCHEMA_V1.md), [PROJECT_SCHEMA_V2.md](PROJECT_SCHEMA_V2.md), [PROJECT_SCHEMA_V3.md](PROJECT_SCHEMA_V3.md), [PROJECT_SCHEMA_V4.md](PROJECT_SCHEMA_V4.md), [PROJECT_SCHEMA_V5.md](PROJECT_SCHEMA_V5.md), and [IMPORT_FORMATS.md](IMPORT_FORMATS.md).
