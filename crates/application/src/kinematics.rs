@@ -271,11 +271,15 @@ pub fn preview_mating_frame_correction(
     // the nearest containing assembly as one rigid subassembly, preserving all
     // child-local placements; otherwise a mating correction would move only
     // the selected leaf and silently distort the imported assembly layout.
-    let correction_component = moving_component
-        .parent_component_id
-        .and_then(|parent_id| components_by_id.get(&parent_id).copied())
-        .filter(|parent| parent.kind == ComponentKind::Assembly)
-        .unwrap_or(moving_component);
+    let correction_component = if moving_component.kind == ComponentKind::Assembly {
+        moving_component
+    } else {
+        moving_component
+            .parent_component_id
+            .and_then(|parent_id| components_by_id.get(&parent_id).copied())
+            .filter(|parent| parent.kind == ComponentKind::Assembly)
+            .unwrap_or(moving_component)
+    };
     let correction_component_world =
         component_world_transform(correction_component.id, &components_by_id, &mut world_cache)?;
     let body_relative_to_correction_component =
@@ -1436,6 +1440,65 @@ mod tests {
             .undo(session.revision())
             .expect("nested assembly correction should undo");
         assert_eq!(session.document(), &before);
+    }
+
+    #[test]
+    fn mating_frame_correction_moves_nested_assembly_itself_when_it_owns_the_body() {
+        let mut project = ProjectDocument::new("Nested assembly owns rigid body");
+        let ground_component = Component::placeholder("Ground");
+        let root_assembly = Component::assembly("Root assembly", Transform::identity());
+        let mut moving_assembly = Component::assembly("Moving assembly", Transform::identity());
+        moving_assembly.parent_component_id = Some(root_assembly.id);
+        moving_assembly.transform.position_m = [0.015, 0.0, 0.0];
+        let mut child_part = Component::placeholder("Child part");
+        child_part.parent_component_id = Some(moving_assembly.id);
+        child_part.transform.position_m = [0.02, 0.0, 0.0];
+        project.components.extend([
+            ground_component.clone(),
+            root_assembly.clone(),
+            moving_assembly.clone(),
+            child_part.clone(),
+        ]);
+
+        let ground_body = AssemblyBody::new("Ground body", ground_component.id, true);
+        let moving_body = AssemblyBody::new("Assembly rigid body", moving_assembly.id, false);
+        let ground_frame = ReferenceFrame::new("Ground datum", ground_body.id, Transform::identity());
+        let moving_frame =
+            ReferenceFrame::new("Assembly datum", moving_body.id, Transform::identity());
+        let joint = AssemblyJoint::new(
+            "Assembly-to-ground fixed",
+            JointType::Fixed,
+            ground_body.id,
+            moving_body.id,
+            ground_frame.id,
+            moving_frame.id,
+        );
+        project.bodies.extend([ground_body, moving_body.clone()]);
+        project.reference_frames.extend([ground_frame, moving_frame]);
+        project.joints.push(joint.clone());
+
+        let proposal = preview_mating_frame_correction(
+            &project,
+            12,
+            joint.id,
+            moving_body.id,
+            MatingFrameTolerance::default(),
+        )
+        .expect("the assembly-owned body should be correctable");
+
+        assert_eq!(proposal.moving_component_id, moving_assembly.id);
+        assert_eq!(
+            proposal.original_component_transform,
+            moving_assembly.transform
+        );
+        assert!(
+            (proposal.proposed_component_transform.position_m[0] + 0.015).abs() < 1.0e-12
+        );
+        assert_eq!(
+            proposal.affected_component_ids,
+            vec![moving_assembly.id, child_part.id]
+        );
+        assert!(!proposal.affected_component_ids.contains(&root_assembly.id));
     }
 
     #[test]
