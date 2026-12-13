@@ -69,7 +69,7 @@ fn project_with_geometry_lineage() -> ProjectDocument {
         source_sha256: "a".repeat(64),
         source_byte_length: 1024,
         mesh_sha256: "b".repeat(64),
-        mesh_byte_length: 60,
+        mesh_byte_length: 72,
         vertex_count: 3,
         index_count: 3,
         source_unit: LengthUnit::Millimeter,
