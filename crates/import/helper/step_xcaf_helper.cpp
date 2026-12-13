@@ -1,10 +1,12 @@
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
-#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Precision.hxx>
+#include <GeomAbs_SurfaceType.hxx>
 #include <Quantity_ColorRGBA.hxx>
 #include <STEPCAFControl_Controller.hxx>
 #include <STEPCAFControl_Reader.hxx>
@@ -23,6 +25,7 @@
 #include <TDF_LabelSequence.hxx>
 #include <TDataStd_Name.hxx>
 #include <gp_Ax1.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
@@ -71,12 +74,14 @@
 
 namespace {
 
-constexpr std::uint32_t PROTOCOL_VERSION = 2;
+constexpr std::uint32_t PROTOCOL_VERSION = 3;
 constexpr std::size_t MAX_MANIFEST_BYTES = 32U * 1024U * 1024U;
 constexpr std::size_t MAX_DEFINITIONS = 50'000;
 constexpr std::size_t MAX_OCCURRENCES = 250'000;
 constexpr std::size_t MAX_HIERARCHY_DEPTH = 512;
 constexpr std::size_t MAX_GEOMETRY_RECORDS = 50'000;
+constexpr std::size_t MAX_CYLINDRICAL_FEATURES = 50'000;
+constexpr std::size_t MAX_CYLINDRICAL_FEATURES_PER_DEFINITION = 4'096;
 constexpr std::size_t MAX_RECORD_ID_BYTES = 4096;
 constexpr std::size_t MAX_MESH_RECORD_BYTES = 128U * 1024U * 1024U;
 constexpr std::size_t MAX_TOTAL_PAYLOAD_BYTES = 512U * 1024U * 1024U;
@@ -89,6 +94,14 @@ struct FileUnit {
     double meters_per_unit = 0.0;
 };
 
+struct CylindricalFeature {
+    std::string source_id;
+    std::array<double, 3> axis_origin{};
+    std::array<double, 3> axis_direction{};
+    double radius = 0.0;
+    std::array<double, 2> axial_extent{};
+};
+
 struct Definition {
     std::string source_id;
     std::string name;
@@ -96,6 +109,7 @@ struct Definition {
     std::string source_label;
     std::optional<std::string> geometry_record_id;
     std::optional<std::array<float, 4>> surface_color_rgba_srgb;
+    std::vector<CylindricalFeature> cylindrical_features;
 };
 
 struct Occurrence {
@@ -122,6 +136,7 @@ struct BuildState {
     std::unordered_map<std::string, std::size_t> definitions_by_label;
     std::unordered_set<std::string> active_assembly_path;
     std::size_t total_mesh_bytes = 0;
+    std::size_t total_cylindrical_features = 0;
 };
 
 std::string label_entry(const TDF_Label& label) {
@@ -283,10 +298,13 @@ void append_f32(std::vector<std::uint8_t>& output, float value) {
     append_u32(output, bits);
 }
 
-std::optional<GeometryRecord> mesh_definition(const TDF_Label& definition,
-                                               const std::string& definition_id,
-                                               const std::string& record_id,
-                                               std::vector<std::string>& diagnostics) {
+std::optional<GeometryRecord> mesh_definition(
+    const TDF_Label& definition,
+    const std::string& definition_id,
+    const std::string& record_id,
+    std::vector<CylindricalFeature>& cylindrical_features,
+    std::size_t& total_cylindrical_features,
+    std::vector<std::string>& diagnostics) {
     TopoDS_Shape shape = XCAFDoc_ShapeTool::GetShape(definition);
     if (shape.IsNull()) {
         diagnostics.push_back("NO_SHAPE:" + definition_id);
@@ -302,6 +320,44 @@ std::optional<GeometryRecord> mesh_definition(const TDF_Label& definition,
     if (!mesher.IsDone()) {
         diagnostics.push_back("TESSELLATION_FAILED:" + definition_id);
         return std::nullopt;
+    }
+
+    std::size_t face_index = 0;
+    for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+        ++face_index;
+        const TopoDS_Face face = TopoDS::Face(explorer.Current());
+        const BRepAdaptor_Surface surface(face, Standard_True);
+        if (surface.GetType() != GeomAbs_Cylinder) {
+            continue;
+        }
+
+        const double first_v = surface.FirstVParameter();
+        const double last_v = surface.LastVParameter();
+        const gp_Cylinder cylinder = surface.Cylinder();
+        const gp_Ax1 axis = cylinder.Axis();
+        const gp_Pnt origin = axis.Location();
+        const gp_Dir direction = axis.Direction();
+        const double radius = cylinder.Radius();
+        if (!std::isfinite(first_v) || !std::isfinite(last_v) || first_v >= last_v
+            || !std::isfinite(radius) || radius <= 0.0) {
+            diagnostics.push_back(
+                "CYLINDRICAL_FEATURE_SKIPPED:" + definition_id + ":face:" +
+                std::to_string(face_index));
+            continue;
+        }
+        if (cylindrical_features.size() >= MAX_CYLINDRICAL_FEATURES_PER_DEFINITION
+            || total_cylindrical_features >= MAX_CYLINDRICAL_FEATURES) {
+            throw std::runtime_error("cylindrical-feature limit exceeded");
+        }
+
+        CylindricalFeature feature;
+        feature.source_id = "face:" + std::to_string(face_index);
+        feature.axis_origin = {origin.X(), origin.Y(), origin.Z()};
+        feature.axis_direction = {direction.X(), direction.Y(), direction.Z()};
+        feature.radius = radius;
+        feature.axial_extent = {first_v, last_v};
+        cylindrical_features.push_back(std::move(feature));
+        ++total_cylindrical_features;
     }
 
     GeometryRecord record;
@@ -426,7 +482,13 @@ std::size_t ensure_definition(const TDF_Label& label, BuildState& state) {
     definition.surface_color_rgba_srgb = definition_surface_color(label);
     if (definition.kind == "part") {
         const std::string record_id = "G:" + entry;
-        auto geometry = mesh_definition(label, definition.source_id, record_id, state.diagnostics);
+        auto geometry = mesh_definition(
+            label,
+            definition.source_id,
+            record_id,
+            definition.cylindrical_features,
+            state.total_cylindrical_features,
+            state.diagnostics);
         if (geometry.has_value()) {
             if (state.geometry.size() >= MAX_GEOMETRY_RECORDS) {
                 throw std::runtime_error("geometry-record limit exceeded");
@@ -546,7 +608,7 @@ std::string build_manifest(const std::string& source_sha256,
            << "\"source_format\":\"" << json_escape(source_format) << "\","
            << "\"source_document_sha256\":\"" << json_escape(source_sha256) << "\","
            << "\"backend\":{\"occt_version\":\"" << json_escape(OCC_VERSION_COMPLETE)
-           << "\",\"helper_version\":\"mechalab-xcaf-1\"},"
+           << "\",\"helper_version\":\"mechalab-xcaf-2\"},"
            << "\"step_schema\":null,"
            << "\"file_length_units\":[";
     for (std::size_t index = 0; index < file_units.size(); ++index) {
@@ -577,7 +639,24 @@ std::string build_manifest(const std::string& source_sha256,
             output << ",\"appearance_status\":\"not_supported\","
                    << "\"surface_color_rgba_srgb\":null";
         }
-        output << ",\"source_label\":\"" << json_escape(definition.source_label) << "\"}";
+        output << ",\"source_label\":\"" << json_escape(definition.source_label)
+               << "\",\"cylindrical_features\":[";
+        for (std::size_t feature_index = 0;
+             feature_index < definition.cylindrical_features.size();
+             ++feature_index) {
+            if (feature_index != 0) output << ',';
+            const auto& feature = definition.cylindrical_features[feature_index];
+            output << "{\"source_id\":\"" << json_escape(feature.source_id)
+                   << "\",\"axis_origin\":[" << feature.axis_origin[0] << ','
+                   << feature.axis_origin[1] << ',' << feature.axis_origin[2]
+                   << "],\"axis_direction\":[" << feature.axis_direction[0] << ','
+                   << feature.axis_direction[1] << ',' << feature.axis_direction[2]
+                   << "],\"radius\":" << feature.radius
+                   << ",\"axial_extent\":[" << feature.axial_extent[0] << ','
+                   << feature.axial_extent[1] << "]}";
+            enforce_manifest_budget(output);
+        }
+        output << "]}";
         enforce_manifest_budget(output);
     }
     output << "],\"occurrences\":[";
@@ -883,8 +962,8 @@ int write_test_fixture(const std::string& path) {
 
     Handle(XCAFDoc_ShapeTool) shape_tool =
         XCAFDoc_DocumentTool::ShapeTool(document->Main());
-    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
-    const TDF_Label definition = shape_tool->AddShape(box, Standard_False);
+    const TopoDS_Shape cylinder = BRepPrimAPI_MakeCylinder(5.0, 20.0).Shape();
+    const TDF_Label definition = shape_tool->AddShape(cylinder, Standard_False);
     TDataStd_Name::Set(definition, TCollection_ExtendedString("Shared box definition"));
     Handle(XCAFDoc_ColorTool) color_tool =
         XCAFDoc_DocumentTool::ColorTool(document->Main());
