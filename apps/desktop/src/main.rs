@@ -1,10 +1,11 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{
-    DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval, OccurrenceDecision,
-    ReconciliationAction, ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
-    MatingFrameCorrectionProposal, ReconciliationTolerance, analyze_project_mobility,
-    apply_reconciliation_preview_with_lineage, build_import_detachment_preview,
-    build_reconciliation_preview, preview_mating_frame_correction, validate_project_mating_frames,
+    DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
+    MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
+    ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
+    ReconciliationTolerance, analyze_project_mobility, apply_reconciliation_preview_with_lineage,
+    build_import_detachment_preview, build_reconciliation_preview, preview_mating_frame_correction,
+    validate_project_mating_frames,
 };
 use mecha_domain::{
     AssemblyBody, Component, ImportEntityKind, ImportIdentityStability, JointType, LengthUnit,
@@ -1726,9 +1727,14 @@ impl MechaLabApp {
             self.assembly_frame_angle_tolerance_deg.to_radians(),
         );
         let mut stale_preview_cleared = false;
-        if self.pending_mating_correction.as_ref().is_some_and(|proposal| {
-            proposal.project_revision != current_revision || proposal.tolerance != mating_tolerance
-        }) {
+        if self
+            .pending_mating_correction
+            .as_ref()
+            .is_some_and(|proposal| {
+                proposal.project_revision != current_revision
+                    || proposal.tolerance != mating_tolerance
+            })
+        {
             self.pending_mating_correction = None;
             stale_preview_cleared = true;
         }
