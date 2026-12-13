@@ -1,6 +1,6 @@
 # ADR-0013 — STEP Assembly Structure and Geometry Correlation
 
-**Status:** Accepted architecture; opt-in native OCCT/XCAF helper and Rust adapter are implemented, integrated into the desktop review/reconciliation path, and validated by an OCCT-generated STEP assembly round-trip in CI. Switching the default STEP importer, validating external CAD-vendor files, and adding further fidelity (appearance and mates) remain open.
+**Status:** Accepted architecture; opt-in native OCCT/XCAF helper and Rust adapter are implemented, integrated into the desktop review/reconciliation path, and validated by generated and external STEP/IGES fixtures in CI. Switching the default STEP importer, broad CAD-vendor validation, per-face/material fidelity, and source-mate mapping remain open.
 
 ## Implementation status (2026-12-12)
 
@@ -11,6 +11,8 @@ Implemented behind the optional `step-xcaf-native-helper` feature (which enables
 - A native C++ Open CASCADE/XCAF helper that reads STEP into one XCAF document, traverses definitions and occurrences, tessellates local definition geometry once, records local-to-parent placements, and emits the versioned bounded wire protocol.
 - A redistributable external FreeCAD-project AP214 assembly fixture covering ten product definitions and nine assembly-use relationships; the native helper test asserts one root, nine child occurrences, unique IDs, valid parent/definition links, local placements, source units, and geometry mappings.
 - An opt-in desktop import path that feeds the native `ImportedAssembly` graph to the existing reconciliation preview and revision-checked lineage approval service.
+- Analytic cylindrical-face extraction in definition-local coordinates. The application transfers validated axis/radius/extent descriptors to shared geometry assets under project schema v7; instances reuse the asset without duplicating feature metadata.
+- Validation tests for feature source IDs, normalized axes, finite positive radii, ordered axial extents, duplicate IDs, schema-v6 migration, save/load persistence, and repeated-occurrence asset sharing.
 - A bounded process supervisor that starts a configured helper executable directly, passes `--input <source-path>`, caps stdout to the decoder's exact frame budget, drains bounded stderr diagnostics, and terminates the helper process group on timeout/pipe failure so descendants cannot hold pipes open indefinitely. Fake-process tests cover success, output overflow, non-zero exit, timeout, empty input, and inherited-pipe descendants.
 - A private temporary source copy is staged from the exact bytes already held by MechaLab; the helper never receives the mutable user-selected source path. The copy is read-only by default, SHA-256 checked before and after helper execution, and removed automatically on exit. This is integrity checking and process lifecycle control, not a same-user security sandbox: a helper with the same OS account could attempt to change permissions, so untrusted helper binaries must not be run.
 - Definition-local mesh conversion from the declared STEP document unit into meters, and local-to-parent occurrence translation conversion into meters exactly once.
