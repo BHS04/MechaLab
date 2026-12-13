@@ -303,7 +303,16 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if self.draw_data.vertex_count == 0 || self.draw_data.vertex_bytes.is_empty() {
+        let Some(expected_vertex_bytes) =
+            usize::try_from(self.draw_data.vertex_count)
+                .ok()
+                .and_then(|count| count.checked_mul(VERTEX_STRIDE as usize))
+        else {
+            return Vec::new();
+        };
+        if self.draw_data.vertex_count == 0
+            || self.draw_data.vertex_bytes.len() != expected_vertex_bytes
+        {
             return Vec::new();
         }
         let Some(resources) = callback_resources.get::<GpuViewportResources>() else {
@@ -372,13 +381,3 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
     }
 }
 
-pub fn add_viewport_callback(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    draw_data: ViewportDrawData,
-) {
-    painter.add(egui_wgpu::Callback::new_paint_callback(
-        rect,
-        ViewportCallback { draw_data },
-    ));
-}
