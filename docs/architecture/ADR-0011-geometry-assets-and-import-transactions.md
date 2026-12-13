@@ -1,6 +1,6 @@
 # ADR-0011 — Immutable Geometry Assets and Manifest-Last Import Transactions
 
-**Status:** Implemented in part: the geometry asset registry and sidecar transaction design began in schema v2; later schema v3 added import lineage, v4 added parent-component hierarchy, and v5 retained original CAD file unit contexts. Content-addressed JSON sidecar, manifest-last save, digest verification, and sequential v1-v4 migrations are implemented. A single-file/native directory archive, persistent recovery journal, writer arbitration, and orphan collection remain future work.
+**Status:** Implemented on `work/desktop-foundation`, with the expanded recovery/concurrency tests in CI. The geometry asset registry and sidecar transaction design began in schema v2; later schema v3 added import lineage, v4 added parent-component hierarchy, v5 retained original CAD file unit contexts, and v6 added uniform sRGBA component appearance. Content-addressed sidecar persistence, a durable manifest-last save journal, cross-process writer locks, recovery, optimistic manifest fingerprints, digest verification, and conservative orphan collection are implemented. A single-file/native directory archive and destructive import-staging recovery remain separate future decisions.
 
 ## Context
 
@@ -23,17 +23,22 @@ Schema v1 was a strict JSON manifest with flat component records. It had no asse
 - The sibling sidecar uses \`<manifest>.assets/sha256/<prefix>/<digest>\`; imported filenames never choose the object path.
 - OBJ/STL/glTF/GLB import is available in the default build. STEP is behind the optional Linux \`step-import\` feature.
 - Import parsing runs on a worker. Each imported part is committed as component + asset record + rigid body + origin frame in a revision-checked application batch.
-- Save writes/synchronizes assets before atomically replacing and synchronizing the manifest. Save As copies still-referenced sidecar objects from the source project.
-- Open validates the manifest and verifies every referenced source/mesh object's byte length and SHA-256 before activating the project.
+- Save validates staged object digests, acquires cross-process writer locks in deterministic order, and checks the target manifest against the fingerprint last observed by the desktop. A stale session receives an explicit external-modification conflict instead of overwriting newer work.
+- A durable transaction journal is written and synchronized before new sidecar objects are published. Each newly created content-addressed object is recorded in the journal; the manifest is written to a unique temporary file, synchronized, renamed atomically as the final commit point, and its parent directory synchronized.
+- Recovery under the project lock recognizes a committed target manifest, rolls back objects created by an uncommitted transaction only when the previous manifest is still authoritative, and fails closed if the manifest fingerprint matches neither state. It never guesses which project version to keep.
+- Save As locks both source and target projects and copies only source/mesh/snapshot objects referenced by the target document. Unreferenced staged buffers are ignored rather than published.
+- Open recovers pending save transactions, validates the manifest, verifies every referenced source/mesh object's byte length and SHA-256, and returns the exact manifest fingerprint for the next optimistic save.
+- Explicit sidecar collection marks references from the current manifest and outstanding journals, then removes only unreferenced regular files whose SHA-256 matches the content-addressed filename. Malformed files, symlinks, temporary files, and hash mismatches are retained.
 
 ## Consequences and limitations
 
 - A failed import parse or application validation leaves the active project unchanged.
-- A failed manifest commit may leave orphan sidecar objects, but the old manifest remains valid.
+- A failed/interrupted manifest commit may leave extra sidecar objects or a recoverable journal, but the old manifest remains authoritative unless the new manifest was fully committed.
 - Undo removes document references but does not immediately delete sidecar objects.
 - The current sidecar is not a single .mechalab directory archive or ZIP.
-- There is no persistent import staging/recovery journal, cross-process writer lock, or automatic orphan-object garbage collection.
-- Full power-loss/crash-injection tests and sandboxed parsing remain future work.
+- The journal protects manifest/sidecar save transactions, not temporary parser workspaces or import-worker progress. Parser staging recovery and process-kill/power-loss fault injection remain future work.
+- Writer locks are advisory OS file locks; optimistic manifest SHA-256 checks additionally detect a sequential stale-session overwrite even when a previous writer has already released its lock.
+- Full process-kill and power-loss crash-injection tests, filesystem-specific guarantees, and sandboxed parsing remain future work.
 - The derived display representation is a triangle mesh, not editable B-rep or parametric feature history.
 
 ## Rejected alternatives
@@ -47,8 +52,8 @@ Schema v1 was a strict JSON manifest with flat component records. It had no asse
 
 ## Remaining gates
 
-- Add a persistent multi-file staging/recovery journal and crash-injection tests.
-- Add cross-process writer arbitration.
-- Add conservative mark-and-sweep garbage collection after snapshot/manifest reachability tracking.
+- Add parser/import-worker staging recovery and process-kill/power-loss crash-injection tests for the save journal.
+- Validate advisory lock behaviour and atomic replacement on Windows and supported network filesystems; the current CI exercises Linux/Arch.
+- Evaluate a single-file/native directory archive separately after measuring project sizes and Save As/recovery behaviour.
 - Decide whether a directory-native package or ZIP container is useful after measuring project size and recovery needs.
 - Add parser sandboxing, progress reporting, and cancellation.
