@@ -6,10 +6,7 @@
 //! ephemeral and must be scoped to the exact source asset and definition.
 
 use crate::JointKind;
-use std::{
-    cmp::Ordering,
-    collections::BinaryHeap,
-};
+use std::{cmp::Ordering, collections::BinaryHeap};
 use thiserror::Error;
 
 const AXIS_UNIT_TOLERANCE: f64 = 1.0e-6;
@@ -721,9 +718,33 @@ mod tests {
     #[test]
     fn candidate_limit_keeps_the_best_ranked_results_without_unbounded_storage() {
         let features = [
-            feature("a", "da", "fa", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
-            feature("b", "db", "fb", [0.00005, 0.0, 0.0], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
-            feature("c", "dc", "fc", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
+            feature(
+                "a",
+                "da",
+                "fa",
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                0.01,
+                [0.0, 0.02],
+            ),
+            feature(
+                "b",
+                "db",
+                "fb",
+                [0.00005, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                0.01,
+                [0.0, 0.02],
+            ),
+            feature(
+                "c",
+                "dc",
+                "fc",
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                0.01,
+                [0.0, 0.02],
+            ),
         ];
         let all = suggest_coaxial_joint_candidates(
             &features,
