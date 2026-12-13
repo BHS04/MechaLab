@@ -1421,13 +1421,18 @@ fn write_object_for_transaction(
 
 fn verify_object(store: &Path, digest: &str, expected_length: u64) -> Result<(), ProjectError> {
     let path = object_path(store, digest);
-    let metadata = fs::metadata(&path).map_err(|error| {
+    let metadata = fs::symlink_metadata(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ProjectError::MissingAssetObject(digest.to_owned())
         } else {
             io_error(&path, error)
         }
     })?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(ProjectError::InvalidProject(format!(
+            "object {digest} is not a regular sidecar file"
+        )));
+    }
     if metadata.len() != expected_length {
         return Err(ProjectError::InvalidProject(format!(
             "object {digest} has length {}, expected {expected_length}",
