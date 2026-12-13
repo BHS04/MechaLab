@@ -107,7 +107,7 @@ Candidates are ranked by normalized geometric residuals and overlap, with hard l
 
 A coaxial cylindrical pair does not determine whether the intended joint is revolute, prismatic or cylindrical. The service therefore returns those as possible joint kinds without selecting one. It does not create a joint, infer a mating frame, ground a body, or mutate the project. The user must choose the intended relationship and review a separate mating-frame/constraint preview.
 
-This is an initial deterministic screening API only. Native XCAF extraction of analytic face descriptors and desktop presentation are not yet connected. Triangle meshes are not reverse-engineered into analytic cylinders for this feature, and names, face-array order, centroids or approximate proximity are not accepted as identity evidence.
+This is an initial deterministic screening API. The native XCAF protocol-v3 helper now extracts analytic cylindrical faces into definition-local import staging; the remaining integration is to compose each occurrence path, bind the feature to the reconciled project component UUID, and present candidates in the desktop. Triangle meshes are not reverse-engineered into analytic cylinders for this feature, and names, face-array order, centroids or approximate proximity are not accepted as identity evidence.
 
 ## 5. Four-bar position solver
 
