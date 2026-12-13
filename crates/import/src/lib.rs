@@ -317,6 +317,7 @@ fn hex_value(value: u8) -> Option<u8> {
     }
 }
 
+#[cfg(test)]
 fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
     let parsed =
         gltf::Gltf::open(path).map_err(|error| ImportError::InvalidModel(error.to_string()))?;
