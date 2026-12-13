@@ -238,7 +238,7 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
 }
 
 #[test]
-fn schema_v4_lineages_migrate_to_v6_with_empty_source_file_units_and_default_appearance() {
+fn schema_v4_lineages_migrate_to_v7_with_empty_source_units_appearance_and_analytic_features() {
     let mut project = project_with_lineage();
     project.import_lineages[0].source_file_length_units = Vec::new();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
@@ -262,9 +262,9 @@ fn schema_v4_lineages_migrate_to_v6_with_empty_source_file_units_and_default_app
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode v4 fixture"),
     )
-    .expect("schema v4 should migrate through v5 to v6");
+    .expect("schema v4 should migrate through v5 and v6 to v7");
 
-    assert_eq!(migrated.schema_version, 6);
+    assert_eq!(migrated.schema_version, 7);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(
@@ -276,10 +276,17 @@ fn schema_v4_lineages_migrate_to_v6_with_empty_source_file_units_and_default_app
             .source_file_length_units
             .is_empty()
     );
+    assert!(
+        migrated
+            .geometry_assets
+            .iter()
+            .all(|asset| asset.cylindrical_features.is_empty()),
+        "schema v7 migration must add empty analytic-feature metadata without inferring geometry"
+    );
 }
 
 #[test]
-fn schema_v5_components_migrate_to_v6_without_changing_identity() {
+fn schema_v5_components_migrate_through_v6_to_v7_without_changing_identity() {
     let project = project_with_lineage();
     let mut value = serde_json::to_value(&project).expect("serialize schema v6 project");
     value["schema_version"] = serde_json::Value::from(5);
@@ -293,9 +300,9 @@ fn schema_v5_components_migrate_to_v6_without_changing_identity() {
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode schema v5 fixture"),
     )
-    .expect("schema v5 should migrate to v6");
+    .expect("schema v5 should migrate through v6 to v7");
 
-    assert_eq!(migrated.schema_version, 6);
+    assert_eq!(migrated.schema_version, 7);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(migrated.components[0].appearance, None);
