@@ -5,7 +5,7 @@
 
 use crate::{
     IMPORTER_VERSION, ImportError, ImportResult, ImportedAssembly, ImportedDefinition,
-    ImportedDefinitionKind, ImportedOccurrence, ImportedPart, MAX_MESH_INDICES, MAX_MESH_VERTICES,
+    ImportedDefinitionKind, ImportedOccurrence, MAX_MESH_INDICES, MAX_MESH_VERTICES,
     MAX_SOURCE_BYTES, make_part, sha256_hex,
 };
 use mecha_domain::{
@@ -273,8 +273,11 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
         });
     }
 
-    let mut occurrences = Vec::new();
-    let mut active = HashSet::new();
+    let mut occurrence_builder = OccurrenceBuilder {
+        objects: &objects,
+        occurrences: Vec::new(),
+        active: HashSet::new(),
+    };
     for item in &build_items {
         let object = objects
             .get(&item.object_id)
@@ -286,18 +289,18 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
             .filter(|name| !name.trim().is_empty())
             .unwrap_or(&object.name)
             .to_owned();
-        append_occurrence(
-            &item.object_id,
-            &occurrence_id,
-            &name,
-            None,
-            item.transform.clone(),
-            &objects,
-            &mut occurrences,
-            &mut active,
+        occurrence_builder.append(
+            OccurrenceSeed {
+                object_id: item.object_id.clone(),
+                occurrence_id,
+                occurrence_name: name,
+                parent_id: None,
+                transform: item.transform.clone(),
+            },
             0,
         )?;
     }
+    let occurrences = occurrence_builder.occurrences;
 
     let assembly = ImportedAssembly {
         source_document_id: Some(format!("3mf:{source_sha256}")),
@@ -327,7 +330,7 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
 }
 
 fn validate_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), ImportError> {
-    if archive.len() == 0 || archive.len() > MAX_PACKAGE_ENTRIES {
+    if archive.is_empty() || archive.len() > MAX_PACKAGE_ENTRIES {
         return Err(ImportError::InvalidModel(
             "3MF package contains an unsupported number of ZIP entries".to_owned(),
         ));
@@ -737,60 +740,84 @@ fn mark_reachable(
     Ok(())
 }
 
-fn append_occurrence(
-    object_id: &str,
-    occurrence_id: &str,
-    occurrence_name: &str,
-    parent_id: Option<&str>,
+struct OccurrenceSeed {
+    object_id: String,
+    occurrence_id: String,
+    occurrence_name: String,
+    parent_id: Option<String>,
     transform: Transform,
-    objects: &HashMap<String, ObjectRecord>,
-    occurrences: &mut Vec<ImportedOccurrence>,
-    active: &mut HashSet<String>,
-    depth: usize,
-) -> Result<(), ImportError> {
-    if depth > MAX_HIERARCHY_DEPTH || occurrences.len() >= MAX_OCCURRENCES {
-        return Err(ImportError::MeshTooLarge);
+}
+
+struct OccurrenceBuilder<'a> {
+    objects: &'a HashMap<String, ObjectRecord>,
+    occurrences: Vec<ImportedOccurrence>,
+    active: HashSet<String>,
+}
+
+impl OccurrenceBuilder<'_> {
+    fn append(
+        &mut self,
+        seed: OccurrenceSeed,
+        depth: usize,
+    ) -> Result<(), ImportError> {
+        if depth > MAX_HIERARCHY_DEPTH || self.occurrences.len() >= MAX_OCCURRENCES {
+            return Err(ImportError::MeshTooLarge);
+        }
+        if !self.active.insert(seed.object_id.clone()) {
+            return Err(ImportError::InvalidModel(format!(
+                "3MF component graph contains a cycle at object {}",
+                seed.object_id
+            )));
+        }
+
+        let components = self
+            .objects
+            .get(&seed.object_id)
+            .ok_or_else(|| {
+                ImportError::InvalidModel(format!("missing 3MF object {}", seed.object_id))
+            })?
+            .components
+            .clone();
+
+        self.occurrences.push(ImportedOccurrence {
+            source_id: seed.occurrence_id.clone(),
+            definition_id: format!("3mf-object:{}", seed.object_id),
+            name: seed.occurrence_name,
+            parent_occurrence_id: seed.parent_id,
+            transform: seed.transform,
+        });
+
+        for component in components {
+            let child_name = self
+                .objects
+                .get(&component.object_id)
+                .ok_or_else(|| {
+                    ImportError::InvalidModel(format!(
+                        "3MF object {} references missing component {}",
+                        seed.object_id, component.object_id
+                    ))
+                })?
+                .name
+                .clone();
+            let child_id = format!(
+                "{}/component:{}:object:{}",
+                seed.occurrence_id, component.component_index, component.object_id
+            );
+            self.append(
+                OccurrenceSeed {
+                    object_id: component.object_id,
+                    occurrence_id: child_id,
+                    occurrence_name: child_name,
+                    parent_id: Some(seed.occurrence_id.clone()),
+                    transform: component.transform,
+                },
+                depth + 1,
+            )?;
+        }
+
+        self.active.remove(&seed.object_id);
+        Ok(())
     }
-    if !active.insert(object_id.to_owned()) {
-        return Err(ImportError::InvalidModel(format!(
-            "3MF component graph contains a cycle at object {object_id}"
-        )));
-    }
-    let object = objects
-        .get(object_id)
-        .ok_or_else(|| ImportError::InvalidModel(format!("missing 3MF object {object_id}")))?;
-    occurrences.push(ImportedOccurrence {
-        source_id: occurrence_id.to_owned(),
-        definition_id: format!("3mf-object:{object_id}"),
-        name: occurrence_name.to_owned(),
-        parent_occurrence_id: parent_id.map(str::to_owned),
-        transform,
-    });
-    for component in &object.components {
-        let child = objects.get(&component.object_id).ok_or_else(|| {
-            ImportError::InvalidModel(format!(
-                "3MF object {object_id} references missing component {}",
-                component.object_id
-            ))
-        })?;
-        let child_id = format!(
-            "{occurrence_id}/component:{}:object:{}",
-            component.component_index, component.object_id
-        );
-        append_occurrence(
-            &component.object_id,
-            &child_id,
-            &child.name,
-            Some(occurrence_id),
-            component.transform.clone(),
-            objects,
-            occurrences,
-            active,
-            depth + 1,
-        )?;
-    }
-    active.remove(object_id);
-    Ok(())
 }
 
 fn parse_transform(value: Option<&str>, meters_per_unit: f64) -> Result<Transform, ImportError> {
