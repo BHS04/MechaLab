@@ -1,6 +1,6 @@
 # Viewport Rendering — WGPU Mesh Inspection
 
-**Status:** Implemented a bounded CPU fallback, depth-buffered WGPU rendering, shared definition-local GPU mesh residency, per-instance transforms/appearance, deterministic LRU eviction, source-wide local AABB fitting, projected-AABB culling, and asynchronous depth-correct GPU component picking. Persistent B-rep topology selection, depth-aware overlays, full clip-volume handling where required, and measured performance gates remain open.
+**Status:** Implemented a bounded CPU fallback, depth-buffered WGPU rendering, shared definition-local GPU mesh residency, per-instance transforms/appearance, deterministic LRU eviction, source-wide local AABB fitting, projected-AABB culling, asynchronous depth-correct GPU component picking, and a depth-aware XY ground grid. Persistent B-rep topology selection, depth-aware wire/edge overlays, full clip-volume handling where required, and measured performance gates remain open.
 
 ## Current implementation
 
@@ -11,7 +11,7 @@ The viewport currently:
 - Validates mesh headers, counts, payload lengths, index bounds, finite source vertices, and face-appearance ranges before making a preview mesh.
 - Applies the full nested component transform chain (scale, quaternion rotation, translation) in SI coordinates. The GPU path supplies a model matrix and inverse-transpose normal matrix per component instance.
 - Displays persisted definition-local per-face sRGBA ranges and supports component-level appearance overrides as per-instance uniforms.
-- Provides orbit, pan, zoom, standard view presets, reset controls, and a camera-relative XYZ triad. The CPU fallback draws the grid; the WGPU pass currently overlays the axes only.
+- Provides orbit, pan, zoom, standard view presets, reset controls, and a camera-relative XYZ triad. Both renderers draw an XY ground grid: the CPU fallback uses an egui preview, while WGPU uses a separate line pass that loads scene color/depth, tests against scene depth, and never writes depth. The XYZ triad remains a lightweight egui overlay.
 - Uses an asynchronous one-pixel `R32Uint` GPU ID pass on adapters that support the required render/copy usages. It reuses the scene's depth attachment, so the returned component is the frontmost rendered display-mesh instance at the clicked pixel. Readback occurs only after clicks; request generations discard stale results, and the newest click is queued while the single readback buffer is busy. Adapters without this format support use the CPU depth-interpolated display-mesh picker, which remains approximate.
 - Uses deterministic triangle-sampling LOD, a hard frame triangle budget, and a bounded CPU preview cache. The immutable source geometry is not modified by display sampling.
 - Computes a conservative local AABB over every source vertex during decode. On normal WGPU frames, it transforms the eight AABB corners per component to fit the scene; it does not transform every sampled triangle on the CPU just to update camera bounds.
@@ -28,6 +28,7 @@ The current desktop preview and WGPU defaults are:
 | Cached CPU display triangles | 1,000,000 |
 | CPU fallback triangles projected per frame | 50,000 |
 | WGPU visible triangles submitted per frame | 250,000 |
+| WGPU ground-grid vertex buffer capacity | 1,024 vertices (40 KiB) |
 | GPU mesh cache | 256 MiB |
 | GPU component instances per frame | 16,384 |
 | Offscreen WGPU target | 1600 × 900 |
@@ -57,7 +58,7 @@ The full-source AABB is independent of display LOD, so omitted triangles do not 
 - The current visibility test uses a projected conservative AABB against the orthographic viewport rectangle. It does not implement a separate near/far clip-volume rejection stage or occlusion culling.
 - GPU component picking is depth-correct for the rendered display mesh, not for authoritative CAD topology. On adapters without supported `R32Uint` render/copy usages, the fallback interpolates depth over sampled CPU display triangles and can be less accurate than the GPU path. GPU IDs are transient draw-submission IDs mapped back to component UUIDs; they are not persistent topology identities.
 - Sampled display triangles are not persistent B-rep topology. Face/edge/vertex selection must use a separate topology identity contract and must never treat preview triangle indices as authoritative.
-- The WGPU path has not yet restored the grid or added depth-aware wire/edge overlays. The CPU fallback still renders its grid.
+- The WGPU grid is currently an XY ground-plane reference only; it does not follow arbitrary workplanes or provide grid snapping, configurable major/minor styling, or construction-plane semantics. The WGPU path still has no depth-aware wire/edge overlay; axes are screen-space egui lines.
 - Face appearance is currently rendered from persisted schema-v8 triangle-index ranges. Those ranges are not persistent topological face identities after source geometry changes.
 - No frame-time, first-mesh latency, upload-byte, peak host/GPU memory, cache-hit, or eviction benchmark has been published. Current budgets are defensive bounds, not a performance claim.
 
@@ -65,7 +66,7 @@ The full-source AABB is independent of display LOD, so omitted triangles do not 
 
 1. **Visibility and LOD:** extend projected-AABB rejection with explicit clip-volume tests if the camera model grows beyond the current orthographic projection; improve triangle sampling with a spatially aware LOD strategy that preserves critical small features where feasible.
 2. **Topology selection:** define persistent face/edge/vertex identities and map them to component and kernel topology without treating sampled display triangles or transient GPU draw IDs as authoritative CAD topology.
-3. **Viewport overlays:** restore a depth-aware grid and add edge/wire overlays without allowing overlays to corrupt scene depth.
+3. **Viewport overlays:** add depth-aware edge/wire overlays and configurable workplane grids without allowing overlays to corrupt scene depth.
 4. **Performance gates:** measure frame time, peak host/GPU memory, first-mesh latency, upload bytes, cache hit/eviction behavior, and frame-budget saturation on the named low-memory reference machine before publishing performance claims.
 5. **Regression scenes:** cover nested assemblies, repeated/shared definitions, mirrored and non-uniform component transforms, overlapping/intersecting surfaces, off-screen and partially visible AABBs, large triangle counts, face appearances, LOD-specific cache keys, and GPU cache invalidation when the source SHA or face-style digest changes.
 
