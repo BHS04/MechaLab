@@ -497,7 +497,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                     target[cursor..cursor + 4].copy_from_slice(&value.to_le_bytes());
                     cursor += 4;
                 }
-                let flags = [
+                let flags: [f32; 4] = [
                     if instance.has_appearance_override {
                         1.0
                     } else {
@@ -581,6 +581,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
 }
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use super::GpuMeshKey;
     use naga::{
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
