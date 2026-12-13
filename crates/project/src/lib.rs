@@ -618,7 +618,87 @@ fn migrate_v6_value(mut value: Value) -> Result<Value, ProjectError> {
     Ok(value)
 }
 
-/// Parse schema v1-v7 data and return a current schema-v7 in-memory project.
+/// Upgrade a strict schema-v7 manifest by adding an empty per-face appearance
+/// list to each geometry asset. Existing mesh hashes, IDs, and component
+/// appearance remain unchanged; no face color is inferred during migration.
+fn migrate_v7_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 7 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    const PROJECT_FIELDS_V7: &[&str] = &[
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+        "import_lineages",
+    ];
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS_V7.contains(&key.as_str()))
+    {
+        return Err(ProjectError::InvalidProject(
+            "schema v7 contains an unknown field".to_owned(),
+        ));
+    }
+
+    const ASSET_FIELDS_V7: &[&str] = &[
+        "id",
+        "name",
+        "source_file_name",
+        "source_format",
+        "source_sha256",
+        "source_byte_length",
+        "mesh_sha256",
+        "mesh_byte_length",
+        "vertex_count",
+        "index_count",
+        "source_unit",
+        "source_up_axis",
+        "importer",
+        "importer_version",
+        "warnings",
+        "cylindrical_features",
+    ];
+    let assets = object
+        .get_mut("geometry_assets")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| {
+            ProjectError::InvalidProject("schema v7 geometry_assets must be an array".to_owned())
+        })?;
+    for asset in assets {
+        let asset = asset.as_object_mut().ok_or_else(|| {
+            ProjectError::InvalidProject("schema v7 geometry asset must be an object".to_owned())
+        })?;
+        if asset.keys().any(|key| !ASSET_FIELDS_V7.contains(&key.as_str())) {
+            return Err(ProjectError::InvalidProject(
+                "schema v7 geometry asset contains an unknown field".to_owned(),
+            ));
+        }
+        asset.insert("face_appearances".to_owned(), Value::Array(Vec::new()));
+    }
+
+    object.insert("schema_version".to_owned(), Value::from(8));
+    Ok(value)
+}
+
+/// Parse schema v1-v8 data and return a current schema-v8 in-memory project.
 pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
     let value: Value = serde_json::from_str(contents)?;
     let version = value
@@ -626,19 +706,20 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         .and_then(Value::as_u64)
         .ok_or_else(|| ProjectError::InvalidProject("missing schema_version".to_owned()))?;
     let value = match version {
-        1 => migrate_v6_value(migrate_v5_value(migrate_v4_value(migrate_v3_value(
-            migrate_v2_value(migrate_v1_value(value)?)?,
+        1 => migrate_v7_value(migrate_v6_value(migrate_v5_value(migrate_v4_value(
+            migrate_v3_value(migrate_v2_value(migrate_v1_value(value)?)?)?,
         )?)?)?)?,
-        2 => migrate_v6_value(migrate_v5_value(migrate_v4_value(migrate_v3_value(
-            migrate_v2_value(value)?,
+        2 => migrate_v7_value(migrate_v6_value(migrate_v5_value(migrate_v4_value(
+            migrate_v3_value(migrate_v2_value(value)?)?,
         )?)?)?)?,
-        3 => migrate_v6_value(migrate_v5_value(migrate_v4_value(migrate_v3_value(
-            value,
+        3 => migrate_v7_value(migrate_v6_value(migrate_v5_value(migrate_v4_value(
+            migrate_v3_value(value)?,
         )?)?)?)?,
-        4 => migrate_v6_value(migrate_v5_value(migrate_v4_value(value)?)?)?,
-        5 => migrate_v6_value(migrate_v5_value(value)?)?,
-        6 => migrate_v6_value(value)?,
-        7 => value,
+        4 => migrate_v7_value(migrate_v6_value(migrate_v5_value(migrate_v4_value(value)?)?)?)?,
+        5 => migrate_v7_value(migrate_v6_value(migrate_v5_value(value)?)?)?,
+        6 => migrate_v7_value(migrate_v6_value(value)?)?,
+        7 => migrate_v7_value(value)?,
+        8 => value,
         other => {
             return Err(ProjectError::UnsupportedSchema {
                 found: u32::try_from(other).unwrap_or(u32::MAX),
@@ -773,6 +854,26 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 "asset {} has invalid byte or mesh counts",
                 asset.id
             )));
+        }
+        if asset.face_appearances.len() > 100_000 {
+            return Err(ProjectError::InvalidProject(format!(
+                "asset {} exceeds the face appearance limit",
+                asset.id
+            )));
+        }
+        let mut face_ids = HashSet::with_capacity(asset.face_appearances.len());
+        let mut previous_face_end = 0_u64;
+        for face in &asset.face_appearances {
+            if !face.is_valid(asset.index_count)
+                || face.first_index < previous_face_end
+                || !face_ids.insert(face.source_id.as_str())
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "asset {} has invalid, overlapping, or duplicate face appearance {}",
+                    asset.id, face.source_id
+                )));
+            }
+            previous_face_end = face.first_index + face.index_count;
         }
         if asset.cylindrical_features.len() > 4096 {
             return Err(ProjectError::InvalidProject(format!(
