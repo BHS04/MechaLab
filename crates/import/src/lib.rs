@@ -95,6 +95,8 @@ pub enum ImportError {
         "IGES import requires the optional native OCCT/XCAF helper on Linux. Build with the step-xcaf-native-helper feature."
     )]
     IgesBackendUnavailable,
+    #[error("Native CAD/XCAF import failed: {0}")]
+    NativeCadImport(String),
     #[error(
         "A source length unit must be selected explicitly for {0} files; unit guessing is disabled."
     )]
@@ -219,7 +221,7 @@ fn load_obj(
     let (models, _materials) = tobj::load_obj_buf(&mut reader, &options_obj, |_| {
         Ok((Vec::new(), std::collections::HashMap::new()))
     })
-    .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+    .map_err(|error| ImportError::NativeCadImport(error.to_string()))?;
 
     let mut parts = Vec::new();
     for (index, model) in models.into_iter().enumerate() {
@@ -632,10 +634,15 @@ pub fn import_file_with_assembly(
                 "CAD import source is empty".to_owned(),
             ));
         }
+        let fallback_file_name = match extension.as_str() {
+            "step" | "stp" => "source.step",
+            "igs" | "iges" => "source.iges",
+            _ => "source.cad",
+        };
         let source_file_name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .unwrap_or("source.cad");
+            .unwrap_or(fallback_file_name);
         let (import, assembly) = step_xcaf_protocol::import_xcaf_with_bundled_helper(
             path,
             source_bytes,
