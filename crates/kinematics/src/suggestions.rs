@@ -207,10 +207,8 @@ pub fn suggest_coaxial_joint_candidates(
         return Ok(Vec::new());
     }
     let mut best = BinaryHeap::with_capacity(limits.max_candidates.min(pair_count));
-    for index_a in 0..ordered.len() {
-        for index_b in (index_a + 1)..ordered.len() {
-            let a = ordered[index_a];
-            let b = ordered[index_b];
+    for (index_a, a) in ordered.iter().enumerate() {
+        for b in ordered.iter().skip(index_a + 1) {
             if a.source_asset_sha256 == b.source_asset_sha256
                 && a.source_occurrence_id == b.source_occurrence_id
             {
@@ -334,7 +332,7 @@ fn validate_feature(feature: &CylindricalAxisFeature) -> Result<(), JointSuggest
         || !feature
             .source_asset_sha256
             .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
     {
         return Err(invalid(
             "source asset SHA-256 must contain 64 hexadecimal characters",
