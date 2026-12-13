@@ -1,6 +1,6 @@
 # ADR-0013 — STEP Assembly Structure and Geometry Correlation
 
-**Status:** Accepted architecture; opt-in native OCCT/XCAF helper and Rust adapter are implemented, integrated into the desktop review/reconciliation path, and validated by generated and external STEP/IGES fixtures in CI. Switching the default STEP importer, broad CAD-vendor validation, per-face/material fidelity, and source-mate mapping remain open.
+**Status:** Accepted architecture; opt-in native OCCT/XCAF helper and Rust adapter are implemented, integrated into the desktop review/reconciliation path, and validated by generated and external STEP/IGES fixtures in CI. Switching the default STEP importer, broad CAD-vendor validation, edge/layer/SHUO/material fidelity, viewport consumption of stored face ranges, and source-mate mapping remain open.
 
 ## Implementation status (2026-12-12)
 
@@ -12,6 +12,7 @@ Implemented behind the optional `step-xcaf-native-helper` feature (which enables
 - A redistributable external FreeCAD-project AP214 assembly fixture covering ten product definitions and nine assembly-use relationships; the native helper test asserts one root, nine child occurrences, unique IDs, valid parent/definition links, local placements, source units, and geometry mappings.
 - An opt-in desktop import path that feeds the native `ImportedAssembly` graph to the existing reconciliation preview and revision-checked lineage approval service.
 - Analytic cylindrical-face extraction in definition-local coordinates. The application transfers validated axis/radius/extent descriptors to shared geometry assets under project schema v7; instances reuse the asset without duplicating feature metadata.
+- Per-face surface/generic sRGBA colors are stored as validated triangle-index ranges on the shared geometry asset in schema v8; the native XCAF helper writes protocol-v4 face ranges and Rust validates and migrates them. The desktop viewport has not yet been wired to render these ranges.
 - Validation tests for feature source IDs, normalized axes, finite positive radii, ordered axial extents, duplicate IDs, schema-v6 migration, save/load persistence, and repeated-occurrence asset sharing.
 - A read-only application query composes complete nested affine transforms and exposes world-space cylinders; non-circular results after scale/shear are skipped with diagnostics.
 - An explicit-tolerance candidate query ranks coaxial surface pairs by axis offset, angular residual, radius difference, and finite axial overlap. It never creates joints or asserts mating/fit intent.
@@ -61,7 +62,7 @@ The extended helper must return:
 3. Root free shapes as root occurrences, preserving their root placement.
 4. One local-coordinate mesh per geometry-bearing definition, not one mesh per placed occurrence. A definition used many times must still map to one geometry record.
 5. Explicit source-document fingerprint, helper/backend version, unit metadata, coordinate convention and bounded diagnostics.
-6. Explicit loss reports for information MechaLab cannot store yet, including face/instance appearance and source mates.
+6. Explicit loss reports for information MechaLab cannot store yet, including edge/layer/SHUO instance appearance, textures, viewport material rendering, and source mates.
 
 Source IDs from XCAF label entries are scoped to the exact source-document fingerprint. They are provenance keys for that import, not persistent MechaLab UUIDs and not assumed stable after a CAD edit.
 
@@ -121,4 +122,4 @@ STEP source mates and constraints are not imported by this bridge. They remain u
 
 The implementation is approved only after the fixtures pass identity, hierarchy, placement, repeated-instance, multi-solid, unit-conversion, information-loss and resource-limit tests.
 
-The native XCAF path may preserve definition/occurrence hierarchy and local placements, but it still imports tessellated meshes only. It must not claim editable B-rep/parametric history, preserved appearance, source mates or constraints, or stable source identities across CAD edits.
+The native XCAF path may preserve definition/occurrence hierarchy and local placements, but it still imports tessellated meshes only. It stores supported uniform and per-face colors, but it must not claim editable B-rep/parametric history, complete CAD appearance/material fidelity, source mates or constraints, or stable source identities across CAD edits.
