@@ -14,8 +14,8 @@ MechaLab does not require the source CAD application to be installed. Export a n
 | IGES (.igs, .iges) | Opt-in `step-xcaf-native-helper` (Linux) | XCAF definitions, placed occurrences when present, tessellated geometry, uniform definition-level color and cylindrical-face descriptors, original source file preserved | Requires system OCCT libraries. IGES global-section units and transferred document units are recorded separately. No editable B-rep, per-face materials, or source mates. |
 | STL (.stl) | Yes | ASCII or binary triangle mesh, one part | User must select length unit and source up axis. STL does not provide standard units, assembly hierarchy, materials, or feature history. |
 | OBJ (.obj) | Yes | Each parsed OBJ object/group mesh becomes a component | User must select length unit and source up axis. MTL material libraries and textures are not imported in this first slice. |
-| glTF (.gltf) | Yes | Mesh primitives from default scene (or first scene); node transforms baked into mesh vertices | Uses glTF's meter and Y-up convention. Source hierarchy, skins, animations, and materials are not retained as editable data. External resources are restricted to the selected model directory. |
-| GLB (.glb) | Yes | Binary glTF with same mesh handling | Same limitations as glTF. |
+| glTF (.gltf) | Yes | All declared scenes, reusable mesh definitions, nested node hierarchy, distinct placed occurrences, local transforms, and uniform PBR base color when supported primitives agree | Uses glTF's meter and Y-up convention; transforms are converted into MechaLab's +Z-up basis. Per-primitive material assignments, texture images/UVs, skins, morph targets, and animations are not preserved in this slice. External resources are restricted to the selected model directory and subject to per-file and aggregate byte limits. |
+| GLB (.glb) | Yes | Embedded-buffer binary glTF with the same all-scene hierarchy, reusable mesh, local-transform, and uniform base-color handling | Same fidelity and resource-budget limits as glTF. |
 | 3MF (.3mf) | Yes | Core package model units, reusable mesh objects, component resources, build items, parent-local transforms, uniform base-material color | Triangle-mesh only; no B-rep or parametric history. Non-uniform per-triangle/per-vertex materials and texture resources are reported as omitted; required extensions not implemented by this importer are rejected. |
 
 ### Optional native OCCT/XCAF build
@@ -50,7 +50,7 @@ DXF is a 2D exchange format and needs a separate sketch/profile importer; this 3
 
 3MF reads its model unit from the package and uses its right-handed +Z-up coordinate convention; micron units are converted exactly but summarized as `unknown` in the existing unit enum while the full unit name and conversion factor are preserved in provenance. OBJ and STL require explicit length-unit and source up-axis selection. The legacy geometry-only STEP route also requires explicit unit/up-axis selection. The native XCAF route uses OCCT's transferred document unit for geometry and stores every reported original file-unit context in the approved schema v6 import lineage; its `source_unit` summary is `unknown` when a single recognized unit cannot represent a mixed or unsupported set. MechaLab supports meters, millimeters, centimeters, inches, and feet, converted to meters. The original source-unit summary and full file-unit contexts are provenance, not a second coordinate conversion.
 
-glTF/GLB uses meters and Y-up by specification. The importer applies scene-node transforms and converts coordinates to the MechaLab right-handed +Z-up convention. The import dialog does not override glTF metadata.
+glTF/GLB uses meters and Y-up by specification. The importer reads every declared scene, preserves reusable mesh/node definitions and distinct scene-qualified occurrences, retains node-local transforms, and converts coordinates to the MechaLab right-handed +Z-up convention. A uniform PBR base-color factor is carried to the component when all supported primitives in that reusable mesh agree and no base-color texture is required. Mixed primitive colors and texture-driven appearance are reported as omitted. The import dialog does not override glTF metadata.
 
 Unknown units are a blocking error for OBJ and STL and for the legacy geometry-only STEP path. Native XCAF requires a supported transferred document unit; if source-file unit contexts are mixed or unsupported by the summary enum, it retains the complete reported contexts and records an `unknown` summary with a warning. The importer never infers units from object size.
 
@@ -71,7 +71,7 @@ The staging model validates IDs, definition/parent references, hierarchy cycles,
 - One source file is limited to 512 MiB.
 - Canonical mesh output is limited to 20 million vertices and 60 million indices per part.
 - glTF external buffer/image URIs must be relative and resolve inside the selected model directory; absolute paths, URLs, parent-directory traversal, and symlink escapes are rejected.
-- External glTF resources are individually limited to 512 MiB.
+- External glTF resources are individually limited to 512 MiB and collectively limited to 512 MiB per model. Repeated URIs are counted once.
 - Unsupported non-triangle glTF primitives are skipped with warnings.
 - Parser output is treated as untrusted until geometry counts, finite coordinates, triangle indices, and asset digests validate.
 - Original source bytes are preserved separately from derived mesh bytes.
