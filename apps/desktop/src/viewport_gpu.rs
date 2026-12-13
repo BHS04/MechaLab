@@ -438,9 +438,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         };
         resources.frame_index = resources.frame_index.saturating_add(1);
 
-        for upload in &self.draw_data.mesh_uploads {
-            resources.insert_mesh_upload(device, upload);
-        }
+        // Mark meshes needed by this frame before inserting new uploads. LRU
+        // eviction must never evict an already-resident mesh referenced later
+        // in the same draw list.
         for instance in self
             .draw_data
             .instances
@@ -450,6 +450,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             if let Some(mesh) = resources.mesh_cache.get_mut(&instance.mesh_sha256) {
                 mesh.last_used_frame = resources.frame_index;
             }
+        }
+        for upload in &self.draw_data.mesh_uploads {
+            resources.insert_mesh_upload(device, upload);
         }
 
         let instance_count = self
