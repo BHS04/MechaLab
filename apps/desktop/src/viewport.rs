@@ -344,6 +344,7 @@ impl Default for ViewportCamera {
 struct ProjectedTriangle {
     component_id: Uuid,
     points: [egui::Pos2; 3],
+    vertex_depths: [f64; 3],
     depth: f64,
     color: Color32,
 }
@@ -465,7 +466,7 @@ fn draw_internal(
         .collect();
 
     let mut triangles = Vec::new();
-    let retain_cpu_triangles = gpu.is_none() || response.clicked_by(PointerButton::Primary);
+    let retain_cpu_triangles = gpu.is_none();
     let mut missing_meshes = 0usize;
     let mut source_triangle_count = 0usize;
     let mut bounds_min = [f64::INFINITY; 2];
@@ -526,6 +527,7 @@ fn draw_internal(
                 .unwrap_or([0.0; 4]);
             gpu_instances.push(GpuMeshInstance {
                 key: mesh_key,
+                component_id: component.id,
                 model_matrix: world_matrices.model,
                 normal_matrix: world_matrices.normal,
                 appearance_override_srgba,
@@ -576,6 +578,7 @@ fn draw_internal(
             let color = shade_color(base_color, shade, *selected_component == Some(component.id));
             let center = scale(add(add(a, b), c), 1.0 / 3.0);
             let mut projected = [egui::Pos2::ZERO; 3];
+            let mut projected_depths = [0.0_f64; 3];
             for (index, point) in points.iter().enumerate() {
                 let view_point = project_camera_point(*point, basis);
                 bounds_min[0] = bounds_min[0].min(view_point[0]);
@@ -585,11 +588,13 @@ fn draw_internal(
                 bounds_depth_min = bounds_depth_min.min(view_point[2]);
                 bounds_depth_max = bounds_depth_max.max(view_point[2]);
                 projected[index] = egui::pos2(view_point[0] as f32, view_point[1] as f32);
+                projected_depths[index] = view_point[2];
             }
             if retain_cpu_triangles {
                 triangles.push(ProjectedTriangle {
                     component_id: component.id,
                     points: projected,
+                    vertex_depths: projected_depths,
                     depth: dot(center, basis.view),
                     color,
                 });
@@ -639,18 +644,22 @@ fn draw_internal(
     if retain_cpu_triangles {
         triangles.sort_by(|left, right| left.depth.total_cmp(&right.depth));
 
-        // The CPU picker is only consulted on click frames in WGPU mode.
-        // On normal frames, avoid retaining a second projected copy of every
-        // triangle solely for the painter-style picking approximation.
         if response.clicked_by(PointerButton::Primary)
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            for triangle in triangles.iter().rev() {
+            let mut best_hit = None;
+            for triangle in &triangles {
                 let screen_points = triangle.points.map(project_screen);
-                if point_in_triangle(pointer, screen_points) {
-                    *selected_component = Some(triangle.component_id);
-                    break;
-                }
+                update_nearest_component_hit(
+                    &mut best_hit,
+                    triangle.component_id,
+                    pointer,
+                    screen_points,
+                    triangle.vertex_depths,
+                );
+            }
+            if let Some((_, component_id)) = best_hit {
+                *selected_component = Some(component_id);
             }
         }
     }
@@ -687,6 +696,53 @@ fn draw_internal(
             }
         }
         visible_instances.retain(|instance| available_meshes.contains(&instance.key));
+
+        // Picking traverses the same visible, budget-approved display meshes
+        // that are submitted to the depth-tested renderer. It does not rely on
+        // triangle-centroid painter ordering or hidden/off-screen instances.
+        if response.clicked_by(PointerButton::Primary)
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let mut best_hit = None;
+            for instance in &visible_instances {
+                let Some(component) = component_map.get(&instance.component_id).copied() else {
+                    continue;
+                };
+                let Some(asset_id) = component.geometry_asset_id else {
+                    continue;
+                };
+                let Some(mesh) = mesh_cache.get(&asset_id) else {
+                    continue;
+                };
+
+                for triangle in &mesh.triangles {
+                    let Some(world_points) =
+                        component_world_triangle(component, &component_map, triangle.points)
+                    else {
+                        continue;
+                    };
+                    let camera_points = world_points.map(|point| project_camera_point(point, basis));
+                    let screen_points = camera_points.map(|point| {
+                        project_screen(egui::pos2(point[0] as f32, point[1] as f32))
+                    });
+                    let depths = camera_points.map(|point| point[2]);
+                    update_nearest_component_hit(
+                        &mut best_hit,
+                        instance.component_id,
+                        pointer,
+                        screen_points,
+                        depths,
+                    );
+                }
+            }
+
+            if let Some((_, component_id)) = best_hit {
+                *selected_component = Some(component_id);
+            }
+        }
+        for instance in &mut visible_instances {
+            instance.selected = *selected_component == Some(instance.component_id);
+        }
 
         if visible_instances.is_empty() {
             painter.text(
@@ -755,7 +811,7 @@ fn draw_internal(
         Color32::from_gray(190),
     );
     let renderer_hint = if gpu.is_some() {
-        "WGPU depth test · approximate CPU component pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
+        "WGPU depth test · depth-correct display-LOD component pick · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
     } else {
         "CPU sorted preview · approximate component pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
     };
@@ -817,16 +873,58 @@ fn camera_view_projection(
     ]
 }
 
-fn point_in_triangle(point: egui::Pos2, triangle: [egui::Pos2; 3]) -> bool {
+fn triangle_depth_at_point(
+    point: egui::Pos2,
+    triangle: [egui::Pos2; 3],
+    vertex_depths: [f64; 3],
+) -> Option<f64> {
     let [a, b, c] = triangle;
     let denominator = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
-    if denominator.abs() <= f32::EPSILON {
-        return false;
+    if !denominator.is_finite() || denominator.abs() <= f32::EPSILON {
+        return None;
     }
-    let alpha = ((b.y - c.y) * (point.x - c.x) + (c.x - b.x) * (point.y - c.y)) / denominator;
-    let beta = ((c.y - a.y) * (point.x - c.x) + (a.x - c.x) * (point.y - c.y)) / denominator;
+    let alpha = ((b.y - c.y) * (point.x - c.x) + (c.x - b.x) * (point.y - c.y))
+        / denominator;
+    let beta = ((c.y - a.y) * (point.x - c.x) + (a.x - c.x) * (point.y - c.y))
+        / denominator;
     let gamma = 1.0 - alpha - beta;
-    alpha >= -1.0e-4 && beta >= -1.0e-4 && gamma >= -1.0e-4
+    if alpha < -1.0e-4 || beta < -1.0e-4 || gamma < -1.0e-4 {
+        return None;
+    }
+
+    let depth = f64::from(alpha) * vertex_depths[0]
+        + f64::from(beta) * vertex_depths[1]
+        + f64::from(gamma) * vertex_depths[2];
+    depth.is_finite().then_some(depth)
+}
+
+fn update_nearest_component_hit(
+    best_hit: &mut Option<(f64, Uuid)>,
+    component_id: Uuid,
+    pointer: egui::Pos2,
+    screen_points: [egui::Pos2; 3],
+    vertex_depths: [f64; 3],
+) {
+    let Some(candidate_depth) =
+        triangle_depth_at_point(pointer, screen_points, vertex_depths)
+    else {
+        return;
+    };
+
+    // The WGPU projection maps larger camera-space view depth to smaller
+    // hardware depth values, so the greatest interpolated view depth is frontmost.
+    // Resolve coincident surfaces deterministically by component UUID.
+    let replace = best_hit.is_none_or(|(depth, id)| {
+        candidate_depth > depth + 1.0e-9
+            || ((candidate_depth - depth).abs() <= 1.0e-9 && component_id < id)
+    });
+    if replace {
+        *best_hit = Some((candidate_depth, component_id));
+    }
+}
+
+fn point_in_triangle(point: egui::Pos2, triangle: [egui::Pos2; 3]) -> bool {
+    triangle_depth_at_point(point, triangle, [0.0; 3]).is_some()
 }
 
 fn draw_empty_viewport(
@@ -1305,6 +1403,81 @@ mod tests {
         assert!(point_in_triangle(egui::pos2(2.0, 2.0), triangle));
         assert!(point_in_triangle(egui::pos2(5.0, 0.0), triangle));
         assert!(!point_in_triangle(egui::pos2(9.0, 9.0), triangle));
+    }
+
+    #[test]
+    fn triangle_depth_at_point_interpolates_depth_and_accepts_edges() {
+        let triangle = [
+            egui::pos2(0.0, 0.0),
+            egui::pos2(10.0, 0.0),
+            egui::pos2(0.0, 10.0),
+        ];
+        let depths = [1.0, 3.0, 5.0];
+        let inside = triangle_depth_at_point(egui::pos2(2.0, 2.0), triangle, depths)
+            .expect("inside point should hit");
+        assert!((inside - 2.2).abs() < 1.0e-6);
+
+        let edge = triangle_depth_at_point(egui::pos2(5.0, 0.0), triangle, depths)
+            .expect("edge point should hit");
+        assert!((edge - 2.0).abs() < 1.0e-6);
+        assert!(triangle_depth_at_point(egui::pos2(9.0, 9.0), triangle, depths).is_none());
+    }
+
+    #[test]
+    fn component_picker_uses_interpolated_surface_depth_not_triangle_centroid() {
+        let triangle = [
+            egui::pos2(0.0, 0.0),
+            egui::pos2(10.0, 0.0),
+            egui::pos2(0.0, 10.0),
+        ];
+        let near_vertex_component = Uuid::from_u128(1);
+        let constant_front_component = Uuid::from_u128(2);
+        let mut best_hit = None;
+
+        // This surface has a farther centroid (mean depth 3.33) but is closer
+        // at the clicked vertex (depth 10) than the flat depth-5 surface.
+        update_nearest_component_hit(
+            &mut best_hit,
+            near_vertex_component,
+            egui::pos2(0.0, 0.0),
+            triangle,
+            [10.0, 0.0, 0.0],
+        );
+        update_nearest_component_hit(
+            &mut best_hit,
+            constant_front_component,
+            egui::pos2(0.0, 0.0),
+            triangle,
+            [5.0, 5.0, 5.0],
+        );
+        assert_eq!(best_hit.map(|(_, id)| id), Some(near_vertex_component));
+    }
+
+    #[test]
+    fn component_picker_breaks_equal_depth_ties_deterministically() {
+        let triangle = [
+            egui::pos2(0.0, 0.0),
+            egui::pos2(10.0, 0.0),
+            egui::pos2(0.0, 10.0),
+        ];
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        let mut best_hit = None;
+        update_nearest_component_hit(
+            &mut best_hit,
+            second,
+            egui::pos2(2.0, 2.0),
+            triangle,
+            [4.0, 4.0, 4.0],
+        );
+        update_nearest_component_hit(
+            &mut best_hit,
+            first,
+            egui::pos2(2.0, 2.0),
+            triangle,
+            [4.0, 4.0, 4.0],
+        );
+        assert_eq!(best_hit.map(|(_, id)| id), Some(first));
     }
 
     #[test]
