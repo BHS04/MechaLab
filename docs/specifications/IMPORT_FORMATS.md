@@ -1,6 +1,6 @@
 # Geometry Interchange Import Formats
 
-**Status:** Implemented first interchange import slice.  
+**Status:** Implemented multi-format interchange import with hierarchy-aware native XCAF and 3MF routes.  
 **Desktop entry:** \`Import model\`.  
 **Output:** Original source asset plus normalized MechaLab triangle-mesh assets and component/body/origin-frame records.
 
@@ -16,6 +16,7 @@ MechaLab does not require the source CAD application to be installed. Export a n
 | OBJ (.obj) | Yes | Each parsed OBJ object/group mesh becomes a component | User must select length unit and source up axis. MTL material libraries and textures are not imported in this first slice. |
 | glTF (.gltf) | Yes | Mesh primitives from default scene (or first scene); node transforms baked into mesh vertices | Uses glTF's meter and Y-up convention. Source hierarchy, skins, animations, and materials are not retained as editable data. External resources are restricted to the selected model directory. |
 | GLB (.glb) | Yes | Binary glTF with same mesh handling | Same limitations as glTF. |
+| 3MF (.3mf) | Yes | Core package model units, reusable mesh objects, component resources, build items, parent-local transforms, uniform base-material color | Triangle-mesh only; no B-rep or parametric history. Non-uniform per-triangle/per-vertex materials and texture resources are reported as omitted; required extensions not implemented by this importer are rejected. |
 
 ### Optional native OCCT/XCAF build
 
@@ -35,11 +36,11 @@ Build/run the native XCAF STEP/IGES route with:
 
 The native helper is built against system Open CASCADE headers and libraries supplied through standard include/library locations or `OCCT_INCLUDE_DIR` and `OCCT_LIB_DIR`. For STEP, original file length-unit contexts come from the STEP reader; for IGES, they come from the IGES global section. Both are recorded separately from OCCT's transferred XCAF document unit. Mesh vertices and local occurrence translations use the transferred document unit once; original file-unit contexts remain import provenance and are persisted in schema v6 lineage. The native XCAF coordinate contract is right-handed +Z-up. The legacy `step-import` path continues to require explicit length-unit and source up-axis selection. Neither path guesses scale from bounding-box dimensions.
 
-The standard build can still import STL, OBJ, glTF, and GLB. STEP and IGES are shown in the file picker, but report that the optional native OCCT/XCAF helper is not included unless the application was built with `step-xcaf-native-helper` (or STEP alone with the legacy `step-import` feature).
+The standard build can import STL, OBJ, glTF, GLB, and 3MF without OCCT. STEP and IGES are shown in the file picker, but report that the optional native OCCT/XCAF helper is not included unless the application was built with `step-xcaf-native-helper` (or STEP alone with the legacy `step-import` feature).
 
 ## 2. Formats not yet supported
 
-DXF, 3MF, native FreeCAD documents (.FCStd), native SolidWorks part/assembly files, Autodesk Inventor native files, Fusion native projects, and proprietary cloud project formats are not directly imported by this slice.
+DXF, native FreeCAD documents (.FCStd), native SolidWorks part/assembly files, Autodesk Inventor native files, Fusion native projects, and proprietary cloud project formats are not directly imported by this slice.
 
 For unsupported native formats, export STEP from the source application when solid geometry is required. Export OBJ, STL, or glTF/GLB when a triangle-mesh visual representation is sufficient. Use a dedicated converter for formats not listed as supported. Do not rename an unsupported file extension to make it appear supported.
 
@@ -47,7 +48,7 @@ DXF is a 2D exchange format and needs a separate sketch/profile importer; this 3
 
 ## 3. Units and coordinate conversion
 
-OBJ and STL require explicit length-unit and source up-axis selection. The legacy geometry-only STEP route also requires explicit unit/up-axis selection. The native XCAF route uses OCCT's transferred document unit for geometry and stores every reported original file-unit context in the approved schema v6 import lineage; its `source_unit` summary is `unknown` when a single recognized unit cannot represent a mixed or unsupported set. MechaLab supports meters, millimeters, centimeters, inches, and feet, converted to meters. The original source-unit summary and full file-unit contexts are provenance, not a second coordinate conversion.
+3MF reads its model unit from the package and uses its right-handed +Z-up coordinate convention; micron units are converted exactly but summarized as `unknown` in the existing unit enum while the full unit name and conversion factor are preserved in provenance. OBJ and STL require explicit length-unit and source up-axis selection. The legacy geometry-only STEP route also requires explicit unit/up-axis selection. The native XCAF route uses OCCT's transferred document unit for geometry and stores every reported original file-unit context in the approved schema v6 import lineage; its `source_unit` summary is `unknown` when a single recognized unit cannot represent a mixed or unsupported set. MechaLab supports meters, millimeters, centimeters, inches, and feet, converted to meters. The original source-unit summary and full file-unit contexts are provenance, not a second coordinate conversion.
 
 glTF/GLB uses meters and Y-up by specification. The importer applies scene-node transforms and converts coordinates to the MechaLab right-handed +Z-up convention. The import dialog does not override glTF metadata.
 
@@ -55,9 +56,9 @@ Unknown units are a blocking error for OBJ and STL and for the legacy geometry-o
 
 ## 4. Assembly behavior
 
-Each geometry-bearing imported part becomes a MechaLab component, a rigid-body record, and an identity origin reference frame. For native XCAF imports, assembly definitions become assembly components and placed occurrences become distinct child components; repeated occurrences of one part definition reuse the same content-addressed geometry asset. If the active project has no grounded body, the first imported body is grounded and the remaining imported bodies float. If the project already has a grounded body, newly imported bodies are floating.
+Each geometry-bearing imported part becomes a MechaLab component, a rigid-body record, and an identity origin reference frame. For native XCAF imports, assembly definitions become assembly components and placed occurrences become distinct child components. For 3MF imports, reusable mesh objects and component resources become definitions and parented occurrences, while build items become root occurrences with their own placements. Repeated uses of one definition retain distinct instance identities and reuse one content-addressed geometry asset. If the active project has no grounded body, the first imported body is grounded and the remaining imported bodies float. If the project already has a grounded body, newly imported bodies are floating.
 
-The importer does not infer fixed/revolute joints from touching geometry or source assembly labels. Use the Assembly Workbench to create mating frames and joints after import. The legacy `step-import` route remains flattened geometry-only. The opt-in native XCAF route retains reusable definitions, distinct placed occurrences, parent links, names, and local transforms and materializes those as a native MechaLab component hierarchy. Uniform definition-level sRGBA surface/generic color is preserved per component instance in schema v6; user appearance is retained for Keep/placement-only decisions, while an explicit geometry replacement applies the reviewed source appearance and can be undone. Per-face/edge colors, layer-derived appearance, SHUO occurrence overrides, visual materials/textures, and source mates/constraints are not currently imported. This remains tessellated mesh CAD, not editable parametric B-rep/feature history.
+The importer does not infer fixed/revolute joints from touching geometry or source assembly labels. The 3MF route preserves hierarchy and transforms but has no standard mechanical mate/joint semantics. Use the Assembly Workbench to create mating frames and joints after import. The legacy `step-import` route remains flattened geometry-only. The opt-in native XCAF route retains reusable definitions, distinct placed occurrences, parent links, names, and local transforms and materializes those as a native MechaLab component hierarchy. Uniform definition-level sRGBA surface/generic color is preserved per component instance in schema v6; user appearance is retained for Keep/placement-only decisions, while an explicit geometry replacement applies the reviewed source appearance and can be undone. Per-face/edge colors, layer-derived appearance, SHUO occurrence overrides, visual materials/textures, and source mates/constraints are not currently imported. This remains tessellated mesh CAD, not editable parametric B-rep/feature history.
 
 ### Import adapter assembly contract
 
