@@ -588,9 +588,7 @@ fn import_file_geometry_only(
     })
 }
 
-fn gltf_transform_to_mecha(
-    node: &gltf::Node<'_>,
-) -> Result<Transform, ImportError> {
+fn gltf_transform_to_mecha(node: &gltf::Node<'_>) -> Result<Transform, ImportError> {
     let (translation, rotation, scale) = node.transform().decomposed();
     if translation
         .iter()
@@ -618,11 +616,12 @@ fn gltf_transform_to_mecha(
             aw * bw - ax * bx - ay * by - az * bz,
         ]
     };
-    let converted_rotation = multiply_quaternions(
-        multiply_quaternions(basis, rotation),
-        basis_inverse,
-    );
-    let norm_squared = converted_rotation.iter().map(|value| value * value).sum::<f32>();
+    let converted_rotation =
+        multiply_quaternions(multiply_quaternions(basis, rotation), basis_inverse);
+    let norm_squared = converted_rotation
+        .iter()
+        .map(|value| value * value)
+        .sum::<f32>();
     if !norm_squared.is_finite() || norm_squared <= f32::EPSILON {
         return Err(ImportError::InvalidModel(format!(
             "glTF node {} has an invalid rotation quaternion",
@@ -680,15 +679,18 @@ fn load_gltf_mesh_definition(
             ));
             continue;
         };
-        if indices.iter().any(|index| *index as usize >= positions.len()) {
+        if indices
+            .iter()
+            .any(|index| *index as usize >= positions.len())
+        {
             return Err(ImportError::InvalidModel(format!(
                 "glTF mesh {} primitive {} contains an out-of-range index",
                 mesh.index(),
                 primitive_index
             )));
         }
-        let offset = u32::try_from(merged_positions.len())
-            .map_err(|_| ImportError::MeshTooLarge)?;
+        let offset =
+            u32::try_from(merged_positions.len()).map_err(|_| ImportError::MeshTooLarge)?;
         let next_vertices = merged_positions
             .len()
             .checked_add(positions.len())
@@ -768,13 +770,13 @@ fn append_gltf_node_occurrences(
     if let Some(mesh) = node.mesh()
         && children.is_empty()
     {
-        let mesh_definition_id = mesh_definition_ids
-            .get(&mesh.index())
-            .ok_or_else(|| ImportError::InvalidModel(format!(
+        let mesh_definition_id = mesh_definition_ids.get(&mesh.index()).ok_or_else(|| {
+            ImportError::InvalidModel(format!(
                 "glTF node {} references missing mesh definition {}",
                 node.index(),
                 mesh.index()
-            )))?;
+            ))
+        })?;
         assembly.occurrences.push(ImportedOccurrence {
             source_id: occurrence_id,
             definition_id: mesh_definition_id.clone(),
@@ -803,13 +805,13 @@ fn append_gltf_node_occurrences(
     });
 
     if let Some(mesh) = node.mesh() {
-        let mesh_definition_id = mesh_definition_ids
-            .get(&mesh.index())
-            .ok_or_else(|| ImportError::InvalidModel(format!(
+        let mesh_definition_id = mesh_definition_ids.get(&mesh.index()).ok_or_else(|| {
+            ImportError::InvalidModel(format!(
                 "glTF node {} references missing mesh definition {}",
                 node.index(),
                 mesh.index()
-            )))?;
+            ))
+        })?;
         let mesh_name = mesh
             .name()
             .map(str::to_owned)
@@ -880,13 +882,7 @@ fn load_gltf_with_assembly(
     }
 
     for root in scene.nodes() {
-        append_gltf_node_occurrences(
-            root,
-            None,
-            "",
-            &mesh_definition_ids,
-            &mut assembly,
-        )?;
+        append_gltf_node_occurrences(root, None, "", &mesh_definition_ids, &mut assembly)?;
     }
 
     if parts.is_empty() {
