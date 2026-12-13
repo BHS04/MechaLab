@@ -68,7 +68,7 @@ A CAD assembly constraint is not automatically a physical joint implementation. 
 ### Integrations own
 - Format-specific parsing and conversion.
 
-The `mecha-import` crate supports OBJ, STL, glTF, GLB and 3MF in the default build, plus opt-in OCCT/XCAF STEP and IGES import on Linux. The XCAF route preserves source hierarchy, definition-local meshes, uniform definition appearance and validated cylindrical surface descriptors; schema v7 stores those descriptors with reusable geometry assets. The descriptors are not joints or proof of mating intent. See [IMPORT_FORMATS.md](../specifications/IMPORT_FORMATS.md).
+The `mecha-import` crate supports OBJ, STL, glTF, GLB and 3MF in the default build, plus opt-in OCCT/XCAF STEP and IGES import on Linux. The XCAF route preserves source hierarchy, definition-local meshes, uniform definition appearance and validated cylindrical surface descriptors; schema v7 stores those descriptors with reusable geometry assets. The descriptors are not joints or proof of mating intent. The application exposes a read-only world-space query and tolerance-bounded coaxial candidate service; these results never create document joints. See [Analytic Geometry Queries](../specifications/ANALYTIC_GEOMETRY_QUERIES.md) and [IMPORT_FORMATS.md](../specifications/IMPORT_FORMATS.md).
 - External process lifecycle.
 - Protocol negotiation.
 - Mapping external identifiers to MechaLab stable IDs.
