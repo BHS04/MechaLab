@@ -6,10 +6,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
 use mecha_domain::{
     AssemblyBody, Component, ComponentKind, JointType, ProjectDocument, ReferenceFrame, Transform,
 };
-use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
 use mecha_kinematics::{
     AssemblyModel, Body as KinematicBody, Joint as KinematicJoint, JointKind, KinematicMode,
     MatingFrameError, MatingFramePose, MatingFrameReport, MatingFrameTolerance, MobilityError,
@@ -972,9 +972,7 @@ mod tests {
             moving_frame.id,
         );
         project.bodies.extend([fixed_body, moving_body.clone()]);
-        project
-            .reference_frames
-            .extend([fixed_frame, moving_frame]);
+        project.reference_frames.extend([fixed_frame, moving_frame]);
         project.joints.push(joint.clone());
 
         let mut session = DocumentSession::new_unsaved(project).expect("valid project");
@@ -1000,15 +998,22 @@ mod tests {
             .iter()
             .find(|component| component.id == moving_component_id)
             .expect("moving component remains");
-        assert_eq!(updated_component.transform, proposal.proposed_component_transform);
+        assert_eq!(
+            updated_component.transform,
+            proposal.proposed_component_transform
+        );
         assert_eq!(session.document().bodies, before.bodies);
         assert_eq!(session.document().reference_frames, before.reference_frames);
         assert_eq!(session.document().joints, before.joints);
         assert_eq!(session.document().geometry_assets, before.geometry_assets);
 
-        session.undo(session.revision()).expect("correction can be undone");
+        session
+            .undo(session.revision())
+            .expect("correction can be undone");
         assert_eq!(session.document(), &before);
-        session.redo(session.revision()).expect("correction can be redone");
+        session
+            .redo(session.revision())
+            .expect("correction can be redone");
         assert_eq!(
             session
                 .document()
@@ -1067,8 +1072,9 @@ mod tests {
 
         let before = session.document().clone();
         let current_revision = session.revision();
-        let error = apply_mating_frame_correction(&mut session, proposal.project_revision, &proposal)
-            .expect_err("a stale preview cannot be applied");
+        let error =
+            apply_mating_frame_correction(&mut session, proposal.project_revision, &proposal)
+                .expect_err("a stale preview cannot be applied");
         assert!(matches!(
             error,
             MatingFrameCorrectionApplyError::Session(SessionError::StaleRevision { .. })
