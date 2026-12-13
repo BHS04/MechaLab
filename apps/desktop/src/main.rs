@@ -1361,7 +1361,32 @@ impl MechaLabApp {
             .spawn(move || {
                 let result =
                     load_project_with_fingerprint(&path).map_err(|error| error.to_string());
-                let _ = task_tx.send(ProjectTaskResult::Opened { path, result });
+                let mut import_recovery = if result.is_ok() {
+                    mecha_project::recover_import_transactions(&path)
+                        .map_err(|error| error.to_string())
+                } else {
+                    Ok(Vec::new())
+                };
+                if let Ok(records) = &mut import_recovery {
+                    let committed_ids: Vec<Uuid> = records
+                        .iter()
+                        .filter(|record| {
+                            record.stage == mecha_project::ImportTransactionStage::Committed
+                        })
+                        .map(|record| record.transaction_id)
+                        .collect();
+                    for transaction_id in committed_ids {
+                        let _ = mecha_project::remove_import_transaction(&path, transaction_id);
+                    }
+                    records.retain(|record| {
+                        record.stage != mecha_project::ImportTransactionStage::Committed
+                    });
+                }
+                let _ = task_tx.send(ProjectTaskResult::Opened {
+                    path,
+                    result,
+                    import_recovery,
+                });
             });
 
         match spawn_result {
@@ -1487,7 +1512,11 @@ impl MechaLabApp {
                         Err(error) => self.status = format!("Geometry import failed: {error}"),
                     }
                 }
-                Ok(ProjectTaskResult::Opened { path, result }) => {
+                Ok(ProjectTaskResult::Opened {
+                    path,
+                    result,
+                    import_recovery,
+                }) => {
                     self.busy = false;
                     match result {
                         Ok((project, manifest_sha256)) => match DocumentSession::new_clean(project)
@@ -1501,7 +1530,29 @@ impl MechaLabApp {
                                 self.staged_asset_objects.clear();
                                 self.pending_document_action = None;
                                 self.show_unsaved_dialog = false;
-                                self.status = format!("Opened project from {}", path.display());
+                                self.import_transactions = import_recovery.unwrap_or_default();
+                                self.show_import_recovery = !self.import_transactions.is_empty();
+                                let interrupted_count = self
+                                    .import_transactions
+                                    .iter()
+                                    .filter(|record| {
+                                        record.stage
+                                            == mecha_project::ImportTransactionStage::Interrupted
+                                    })
+                                    .count();
+                                self.status = if interrupted_count > 0 {
+                                    format!(
+                                        "Opened project from {}. Recovered {interrupted_count} interrupted import(s); source snapshots are preserved.",
+                                        path.display()
+                                    )
+                                } else {
+                                    format!("Opened project from {}", path.display())
+                                };
+                                if let Err(error) = import_recovery {
+                                    self.status.push_str(&format!(
+                                        " Import recovery scan failed: {error}"
+                                    ));
+                                }
                             }
                             Err(error) => {
                                 self.status =
