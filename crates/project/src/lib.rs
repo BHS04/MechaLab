@@ -579,10 +579,7 @@ fn migrate_v6_value(mut value: Value) -> Result<Value, ProjectError> {
                     .to_owned(),
             ));
         }
-        asset.insert(
-            "cylindrical_features".to_owned(),
-            Value::Array(Vec::new()),
-        );
+        asset.insert("cylindrical_features".to_owned(), Value::Array(Vec::new()));
     }
 
     object.insert("schema_version".to_owned(), Value::from(7));
@@ -603,7 +600,9 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         2 => migrate_v6_value(migrate_v5_value(migrate_v4_value(migrate_v3_value(
             migrate_v2_value(value)?,
         )?)?)?)?,
-        3 => migrate_v6_value(migrate_v5_value(migrate_v4_value(migrate_v3_value(value)?)?)?)?,
+        3 => migrate_v6_value(migrate_v5_value(migrate_v4_value(migrate_v3_value(
+            value,
+        )?)?)?)?,
         4 => migrate_v6_value(migrate_v5_value(migrate_v4_value(value)?)?)?,
         5 => migrate_v6_value(migrate_v5_value(value)?)?,
         6 => migrate_v6_value(value)?,
@@ -2205,7 +2204,10 @@ mod tests {
 
         project.geometry_assets[0].cylindrical_features[0].radius_m = 0.005;
         let duplicate = project.geometry_assets[0].cylindrical_features[0].clone();
-        project.geometry_assets[0].cylindrical_features.push(duplicate);
+        project
+            .geometry_assets[0]
+            .cylindrical_features
+            .push(duplicate);
         assert!(matches!(
             validate_project(&project),
             Err(ProjectError::InvalidProject(message))
@@ -2218,11 +2220,7 @@ mod tests {
         let (asset, _) = asset_fixture();
         let asset_id = asset.id;
         let mut project = ProjectDocument::new("Legacy schema v6 asset");
-        let component = Component::imported_part(
-            "Legacy part",
-            asset_id,
-            Transform::identity(),
-        );
+        let component = Component::imported_part("Legacy part", asset_id, Transform::identity());
         let component_id = component.id;
         project.components.push(component);
         project.geometry_assets.push(asset);
@@ -2642,7 +2640,7 @@ mod tests {
             importer: "fixture".to_owned(),
             importer_version: "1".to_owned(),
             warnings: Vec::new(),
-                    cylindrical_features: Vec::new(),
+            cylindrical_features: Vec::new(),
         };
         let mut project = ProjectDocument::new("Streamed Save As source");
         let component = Component::imported_part("Part", asset.id, Transform::identity());
