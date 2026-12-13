@@ -30,6 +30,7 @@ Achievements:
 - [x] Add schema v4 parent-component hierarchy with deterministic migration from schema v3.
 - [x] Add schema v5 source-file length-unit provenance, strict validation, and sequential v1-v4 migration.
 - [x] Add schema v6 per-component uniform sRGBA appearance, strict channel validation, and sequential v1-v5 migration.
+- [x] Add schema v7 definition-local cylindrical analytic features to reusable geometry assets, strict validation, and sequential v1-v6 migration.
 - [x] Add undoable lineage commands and an atomic approved-import transaction that writes source/component mappings with geometry changes.
 - [x] Persist and verify approved source snapshots in the content-addressed sidecar; include them in Save As copying.
 - [x] Add durable manifest-last save journals, cross-process project writer locks, interrupted-save recovery, optimistic manifest fingerprint checks, and conservative sidecar garbage collection with rollback/conflict/stale-writer tests.
@@ -70,6 +71,8 @@ Achievements:
 - [ ] Add DXF, Parasolid, URDF/SDF, and verified native source-application adapters.
 - [x] Preserve STEP and IGES XCAF source hierarchy where present, reusable definitions, distinct occurrence identities, names, local placements, and definition-local mesh geometry through the opt-in native helper; materialize them as parented project components with lineage mappings.
 - [x] Preserve uniform XCAF definition-level surface/generic color as per-component sRGBA display appearance through the opt-in import path and schema v6; Keep/placement-only updates preserve user appearance and geometry replacement is undoable.
+- [x] Persist validated definition-local cylindrical surface descriptors (axis, radius, axial extent) on reusable geometry assets in schema v7; repeated component occurrences share the same analytic geometry metadata.
+- [ ] Add read-only assembly-space cylindrical feature queries and reviewable coaxial/clearance interface candidates; never infer joints automatically from cylinder geometry.
 - [ ] Preserve per-face/edge colors, layer-derived appearance, SHUO instance overrides, visual-material properties/textures, and map supported source mates/constraints through separately validated adapters. Do not infer joints from geometry or labels; see [ADR-0013](docs/architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md) and the [STEP XCAF helper bridge specification](docs/specifications/STEP_XCAF_HELPER_BRIDGE.md).
 - [ ] Create native primitive solids and a real B-rep editing path.
 - [x] Store original source files and normalized triangle meshes as immutable content-addressed sidecar objects.
