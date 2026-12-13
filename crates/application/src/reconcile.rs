@@ -1280,7 +1280,7 @@ fn apply_reconciliation_preview_internal(
             .geometry_assets
             .iter()
             .find(|asset| {
-                same_mesh(&asset) && asset.cylindrical_features == cylindrical_features
+                same_mesh(asset) && asset.cylindrical_features == cylindrical_features
             })
             .or_else(|| {
                 cylindrical_features
@@ -2946,6 +2946,80 @@ mod tests {
                 .iter()
                 .all(|mapping| { mapping.definition_source_id.as_deref() == Some("definition-1") })
         );
+    }
+
+    #[test]
+    fn approved_reconciliation_persists_definition_local_cylindrical_features_once_per_shared_asset() {
+        let empty_project = ProjectDocument::new("Analytic feature import");
+        let (_, import, mut assembly) =
+            fixture(b"cylindrical definition", b"cylindrical source", Transform::identity());
+        assembly.definitions[0].cylindrical_features.push(ImportedCylindricalFeature {
+            source_id: "face:17".to_owned(),
+            axis_origin_m: [0.0, 0.0, 0.012],
+            axis_direction: [0.0, 0.0, 1.0],
+            radius_m: 0.004,
+            axial_extent_m: [0.0, 0.024],
+        });
+        assembly.occurrences.push(ImportedOccurrence {
+            source_id: "occurrence-second".to_owned(),
+            definition_id: "definition-1".to_owned(),
+            name: "Second pin".to_owned(),
+            parent_occurrence_id: None,
+            transform: Transform {
+                position_m: [0.1, 0.0, 0.0],
+                ..Transform::identity()
+            },
+        });
+        let decisions = vec![
+            OccurrenceDecision {
+                occurrence_id: "occurrence-1".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+            OccurrenceDecision {
+                occurrence_id: "occurrence-second".to_owned(),
+                target: ReconciliationTarget::AddAsNew,
+            },
+        ];
+        let reviewed = preview(&empty_project, &import, &assembly, &decisions).unwrap();
+        let mut session = DocumentSession::new_clean(empty_project).unwrap();
+
+        let result = apply_reconciliation_preview_with_lineage(
+            &mut session,
+            0,
+            &import,
+            &assembly,
+            &reviewed,
+            "analytic-pins.step",
+            lineage_approval(Uuid::new_v4(), 50),
+        )
+        .expect("shared definition geometry and analytic metadata should commit atomically");
+
+        assert_eq!(result.added_component_ids.len(), 2);
+        assert_eq!(result.staged_asset_objects.len(), 2);
+        assert_eq!(session.document().components.len(), 2);
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        let first_asset_id = session.document().components[0]
+            .geometry_asset_id
+            .expect("first occurrence geometry");
+        let second_asset_id = session.document().components[1]
+            .geometry_asset_id
+            .expect("second occurrence geometry");
+        assert_eq!(first_asset_id, second_asset_id);
+
+        let asset = &session.document().geometry_assets[0];
+        assert_eq!(asset.id, first_asset_id);
+        assert_eq!(asset.cylindrical_features.len(), 1);
+        assert_eq!(asset.cylindrical_features[0].source_id, "face:17");
+        assert_eq!(
+            asset.cylindrical_features[0].axis_origin_m,
+            [0.0, 0.0, 0.012]
+        );
+        assert_eq!(asset.cylindrical_features[0].radius_m, 0.004);
+        assert_eq!(
+            asset.cylindrical_features[0].axial_extent_m,
+            [0.0, 0.024]
+        );
+        validate_project(session.document()).expect("persisted analytic asset should validate");
     }
 
     #[test]
