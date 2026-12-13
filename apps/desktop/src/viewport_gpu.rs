@@ -273,6 +273,79 @@ impl GpuViewportResources {
             multiview_mask: None,
             cache: None,
         });
+        // R32Uint picking uses the adapter's ordinary format support; no
+        // optional GPU feature is required. Keep CPU picking when unsupported.
+        let pick_format_supported = device
+            .get_texture_format_features(wgpu::TextureFormat::R32Uint)
+            .allowed_usages
+            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let (pick_pipeline, pick_texture, pick_view, pick_readback_buffer) =
+            if pick_format_supported {
+                let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("mechalab-viewport-component-id-pipeline"),
+                    layout: Some(&mesh_pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &mesh_shader,
+                        entry_point: Some("vs_main"),
+                        buffers: &[Some(vertex_layout)],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        strip_index_format: None,
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode: None,
+                        unclipped_depth: false,
+                        polygon_mode: wgpu::PolygonMode::Fill,
+                        conservative: false,
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &mesh_shader,
+                        entry_point: Some("fs_pick"),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::R32Uint,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                });
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("mechalab-viewport-component-id"),
+                    size: wgpu::Extent3d {
+                        width: TARGET_WIDTH,
+                        height: TARGET_HEIGHT,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R32Uint,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let readback = Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("mechalab-viewport-pick-readback"),
+                    size: u64::from(PICK_READBACK_BYTES_PER_ROW),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }));
+                (Some(pipeline), Some(texture), Some(view), Some(readback))
+            } else {
+                (None, None, None, None)
+            };
+
         let instance_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mechalab-viewport-instance-uniforms"),
             size: instance_uniform_size,
@@ -387,6 +460,11 @@ impl GpuViewportResources {
             color_view,
             _depth_texture: depth_texture,
             depth_view,
+            pick_pipeline,
+            _pick_texture: pick_texture,
+            pick_view,
+            pick_readback_buffer,
+            pick_state,
         }
     }
     fn insert_mesh_upload(&mut self, device: &wgpu::Device, upload: &GpuMeshUpload) {
@@ -454,6 +532,7 @@ impl GpuViewportResources {
 
 struct ViewportCallback {
     draw_data: ViewportDrawData,
+    repaint_context: egui::Context,
 }
 
 impl egui_wgpu::CallbackTrait for ViewportCallback {
