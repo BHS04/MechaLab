@@ -128,7 +128,7 @@ Kinematic assistance is a deterministic engineering capability, not an AI featur
 
 ### Layer E — CAD workflow assistance
 
-The first deterministic geometric screening API is implemented in `mecha-kinematics`: it ranks coaxial cylindrical-feature pairs using explicit axis-angle, axis-offset, radius-difference and axial-overlap evidence. It returns a set of possible revolute/prismatic/cylindrical joint kinds without choosing among them. Native XCAF feature extraction and desktop presentation remain separate unfinished integration gates; the current service does not analyze tessellated meshes or mutate projects.
+The first deterministic geometric screening API is implemented in `mecha-kinematics`: it ranks coaxial cylindrical-feature pairs using explicit axis-angle, axis-offset, radius-difference and axial-overlap evidence. It returns a set of possible revolute/prismatic/cylindrical joint kinds without choosing among them. Native XCAF protocol v3 now extracts definition-local cylindrical-face evidence into import staging. Composing nested occurrence transforms, binding descriptors to reconciled project component UUIDs, and desktop presentation remain unfinished integration gates; the current service does not analyze tessellated meshes or mutate projects.
 
 - Explain assembly diagnostics and solver assumptions.
 - Suggest likely missing constraints only as ranked hypotheses with evidence.
