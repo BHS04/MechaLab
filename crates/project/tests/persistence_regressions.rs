@@ -128,8 +128,14 @@ fn v1_manifest_is_not_rewritten_until_a_successful_save() {
 
     save_project(&path, &loaded).expect("save migrated project");
     let saved = fs::read_to_string(&path).expect("read saved current-schema file");
-    assert!(saved.contains(r#""schema_version": 7"#));
-    assert_eq!(load_project(&path).expect("reload schema v7"), loaded);
+    assert!(saved.contains(&format!(
+        r#""schema_version": {}"#,
+        mecha_domain::CURRENT_SCHEMA_VERSION
+    )));
+    assert_eq!(
+        load_project(&path).expect("reload current schema"),
+        loaded
+    );
 }
 
 #[test]
