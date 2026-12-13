@@ -2390,6 +2390,12 @@ pub fn collect_unreferenced_project_assets(
                 .map(|object| object.sha256),
         );
     }
+    // Parser snapshots are not yet referenced by the committed manifest while
+    // an import is running or awaiting approval. Keep them until their import
+    // transaction is explicitly removed.
+    for (_, transaction) in read_import_transactions_locked(path)? {
+        protected.insert(transaction.source_sha256);
+    }
 
     let sha_root = asset_store_path(path).join("sha256");
     let shards = match fs::read_dir(&sha_root) {
