@@ -903,7 +903,9 @@ fn update_nearest_component_hit(
     screen_points: [egui::Pos2; 3],
     vertex_depths: [f64; 3],
 ) {
-    let Some(candidate_depth) = triangle_depth_at_point(pointer, screen_points, vertex_depths) else {
+    let Some(candidate_depth) =
+        triangle_depth_at_point(pointer, screen_points, vertex_depths)
+    else {
         return;
     };
 
@@ -1848,12 +1850,7 @@ mod tests {
         let parent = Component::assembly(
             "Scaled and rotated parent",
             Transform {
-                rotation_xyzw: [
-                    0.0,
-                    0.0,
-                    parent_half_angle.sin(),
-                    parent_half_angle.cos(),
-                ],
+                rotation_xyzw: [0.0, 0.0, parent_half_angle.sin(), parent_half_angle.cos()],
                 scale: [2.0, 3.0, 0.75],
                 ..Transform::identity()
             },
@@ -1861,12 +1858,7 @@ mod tests {
         let child = Component {
             parent_component_id: Some(parent.id),
             transform: Transform {
-                rotation_xyzw: [
-                    0.0,
-                    child_half_angle.sin(),
-                    0.0,
-                    child_half_angle.cos(),
-                ],
+                rotation_xyzw: [0.0, child_half_angle.sin(), 0.0, child_half_angle.cos()],
                 scale: [1.5, 0.8, 2.2],
                 ..Transform::identity()
             },
