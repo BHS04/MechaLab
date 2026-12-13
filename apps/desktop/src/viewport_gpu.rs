@@ -22,6 +22,7 @@ const INSTANCE_UNIFORM_BYTES: u64 = 224;
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct GpuMeshKey {
     pub mesh_sha256: String,
+    pub face_appearance_sha256: String,
     pub display_lod_stride: usize,
 }
 
@@ -366,6 +367,7 @@ impl GpuViewportResources {
             .ok()
             .and_then(|count| count.checked_mul(VERTEX_STRIDE as usize));
         if upload.key.mesh_sha256.len() != 64
+            || upload.key.face_appearance_sha256.len() != 64
             || upload.key.display_lod_stride == 0
             || expected != Some(upload.vertex_bytes.len())
             || upload.vertex_count == 0
@@ -588,10 +590,12 @@ mod tests {
     fn gpu_mesh_cache_key_distinguishes_sampled_display_lods() {
         let full_detail = GpuMeshKey {
             mesh_sha256: "a".repeat(64),
+            face_appearance_sha256: "b".repeat(64),
             display_lod_stride: 1,
         };
         let sampled = GpuMeshKey {
             mesh_sha256: "a".repeat(64),
+            face_appearance_sha256: "b".repeat(64),
             display_lod_stride: 4,
         };
         let same_sample = GpuMeshKey {
@@ -608,7 +612,27 @@ mod tests {
         assert_eq!(cache_keys.len(), 2);
     }
 
-    fn validate_shader(label: &str, source: &str) {
+
+    #[test]
+    fn gpu_mesh_cache_key_distinguishes_face_appearance_metadata() {
+        let default_style = GpuMeshKey {
+            mesh_sha256: "a".repeat(64),
+            face_appearance_sha256: "b".repeat(64),
+            display_lod_stride: 1,
+        };
+        let different_style = GpuMeshKey {
+            face_appearance_sha256: "c".repeat(64),
+            ..default_style.clone()
+        };
+        assert_ne!(default_style, different_style);
+
+        let mut cache_keys = HashSet::new();
+        cache_keys.insert(default_style);
+        cache_keys.insert(different_style);
+        assert_eq!(cache_keys.len(), 2);
+    }
+
+        fn validate_shader(label: &str, source: &str) {
         let module = wgsl::parse_str(source)
             .unwrap_or_else(|error| panic!("{label} WGSL parsing failed: {error}"));
         Validator::new(ValidationFlags::all(), Capabilities::all())
