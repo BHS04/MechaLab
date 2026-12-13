@@ -48,6 +48,7 @@ fn assembly_with_asset() -> (ProjectDocument, Vec<AssetObject>) {
         importer: "test-importer".into(),
         importer_version: "1.0.0".into(),
         warnings: vec!["Test fixture: tessellated representation".into()],
+        cylindrical_features: Vec::new(),
     };
     let component = Component::imported_part("Bracket instance", asset.id, Transform::identity());
     let body = AssemblyBody::new("Bracket body", component.id, true);
