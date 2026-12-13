@@ -13,7 +13,6 @@ use mecha_domain::{
 };
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
-    import_file,
 };
 use mecha_kinematics::{
     AssemblyBranch, FourBarDimensions, FourBarSolution, FourBarSolver, KinematicMode,
@@ -511,69 +510,8 @@ impl MechaLabApp {
         let spawn_result = thread::Builder::new()
             .name("mechalab-model-import".to_owned())
             .spawn(move || {
-                let extension = path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                let result = if extension == "3mf" {
-                    mecha_import::import_3mf_file(&path)
-                        .map(|(import, assembly)| (import, Some(assembly)))
-                        .map_err(|error| error.to_string())
-                } else {
-                    {
-                    #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
-                    {
-                        let is_xcaf = path
-                            .extension()
-                            .and_then(|extension| extension.to_str())
-                            .is_some_and(|extension| {
-                                extension.eq_ignore_ascii_case("step")
-                                    || extension.eq_ignore_ascii_case("stp")
-                                    || extension.eq_ignore_ascii_case("igs")
-                                    || extension.eq_ignore_ascii_case("iges")
-                            });
-                        if is_xcaf {
-                            (|| {
-                                let metadata = std::fs::metadata(&path)
-                                    .map_err(|error| error.to_string())?;
-                                if metadata.len() > mecha_import::MAX_SOURCE_BYTES {
-                                    return Err(format!(
-                                        "CAD source exceeds the {} byte import limit",
-                                        mecha_import::MAX_SOURCE_BYTES
-                                    ));
-                                }
-                                let source_bytes =
-                                    std::fs::read(&path).map_err(|error| error.to_string())?;
-                                let source_file_name = path
-                                    .file_name()
-                                    .and_then(|name| name.to_str())
-                                    .unwrap_or("source.cad");
-                                let (import, assembly) =
-                                    mecha_import::step_xcaf_protocol::import_xcaf_with_bundled_helper(
-                                        &path,
-                                        source_bytes,
-                                        source_file_name,
-                                        Duration::from_secs(120),
-                                        mecha_import::step_xcaf_protocol::StepXcafProtocolLimits::default(),
-                                    )
-                                    .map_err(|error| error.to_string())?;
-                                Ok((import, Some(assembly)))
-                            })()
-                        } else {
-                            import_file(&path, options)
-                                .map(|import| (import, None))
-                                .map_err(|error| error.to_string())
-                        }
-                    }
-                    #[cfg(not(all(feature = "step-xcaf-native-helper", target_os = "linux")))]
-                    {
-                        import_file(&path, options)
-                            .map(|import| (import, None))
-                            .map_err(|error| error.to_string())
-                    }
-                    }
-                };
+                let result = mecha_import::import_file_with_assembly(&path, options)
+                    .map_err(|error| error.to_string());
                 let _ = task_tx.send(ProjectTaskResult::Imported { path, result });
             });
         match spawn_result {
