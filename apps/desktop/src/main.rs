@@ -470,7 +470,9 @@ impl MechaLabApp {
                     .set_title("Import 3D Geometry")
                     .add_filter(
                         "Supported 3D models",
-                        &["step", "stp", "igs", "iges", "3mf", "obj", "stl", "gltf", "glb"],
+                        &[
+                            "step", "stp", "igs", "iges", "3mf", "obj", "stl", "gltf", "glb",
+                        ],
                     );
                 if let Some(directory) = current_file
                     .as_ref()
@@ -608,9 +610,7 @@ impl MechaLabApp {
                 mecha_domain::GeometryFormat::Step | mecha_domain::GeometryFormat::Iges => {
                     "occt-xcaf-label-entry-path"
                 }
-                mecha_domain::GeometryFormat::ThreeMf => {
-                    "3mf-object-and-build-component-path"
-                }
+                mecha_domain::GeometryFormat::ThreeMf => "3mf-object-and-build-component-path",
                 _ => "mechalab-interchange-source-id",
             }
         }

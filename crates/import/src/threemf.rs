@@ -3,10 +3,14 @@
 //! Meshes stay local to reusable 3MF object definitions. Build items and
 //! component references become distinct occurrences with parent-local transforms.
 
-use crate::{ImportError, ImportResult, ImportedAssembly, ImportedDefinition, ImportedDefinitionKind,
-    ImportedOccurrence, ImportedPart, make_part, sha256_hex, MAX_MESH_INDICES,
-    MAX_MESH_VERTICES, MAX_SOURCE_BYTES, IMPORTER_VERSION};
-use mecha_domain::{ComponentAppearance, GeometryFormat, LengthUnit, SourceFileLengthUnit, Transform, UpAxis};
+use crate::{
+    IMPORTER_VERSION, ImportError, ImportResult, ImportedAssembly, ImportedDefinition,
+    ImportedDefinitionKind, ImportedOccurrence, ImportedPart, MAX_MESH_INDICES, MAX_MESH_VERTICES,
+    MAX_SOURCE_BYTES, make_part, sha256_hex,
+};
+use mecha_domain::{
+    ComponentAppearance, GeometryFormat, LengthUnit, SourceFileLengthUnit, Transform, UpAxis,
+};
 use roxmltree::{Document, Node};
 use std::{
     collections::{HashMap, HashSet},
@@ -95,8 +99,9 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
     validate_archive(&mut archive)?;
     let model_path = model_part_path(&mut archive)?;
     let model_bytes = read_archive_entry(&mut archive, &model_path, MAX_MODEL_XML_BYTES)?;
-    let model_text = std::str::from_utf8(&model_bytes)
-        .map_err(|error| ImportError::InvalidModel(format!("3MF model XML is not UTF-8: {error}")))?;
+    let model_text = std::str::from_utf8(&model_bytes).map_err(|error| {
+        ImportError::InvalidModel(format!("3MF model XML is not UTF-8: {error}"))
+    })?;
     let document = Document::parse(model_text)
         .map_err(|error| ImportError::InvalidModel(format!("invalid 3MF model XML: {error}")))?;
     let model = document.root_element();
@@ -130,8 +135,9 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
         ));
     }
 
-    let resources = direct_child(model, "resources")
-        .ok_or_else(|| ImportError::InvalidModel("3MF model has no <resources> element".to_owned()))?;
+    let resources = direct_child(model, "resources").ok_or_else(|| {
+        ImportError::InvalidModel("3MF model has no <resources> element".to_owned())
+    })?;
     let base_materials = parse_base_materials(resources)?;
     let mut objects = HashMap::new();
     let mut object_order = Vec::new();
@@ -298,9 +304,9 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
         definitions,
         occurrences,
     };
-    assembly
-        .validate(parts.len())
-        .map_err(|error| ImportError::InvalidModel(format!("invalid 3MF component graph: {error}")))?;
+    assembly.validate(parts.len()).map_err(|error| {
+        ImportError::InvalidModel(format!("invalid 3MF component graph: {error}"))
+    })?;
 
     let import = ImportResult {
         format: GeometryFormat::ThreeMf,
@@ -329,9 +335,9 @@ fn validate_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), I
     let mut total = 0_u64;
     let mut names = HashSet::with_capacity(archive.len());
     for index in 0..archive.len() {
-        let entry = archive
-            .by_index(index)
-            .map_err(|error| ImportError::InvalidModel(format!("invalid 3MF ZIP entry: {error}")))?;
+        let entry = archive.by_index(index).map_err(|error| {
+            ImportError::InvalidModel(format!("invalid 3MF ZIP entry: {error}"))
+        })?;
         let name = entry.name();
         if !safe_package_path(name) {
             return Err(ImportError::InvalidModel(format!(
@@ -365,18 +371,17 @@ fn safe_package_path(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('/')
         && !name.contains('\\')
-        && Path::new(name).components().all(|component| {
-            matches!(component, Component::Normal(_) | Component::CurDir)
-        })
+        && Path::new(name)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
         && !name.split('/').any(|segment| segment == "..")
 }
 
-fn model_part_path<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-) -> Result<String, ImportError> {
+fn model_part_path<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<String, ImportError> {
     let relationships = read_archive_entry(archive, "_rels/.rels", MAX_RELATIONSHIPS_XML_BYTES)?;
-    let text = std::str::from_utf8(&relationships)
-        .map_err(|error| ImportError::InvalidModel(format!("3MF relationships are not UTF-8: {error}")))?;
+    let text = std::str::from_utf8(&relationships).map_err(|error| {
+        ImportError::InvalidModel(format!("3MF relationships are not UTF-8: {error}"))
+    })?;
     let document = Document::parse(text).map_err(|error| {
         ImportError::InvalidModel(format!("invalid 3MF package relationships: {error}"))
     })?;
@@ -414,18 +419,18 @@ fn read_archive_entry<R: Read + Seek>(
     name: &str,
     limit: u64,
 ) -> Result<Vec<u8>, ImportError> {
-    let file = archive
-        .by_name(name)
-        .map_err(|error| ImportError::InvalidModel(format!("3MF package is missing {name}: {error}")))?;
+    let file = archive.by_name(name).map_err(|error| {
+        ImportError::InvalidModel(format!("3MF package is missing {name}: {error}"))
+    })?;
     let expected_size = file.size();
     if expected_size > limit {
         return Err(ImportError::MeshTooLarge);
     }
     let mut reader = file.take(limit.saturating_add(1));
     let mut bytes = Vec::with_capacity(expected_size as usize);
-    reader
-        .read_to_end(&mut bytes)
-        .map_err(|error| ImportError::InvalidModel(format!("cannot read 3MF part {name}: {error}")))?;
+    reader.read_to_end(&mut bytes).map_err(|error| {
+        ImportError::InvalidModel(format!("cannot read 3MF part {name}: {error}"))
+    })?;
     if bytes.len() as u64 != expected_size || bytes.len() as u64 > limit {
         return Err(ImportError::InvalidModel(format!(
             "3MF part {name} did not match its declared ZIP size"
@@ -472,18 +477,18 @@ fn parse_unit(value: &str) -> Result<Unit, ImportError> {
     }
 }
 
-fn parse_base_materials(
-    resources: Node<'_, '_>,
-) -> Result<BaseMaterialMap, ImportError> {
+fn parse_base_materials(resources: Node<'_, '_>) -> Result<BaseMaterialMap, ImportError> {
     let mut map = HashMap::new();
-    for resource in resources.children().filter(|node| {
-        node.is_element() && node.tag_name().name() == "basematerials"
-    }) {
+    for resource in resources
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "basematerials")
+    {
         let id = required_attribute(resource, "id", "3MF basematerials")?.to_owned();
         let mut colors = Vec::new();
-        for base in resource.children().filter(|node| {
-            node.is_element() && node.tag_name().name() == "base"
-        }) {
+        for base in resource
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "base")
+        {
             let value = required_attribute(base, "displaycolor", "3MF base material")?;
             colors.push(parse_color(value)?);
         }
@@ -546,12 +551,14 @@ fn parse_object(
     if let Some(mesh_node) = mesh_node {
         let vertices_node = direct_child(mesh_node, "vertices")
             .ok_or_else(|| ImportError::InvalidModel(format!("3MF object {id} has no vertices")))?;
-        let triangles_node = direct_child(mesh_node, "triangles")
-            .ok_or_else(|| ImportError::InvalidModel(format!("3MF object {id} has no triangles")))?;
+        let triangles_node = direct_child(mesh_node, "triangles").ok_or_else(|| {
+            ImportError::InvalidModel(format!("3MF object {id} has no triangles"))
+        })?;
         let mut positions = Vec::new();
-        for vertex in vertices_node.children().filter(|child| {
-            child.is_element() && child.tag_name().name() == "vertex"
-        }) {
+        for vertex in vertices_node
+            .children()
+            .filter(|child| child.is_element() && child.tag_name().name() == "vertex")
+        {
             if positions.len() >= MAX_MESH_VERTICES {
                 return Err(ImportError::MeshTooLarge);
             }
@@ -598,11 +605,11 @@ fn parse_object(
         })
     } else if let Some(components_node) = components_node {
         let mut components = Vec::new();
-        for component in components_node.children().filter(|child| {
-            child.is_element() && child.tag_name().name() == "component"
-        }) {
-            let object_id =
-                required_attribute(component, "objectid", "3MF component")?.to_owned();
+        for component in components_node
+            .children()
+            .filter(|child| child.is_element() && child.tag_name().name() == "component")
+        {
+            let object_id = required_attribute(component, "objectid", "3MF component")?.to_owned();
             validate_identifier(&object_id, "component object ID")?;
             let component_index = components.len();
             let transform = parse_transform(component.attribute("transform"), meters_per_unit)?;
@@ -719,17 +726,11 @@ fn mark_reachable(
         )));
     }
     if reachable.insert(object_id.to_owned()) {
-        let object = objects.get(object_id).ok_or_else(|| {
-            ImportError::InvalidModel(format!("missing 3MF object {object_id}"))
-        })?;
+        let object = objects
+            .get(object_id)
+            .ok_or_else(|| ImportError::InvalidModel(format!("missing 3MF object {object_id}")))?;
         for component in &object.components {
-            mark_reachable(
-                &component.object_id,
-                objects,
-                reachable,
-                active,
-                depth + 1,
-            )?;
+            mark_reachable(&component.object_id, objects, reachable, active, depth + 1)?;
         }
     }
     active.remove(object_id);
@@ -823,7 +824,10 @@ fn parse_transform(value: Option<&str>, meters_per_unit: f64) -> Result<Transfor
     let sx = vector_length(column_x);
     let sy = vector_length(column_y);
     let sz = vector_length(column_z);
-    if [sx, sy, sz].iter().any(|scale| !scale.is_finite() || *scale <= 1.0e-12) {
+    if [sx, sy, sz]
+        .iter()
+        .any(|scale| !scale.is_finite() || *scale <= 1.0e-12)
+    {
         return Err(ImportError::InvalidModel(
             "3MF transform has a singular or near-singular scale".to_owned(),
         ));
@@ -923,11 +927,7 @@ fn quaternion_from_rotation(matrix: [[f64; 3]; 3]) -> Result<[f64; 4], ImportErr
     Ok([x / norm, y / norm, z / norm, w / norm])
 }
 
-fn parse_f32_attribute(
-    node: Node<'_, '_>,
-    name: &str,
-    context: &str,
-) -> Result<f32, ImportError> {
+fn parse_f32_attribute(node: Node<'_, '_>, name: &str, context: &str) -> Result<f32, ImportError> {
     let value = required_attribute(node, name, context)?;
     let parsed = value
         .parse::<f32>()
@@ -940,11 +940,7 @@ fn parse_f32_attribute(
     Ok(parsed)
 }
 
-fn parse_u32_attribute(
-    node: Node<'_, '_>,
-    name: &str,
-    context: &str,
-) -> Result<u32, ImportError> {
+fn parse_u32_attribute(node: Node<'_, '_>, name: &str, context: &str) -> Result<u32, ImportError> {
     required_attribute(node, name, context)?
         .parse::<u32>()
         .map_err(|error| ImportError::InvalidModel(format!("invalid {context} {name}: {error}")))
@@ -1009,7 +1005,10 @@ mod tests {
 
     fn write_temp(bytes: &[u8]) -> std::path::PathBuf {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
             "mechalab-threemf-{}-{nonce}-{id}.3mf",
@@ -1080,7 +1079,12 @@ mod tests {
         assert_eq!(gear.geometry_part_index, Some(0));
         assert_eq!(
             gear.appearance.unwrap().base_color_srgba,
-            [0x33 as f32 / 255.0, 0x66 as f32 / 255.0, 0x99 as f32 / 255.0, 1.0]
+            [
+                0x33 as f32 / 255.0,
+                0x66 as f32 / 255.0,
+                0x99 as f32 / 255.0,
+                1.0
+            ]
         );
 
         let root = assembly
@@ -1206,7 +1210,8 @@ mod tests {
                 "<triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\" pid=\"5\" p1=\"0\"/></triangles>",
                 "<triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\" pid=\"5\" p1=\"0\"/><triangle v1=\"0\" v2=\"2\" v3=\"1\" pid=\"5\" p1=\"1\"/></triangles>",
             );
-        let (import, assembly) = import_model(&model).expect("varied 3MF colors should still import");
+        let (import, assembly) =
+            import_model(&model).expect("varied 3MF colors should still import");
         let gear = assembly
             .definitions
             .iter()
