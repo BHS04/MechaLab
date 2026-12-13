@@ -23,6 +23,8 @@ const MAX_RELATIONSHIPS_XML_BYTES: u64 = 1024 * 1024;
 const MAX_OBJECTS: usize = 250_000;
 const MAX_OCCURRENCES: usize = 500_000;
 const MAX_HIERARCHY_DEPTH: usize = 512;
+const MAX_ID_BYTES: usize = 4096;
+const MAX_NAME_BYTES: usize = 4096;
 
 #[derive(Clone, Copy)]
 struct Unit {
@@ -181,6 +183,10 @@ pub fn import_3mf_file(path: &Path) -> Result<(ImportResult, ImportedAssembly), 
         .filter(|node| node.is_element() && node.tag_name().name() == "item")
     {
         let object_id = required_attribute(node, "objectid", "3MF build item")?.to_owned();
+        validate_identifier(&object_id, "build item object ID")?;
+        if let Some(part_number) = node.attribute("partnumber") {
+            validate_display_name(part_number, "build item part number")?;
+        }
         if !objects.contains_key(&object_id) {
             return Err(ImportError::InvalidModel(format!(
                 "3MF build item references missing object {object_id}"
@@ -515,11 +521,13 @@ fn parse_object(
     materials: &BaseMaterialMap,
 ) -> Result<ObjectRecord, ImportError> {
     let id = required_attribute(node, "id", "3MF object")?.to_owned();
+    validate_identifier(&id, "object ID")?;
     let name = node
         .attribute("name")
         .filter(|name| !name.trim().is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| format!("3MF object {id}"));
+    validate_display_name(&name, "object name")?;
     let object_type = node.attribute("type").unwrap_or("model");
     if object_type != "model" {
         return Err(ImportError::InvalidModel(format!(
@@ -595,6 +603,7 @@ fn parse_object(
         }) {
             let object_id =
                 required_attribute(component, "objectid", "3MF component")?.to_owned();
+            validate_identifier(&object_id, "component object ID")?;
             let component_index = components.len();
             let transform = parse_transform(component.attribute("transform"), meters_per_unit)?;
             components.push(ComponentRef {
@@ -941,11 +950,29 @@ fn parse_u32_attribute(
         .map_err(|error| ImportError::InvalidModel(format!("invalid {context} {name}: {error}")))
 }
 
-fn required_attribute<'a>(
-    node: Node<'a, 'a>,
+fn validate_identifier(value: &str, context: &str) -> Result<(), ImportError> {
+    if value.trim().is_empty() || value.len() > MAX_ID_BYTES {
+        return Err(ImportError::InvalidModel(format!(
+            "3MF {context} is empty or exceeds {MAX_ID_BYTES} UTF-8 bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_display_name(value: &str, context: &str) -> Result<(), ImportError> {
+    if value.len() > MAX_NAME_BYTES {
+        return Err(ImportError::InvalidModel(format!(
+            "3MF {context} exceeds {MAX_NAME_BYTES} UTF-8 bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn required_attribute<'a, 'input>(
+    node: Node<'a, 'input>,
     name: &str,
     context: &str,
-) -> Result<&'a str, ImportError> {
+) -> Result<&'input str, ImportError> {
     node.attribute(name).ok_or_else(|| {
         ImportError::InvalidModel(format!("{context} is missing required {name} attribute"))
     })
