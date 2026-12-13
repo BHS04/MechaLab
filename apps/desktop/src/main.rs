@@ -2,7 +2,8 @@ use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval, OccurrenceDecision,
     ReconciliationAction, ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
-    ReconciliationTolerance, apply_reconciliation_preview_with_lineage,
+    ReconciliationTolerance, analyze_project_mobility, apply_reconciliation_preview_with_lineage,
+    validate_project_mating_frames,
     build_import_detachment_preview, build_reconciliation_preview,
 };
 use mecha_domain::{
@@ -14,8 +15,8 @@ use mecha_import::{
     import_file,
 };
 use mecha_kinematics::{
-    AssemblyBranch, AssemblyModel, Body, FourBarDimensions, FourBarSolution, FourBarSolver, Joint,
-    JointKind, KinematicMode, analyze_mobility,
+    AssemblyBranch, FourBarDimensions, FourBarSolution, FourBarSolver, KinematicMode,
+    MatingFrameTolerance,
 };
 use mecha_project::{
     AssetObject, ManifestExpectation, load_project_with_fingerprint, manifest_expectation,
@@ -112,6 +113,8 @@ struct MechaLabApp {
     assembly_joint_frame_b: Option<Uuid>,
     assembly_joint_type: JointType,
     assembly_mode: KinematicMode,
+    assembly_frame_translation_tolerance_mm: f64,
+    assembly_frame_angle_tolerance_deg: f64,
 }
 
 impl Default for MechaLabApp {
@@ -155,6 +158,8 @@ impl Default for MechaLabApp {
             assembly_joint_frame_b: None,
             assembly_joint_type: JointType::Revolute,
             assembly_mode: KinematicMode::Spatial,
+            assembly_frame_translation_tolerance_mm: 0.1,
+            assembly_frame_angle_tolerance_deg: 1.0,
         }
     }
 }
@@ -1711,10 +1716,11 @@ impl MechaLabApp {
 
         // Clone the current assembly data so the window can safely update
         // workbench controls and then dispatch commands after drawing.
-        let components = self.session.document().components.clone();
-        let bodies = self.session.document().bodies.clone();
-        let frames = self.session.document().reference_frames.clone();
-        let joints = self.session.document().joints.clone();
+        let document = self.session.document().clone();
+        let components = document.components.clone();
+        let bodies = document.bodies.clone();
+        let frames = document.reference_frames.clone();
+        let joints = document.joints.clone();
         let mut create_body = None;
         let mut set_ground = None;
         let mut create_frame = None;
@@ -1958,27 +1964,7 @@ impl MechaLabApp {
                 if bodies.is_empty() {
                     ui.weak("No rigid bodies are defined in this project.");
                 } else {
-                    let solver_bodies = bodies.iter().map(|body| Body {
-                        id: body.id,
-                        name: body.name.clone(),
-                        grounded: body.grounded,
-                    }).collect();
-                    let solver_joints = joints.iter().map(|joint| Joint {
-                        id: joint.id,
-                        name: joint.name.clone(),
-                        body_a: joint.body_a_id,
-                        body_b: joint.body_b_id,
-                        kind: match joint.kind {
-                            JointType::Fixed => JointKind::Fixed,
-                            JointType::Revolute => JointKind::Revolute,
-                            JointType::Prismatic => JointKind::Prismatic,
-                            JointType::Cylindrical => JointKind::Cylindrical,
-                            JointType::Universal => JointKind::Universal,
-                            JointType::Spherical => JointKind::Spherical,
-                        },
-                    }).collect();
-                    let model = AssemblyModel::new(self.assembly_mode, solver_bodies, solver_joints);
-                    match analyze_mobility(&model) {
+                    match analyze_project_mobility(&document, self.assembly_mode) {
                         Ok(report) => {
                             ui.strong(format!(
                                 "Nominal mobility: {} DOF ({:?})",
@@ -1986,9 +1972,15 @@ impl MechaLabApp {
                                 report.classification
                             ));
                             for id in report.disconnected_body_ids {
-                                let name = bodies.iter().find(|body| body.id == id)
-                                    .map(|body| body.name.as_str()).unwrap_or("Unknown body");
-                                ui.colored_label(Color32::YELLOW, format!("Disconnected from ground: {name}"));
+                                let name = bodies
+                                    .iter()
+                                    .find(|body| body.id == id)
+                                    .map(|body| body.name.as_str())
+                                    .unwrap_or("Unknown body");
+                                ui.colored_label(
+                                    Color32::YELLOW,
+                                    format!("Disconnected from ground: {name}"),
+                                );
                             }
                             if report.nominal_mobility > 0 {
                                 ui.weak("Remaining nominal mobility may be intentional or may indicate missing constraints.");
@@ -2001,8 +1993,74 @@ impl MechaLabApp {
                         }
                     }
                 }
+
                 ui.separator();
-                ui.weak("Mobility uses a topology-based estimate. It does not yet solve 3D joint-frame coincidence, loop closure, or motion.");
+                ui.heading("Mating-frame compatibility");
+                ui.horizontal(|ui| {
+                    ui.label("Translation tolerance");
+                    ui.add(
+                        egui::DragValue::new(&mut self.assembly_frame_translation_tolerance_mm)
+                            .range(0.0..=1000.0)
+                            .speed(0.01)
+                            .suffix(" mm"),
+                    );
+                    ui.label("Angular tolerance");
+                    ui.add(
+                        egui::DragValue::new(&mut self.assembly_frame_angle_tolerance_deg)
+                            .range(0.0..=180.0)
+                            .speed(0.1)
+                            .suffix("°"),
+                    );
+                });
+                let mating_tolerance = MatingFrameTolerance::new(
+                    self.assembly_frame_translation_tolerance_mm * 0.001,
+                    self.assembly_frame_angle_tolerance_deg.to_radians(),
+                );
+                match validate_project_mating_frames(&document, mating_tolerance) {
+                    Ok(reports) if reports.is_empty() => {
+                        ui.weak("No joints are defined yet. Add mating frames and joints to validate compatibility.");
+                    }
+                    Ok(reports) => {
+                        for item in reports {
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.strong(&item.joint_name);
+                                    if item.report.is_compatible() {
+                                        ui.colored_label(Color32::LIGHT_GREEN, "Compatible");
+                                    } else {
+                                        ui.colored_label(Color32::YELLOW, "Needs adjustment");
+                                    }
+                                });
+                                ui.small(format!(
+                                    "Origin/allowed-translation residual: {:.4} mm",
+                                    item.report.translation_residual_m * 1000.0
+                                ));
+                                if let Some(angle) = item.report.orientation_residual_rad {
+                                    ui.small(format!(
+                                        "Orientation residual: {:.4}°",
+                                        angle.to_degrees()
+                                    ));
+                                }
+                                if let Some(angle) = item.report.axis_residual_rad {
+                                    ui.small(format!(
+                                        "Axis residual: {:.4}°",
+                                        angle.to_degrees()
+                                    ));
+                                }
+                                if let Some(offset) = item.report.translation_along_axis_m {
+                                    ui.small(format!(
+                                        "Permitted axial separation: {:.4} mm",
+                                        offset * 1000.0
+                                    ));
+                                }
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        ui.colored_label(Color32::LIGHT_RED, error.to_string());
+                    }
+                }
+                ui.weak("These are read-only geometric checks. No component or mating frame is automatically moved.");
             });
 
         if let Some(component_id) = create_body {
