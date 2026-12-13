@@ -393,11 +393,7 @@ impl MechaLabApp {
         }
     }
 
-    fn start_save_worker(
-        &mut self,
-        path: PathBuf,
-        expected_manifest: ManifestExpectation,
-    ) {
+    fn start_save_worker(&mut self, path: PathBuf, expected_manifest: ManifestExpectation) {
         let path = match normalize_project_path(path) {
             Ok(path) => path,
             Err(error) => {
@@ -1224,7 +1220,8 @@ impl MechaLabApp {
         let spawn_result = thread::Builder::new()
             .name("mechalab-project-open".to_owned())
             .spawn(move || {
-                let result = load_project_with_fingerprint(&path).map_err(|error| error.to_string());
+                let result =
+                    load_project_with_fingerprint(&path).map_err(|error| error.to_string());
                 let _ = task_tx.send(ProjectTaskResult::Opened { path, result });
             });
 
@@ -1350,7 +1347,8 @@ impl MechaLabApp {
                 Ok(ProjectTaskResult::Opened { path, result }) => {
                     self.busy = false;
                     match result {
-                        Ok((project, manifest_sha256)) => match DocumentSession::new_clean(project) {
+                        Ok((project, manifest_sha256)) => match DocumentSession::new_clean(project)
+                        {
                             Ok(session) => {
                                 self.project_name_input = session.document().name.clone();
                                 self.selected_component = None;
