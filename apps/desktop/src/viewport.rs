@@ -472,11 +472,11 @@ fn draw_internal(
     let mut bounds_max = [f64::NEG_INFINITY; 2];
     let mut bounds_depth_min = f64::INFINITY;
     let mut bounds_depth_max = f64::NEG_INFINITY;
-    let mut gpu_mesh_uploads = Vec::new();
-    let mut gpu_uploaded_meshes = HashSet::new();
+    let mut gpu_mesh_sources: HashMap<GpuMeshKey, &ViewportMesh> = HashMap::new();
     let mut gpu_instances = Vec::new();
+    let mut gpu_instance_bounds = Vec::new();
+    let mut gpu_instance_triangle_counts = Vec::new();
     let mut gpu_triangle_count = 0usize;
-    let mut gpu_triangle_budget = MAX_VIEWPORT_TRIANGLES_PER_FRAME;
     let mut remaining_budget = MAX_VIEWPORT_TRIANGLES_PER_FRAME;
 
     for component in &project.components {
@@ -499,7 +499,6 @@ fn draw_internal(
 
         if let Some(gpu) = gpu {
             if mesh.triangle_count() == 0
-                || mesh.triangle_count() > gpu_triangle_budget
                 || gpu_instances.len() >= crate::viewport_gpu::MAX_GPU_VIEWPORT_INSTANCES
             {
                 continue;
@@ -508,27 +507,18 @@ fn draw_internal(
                 continue;
             };
 
-            let camera_bounds = if retain_cpu_triangles {
-                None
-            } else {
+            let Some(camera_bounds) =
                 component_camera_bounds(mesh, component, &component_map, basis)
-            };
-            if !retain_cpu_triangles && camera_bounds.is_none() {
+            else {
                 continue;
-            }
+            };
 
             let mesh_key = GpuMeshKey {
                 mesh_sha256: asset.mesh_sha256.clone(),
                 face_appearance_sha256: mesh.face_appearance_sha256.clone(),
                 display_lod_stride: mesh.display_lod_stride,
             };
-            let mesh_is_resident = gpu.is_mesh_resident(&mesh_key);
-            if !mesh_is_resident && gpu_uploaded_meshes.insert(mesh_key.clone()) {
-                let Some(upload) = mesh.to_gpu_upload(mesh_key.clone()) else {
-                    continue;
-                };
-                gpu_mesh_uploads.push(upload);
-            }
+            gpu_mesh_sources.entry(mesh_key.clone()).or_insert(mesh);
 
             let appearance_override_srgba = component
                 .appearance
@@ -542,16 +532,17 @@ fn draw_internal(
                 has_appearance_override: component.appearance.is_some(),
                 selected: *selected_component == Some(component.id),
             });
-            gpu_triangle_count = gpu_triangle_count.saturating_add(mesh.triangle_count());
-            gpu_triangle_budget -= mesh.triangle_count();
+            gpu_instance_bounds.push(camera_bounds);
+            gpu_instance_triangle_counts.push(mesh.triangle_count());
 
-            if let Some(camera_bounds) = camera_bounds {
-                for axis in 0..2 {
-                    bounds_min[axis] = bounds_min[axis].min(camera_bounds.min[axis]);
-                    bounds_max[axis] = bounds_max[axis].max(camera_bounds.max[axis]);
-                }
-                bounds_depth_min = bounds_depth_min.min(camera_bounds.depth_min);
-                bounds_depth_max = bounds_depth_max.max(camera_bounds.depth_max);
+            for axis in 0..2 {
+                bounds_min[axis] = bounds_min[axis].min(camera_bounds.min[axis]);
+                bounds_max[axis] = bounds_max[axis].max(camera_bounds.max[axis]);
+            }
+            bounds_depth_min = bounds_depth_min.min(camera_bounds.depth_min);
+            bounds_depth_max = bounds_depth_max.max(camera_bounds.depth_max);
+
+            if !retain_cpu_triangles {
                 continue;
             }
         }
@@ -665,26 +656,73 @@ fn draw_internal(
     }
 
     if let Some(gpu) = gpu {
-        let view_projection = camera_view_projection(
-            basis,
-            center,
-            bounds_depth_min,
-            bounds_depth_max,
-            rect,
-            screen_center,
-            scale,
-        );
-        gpu.add_callback(
-            &painter,
-            rect,
-            ViewportDrawData {
-                mesh_uploads: gpu_mesh_uploads,
-                instances: gpu_instances,
-                view_projection,
-            },
-        );
-        // Keep the XYZ triad as a lightweight egui overlay; grid depth
-        // and scene visibility are now handled by the GPU pass itself.
+        let mut visible_instances = Vec::new();
+        for ((instance, camera_bounds), triangle_count) in gpu_instances
+            .into_iter()
+            .zip(gpu_instance_bounds)
+            .zip(gpu_instance_triangle_counts)
+        {
+            if !camera_bounds_intersects_viewport(
+                camera_bounds,
+                center,
+                scale,
+                screen_center,
+                rect,
+            ) || gpu_triangle_count.saturating_add(triangle_count)
+                > MAX_VIEWPORT_TRIANGLES_PER_FRAME
+            {
+                continue;
+            }
+            gpu_triangle_count += triangle_count;
+            visible_instances.push(instance);
+        }
+
+        let mut gpu_mesh_uploads = Vec::new();
+        let mut uploaded_meshes = HashSet::new();
+        let mut available_meshes = HashSet::new();
+        for instance in &visible_instances {
+            if gpu.is_mesh_resident(&instance.key) {
+                available_meshes.insert(instance.key.clone());
+            } else if uploaded_meshes.insert(instance.key.clone())
+                && let Some(mesh) = gpu_mesh_sources.get(&instance.key)
+                && let Some(upload) = mesh.to_gpu_upload(instance.key.clone())
+            {
+                gpu_mesh_uploads.push(upload);
+                available_meshes.insert(instance.key.clone());
+            }
+        }
+        visible_instances.retain(|instance| available_meshes.contains(&instance.key));
+
+        if visible_instances.is_empty() {
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "No geometry intersects the current view",
+                FontId::proportional(14.0),
+                Color32::from_gray(165),
+            );
+        } else {
+            let view_projection = camera_view_projection(
+                basis,
+                center,
+                bounds_depth_min,
+                bounds_depth_max,
+                rect,
+                screen_center,
+                scale,
+            );
+            gpu.add_callback(
+                &painter,
+                rect,
+                ViewportDrawData {
+                    mesh_uploads: gpu_mesh_uploads,
+                    instances: visible_instances,
+                    view_projection,
+                },
+            );
+        }
+        // Keep the XYZ triad as a lightweight egui overlay; grid and
+        // scene visibility are handled by the depth-tested GPU pass.
         draw_axes(&painter, basis, center, scale, screen_center);
     } else {
         let mut render_mesh = egui::epaint::Mesh::default();
@@ -1054,6 +1092,24 @@ fn component_world_matrices(
         model: to_f32(model)?,
         normal: to_f32(normal)?,
     })
+}
+
+fn camera_bounds_intersects_viewport(
+    bounds: CameraSpaceBounds,
+    center: [f64; 2],
+    pixels_per_unit: f32,
+    screen_center: egui::Pos2,
+    rect: egui::Rect,
+) -> bool {
+    let min_x = screen_center.x + (bounds.min[0] - center[0]) as f32 * pixels_per_unit;
+    let max_x = screen_center.x + (bounds.max[0] - center[0]) as f32 * pixels_per_unit;
+    let min_y = screen_center.y - (bounds.max[1] - center[1]) as f32 * pixels_per_unit;
+    let max_y = screen_center.y - (bounds.min[1] - center[1]) as f32 * pixels_per_unit;
+
+    max_x >= rect.left()
+        && min_x <= rect.right()
+        && max_y >= rect.top()
+        && min_y <= rect.bottom()
 }
 
 fn component_camera_bounds(
@@ -1481,6 +1537,56 @@ mod tests {
         };
         let components = HashMap::from([(component.id, &component)]);
         assert!(component_world_matrices(&component, &components).is_none());
+    }
+
+    #[test]
+    fn camera_bounds_culling_keeps_intersecting_boxes_and_rejects_offscreen_boxes() {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            Vec2::new(100.0, 100.0),
+        );
+        let center = [0.0, 0.0];
+        let screen_center = rect.center();
+        let intersects = CameraSpaceBounds {
+            min: [-0.5, -0.5],
+            max: [0.5, 0.5],
+            depth_min: -1.0,
+            depth_max: 1.0,
+        };
+        let partial = CameraSpaceBounds {
+            min: [4.5, -0.5],
+            max: [5.5, 0.5],
+            depth_min: -1.0,
+            depth_max: 1.0,
+        };
+        let outside = CameraSpaceBounds {
+            min: [8.0, 8.0],
+            max: [9.0, 9.0],
+            depth_min: -1.0,
+            depth_max: 1.0,
+        };
+
+        assert!(camera_bounds_intersects_viewport(
+            intersects,
+            center,
+            10.0,
+            screen_center,
+            rect,
+        ));
+        assert!(camera_bounds_intersects_viewport(
+            partial,
+            center,
+            10.0,
+            screen_center,
+            rect,
+        ));
+        assert!(!camera_bounds_intersects_viewport(
+            outside,
+            center,
+            10.0,
+            screen_center,
+            rect,
+        ));
     }
 
     #[test]
