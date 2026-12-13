@@ -804,11 +804,14 @@ fn draw_internal(
                 Color32::from_gray(165),
             );
         } else {
+            let (grid_vertex_bytes, grid_vertex_count) =
+                gpu_grid_vertex_data(world_extent, rect, scale);
+            let grid_plane_depth = dot([0.0, 0.0, 0.0], basis.view);
             let view_projection = camera_view_projection(
                 basis,
                 center,
-                bounds_depth_min,
-                bounds_depth_max,
+                bounds_depth_min.min(grid_plane_depth),
+                bounds_depth_max.max(grid_plane_depth),
                 rect,
                 screen_center,
                 scale,
@@ -820,6 +823,8 @@ fn draw_internal(
                     mesh_uploads: gpu_mesh_uploads,
                     instances: visible_instances,
                     view_projection,
+                    grid_vertex_bytes,
+                    grid_vertex_count,
                     pick_request,
                 },
             );
@@ -1059,15 +1064,7 @@ fn project_camera_point(point: [f64; 3], basis: CameraBasis) -> [f64; 3] {
     ]
 }
 
-fn draw_grid(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    basis: CameraBasis,
-    center: [f64; 2],
-    extent: f64,
-    pixels_per_unit: f32,
-    screen_center: egui::Pos2,
-) {
+fn grid_spacing(extent: f64, rect: egui::Rect, pixels_per_unit: f32) -> (f64, i32) {
     let desired_step = (extent / 12.0).max(0.001);
     let magnitude = 10.0_f64.powf(desired_step.log10().floor());
     let normalized = desired_step / magnitude;
@@ -1079,7 +1076,54 @@ fn draw_grid(
         magnitude * 5.0
     };
     let world_span = (rect.width().max(rect.height()) / pixels_per_unit.max(0.001)) as f64;
-    let line_count = (world_span / step).ceil().clamp(2.0, 100.0) as i32;
+    (step, (world_span / step).ceil().clamp(2.0, 100.0) as i32)
+}
+
+fn gpu_grid_vertex_data(
+    extent: f64,
+    rect: egui::Rect,
+    pixels_per_unit: f32,
+) -> (Vec<u8>, u32) {
+    let (step, line_count) = grid_spacing(extent, rect, pixels_per_unit);
+    let vertex_count = ((line_count * 2 + 1) * 4) as u32;
+    let mut bytes = Vec::with_capacity(vertex_count as usize * 40);
+    let half = step * f64::from(line_count);
+    let gray = 35.0_f32 / 255.0;
+    let color = [gray, gray, gray, 1.0];
+
+    let mut append_vertex = |point: [f64; 3]| {
+        for coordinate in point {
+            bytes.extend_from_slice(&(coordinate as f32).to_le_bytes());
+        }
+        for coordinate in [0.0_f32, 0.0, 1.0] {
+            bytes.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        for channel in color {
+            bytes.extend_from_slice(&channel.to_le_bytes());
+        }
+    };
+
+    for index in -line_count..=line_count {
+        let coordinate = f64::from(index) * step;
+        append_vertex([coordinate, -half, 0.0]);
+        append_vertex([coordinate, half, 0.0]);
+        append_vertex([-half, coordinate, 0.0]);
+        append_vertex([half, coordinate, 0.0]);
+    }
+
+    (bytes, vertex_count)
+}
+
+fn draw_grid(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    basis: CameraBasis,
+    center: [f64; 2],
+    extent: f64,
+    pixels_per_unit: f32,
+    screen_center: egui::Pos2,
+) {
+    let (step, line_count) = grid_spacing(extent, rect, pixels_per_unit);
     let stroke = Stroke::new(1.0, Color32::from_gray(35));
     let grid_point = |x: f64, y: f64| {
         let screen = [dot([x, y, 0.0], basis.right), dot([x, y, 0.0], basis.up)];
@@ -1401,6 +1445,24 @@ fn normalize(vector: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_grid_vertices_are_bounded_and_lie_on_the_xy_ground_plane() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(1600.0, 900.0));
+        let (bytes, vertex_count) = gpu_grid_vertex_data(10.0, rect, 50.0);
+
+        assert!(vertex_count > 0);
+        assert!(vertex_count as usize <= crate::viewport_gpu::MAX_GPU_GRID_VERTICES);
+        assert_eq!(bytes.len(), vertex_count as usize * 40);
+
+        let read_f32 = |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+        assert_eq!(read_f32(8), 0.0);
+        assert_eq!(read_f32(12), 0.0);
+        assert_eq!(read_f32(16), 0.0);
+        assert_eq!(read_f32(20), 1.0);
+        assert!((read_f32(24) - 35.0 / 255.0).abs() < 1.0e-7);
+        assert_eq!(read_f32(36), 1.0);
+    }
 
     #[test]
     fn viewport_budget_selects_a_bounded_cpu_preview_and_larger_gpu_path() {
