@@ -4,7 +4,7 @@ use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
 use mecha_domain::{Component, GeometryAsset, ProjectDocument, Transform};
 use uuid::Uuid;
 
-use crate::viewport_gpu::{GpuMeshInstance, GpuMeshUpload, GpuMeshKey, GpuViewportRenderer, ViewportDrawData};
+use crate::viewport_gpu::{GpuMeshInstance, GpuMeshKey, GpuMeshUpload, GpuViewportRenderer, ViewportDrawData};
 
 const MESH_MAGIC: &[u8; 8] = b"MLMESH01";
 const MESH_HEADER_BYTES: usize = 24;
