@@ -1136,7 +1136,11 @@ fn load_gltf_with_assembly(
     Ok((parts, warnings, assembly))
 }
 
-/// Read one regular CAD source file into a bounded immutable byte snapshot.\n/// The returned bytes have been checked against the file metadata observed\n/// through the same open handle, so callers can safely fingerprint and stage\n/// the exact snapshot before dispatching a parser.\npub fn read_import_source_snapshot(path: &Path) -> Result<Vec<u8>, ImportError> {
+/// Read one regular CAD source file into a bounded immutable byte snapshot.
+/// The returned bytes have been checked against the file metadata observed
+/// through the same open handle, so callers can safely fingerprint and stage
+/// the exact snapshot before dispatching a parser.
+pub fn read_import_source_snapshot(path: &Path) -> Result<Vec<u8>, ImportError> {
     use std::io::Read;
 
     let mut file = fs::File::open(path).map_err(|source| io_error(path, source))?;
