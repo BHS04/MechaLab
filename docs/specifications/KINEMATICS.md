@@ -1,6 +1,6 @@
 # Kinematics and Assembly Analysis
 
-**Status:** Deterministic mobility, four-bar position analysis, project-aware mobility and mating-frame diagnostics, and a read-only single-joint correction preview with connected-joint impact reporting are implemented. Applying corrections, general nonlinear constraint solving, and driven motion remain future work.
+**Status:** Deterministic mobility, four-bar position analysis, project-aware mobility and mating-frame diagnostics, plus revision-checked single-joint mating correction preview/apply with connected-joint impact reporting, are implemented. General nonlinear constraint solving and driven motion remain future work.
 
 ## 1. Purpose and boundary
 
@@ -21,7 +21,7 @@ Implemented contracts:
 
 The desktop also provides a standalone Kinematics Workbench for the planar four-bar example (see Section 5). It is exploratory analysis only and does not create or modify saved project components.
 
-Not implemented: general 3D loop closure, a general nonlinear constraint solver, preview/apply workflows for mating-frame correction, collision/interference checks, joint-limit enforcement, motion laws, velocity/acceleration analysis, or dynamic simulation.
+Not implemented: general 3D loop closure, a general nonlinear constraint solver, collision/interference checks, joint-limit enforcement, motion laws, velocity/acceleration analysis, or dynamic simulation.
 
 ## 2. Coordinate and unit contract
 
@@ -82,17 +82,17 @@ The compatibility service is read-only. It does not infer a joint from touching 
 
 ### 4.1 Single-joint correction preview
 
-`preview_mating_frame_correction` creates a deterministic, read-only proposal for one selected joint. The caller must select a non-grounded endpoint body to move; the opposite endpoint is held stationary. The application computes the selected body's candidate component-local transform while preserving the joint's permitted freedoms (for example, axial separation for prismatic/cylindrical joints and spin about the revolute axis).
+`preview_mating_frame_correction` creates a deterministic, read-only proposal for one selected joint. The caller selects a non-grounded endpoint body; the opposite endpoint is held stationary. If the selected body belongs to a part nested inside an assembly, the application repositions the nearest containing assembly as a rigid subassembly. If the selected body is attached directly to an assembly component, that assembly itself is repositioned. Descendant-local transforms are preserved. The proposed correction preserves the joint's permitted freedoms (for example, axial separation for prismatic/cylindrical joints and spin about the revolute axis).
 
 The proposal is not just a transform. It is bound to the project revision and mating-frame tolerance used to calculate it. It includes:
-- The original and proposed component-local transforms.
+- The identity and original/proposed component-local transforms of the component being repositioned (which may be a containing assembly rather than the leaf part).
 - The selected joint's before/after mating-frame residual report.
 - Every descendant component that moves with the selected component.
 - Every joint connected to a body on that descendant set, with before/after compatibility, constrained translation residual, and angular residuals where applicable.
 
-The Assembly Workbench displays this impact report and discards the preview when the document revision or tolerance changes. Universal joints whose current axes do not define a unique minimum-change perpendicular target are rejected as ambiguous; grounded bodies and non-endpoint bodies cannot be selected for movement.
+The Assembly Workbench displays this impact report and discards the preview when the document revision or tolerance changes. The user sees which component/subassembly will move and is warned that the entire descendant subtree moves rigidly. Universal joints whose current axes do not define a unique minimum-change perpendicular target are rejected as ambiguous; grounded bodies and non-endpoint bodies cannot be selected for movement.
 
-This is a one-joint geometric proposal, not a simultaneous assembly solver. A joint may improve while another connected joint becomes incompatible; that effect is shown in the impact list and is not optimized away. The preview never mutates the project. A separate revision-checked, explicitly confirmed apply operation is still required and is not part of this milestone.
+This is a one-joint geometric proposal, not a simultaneous assembly solver. A joint may improve while another connected joint becomes incompatible; that effect is shown in the impact list and is not optimized away. Preview is read-only. Applying a proposal is a separate operation that requires explicit user confirmation, recomputes the proposal against the current document revision, rejects tampered/stale previews, and commits one undoable component-transform command. Apply does not alter bodies, frames, joints, or geometry assets.
 
 ## 5. Four-bar position solver
 
@@ -117,7 +117,7 @@ The desktop toolbar's **Kinematics** action opens a standalone four-bar analysis
 
 The user can select the positive- or negative-normal circle-intersection branch. The workbench displays nominal planar mobility for the four-link/four-revolute topology, solved coupler and rocker angles, rocker-pin coordinates, maximum link-closure error, and a warning at a toggle/singular pose. A schematic preview draws the four links and pivots.
 
-The Kinematics Workbench itself remains a standalone four-bar calculator and does not modify saved component geometry. The separate Assembly Workbench persists bodies, reference frames, and joints. It uses application-layer project queries for nominal mobility and mating-frame residuals, with configurable tolerances, and offers the read-only single-joint correction preview with connected-joint impact reporting. Neither workbench currently solves general loop closure, applies a correction, or generates a driven-motion timeline. GUI interaction has compile/CI coverage but has not yet received manual interactive Ubuntu testing.
+The Kinematics Workbench itself remains a standalone four-bar calculator and does not modify saved component geometry. The separate Assembly Workbench persists bodies, reference frames, and joints. It uses application-layer project queries for nominal mobility and mating-frame residuals, with configurable tolerances, and offers single-joint correction preview and explicit revision-checked apply with connected-joint impact reporting. Neither workbench currently solves general loop closure or generates a driven-motion timeline. GUI interaction has compile/CI coverage but has not yet received manual interactive Ubuntu testing.
 
 ## 7. Engineering-assistance boundary
 
@@ -135,6 +135,6 @@ Models must not create a constraint solution, silently infer unspecified dimensi
 
 ## 8. Verification and next solver gate
 
-The tests cover a planar four-bar mobility count, joint freedom mapping, missing/multiple grounds, disconnected bodies, invalid joint references, unsupported planar joint types, both four-bar assembly branches, link-length closure residuals, impossible poses, and invalid dimensions/angles. Project-adapter tests cover nested transform composition, mating-frame translation/axis residuals, scaled rigid-body rejection, frame ownership, and non-mutating mobility reports. Correction-preview tests cover grounded-body guards, fixed and prismatic alignment, preserved axial freedoms, nested descendants, connected-joint impact reports, and ambiguous universal-axis rejection.
+The tests cover a planar four-bar mobility count, joint freedom mapping, missing/multiple grounds, disconnected bodies, invalid joint references, unsupported planar joint types, both four-bar assembly branches, link-length closure residuals, impossible poses, and invalid dimensions/angles. Project-adapter tests cover nested transform composition, mating-frame translation/axis residuals, scaled rigid-body rejection, frame ownership, and non-mutating mobility reports. Correction tests cover grounded-body guards, fixed and prismatic alignment, preserved axial freedoms, leaf-body correction through a containing assembly, direct assembly-owned bodies, preserved descendant-local transforms, connected-joint impact reports, revision/tampering rejection, undo/redo, and ambiguous universal-axis rejection.
 
 Before adding a general loop solver, benchmark and compare a small position-constraint implementation against independently computed mechanisms, including a four-bar through toggle positions. Add analytic Jacobians or automatic differentiation only after the target mechanism set and numerical tolerances are specified. A CAD kernel is not a substitute for a constraint solver.
