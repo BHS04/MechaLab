@@ -6,6 +6,11 @@
 
 pub mod kinematics;
 pub mod reconcile;
+
+pub use kinematics::{
+    ProjectJointMatingFrameReport, ProjectKinematicsError, analyze_project_mobility,
+    validate_project_mating_frames,
+};
 pub use reconcile::{
     ImportDetachmentCandidate, ImportLineageApproval, OccurrenceDecision, ReconciliationAction,
     ReconciliationApplyResult, ReconciliationDisposition, ReconciliationEntry, ReconciliationError,
