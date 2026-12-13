@@ -1684,6 +1684,7 @@ mod tests {
                 kind: mecha_import::ImportedDefinitionKind::Part,
                 geometry_part_index: Some(0),
                 appearance: None,
+                cylindrical_features: Vec::new(),
             }],
             occurrences: vec![ImportedOccurrence {
                 source_id: "occurrence-1".to_owned(),
@@ -1848,6 +1849,7 @@ mod tests {
             kind: ImportedDefinitionKind::Assembly,
             geometry_part_index: None,
             appearance: None,
+            cylindrical_features: Vec::new(),
         });
         assembly.occurrences[0].parent_occurrence_id = Some("parent-occurrence".to_owned());
         assembly.occurrences.push(ImportedOccurrence {
