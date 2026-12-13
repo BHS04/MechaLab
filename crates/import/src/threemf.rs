@@ -1013,15 +1013,23 @@ mod tests {
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
     fn package(model: &str, target: &str) -> Vec<u8> {
+        package_with_relationship_target(model, target, target)
+    }
+
+    fn package_with_relationship_target(
+        model: &str,
+        entry_path: &str,
+        relationship_target: &str,
+    ) -> Vec<u8> {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         writer.start_file("_rels/.rels", options).unwrap();
         write!(
             writer,
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/{target}"/></Relationships>"#
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/{relationship_target}"/></Relationships>"#
         )
         .unwrap();
-        writer.start_file(target, options).unwrap();
+        writer.start_file(entry_path, options).unwrap();
         writer.write_all(model.as_bytes()).unwrap();
         writer.finish().unwrap().into_inner()
     }
@@ -1212,7 +1220,11 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_3mf_model_relationship_targets() {
-        let bytes = package(ASSEMBLY_XML, "../3dmodel.model");
+        let bytes = package_with_relationship_target(
+            ASSEMBLY_XML,
+            "3D/3dmodel.model",
+            "../3dmodel.model",
+        );
         let path = write_temp(&bytes);
         let result = import_3mf_file(&path);
         fs::remove_file(path).unwrap();
