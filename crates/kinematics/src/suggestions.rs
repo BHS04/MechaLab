@@ -230,6 +230,8 @@ pub fn suggest_coaxial_joint_candidates(
                     .axial_overlap_m
                     .total_cmp(&a.evidence.axial_overlap_m)
             })
+            .then_with(|| a.source_asset_sha256_a.cmp(&b.source_asset_sha256_a))
+            .then_with(|| a.source_asset_sha256_b.cmp(&b.source_asset_sha256_b))
             .then_with(|| a.occurrence_a_id.cmp(&b.occurrence_a_id))
             .then_with(|| a.occurrence_b_id.cmp(&b.occurrence_b_id))
             .then_with(|| a.feature_a_id.cmp(&b.feature_a_id))
@@ -377,6 +379,8 @@ mod tests {
         extent: [f64; 2],
     ) -> CylindricalAxisFeature {
         CylindricalAxisFeature {
+            source_asset_sha256:
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
             source_occurrence_id: occurrence.to_owned(),
             source_definition_id: definition.to_owned(),
             source_feature_id: feature.to_owned(),
