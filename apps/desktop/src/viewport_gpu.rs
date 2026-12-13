@@ -36,6 +36,7 @@ pub struct GpuMeshUpload {
 #[derive(Clone, Debug)]
 pub struct GpuMeshInstance {
     pub key: GpuMeshKey,
+    pub component_id: uuid::Uuid,
     /// Column-major world transform from definition-local space to project space.
     pub model_matrix: [[f32; 4]; 4],
     /// Column-major inverse-transpose of the model matrix's linear 3x3 part.
