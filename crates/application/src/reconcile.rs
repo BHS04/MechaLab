@@ -2288,6 +2288,7 @@ mod tests {
             name: "Reusable gear module".to_owned(),
             kind: ImportedDefinitionKind::Assembly,
             geometry_part_index: None,
+            appearance: None,
         });
 
         let left_module_transform = Transform {
