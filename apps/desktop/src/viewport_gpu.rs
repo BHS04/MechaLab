@@ -927,7 +927,10 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{GpuMeshKey, resolve_picked_component};
+    use super::{
+        finish_pick_generation, resolve_pick_request_for_frame, resolve_picked_component,
+        start_pick_generation, GpuMeshKey, GpuPickRequest, PickReadbackState,
+    };
     use naga::{
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
@@ -941,7 +944,7 @@ mod tests {
                 GpuPickRequest {
                     x: 2,
                     y: 3,
-                    generation: 1,
+                    generation: 0,
                 },
                 vec![uuid::Uuid::from_u128(1)],
             )),
@@ -966,6 +969,20 @@ mod tests {
         finish_pick_generation(&mut state, 1, Some(component));
 
         assert_eq!(state.completed, None);
+        assert!(!state.in_flight);
+    }
+
+    #[test]
+    fn current_generation_background_result_is_delivered_as_a_clear_selection() {
+        let mut state = PickReadbackState {
+            in_flight: true,
+            generation: 3,
+            ..Default::default()
+        };
+
+        finish_pick_generation(&mut state, 3, None);
+
+        assert_eq!(state.completed, Some(None));
         assert!(!state.in_flight);
     }
 
