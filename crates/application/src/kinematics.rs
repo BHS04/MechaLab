@@ -71,6 +71,411 @@ pub enum ProjectKinematicsError {
     Mobility(#[from] MobilityError),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatingFrameCorrectionProposal {
+    pub project_revision: u64,
+    pub joint_id: Uuid,
+    pub joint_name: String,
+    pub stationary_body_id: Uuid,
+    pub moving_body_id: Uuid,
+    pub moving_component_id: Uuid,
+    pub original_component_transform: Transform,
+    pub proposed_component_transform: Transform,
+    pub original_report: MatingFrameReport,
+    pub proposed_report: MatingFrameReport,
+    pub affected_component_ids: Vec<Uuid>,
+    pub affected_joint_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Error, PartialEq)]
+pub enum MatingFrameCorrectionError {
+    #[error(transparent)]
+    Analysis(#[from] ProjectKinematicsError),
+    #[error("joint {joint_id} does not exist in the project")]
+    MissingJoint { joint_id: Uuid },
+    #[error("body {body_id} is not an endpoint of joint {joint_id}")]
+    MovingBodyNotEndpoint { joint_id: Uuid, body_id: Uuid },
+    #[error("universal joint {joint_id} has parallel mating axes; a unique minimum-change correction cannot be proposed")]
+    AmbiguousUniversalAxis { joint_id: Uuid },
+}
+
+/// Create a read-only, single-joint alignment proposal.
+///
+/// The chosen moving body is repositioned by changing only its linked
+/// component's local transform. Its descendants move with it. The other
+/// endpoint is held fixed. The proposal reports every descendant component
+/// and every joint connected to those components. No project record is
+/// changed; callers must display the proposal and require a separate
+/// revision-checked confirmation before applying it.
+pub fn preview_mating_frame_correction(
+    project: &ProjectDocument,
+    project_revision: u64,
+    joint_id: Uuid,
+    moving_body_id: Uuid,
+    tolerance: MatingFrameTolerance,
+) -> Result<MatingFrameCorrectionProposal, MatingFrameCorrectionError> {
+    let original_reports = validate_project_mating_frames(project, tolerance)?;
+    let original_report = original_reports
+        .into_iter()
+        .find(|item| item.joint_id == joint_id)
+        .ok_or(MatingFrameCorrectionError::MissingJoint { joint_id })?;
+
+    let joint = project
+        .joints
+        .iter()
+        .find(|joint| joint.id == joint_id)
+        .ok_or(MatingFrameCorrectionError::MissingJoint { joint_id })?;
+    let moving_is_a = if moving_body_id == joint.body_a_id {
+        true
+    } else if moving_body_id == joint.body_b_id {
+        false
+    } else {
+        return Err(MatingFrameCorrectionError::MovingBodyNotEndpoint {
+            joint_id,
+            body_id: moving_body_id,
+        });
+    };
+
+    let bodies_by_id: HashMap<Uuid, &AssemblyBody> = project
+        .bodies
+        .iter()
+        .map(|body| (body.id, body))
+        .collect();
+    let frames_by_id: HashMap<Uuid, &ReferenceFrame> = project
+        .reference_frames
+        .iter()
+        .map(|frame| (frame.id, frame))
+        .collect();
+    let components_by_id: HashMap<Uuid, &Component> = project
+        .components
+        .iter()
+        .map(|component| (component.id, component))
+        .collect();
+
+    let body_a = bodies_by_id
+        .get(&joint.body_a_id)
+        .ok_or(ProjectKinematicsError::MissingBody {
+            joint_id,
+            body_id: joint.body_a_id,
+        })?;
+    let body_b = bodies_by_id
+        .get(&joint.body_b_id)
+        .ok_or(ProjectKinematicsError::MissingBody {
+            joint_id,
+            body_id: joint.body_b_id,
+        })?;
+    let frame_a = frames_by_id
+        .get(&joint.frame_a_id)
+        .ok_or(ProjectKinematicsError::MissingFrame {
+            joint_id,
+            frame_id: joint.frame_a_id,
+        })?;
+    let frame_b = frames_by_id
+        .get(&joint.frame_b_id)
+        .ok_or(ProjectKinematicsError::MissingFrame {
+            joint_id,
+            frame_id: joint.frame_b_id,
+        })?;
+
+    validate_frame_ownership(joint_id, frame_a, body_a.id)?;
+    validate_frame_ownership(joint_id, frame_b, body_b.id)?;
+
+    let component_a = components_by_id
+        .get(&body_a.component_id)
+        .ok_or(ProjectKinematicsError::MissingBodyComponent {
+            body_id: body_a.id,
+            component_id: body_a.component_id,
+        })?;
+    let component_b = components_by_id
+        .get(&body_b.component_id)
+        .ok_or(ProjectKinematicsError::MissingBodyComponent {
+            body_id: body_b.id,
+            component_id: body_b.component_id,
+        })?;
+    let mut world_cache = HashMap::with_capacity(project.components.len());
+    let world_component_a = component_world_transform(
+        component_a.id,
+        &components_by_id,
+        &mut world_cache,
+    )?;
+    let world_component_b = component_world_transform(
+        component_b.id,
+        &components_by_id,
+        &mut world_cache,
+    )?;
+    let world_frame_a = compose_rigid(&world_component_a, &frame_a.transform);
+    let world_frame_b = compose_rigid(&world_component_b, &frame_b.transform);
+
+    let (moving_body, stationary_body, moving_component, moving_frame, moving_world_frame, stationary_world_frame) =
+        if moving_is_a {
+            (
+                body_a,
+                body_b,
+                component_a,
+                frame_a,
+                &world_frame_a,
+                &world_frame_b,
+            )
+        } else {
+            (
+                body_b,
+                body_a,
+                component_b,
+                frame_b,
+                &world_frame_b,
+                &world_frame_a,
+            )
+        };
+
+    let target_frame = target_mating_frame_pose(
+        joint.kind,
+        moving_is_a,
+        stationary_world_frame,
+        moving_world_frame,
+    )
+    .map_err(|error| match error {
+        TargetFrameError::AmbiguousUniversalAxis => {
+            MatingFrameCorrectionError::AmbiguousUniversalAxis { joint_id }
+        }
+    })?;
+
+    let target_component_world = component_pose_from_frame_pose(
+        target_frame,
+        &moving_frame.transform,
+    );
+    let parent_world = match moving_component.parent_component_id {
+        Some(parent_id) => component_world_transform(
+            parent_id,
+            &components_by_id,
+            &mut world_cache,
+        )?,
+        None => Transform::identity(),
+    };
+    let proposed_local_transform =
+        local_transform_from_world_pose(&parent_world, &target_component_world);
+
+    let mut candidate = project.clone();
+    let candidate_component = candidate
+        .components
+        .iter_mut()
+        .find(|component| component.id == moving_component.id)
+        .ok_or(ProjectKinematicsError::MissingComponent {
+            component_id: moving_component.id,
+        })?;
+    candidate_component.transform = proposed_local_transform.clone();
+
+    let proposed_report = validate_project_mating_frames(&candidate, tolerance)?
+        .into_iter()
+        .find(|item| item.joint_id == joint_id)
+        .ok_or(MatingFrameCorrectionError::MissingJoint { joint_id })?;
+
+    let affected_component_set = descendant_component_ids(&candidate, moving_component.id);
+    let affected_component_ids = candidate
+        .components
+        .iter()
+        .filter(|component| affected_component_set.contains(&component.id))
+        .map(|component| component.id)
+        .collect::<Vec<_>>();
+    let affected_body_ids: HashSet<Uuid> = candidate
+        .bodies
+        .iter()
+        .filter(|body| affected_component_set.contains(&body.component_id))
+        .map(|body| body.id)
+        .collect();
+    let affected_joint_ids = candidate
+        .joints
+        .iter()
+        .filter(|item| {
+            affected_body_ids.contains(&item.body_a_id)
+                || affected_body_ids.contains(&item.body_b_id)
+        })
+        .map(|item| item.id)
+        .collect();
+
+    Ok(MatingFrameCorrectionProposal {
+        project_revision,
+        joint_id,
+        joint_name: joint.name.clone(),
+        stationary_body_id: stationary_body.id,
+        moving_body_id: moving_body.id,
+        moving_component_id: moving_component.id,
+        original_component_transform: moving_component.transform.clone(),
+        proposed_component_transform: proposed_local_transform,
+        original_report: original_report.report,
+        proposed_report: proposed_report.report,
+        affected_component_ids,
+        affected_joint_ids,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TargetFrameError {
+    AmbiguousUniversalAxis,
+}
+
+fn target_mating_frame_pose(
+    kind: JointType,
+    moving_is_a: bool,
+    stationary: &Transform,
+    moving: &Transform,
+) -> Result<Transform, TargetFrameError> {
+    let stationary_axis = rotate_vector(stationary.rotation_xyzw, [0.0, 0.0, 1.0]);
+    let moving_axis = rotate_vector(moving.rotation_xyzw, [0.0, 0.0, 1.0]);
+    let delta = subtract(moving.position_m, stationary.position_m);
+
+    let (target_axis, orientation) = match kind {
+        JointType::Fixed => (stationary_axis, normalize_quaternion(stationary.rotation_xyzw)),
+        JointType::Spherical => (moving_axis, normalize_quaternion(moving.rotation_xyzw)),
+        JointType::Prismatic => {
+            (stationary_axis, normalize_quaternion(stationary.rotation_xyzw))
+        }
+        JointType::Revolute | JointType::Cylindrical => {
+            let target_axis = if dot(moving_axis, stationary_axis) < 0.0 {
+                scale(stationary_axis, -1.0)
+            } else {
+                stationary_axis
+            };
+            let alignment = shortest_arc_quaternion(moving_axis, target_axis);
+            (
+                target_axis,
+                normalize_quaternion(multiply_quaternions(
+                    alignment,
+                    moving.rotation_xyzw,
+                )),
+            )
+        }
+        JointType::Universal => {
+            let projection = subtract(
+                moving_axis,
+                scale(stationary_axis, dot(moving_axis, stationary_axis)),
+            );
+            if norm(projection) <= 1.0e-10 {
+                return Err(TargetFrameError::AmbiguousUniversalAxis);
+            }
+            let projected_axis = normalize_vector(projection);
+            let alignment = shortest_arc_quaternion(moving_axis, projected_axis);
+            (
+                projected_axis,
+                normalize_quaternion(multiply_quaternions(
+                    alignment,
+                    moving.rotation_xyzw,
+                )),
+            )
+        }
+    };
+
+    let position = match kind {
+        JointType::Prismatic | JointType::Cylindrical => {
+            let signed_axial_offset = if moving_is_a {
+                dot(scale(delta, -1.0), moving_axis)
+            } else {
+                dot(delta, stationary_axis)
+            };
+            let offset = scale(target_axis, signed_axial_offset);
+            if moving_is_a {
+                subtract(stationary.position_m, offset)
+            } else {
+                add(stationary.position_m, offset)
+            }
+        }
+        _ => stationary.position_m,
+    };
+
+    Ok(Transform {
+        position_m: position,
+        rotation_xyzw: orientation,
+        scale: [1.0, 1.0, 1.0],
+    })
+}
+
+fn shortest_arc_quaternion(from: [f64; 3], to: [f64; 3]) -> [f64; 4] {
+    let from = normalize_vector(from);
+    let to = normalize_vector(to);
+    let cosine = dot(from, to).clamp(-1.0, 1.0);
+    if cosine >= 1.0 - 1.0e-12 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    if cosine <= -1.0 + 1.0e-12 {
+        let basis = if from[0].abs() < 0.8 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let axis = normalize_vector(cross(from, basis));
+        return [axis[0], axis[1], axis[2], 0.0];
+    }
+    let axis = cross(from, to);
+    normalize_quaternion([
+        axis[0],
+        axis[1],
+        axis[2],
+        1.0 + cosine,
+    ])
+}
+
+fn component_pose_from_frame_pose(
+    world_frame: &Transform,
+    local_frame: &Transform,
+) -> Transform {
+    let component_rotation = normalize_quaternion(multiply_quaternions(
+        world_frame.rotation_xyzw,
+        conjugate_quaternion(local_frame.rotation_xyzw),
+    ));
+    Transform {
+        position_m: subtract(
+            world_frame.position_m,
+            rotate_vector(component_rotation, local_frame.position_m),
+        ),
+        rotation_xyzw: component_rotation,
+        scale: [1.0, 1.0, 1.0],
+    }
+}
+
+fn local_transform_from_world_pose(parent_world: &Transform, world: &Transform) -> Transform {
+    let inverse_parent_rotation = conjugate_quaternion(normalize_quaternion(
+        parent_world.rotation_xyzw,
+    ));
+    Transform {
+        position_m: rotate_vector(
+            inverse_parent_rotation,
+            subtract(world.position_m, parent_world.position_m),
+        ),
+        rotation_xyzw: normalize_quaternion(multiply_quaternions(
+            inverse_parent_rotation,
+            normalize_quaternion(world.rotation_xyzw),
+        )),
+        scale: [1.0, 1.0, 1.0],
+    }
+}
+
+fn conjugate_quaternion(rotation: [f64; 4]) -> [f64; 4] {
+    [-rotation[0], -rotation[1], -rotation[2], rotation[3]]
+}
+
+fn normalize_vector(vector: [f64; 3]) -> [f64; 3] {
+    let magnitude = norm(vector);
+    scale(vector, 1.0 / magnitude)
+}
+
+fn descendant_component_ids(project: &ProjectDocument, root_id: Uuid) -> HashSet<Uuid> {
+    let mut descendants = HashSet::from([root_id]);
+    loop {
+        let previous_count = descendants.len();
+        for component in &project.components {
+            if component
+                .parent_component_id
+                .is_some_and(|parent_id| descendants.contains(&parent_id))
+            {
+                descendants.insert(component.id);
+            }
+        }
+        if descendants.len() == previous_count {
+            break;
+        }
+    }
+    descendants
+}
+
 /// Analyze nominal assembly mobility from the persisted body/joint graph.
 ///
 /// This applies the Grübler–Kutzbach assumptions implemented by the
@@ -391,6 +796,234 @@ mod tests {
             rotation_xyzw,
             scale: [1.0; 3],
         }
+    }
+
+    #[test]
+    fn mating_frame_correction_preview_aligns_fixed_joint_without_mutating_project() {
+        let mut project = ProjectDocument::new("Fixed-joint correction");
+        let fixed_component = Component::placeholder("Ground");
+        let mut moving_component = Component::placeholder("Moving link");
+        moving_component.transform.position_m = [0.005, 0.0, 0.0];
+        project
+            .components
+            .extend([fixed_component.clone(), moving_component.clone()]);
+        let fixed_body = AssemblyBody::new("Ground body", fixed_component.id, true);
+        let moving_body = AssemblyBody::new("Moving body", moving_component.id, false);
+        let fixed_frame = ReferenceFrame::new("Ground datum", fixed_body.id, Transform::identity());
+        let moving_frame =
+            ReferenceFrame::new("Moving datum", moving_body.id, Transform::identity());
+        let joint = AssemblyJoint::new(
+            "Fixed connection",
+            JointType::Fixed,
+            fixed_body.id,
+            moving_body.id,
+            fixed_frame.id,
+            moving_frame.id,
+        );
+        project
+            .bodies
+            .extend([fixed_body.clone(), moving_body.clone()]);
+        project
+            .reference_frames
+            .extend([fixed_frame.clone(), moving_frame.clone()]);
+        project.joints.push(joint.clone());
+        let before = project.clone();
+
+        let proposal = preview_mating_frame_correction(
+            &project,
+            17,
+            joint.id,
+            moving_body.id,
+            MatingFrameTolerance::default(),
+        )
+        .expect("fixed-joint correction should be previewable");
+
+        assert_eq!(proposal.project_revision, 17);
+        assert_eq!(proposal.stationary_body_id, fixed_body.id);
+        assert_eq!(proposal.moving_component_id, moving_component.id);
+        assert!(!proposal.original_report.is_compatible());
+        assert!(proposal.proposed_report.is_compatible());
+        assert!(proposal.proposed_component_transform.position_m
+            .iter()
+            .all(|value| value.abs() < 1.0e-12));
+        assert_eq!(proposal.affected_component_ids, vec![moving_component.id]);
+        assert_eq!(proposal.affected_joint_ids, vec![joint.id]);
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    fn mating_frame_correction_preview_preserves_prismatic_axial_offset() {
+        let mut project = ProjectDocument::new("Prismatic correction");
+        let fixed_component = Component::placeholder("Ground");
+        let mut moving_component = Component::placeholder("Slider");
+        moving_component.transform.position_m = [0.004, 0.0, 0.025];
+        moving_component.transform.rotation_xyzw = [
+            0.0,
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ];
+        project
+            .components
+            .extend([fixed_component.clone(), moving_component.clone()]);
+        let fixed_body = AssemblyBody::new("Ground body", fixed_component.id, true);
+        let moving_body = AssemblyBody::new("Slider body", moving_component.id, false);
+        let fixed_frame = ReferenceFrame::new("Axis A", fixed_body.id, Transform::identity());
+        let moving_frame =
+            ReferenceFrame::new("Axis B", moving_body.id, Transform::identity());
+        let joint = AssemblyJoint::new(
+            "Linear slide",
+            JointType::Prismatic,
+            fixed_body.id,
+            moving_body.id,
+            fixed_frame.id,
+            moving_frame.id,
+        );
+        project.bodies.extend([fixed_body, moving_body.clone()]);
+        project
+            .reference_frames
+            .extend([fixed_frame, moving_frame]);
+        project.joints.push(joint.clone());
+
+        let proposal = preview_mating_frame_correction(
+            &project,
+            3,
+            joint.id,
+            moving_body.id,
+            MatingFrameTolerance::default(),
+        )
+        .expect("prismatic correction should be previewable");
+        assert!(proposal.proposed_report.is_compatible());
+        assert!((proposal.proposed_component_transform.position_m[2] - 0.025).abs() < 1.0e-12);
+        assert!(proposal.proposed_component_transform.position_m[0].abs() < 1.0e-12);
+        assert!(proposal.proposed_component_transform.position_m[1].abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn mating_frame_correction_preview_includes_nested_descendants_and_connected_joints() {
+        let mut project = ProjectDocument::new("Correction impact preview");
+        let ground_component = Component::placeholder("Ground");
+        let moving_assembly = Component::assembly("Moving subassembly", Transform::identity());
+        let mut moving_child = Component::placeholder("Moving child");
+        moving_child.parent_component_id = Some(moving_assembly.id);
+        moving_child.transform.position_m = [0.01, 0.0, 0.0];
+        let other_component = Component::placeholder("Other component");
+        project.components.extend([
+            ground_component.clone(),
+            moving_assembly.clone(),
+            moving_child.clone(),
+            other_component.clone(),
+        ]);
+
+        let ground_body = AssemblyBody::new("Ground", ground_component.id, true);
+        let moving_body = AssemblyBody::new("Moving child body", moving_child.id, false);
+        let other_body = AssemblyBody::new("Other body", other_component.id, false);
+        let ground_frame = ReferenceFrame::new("Ground datum", ground_body.id, Transform::identity());
+        let moving_frame =
+            ReferenceFrame::new("Moving datum", moving_body.id, Transform::identity());
+        let other_frame = ReferenceFrame::new("Other datum", other_body.id, Transform::identity());
+        let primary_joint = AssemblyJoint::new(
+            "Primary fixed",
+            JointType::Fixed,
+            ground_body.id,
+            moving_body.id,
+            ground_frame.id,
+            moving_frame.id,
+        );
+        let dependent_joint = AssemblyJoint::new(
+            "Dependent spherical",
+            JointType::Spherical,
+            moving_body.id,
+            other_body.id,
+            moving_frame.id,
+            other_frame.id,
+        );
+        project.bodies.extend([
+            ground_body,
+            moving_body.clone(),
+            other_body,
+        ]);
+        project.reference_frames.extend([
+            ground_frame,
+            moving_frame,
+            other_frame,
+        ]);
+        project
+            .joints
+            .extend([primary_joint.clone(), dependent_joint.clone()]);
+
+        let proposal = preview_mating_frame_correction(
+            &project,
+            9,
+            primary_joint.id,
+            moving_body.id,
+            MatingFrameTolerance::default(),
+        )
+        .expect("nested correction preview should succeed");
+        assert_eq!(
+            proposal.affected_component_ids,
+            vec![moving_assembly.id, moving_child.id]
+        );
+        assert_eq!(
+            proposal.affected_joint_ids,
+            vec![primary_joint.id, dependent_joint.id]
+        );
+        assert!(proposal.proposed_report.is_compatible());
+    }
+
+    #[test]
+    fn mating_frame_correction_preview_rejects_non_endpoint_and_ambiguous_universal_axes() {
+        let mut project = ProjectDocument::new("Correction preconditions");
+        let component_a = Component::placeholder("A");
+        let component_b = Component::placeholder("B");
+        let component_c = Component::placeholder("C");
+        project.components.extend([
+            component_a.clone(),
+            component_b.clone(),
+            component_c.clone(),
+        ]);
+        let body_a = AssemblyBody::new("A", component_a.id, true);
+        let body_b = AssemblyBody::new("B", component_b.id, false);
+        let body_c = AssemblyBody::new("C", component_c.id, false);
+        let frame_a = ReferenceFrame::new("A", body_a.id, Transform::identity());
+        let frame_b = ReferenceFrame::new("B", body_b.id, Transform::identity());
+        let frame_c = ReferenceFrame::new("C", body_c.id, Transform::identity());
+        let joint = AssemblyJoint::new(
+            "Universal",
+            JointType::Universal,
+            body_a.id,
+            body_b.id,
+            frame_a.id,
+            frame_b.id,
+        );
+        project
+            .bodies
+            .extend([body_a.clone(), body_b.clone(), body_c.clone()]);
+        project
+            .reference_frames
+            .extend([frame_a.clone(), frame_b.clone(), frame_c.clone()]);
+        project.joints.push(joint.clone());
+
+        assert!(matches!(
+            preview_mating_frame_correction(
+                &project,
+                1,
+                joint.id,
+                body_c.id,
+                MatingFrameTolerance::default(),
+            ),
+            Err(MatingFrameCorrectionError::MovingBodyNotEndpoint { .. })
+        ));
+        assert!(matches!(
+            preview_mating_frame_correction(
+                &project,
+                1,
+                joint.id,
+                body_b.id,
+                MatingFrameTolerance::default(),
+            ),
+            Err(MatingFrameCorrectionError::AmbiguousUniversalAxis { .. })
+        ));
     }
 
     #[test]
