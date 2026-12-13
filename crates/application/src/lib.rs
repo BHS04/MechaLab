@@ -1294,6 +1294,7 @@ mod tests {
             importer: "mecha-import".to_owned(),
             importer_version: "0.1.0".to_owned(),
             warnings: Vec::new(),
+            cylindrical_features: Vec::new(),
         }
                 cylindrical_features: Vec::new(),
         }
