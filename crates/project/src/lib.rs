@@ -1984,7 +1984,10 @@ fn validate_import_transaction_record(
         || record.source_byte_length > 512 * 1024 * 1024
         || record.created_at_unix_ms == 0
         || record.updated_at_unix_ms < record.created_at_unix_ms
-        || record.detail.as_ref().is_some_and(|detail| detail.len() > 4096)
+        || record
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.len() > 4096)
     {
         return Err(ProjectError::InvalidProject(format!(
             "import transaction journal {} contains invalid metadata",
@@ -2018,10 +2021,7 @@ fn read_import_transactions_locked(
             continue;
         }
         let metadata = fs::symlink_metadata(&path).map_err(|source| io_error(&path, source))?;
-        if !metadata.is_file()
-            || metadata.file_type().is_symlink()
-            || metadata.len() > 64 * 1024
-        {
+        if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 64 * 1024 {
             return Err(ProjectError::InvalidProject(format!(
                 "import transaction journal {} is not a small regular file",
                 path.display()
@@ -2071,8 +2071,10 @@ fn write_import_transaction_atomic(
             .create_new(true)
             .open(&temporary)
             .map_err(|source| io_error(&temporary, source))?;
-        file.write_all(&bytes).map_err(|source| io_error(&temporary, source))?;
-        file.sync_all().map_err(|source| io_error(&temporary, source))?;
+        file.write_all(&bytes)
+            .map_err(|source| io_error(&temporary, source))?;
+        file.sync_all()
+            .map_err(|source| io_error(&temporary, source))?;
         fs::rename(&temporary, path).map_err(|source| io_error(path, source))?;
         sync_directory(parent)
     })();
@@ -2090,11 +2092,22 @@ fn import_stage_transition_is_valid(
     current == next
         || matches!(
             (current, next),
-            (Stage::Preparing, Stage::Parsing | Stage::Failed | Stage::Cancelled | Stage::Interrupted)
-                | (Stage::Parsing, Stage::AwaitingApproval | Stage::Failed | Stage::Cancelled | Stage::Interrupted)
-                | (Stage::AwaitingApproval, Stage::AppliedUnsaved | Stage::Failed | Stage::Cancelled | Stage::Interrupted)
-                | (Stage::AppliedUnsaved, Stage::Committed | Stage::Failed | Stage::Cancelled | Stage::Interrupted)
-                | (Stage::Interrupted, Stage::Parsing | Stage::Failed | Stage::Cancelled)
+            (
+                Stage::Preparing,
+                Stage::Parsing | Stage::Failed | Stage::Cancelled | Stage::Interrupted,
+            ) | (
+                Stage::Parsing,
+                Stage::AwaitingApproval | Stage::Failed | Stage::Cancelled | Stage::Interrupted,
+            ) | (
+                Stage::AwaitingApproval,
+                Stage::AppliedUnsaved | Stage::Failed | Stage::Cancelled | Stage::Interrupted,
+            ) | (
+                Stage::AppliedUnsaved,
+                Stage::Committed | Stage::Failed | Stage::Cancelled | Stage::Interrupted,
+            ) | (
+                Stage::Interrupted,
+                Stage::Parsing | Stage::Failed | Stage::Cancelled,
+            )
         )
 }
 
@@ -2236,9 +2249,11 @@ pub fn recover_import_transactions(
             record.source_byte_length,
         ) {
             Ok(_) => true,
-            Err(ProjectError::MissingAssetObject(_)
+            Err(
+                ProjectError::MissingAssetObject(_)
                 | ProjectError::AssetHashMismatch { .. }
-                | ProjectError::InvalidProject(_)) => false,
+                | ProjectError::InvalidProject(_),
+            ) => false,
             Err(error) => return Err(error),
         };
         let next_stage = if record.stage == ImportTransactionStage::AppliedUnsaved
@@ -2310,9 +2325,8 @@ pub fn finalize_committed_import_transactions(
             )?;
             record.stage = ImportTransactionStage::Committed;
             record.updated_at_unix_ms = unix_time_ms().max(record.updated_at_unix_ms);
-            record.detail = Some(
-                "Import source is referenced by the committed project manifest.".to_owned(),
-            );
+            record.detail =
+                Some("Import source is referenced by the committed project manifest.".to_owned());
             write_import_transaction_atomic(&path, &record)?;
             committed.push(record);
         }
@@ -2991,7 +3005,8 @@ mod tests {
         let path = temp_path();
         save_project(&path, &ProjectDocument::new("Import journal"))
             .expect("save project before starting import");
-        let snapshot = AssetObject::from_bytes(b"exact source bytes for interrupted parser".to_vec());
+        let snapshot =
+            AssetObject::from_bytes(b"exact source bytes for interrupted parser".to_vec());
         let record = begin_import_transaction(&path, "gearbox.step", &snapshot)
             .expect("begin durable parser transaction");
         assert_eq!(record.stage, ImportTransactionStage::Parsing);
@@ -3052,7 +3067,9 @@ mod tests {
             None,
         )
         .expect_err("a parsing import cannot jump directly to committed");
-        assert!(matches!(error, ProjectError::InvalidProject(message) if message.contains("invalid import transaction stage transition")));
+        assert!(
+            matches!(error, ProjectError::InvalidProject(message) if message.contains("invalid import transaction stage transition"))
+        );
 
         let orphan = AssetObject::from_bytes(b"unreferenced stale mesh".to_vec());
         write_object(&asset_store_path(&path), &orphan).expect("publish unrelated orphan");
@@ -3085,7 +3102,8 @@ mod tests {
         let record = begin_import_transaction(&path, "part.step", &snapshot)
             .expect("begin parser transaction");
         let source_path = object_path(&asset_store_path(&path), &snapshot.sha256);
-        fs::remove_file(&source_path).expect("simulate crash before snapshot publication completed");
+        fs::remove_file(&source_path)
+            .expect("simulate crash before snapshot publication completed");
 
         let recovered = recover_import_transactions(&path)
             .expect("missing staged source should be reflected as failed recovery");
