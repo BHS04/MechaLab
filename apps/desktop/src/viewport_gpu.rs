@@ -91,9 +91,7 @@ fn resolve_pick_request_for_frame(
     requested: Option<GpuPickRequest>,
     current_component_ids: &[uuid::Uuid],
 ) -> Option<GpuPickRequest> {
-    let is_valid = |request: GpuPickRequest| {
-        request.x < TARGET_WIDTH && request.y < TARGET_HEIGHT
-    };
+    let is_valid = |request: GpuPickRequest| request.x < TARGET_WIDTH && request.y < TARGET_HEIGHT;
     let mut request = requested.filter(|request| is_valid(*request));
 
     if state.in_flight {
@@ -931,8 +929,8 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        finish_pick_generation, resolve_pick_request_for_frame, resolve_picked_component,
-        start_pick_generation, GpuMeshKey, GpuPickRequest, PickReadbackState,
+        GpuMeshKey, GpuPickRequest, PickReadbackState, finish_pick_generation,
+        resolve_pick_request_for_frame, resolve_picked_component, start_pick_generation,
     };
     use naga::{
         front::wgsl,
