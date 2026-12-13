@@ -32,6 +32,7 @@ use thiserror::Error;
 pub const IMPORTER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_EXTERNAL_RESOURCE_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_TOTAL_EXTERNAL_RESOURCE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_MESH_VERTICES: usize = 20_000_000;
 const MAX_MESH_INDICES: usize = 60_000_000;
 
@@ -110,6 +111,8 @@ pub enum ImportError {
     ExternalResourceOutsideModel(PathBuf),
     #[error("External glTF resource exceeds the configured size limit: {0}")]
     ExternalResourceTooLarge(PathBuf),
+    #[error("Total external glTF resources exceed the configured size limit ({limit} bytes)")]
+    ExternalResourcesTotalTooLarge { limit: u64 },
     #[error("Invalid model: {0}")]
     InvalidModel(String),
     #[error("Model contains no supported triangle geometry")]
@@ -303,6 +306,8 @@ fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
             gltf::image::Source::Uri { uri, .. } => Some(uri),
             gltf::image::Source::View { .. } => None,
         });
+    let mut checked_resources = HashSet::new();
+    let mut total_resource_bytes = 0_u64;
     for uri in buffer_uris.chain(image_uris) {
         if uri.starts_with("data:") {
             continue;
@@ -335,6 +340,18 @@ fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
         let metadata = fs::metadata(&candidate).map_err(|source| io_error(&candidate, source))?;
         if metadata.len() > MAX_EXTERNAL_RESOURCE_BYTES {
             return Err(ImportError::ExternalResourceTooLarge(candidate));
+        }
+        if checked_resources.insert(candidate) {
+            total_resource_bytes = total_resource_bytes
+                .checked_add(metadata.len())
+                .ok_or(ImportError::ExternalResourcesTotalTooLarge {
+                    limit: MAX_TOTAL_EXTERNAL_RESOURCE_BYTES,
+                })?;
+            if total_resource_bytes > MAX_TOTAL_EXTERNAL_RESOURCE_BYTES {
+                return Err(ImportError::ExternalResourcesTotalTooLarge {
+                    limit: MAX_TOTAL_EXTERNAL_RESOURCE_BYTES,
+                });
+            }
         }
     }
     Ok(())
