@@ -267,7 +267,7 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
 }
 
 #[test]
-fn schema_v4_lineages_migrate_to_v7_with_empty_source_units_appearance_and_analytic_features() {
+fn schema_v4_lineages_migrate_to_v8_with_empty_source_units_appearance_and_analytic_features() {
     let mut project = project_with_geometry_lineage();
     project.import_lineages[0].source_file_length_units = Vec::new();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
@@ -292,17 +292,18 @@ fn schema_v4_lineages_migrate_to_v7_with_empty_source_units_appearance_and_analy
         .as_array_mut()
         .expect("geometry asset list")
     {
-        asset
+        let asset = asset
             .as_object_mut()
-            .expect("geometry asset object")
-            .remove("cylindrical_features");
+            .expect("geometry asset object");
+        asset.remove("cylindrical_features");
+        asset.remove("face_appearances");
     }
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode v4 fixture"),
     )
-    .expect("schema v4 should migrate through v5 and v6 to v7");
+    .expect("schema v4 should migrate through v5-v7 to v8");
 
-    assert_eq!(migrated.schema_version, 7);
+    assert_eq!(migrated.schema_version, 8);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(
@@ -324,9 +325,9 @@ fn schema_v4_lineages_migrate_to_v7_with_empty_source_units_appearance_and_analy
 }
 
 #[test]
-fn schema_v5_components_migrate_through_v6_to_v7_without_changing_identity() {
+fn schema_v5_components_migrate_through_v6_and_v7_to_v8_without_changing_identity() {
     let project = project_with_geometry_lineage();
-    let mut value = serde_json::to_value(&project).expect("serialize current schema v7 project");
+    let mut value = serde_json::to_value(&project).expect("serialize current schema v8 project");
     value["schema_version"] = serde_json::Value::from(5);
     for component in value["components"].as_array_mut().expect("component list") {
         component
@@ -339,17 +340,18 @@ fn schema_v5_components_migrate_through_v6_to_v7_without_changing_identity() {
         .as_array_mut()
         .expect("geometry asset list")
     {
-        asset
+        let asset = asset
             .as_object_mut()
-            .expect("geometry asset object")
-            .remove("cylindrical_features");
+            .expect("geometry asset object");
+        asset.remove("cylindrical_features");
+        asset.remove("face_appearances");
     }
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode schema v5 fixture"),
     )
-    .expect("schema v5 should migrate through v6 to v7");
+    .expect("schema v5 should migrate through v6 and v7 to v8");
 
-    assert_eq!(migrated.schema_version, 7);
+    assert_eq!(migrated.schema_version, 8);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(migrated.components[0].appearance, None);
