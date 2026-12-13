@@ -1012,7 +1012,10 @@ fn project_object_references(project: &ProjectDocument) -> Vec<JournalObject> {
     }
     objects
         .into_iter()
-        .map(|(sha256, byte_length)| JournalObject { sha256, byte_length })
+        .map(|(sha256, byte_length)| JournalObject {
+            sha256,
+            byte_length,
+        })
         .collect()
 }
 
@@ -1050,7 +1053,10 @@ fn validate_journal(
             journal_path.display()
         )));
     }
-    for basename in [&journal.manifest_file_name, &journal.manifest_temp_file_name] {
+    for basename in [
+        &journal.manifest_file_name,
+        &journal.manifest_temp_file_name,
+    ] {
         let path = Path::new(basename);
         if basename.trim().is_empty()
             || basename == "."
@@ -1194,7 +1200,12 @@ fn recover_project_transactions_locked(path: &Path) -> Result<usize, ProjectErro
             let protected_by_other_journals: HashSet<&str> = journals
                 .iter()
                 .filter(|(other_path, _)| other_path != journal_file)
-                .flat_map(|(_, other)| other.protected_objects.iter().map(|item| item.sha256.as_str()))
+                .flat_map(|(_, other)| {
+                    other
+                        .protected_objects
+                        .iter()
+                        .map(|item| item.sha256.as_str())
+                })
                 .collect();
             for object in &journal.created_objects {
                 if current_references.contains(&object.sha256)
@@ -1223,7 +1234,9 @@ fn recover_project_transactions_locked(path: &Path) -> Result<usize, ProjectErro
             continue;
         }
 
-        return Err(ProjectError::RecoveryConflict(journal.transaction_id.to_string()));
+        return Err(ProjectError::RecoveryConflict(
+            journal.transaction_id.to_string(),
+        ));
     }
 
     Ok(recovered)
@@ -1252,7 +1265,9 @@ fn remove_manifest_temp_if_safe(path: &Path, basename: &str) -> Result<(), Proje
 fn load_manifest_without_recovery(path: &Path) -> Result<ProjectDocument, ProjectError> {
     let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
     if metadata.len() > MAX_MANIFEST_BYTES {
-        return Err(ProjectError::InvalidProject("manifest exceeds 64 MiB".to_owned()));
+        return Err(ProjectError::InvalidProject(
+            "manifest exceeds 64 MiB".to_owned(),
+        ));
     }
     let contents = fs::read_to_string(path).map_err(|source| io_error(path, source))?;
     deserialize_project(&contents)
@@ -1428,8 +1443,7 @@ pub fn save_project_with_assets_from(
         .to_string_lossy()
         .into_owned();
     let transaction_id = Uuid::new_v4();
-    let manifest_temp_file_name =
-        format!(".{manifest_file_name}.{transaction_id}.tmp");
+    let manifest_temp_file_name = format!(".{manifest_file_name}.{transaction_id}.tmp");
     let manifest_temp_path = parent.join(&manifest_temp_file_name);
     let previous_manifest_sha256 = manifest_sha256_if_present(path)?;
 
@@ -1628,10 +1642,7 @@ pub fn collect_unreferenced_project_assets(
             let Some(digest) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            if !is_sha256(&digest)
-                || !digest.starts_with(shard_name)
-                || protected.contains(&digest)
-            {
+            if !is_sha256(&digest) || !digest.starts_with(shard_name) || protected.contains(&digest) {
                 continue;
             }
             let metadata =
@@ -1850,9 +1861,11 @@ mod tests {
             recover_project_transactions(&path).expect("rollback interrupted first save"),
             1
         );
-        assert!(read_transaction_journals(&path)
-            .expect("read transaction journal directory")
-            .is_empty());
+        assert!(
+            read_transaction_journals(&path)
+                .expect("read transaction journal directory")
+                .is_empty()
+        );
         cleanup_project(&path);
     }
 
@@ -1973,11 +1986,15 @@ mod tests {
         fs::create_dir_all(invalid_path.parent().unwrap()).unwrap();
         fs::write(&invalid_path, b"not the digest content").unwrap();
 
-        let report = collect_unreferenced_project_assets(&path).expect("collect unreachable assets");
+        let report =
+            collect_unreferenced_project_assets(&path).expect("collect unreachable assets");
         assert_eq!(report.objects_removed, 1);
         assert_eq!(report.bytes_removed, orphan.bytes.len() as u64);
         assert!(!object_path(&asset_store_path(&path), &orphan.sha256).exists());
-        assert!(invalid_path.exists(), "mismatching content must be retained");
+        assert!(
+            invalid_path.exists(),
+            "mismatching content must be retained"
+        );
         assert_eq!(load_project(&path).unwrap(), project);
         cleanup_project(&path);
     }
