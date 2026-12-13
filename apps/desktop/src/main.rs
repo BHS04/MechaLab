@@ -845,6 +845,11 @@ impl MechaLabApp {
             approval,
         ) {
             Ok(applied) => {
+                let journal_update = update_import_journal_stage(
+                    &pending.import_journal,
+                    mecha_project::ImportTransactionStage::AppliedUnsaved,
+                    None,
+                );
                 self.staged_asset_objects
                     .extend(applied.staged_asset_objects);
                 self.selected_component = applied
@@ -861,11 +866,15 @@ impl MechaLabApp {
                         .map(|part| part.warnings.len())
                         .sum::<usize>();
                 self.status = format!(
-                    "Approved import lineage: {}. Applied {} added, {} updated, {} warning(s). Save the project to persist geometry assets and source snapshot.",
+                    "Approved import lineage: {}. Applied {} added, {} updated, {} warning(s). Save the project to persist geometry assets and source snapshot.{}",
                     pending.lineage_name,
                     applied.added_component_ids.len(),
                     applied.updated_component_ids.len(),
                     warning_count,
+                    journal_update
+                        .err()
+                        .map(|error| format!(" Import recovery journal update failed: {error}"))
+                        .unwrap_or_default(),
                 );
                 if !applied.receipt.changed {
                     self.status =
@@ -1234,6 +1243,9 @@ impl MechaLabApp {
             }
         }
         if cancel || !open {
+            if let Some(pending) = self.pending_reconciliation.as_ref() {
+                discard_import_journal(&pending.import_journal);
+            }
             self.pending_reconciliation = None;
             self.status = "Import review cancelled. The project was not changed.".to_owned();
         } else if request_apply {
@@ -1457,11 +1469,15 @@ impl MechaLabApp {
                         None => self.status = "Geometry import cancelled.".to_owned(),
                     }
                 }
-                Ok(ProjectTaskResult::Imported { path, result }) => {
+                Ok(ProjectTaskResult::Imported {
+                    path,
+                    result,
+                    import_journal,
+                }) => {
                     self.busy = false;
                     match result {
                         Ok((imported, assembly)) => {
-                            self.apply_import_result(path, imported, assembly);
+                            self.apply_import_result(path, imported, assembly, import_journal);
                         }
                         Err(error) => self.status = format!("Geometry import failed: {error}"),
                     }
