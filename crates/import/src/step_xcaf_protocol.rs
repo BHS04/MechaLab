@@ -1761,7 +1761,7 @@ fn validate_manifest(
         return Err(StepXcafProtocolError::TooManyGeometryRecords);
     }
     validate_hierarchy(&manifest.occurrences, limits.max_hierarchy_depth)?;
-    validate_geometry_mappings(manifest, &definitions)?;
+    validate_geometry_mappings(manifest, &definitions, limits)?;
     Ok(())
 }
 
@@ -1824,6 +1824,7 @@ fn validate_hierarchy(
 fn validate_geometry_mappings(
     manifest: &StepXcafManifest,
     definitions: &HashMap<&str, &StepXcafDefinition>,
+    limits: StepXcafProtocolLimits,
 ) -> Result<(), StepXcafProtocolError> {
     let mut geometry_by_id = HashMap::with_capacity(manifest.geometry_records.len());
     let mut definitions_with_geometry = HashSet::with_capacity(manifest.geometry_records.len());
@@ -3327,7 +3328,7 @@ mod tests {
             ))
         ));
 
-        let mut over_limit = decoded_bundle_for(source_bytes);
+        let over_limit = decoded_bundle_for(source_bytes);
         let mut limits = StepXcafProtocolLimits::default();
         limits.max_face_appearances = 0;
         assert!(matches!(
