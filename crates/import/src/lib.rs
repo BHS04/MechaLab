@@ -714,7 +714,7 @@ fn import_file_geometry_only(
     path: &Path,
     options: ImportOptions,
 ) -> Result<ImportResult, ImportError> {
-    let source_bytes = read_source_file_bounded(path)?;
+    let source_bytes = read_import_source_snapshot(path)?;
     let source_sha256 = sha256_hex(&source_bytes);
     let extension = path
         .extension()
@@ -1136,7 +1136,7 @@ fn load_gltf_with_assembly(
     Ok((parts, warnings, assembly))
 }
 
-fn read_source_file_bounded(path: &Path) -> Result<Vec<u8>, ImportError> {
+/// Read one regular CAD source file into a bounded immutable byte snapshot.\n/// The returned bytes have been checked against the file metadata observed\n/// through the same open handle, so callers can safely fingerprint and stage\n/// the exact snapshot before dispatching a parser.\npub fn read_import_source_snapshot(path: &Path) -> Result<Vec<u8>, ImportError> {
     use std::io::Read;
 
     let mut file = fs::File::open(path).map_err(|source| io_error(path, source))?;
@@ -1174,7 +1174,7 @@ fn import_gltf_file_with_assembly(
     path: &Path,
     extension: &str,
 ) -> Result<(ImportResult, Option<ImportedAssembly>), ImportError> {
-    let source_bytes = read_source_file_bounded(path)?;
+    let source_bytes = read_import_source_snapshot(path)?;
     if source_bytes.is_empty() {
         return Err(ImportError::InvalidModel(
             "glTF import source is empty".to_owned(),
@@ -1247,7 +1247,7 @@ pub fn import_file_with_assembly(
 
     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
     if matches!(extension.as_str(), "step" | "stp" | "igs" | "iges") {
-        let source_bytes = read_source_file_bounded(path)?;
+        let source_bytes = read_import_source_snapshot(path)?;
         if source_bytes.is_empty() {
             return Err(ImportError::InvalidModel(
                 "CAD import source is empty".to_owned(),
