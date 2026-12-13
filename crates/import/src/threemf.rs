@@ -972,7 +972,7 @@ fn required_attribute<'a, 'input>(
     node: Node<'a, 'input>,
     name: &str,
     context: &str,
-) -> Result<&'input str, ImportError> {
+) -> Result<&'a str, ImportError> {
     node.attribute(name).ok_or_else(|| {
         ImportError::InvalidModel(format!("{context} is missing required {name} attribute"))
     })
