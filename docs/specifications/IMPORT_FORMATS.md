@@ -21,12 +21,16 @@ MechaLab does not require the source CAD application to be installed. Export a n
 
 The opt-in `step-xcaf-native-helper` path uses a MechaLab native Open CASCADE/XCAF helper for STEP and IGES. It transfers each source into one XCAF document, exposes reusable definitions and placed occurrences, and tessellates each geometry-bearing definition once. Open CASCADE is a native system/build dependency and is not installed by the standard Rust build. The older `step-import` feature remains available for STEP-only flattened geometry.
 
-On Arch Linux, install the distribution's Open CASCADE package (commonly \`opencascade\`). On Debian/Ubuntu, install the Open CASCADE development and runtime packages for data exchange, OCAF, modeling algorithms, modeling data, and foundation libraries. Then build/run the desktop with:
+On Arch Linux, install the official Extra repository's `opencascade` SDK plus a C++ toolchain and OpenSSL headers. The package installs OCCT headers under `/usr/include/opencascade` and libraries under `/usr/lib`, which the build script detects automatically. On Debian/Ubuntu, install the Open CASCADE development and runtime packages for data exchange, OCAF, modeling algorithms, modeling data, and foundation libraries.
 
     cargo run -p mechalab-desktop --features step-import
 
 Build/run the native XCAF STEP/IGES route with:
 
+    # Arch Linux prerequisites
+    sudo pacman -S --needed base-devel openssl opencascade
+
+    cargo check -p mechalab-desktop --features step-xcaf-native-helper
     cargo run -p mechalab-desktop --features step-xcaf-native-helper
 
 The native helper is built against system Open CASCADE headers and libraries supplied through standard include/library locations or `OCCT_INCLUDE_DIR` and `OCCT_LIB_DIR`. For STEP, original file length-unit contexts come from the STEP reader; for IGES, they come from the IGES global section. Both are recorded separately from OCCT's transferred XCAF document unit. Mesh vertices and local occurrence translations use the transferred document unit once; original file-unit contexts remain import provenance and are persisted in schema v6 lineage. The native XCAF coordinate contract is right-handed +Z-up. The legacy `step-import` path continues to require explicit length-unit and source up-axis selection. Neither path guesses scale from bounding-box dimensions.
