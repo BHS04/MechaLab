@@ -43,6 +43,11 @@ pub enum ProjectError {
     AssetHashMismatch { expected: String, actual: String },
     #[error("project is already being read or written by another process: {0}")]
     ProjectBusy(String),
+    #[error("project manifest changed since it was inspected (expected {expected:?}, found {actual:?}); reload before saving")]
+    ExternalModification {
+        expected: Option<String>,
+        actual: Option<String>,
+    },
     #[error("project save recovery found a manifest conflict for transaction {0}")]
     RecoveryConflict(String),
 }
@@ -52,6 +57,17 @@ fn io_error(path: &Path, source: std::io::Error) -> ProjectError {
         path: path.to_path_buf(),
         source,
     }
+}
+
+/// Expected target-manifest state for an optimistic project save.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ManifestExpectation {
+    /// Unconditional save for compatibility or explicit administrative use.
+    Any,
+    /// The target must not exist yet (first save or a newly selected Save As path).
+    Missing,
+    /// The target must still have exactly this manifest fingerprint.
+    Sha256(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1410,6 +1426,25 @@ pub fn save_project_with_assets_from(
     objects: &[AssetObject],
     source_project: Option<&Path>,
 ) -> Result<(), ProjectError> {
+    save_project_with_assets_from_checked(
+        path,
+        project,
+        objects,
+        source_project,
+        ManifestExpectation::Any,
+    )
+}
+
+/// Save the project only if the current target manifest matches the state that
+/// the caller last observed. This protects separate MechaLab processes from
+/// overwriting newer work with a stale in-memory document.
+pub fn save_project_with_assets_from_checked(
+    path: &Path,
+    project: &ProjectDocument,
+    objects: &[AssetObject],
+    source_project: Option<&Path>,
+    expected_manifest: ManifestExpectation,
+) -> Result<String, ProjectError> {
     validate_project(project)?;
     let parent = path
         .parent()
@@ -1463,6 +1498,25 @@ pub fn save_project_with_assets_from(
     let manifest_temp_file_name = format!(".{manifest_file_name}.{transaction_id}.tmp");
     let manifest_temp_path = parent.join(&manifest_temp_file_name);
     let previous_manifest_sha256 = manifest_sha256_if_present(path)?;
+    match &expected_manifest {
+        ManifestExpectation::Any => {}
+        ManifestExpectation::Missing if previous_manifest_sha256.is_none() => {}
+        ManifestExpectation::Sha256(expected)
+            if is_sha256(expected)
+                && previous_manifest_sha256.as_deref() == Some(expected.as_str()) => {}
+        ManifestExpectation::Missing => {
+            return Err(ProjectError::ExternalModification {
+                expected: None,
+                actual: previous_manifest_sha256,
+            });
+        }
+        ManifestExpectation::Sha256(expected) => {
+            return Err(ProjectError::ExternalModification {
+                expected: Some(expected.clone()),
+                actual: previous_manifest_sha256,
+            });
+        }
+    }
 
     let mut protected_by_digest: BTreeMap<String, u64> = project_object_references(project)
         .into_iter()
@@ -1566,7 +1620,7 @@ pub fn save_project_with_assets_from(
             // durable. Leave the journal for the next load/save to recognize
             // as committed and clean up; do not report a false save failure.
             let _ = remove_journal(&journal_file);
-            Ok(())
+            Ok(target_manifest_sha256)
         }
         Err(error) => {
             // Preserve the journal for deterministic recovery on the next
@@ -1590,12 +1644,48 @@ pub fn recover_project_transactions(path: &Path) -> Result<usize, ProjectError> 
 
 /// Load and verify a project while excluding concurrent writers. Incomplete
 /// transactions are resolved before the manifest is exposed to the caller.
-pub fn load_project(path: &Path) -> Result<ProjectDocument, ProjectError> {
+/// Inspect the target manifest under lock and return the state a later
+/// optimistic save must still observe.
+pub fn manifest_expectation(path: &Path) -> Result<ManifestExpectation, ProjectError> {
     let _lock = ProjectWriteLock::acquire(path)?;
     recover_project_transactions_locked(path)?;
-    let project = load_manifest_without_recovery(path)?;
+    Ok(match manifest_sha256_if_present(path)? {
+        Some(digest) => ManifestExpectation::Sha256(digest),
+        None => ManifestExpectation::Missing,
+    })
+}
+
+/// Load and verify a project plus the exact manifest fingerprint from the same
+/// locked read. The fingerprint is the optimistic-concurrency token for saves.
+pub fn load_project_with_fingerprint(
+    path: &Path,
+) -> Result<(ProjectDocument, String), ProjectError> {
+    let _lock = ProjectWriteLock::acquire(path)?;
+    recover_project_transactions_locked(path)?;
+    let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err(ProjectError::InvalidProject(
+            "manifest exceeds 64 MiB".to_owned(),
+        ));
+    }
+    let contents = fs::read(path).map_err(|source| io_error(path, source))?;
+    if contents.len() as u64 != metadata.len() {
+        return Err(ProjectError::InvalidProject(
+            "manifest changed while it was being loaded".to_owned(),
+        ));
+    }
+    let fingerprint = sha256_hex(&contents);
+    let text = std::str::from_utf8(&contents).map_err(|error| {
+        ProjectError::InvalidProject(format!("project manifest is not UTF-8: {error}"))
+    })?;
+    let project = deserialize_project(text)?;
     verify_project_objects(path, &project)?;
-    Ok(project)
+    Ok((project, fingerprint))
+}
+
+/// Load and verify a project while excluding concurrent writers.
+pub fn load_project(path: &Path) -> Result<ProjectDocument, ProjectError> {
+    load_project_with_fingerprint(path).map(|(project, _)| project)
 }
 
 /// Delete only well-formed, hash-verified sidecar objects that are not
