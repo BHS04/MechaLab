@@ -2320,6 +2320,80 @@ mod tests {
     }
 
     #[test]
+    fn save_as_stream_copies_large_referenced_objects_into_an_independent_project() {
+        let source_path = temp_path();
+        let target_path = temp_path();
+        let source_object = AssetObject::from_bytes(vec![b's'; 2 * 1024 * 1024]);
+        let mesh_object = AssetObject::from_bytes(vec![b'm'; 8 * 1024 * 1024]);
+        let asset = GeometryAsset {
+            id: Uuid::new_v4(),
+            name: "Large streamed part".to_owned(),
+            source_file_name: "large-part.obj".to_owned(),
+            source_format: GeometryFormat::Obj,
+            source_sha256: source_object.sha256.clone(),
+            source_byte_length: source_object.bytes.len() as u64,
+            mesh_sha256: mesh_object.sha256.clone(),
+            mesh_byte_length: mesh_object.bytes.len() as u64,
+            vertex_count: 3,
+            index_count: 3,
+            source_unit: LengthUnit::Millimeter,
+            source_up_axis: UpAxis::Z,
+            importer: "fixture".to_owned(),
+            importer_version: "1".to_owned(),
+            warnings: Vec::new(),
+        };
+        let mut project = ProjectDocument::new("Streamed Save As source");
+        let component = Component::imported_part("Part", asset.id, Transform::identity());
+        let body = AssemblyBody::new("Part", component.id, true);
+        project.components.push(component);
+        project.geometry_assets.push(asset.clone());
+        project.bodies.push(body.clone());
+        project.reference_frames.push(ReferenceFrame::new(
+            "Origin",
+            body.id,
+            Transform::identity(),
+        ));
+
+        save_project_with_assets(
+            &source_path,
+            &project,
+            &[source_object.clone(), mesh_object.clone()],
+        )
+        .expect("save source project");
+
+        project.name = "Independent Save As copy".to_owned();
+        save_project_with_assets_from_checked(
+            &target_path,
+            &project,
+            &[],
+            Some(&source_path),
+            ManifestExpectation::Missing,
+        )
+        .expect("stream source assets into Save As target");
+
+        assert_eq!(load_project(&target_path).expect("load copied project"), project);
+        verify_object(
+            &asset_store_path(&target_path),
+            &source_object.sha256,
+            source_object.bytes.len() as u64,
+        )
+        .expect("source object copied");
+        verify_object(
+            &asset_store_path(&target_path),
+            &mesh_object.sha256,
+            mesh_object.bytes.len() as u64,
+        )
+        .expect("mesh object copied");
+
+        cleanup_project(&source_path);
+        assert_eq!(
+            load_project(&target_path).expect("Save As copy is independent of source"),
+            project
+        );
+        cleanup_project(&target_path);
+    }
+
+    #[test]
     fn save_does_not_publish_staged_objects_not_referenced_by_the_target_document() {
         let path = temp_path();
         let project = ProjectDocument::new("No geometry references");
