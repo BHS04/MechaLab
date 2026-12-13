@@ -606,28 +606,29 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 .take()
                 .unwrap_or_else(|| self.repaint_context.clone());
             let request_generation = resources.pending_pick_generation.take().unwrap_or(0);
+            let callback_readback = Arc::clone(&readback);
             readback
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |map_result| {
-                let picked_component = if map_result.is_ok() {
-                    let mapped = readback.slice(..).get_mapped_range();
-                    let encoded_id =
-                        u32::from_le_bytes([mapped[0], mapped[1], mapped[2], mapped[3]]);
-                    drop(mapped);
-                    readback.unmap();
-                    resolve_picked_component(encoded_id, &component_ids)
-                } else {
-                    None
-                };
+                    let picked_component = if map_result.is_ok() {
+                        let mapped = callback_readback.slice(..).get_mapped_range();
+                        let encoded_id =
+                            u32::from_le_bytes([mapped[0], mapped[1], mapped[2], mapped[3]]);
+                        drop(mapped);
+                        callback_readback.unmap();
+                        resolve_picked_component(encoded_id, &component_ids)
+                    } else {
+                        None
+                    };
 
-                if let Ok(mut state) = pick_state.lock() {
-                    if state.generation == request_generation {
-                        state.completed = Some(picked_component);
+                    if let Ok(mut state) = pick_state.lock() {
+                        if state.generation == request_generation {
+                            state.completed = Some(picked_component);
+                        }
+                        state.in_flight = false;
                     }
-                    state.in_flight = false;
-                }
-                repaint_context.request_repaint();
-            });
+                    repaint_context.request_repaint();
+                });
         }
 
         if self.draw_data.instances.is_empty() {
