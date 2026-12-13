@@ -155,10 +155,8 @@ impl ViewportMesh {
                         return Err("mesh contains a non-finite vertex".to_owned());
                     }
                     *coordinate = value;
-                    local_bounds_min[axis] =
-                        local_bounds_min[axis].min(f64::from(value));
-                    local_bounds_max[axis] =
-                        local_bounds_max[axis].max(f64::from(value));
+                    local_bounds_min[axis] = local_bounds_min[axis].min(f64::from(value));
+                    local_bounds_max[axis] = local_bounds_max[axis].max(f64::from(value));
                 }
             }
             triangles.push(ViewportTriangle {
