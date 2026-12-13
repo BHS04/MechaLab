@@ -1355,6 +1355,9 @@ mod tests {
         )
         .expect("nested correction preview should succeed");
 
+        assert_eq!(session.document(), &before);
+        assert_eq!(session.revision(), revision);
+
         // The correction moves the nearest containing assembly, not the leaf
         // part. This preserves the part's local placement and every other
         // descendant's position relative to the subassembly.
