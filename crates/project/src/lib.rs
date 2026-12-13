@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 use thiserror::Error;
@@ -168,7 +168,31 @@ impl AssetObject {
 }
 
 #[must_use]
-pub fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_file(path: &Path) -> Result<(String, u64), ProjectError> {
+    let mut file = File::open(path).map_err(|source| io_error(path, source))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut byte_length = 0_u64;
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|source| io_error(path, source))?;
+        if count == 0 {
+            break;
+        }
+        byte_length = byte_length.checked_add(count as u64).ok_or_else(|| {
+            ProjectError::InvalidProject(format!(
+                "object {} exceeds the supported byte length",
+                path.display()
+            ))
+        })?;
+        hasher.update(&buffer[..count]);
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    Ok((digest, byte_length))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut output = String::with_capacity(64);
     for byte in digest {
@@ -1253,19 +1277,19 @@ fn recover_project_transactions_locked(path: &Path) -> Result<usize, ProjectErro
                     continue;
                 }
                 let object_file = object_path(&asset_store_path(path), &object.sha256);
-                match fs::read(&object_file) {
-                    Ok(bytes)
-                        if bytes.len() as u64 == object.byte_length
-                            && sha256_hex(&bytes) == object.sha256 =>
-                    {
-                        fs::remove_file(&object_file)
-                            .map_err(|source| io_error(&object_file, source))?;
-                        if let Some(parent) = object_file.parent() {
-                            sync_directory(parent)?;
+                match fs::symlink_metadata(&object_file) {
+                    Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                        let (digest, byte_length) = sha256_file(&object_file)?;
+                        if byte_length == object.byte_length && digest == object.sha256 {
+                            fs::remove_file(&object_file)
+                                .map_err(|source| io_error(&object_file, source))?;
+                            if let Some(parent) = object_file.parent() {
+                                sync_directory(parent)?;
+                            }
                         }
                     }
-                    // A missing or mismatching object is never deleted during
-                    // rollback. A later explicit GC can report/retain it.
+                    // Missing, symlinked, non-file, or mismatching content is
+                    // never deleted during rollback.
                     Ok(_) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(source) => return Err(io_error(&object_file, source)),
@@ -1328,8 +1352,23 @@ fn write_object(store: &Path, object: &AssetObject) -> Result<bool, ProjectError
     }
     let destination = object_path(store, &object.sha256);
     if destination.exists() {
-        let existing = fs::read(&destination).map_err(|source| io_error(&destination, source))?;
-        let actual = sha256_hex(&existing);
+        let metadata = fs::symlink_metadata(&destination)
+            .map_err(|source| io_error(&destination, source))?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(ProjectError::InvalidProject(format!(
+                "asset object path {} is not a regular file",
+                destination.display()
+            )));
+        }
+        if metadata.len() != object.bytes.len() as u64 {
+            return Err(ProjectError::InvalidProject(format!(
+                "existing object {} has length {}, expected {}",
+                object.sha256,
+                metadata.len(),
+                object.bytes.len()
+            )));
+        }
+        let (actual, _) = sha256_file(&destination)?;
         if actual != object.sha256 {
             return Err(ProjectError::AssetHashMismatch {
                 expected: object.sha256.clone(),
@@ -1395,8 +1434,12 @@ fn verify_object(store: &Path, digest: &str, expected_length: u64) -> Result<(),
             metadata.len()
         )));
     }
-    let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
-    let actual = sha256_hex(&bytes);
+    let (actual, actual_length) = sha256_file(&path)?;
+    if actual_length != expected_length {
+        return Err(ProjectError::InvalidProject(format!(
+            "object {digest} changed length while it was being verified"
+        )));
+    }
     if actual != digest {
         return Err(ProjectError::AssetHashMismatch {
             expected: digest.to_owned(),
@@ -1787,8 +1830,8 @@ pub fn collect_unreferenced_project_assets(
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 continue;
             }
-            let bytes = fs::read(&object_path).map_err(|source| io_error(&object_path, source))?;
-            if sha256_hex(&bytes) != digest {
+            let (actual, byte_length) = sha256_file(&object_path)?;
+            if actual != digest || byte_length != metadata.len() {
                 continue;
             }
             fs::remove_file(&object_path).map_err(|source| io_error(&object_path, source))?;
