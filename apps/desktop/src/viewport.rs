@@ -183,11 +183,9 @@ fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, String> {
     let slice = bytes
         .get(offset..offset + 4)
         .ok_or_else(|| "mesh index payload is truncated".to_owned())?;
-    Ok(u32::from_le_bytes(
-        slice
-            .try_into()
-            .map_err(|_| "mesh index payload is truncated".to_owned())?,
-    ))
+    Ok(u32::from_le_bytes(slice.try_into().map_err(|_| {
+        "mesh index payload is truncated".to_owned()
+    })?))
 }
 
 fn read_f32(bytes: &[u8], offset: usize) -> Result<f32, String> {
@@ -302,8 +300,7 @@ pub fn draw(
             continue;
         }
 
-        source_triangle_count =
-            source_triangle_count.saturating_add(mesh.source_triangle_count());
+        source_triangle_count = source_triangle_count.saturating_add(mesh.source_triangle_count());
         if remaining_budget == 0 {
             continue;
         }
@@ -440,10 +437,8 @@ fn point_in_triangle(point: egui::Pos2, triangle: [egui::Pos2; 3]) -> bool {
     if denominator.abs() <= f32::EPSILON {
         return false;
     }
-    let alpha =
-        ((b.y - c.y) * (point.x - c.x) + (c.x - b.x) * (point.y - c.y)) / denominator;
-    let beta =
-        ((c.y - a.y) * (point.x - c.x) + (a.x - c.x) * (point.y - c.y)) / denominator;
+    let alpha = ((b.y - c.y) * (point.x - c.x) + (c.x - b.x) * (point.y - c.y)) / denominator;
+    let beta = ((c.y - a.y) * (point.x - c.x) + (a.x - c.x) * (point.y - c.y)) / denominator;
     let gamma = 1.0 - alpha - beta;
     alpha >= -1.0e-4 && beta >= -1.0e-4 && gamma >= -1.0e-4
 }
