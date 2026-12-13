@@ -255,6 +255,16 @@ fn validate_feature(feature: &CylindricalAxisFeature) -> Result<(), JointSuggest
             "source occurrence, definition, and feature IDs are required",
         ));
     }
+    if feature.source_asset_sha256.len() != 64
+        || !feature
+            .source_asset_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(invalid(
+            "source asset SHA-256 must contain 64 hexadecimal characters",
+        ));
+    }
     if feature
         .axis_origin_m
         .iter()
