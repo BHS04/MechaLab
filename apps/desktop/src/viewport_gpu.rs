@@ -129,6 +129,7 @@ impl GpuViewportRenderer {
         };
         state.generation = state.generation.saturating_add(1);
         state.completed = None;
+        state.queued = None;
         state.generation
     }
 
