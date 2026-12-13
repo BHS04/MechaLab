@@ -930,3 +930,230 @@ fn direct_child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'
     node.children()
         .find(|child| child.is_element() && child.tag_name().name() == name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Cursor, Write},
+        sync::atomic::{AtomicU64, Ordering},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    fn package(model: &str, target: &str) -> Vec<u8> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        writer.start_file("_rels/.rels", options).unwrap();
+        write!(
+            writer,
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/{target}"/></Relationships>"#
+        )
+        .unwrap();
+        writer.start_file(target, options).unwrap();
+        writer.write_all(model.as_bytes()).unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn write_temp(bytes: &[u8]) -> std::path::PathBuf {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "mechalab-threemf-{}-{nonce}-{id}.3mf",
+            std::process::id()
+        ));
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn import_model(model: &str) -> Result<(ImportResult, ImportedAssembly), ImportError> {
+        let path = write_temp(&package(model, "3D/3dmodel.model"));
+        let result = import_3mf_file(&path);
+        fs::remove_file(path).unwrap();
+        result
+    }
+
+    const ASSEMBLY_XML: &str = r##"
+<model unit="millimeter">
+  <resources>
+    <basematerials id="5"><base name="Blue" displaycolor="#336699FF"/></basematerials>
+    <object id="1" type="model" name="Gear">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/>
+          <vertex x="10" y="0" z="0"/>
+          <vertex x="0" y="10" z="0"/>
+        </vertices>
+        <triangles><triangle v1="0" v2="1" v3="2" pid="5" p1="0"/></triangles>
+      </mesh>
+    </object>
+    <object id="2" type="model" name="Gearbox">
+      <components>
+        <component objectid="1" transform="1 0 0 0 1 0 0 0 1 10 0 0"/>
+        <component objectid="1" transform="1 0 0 0 1 0 0 0 1 0 20 0"/>
+      </components>
+    </object>
+  </resources>
+  <build><item objectid="2" partnumber="Gearbox instance"
+       transform="0 1 0 -1 0 0 0 0 1 100 0 0"/></build>
+</model>
+"##;
+
+    #[test]
+    fn imports_3mf_units_shared_geometry_component_tree_and_material_color() {
+        let (import, assembly) = import_model(ASSEMBLY_XML).expect("valid 3MF assembly");
+        assert_eq!(import.format, GeometryFormat::ThreeMf);
+        assert_eq!(import.source_unit, LengthUnit::Millimeter);
+        assert_eq!(import.source_up_axis, UpAxis::Z);
+        assert_eq!(import.source_file_length_units.len(), 1);
+        assert_eq!(import.source_file_length_units[0].name, "millimeter");
+        assert!((import.source_file_length_units[0].meters_per_unit - 0.001).abs() < 1.0e-12);
+        assert_eq!(import.parts.len(), 1);
+        assert_eq!(import.parts[0].vertex_count, 3);
+        assert_eq!(import.parts[0].index_count, 3);
+        let second_vertex_x =
+            f32::from_le_bytes(import.parts[0].mesh_bytes[36..40].try_into().unwrap());
+        assert!((second_vertex_x - 0.01).abs() < 1.0e-8);
+
+        assert_eq!(assembly.definitions.len(), 2);
+        assert_eq!(assembly.occurrences.len(), 3);
+        assembly.validate(import.parts.len()).expect("valid graph");
+        let gear = assembly
+            .definitions
+            .iter()
+            .find(|definition| definition.source_id == "3mf-object:1")
+            .unwrap();
+        assert_eq!(gear.kind, ImportedDefinitionKind::Part);
+        assert_eq!(gear.geometry_part_index, Some(0));
+        assert_eq!(
+            gear.appearance.unwrap().base_color_srgba,
+            [0x33 as f32 / 255.0, 0x66 as f32 / 255.0, 0x99 as f32 / 255.0, 1.0]
+        );
+
+        let root = assembly
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.parent_occurrence_id.is_none())
+            .unwrap();
+        assert_eq!(root.name, "Gearbox instance");
+        assert!((root.transform.position_m[0] - 0.1).abs() < 1.0e-12);
+        let half_sqrt = std::f64::consts::FRAC_1_SQRT_2;
+        assert!((root.transform.rotation_xyzw[2] - half_sqrt).abs() < 1.0e-12);
+        assert!((root.transform.rotation_xyzw[3] - half_sqrt).abs() < 1.0e-12);
+
+        let children: Vec<_> = assembly
+            .occurrences
+            .iter()
+            .filter(|occurrence| occurrence.parent_occurrence_id.is_some())
+            .collect();
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].definition_id, children[1].definition_id);
+        assert_ne!(children[0].source_id, children[1].source_id);
+        assert!((children[0].transform.position_m[0] - 0.01).abs() < 1.0e-12);
+        assert!((children[1].transform.position_m[1] - 0.02).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn imports_micron_models_and_retains_original_unit_context() {
+        let model = ASSEMBLY_XML.replace("unit=\"millimeter\"", "unit=\"micron\"");
+        let (import, _) = import_model(&model).expect("micron is a supported 3MF unit");
+        assert_eq!(import.source_unit, LengthUnit::Unknown);
+        assert_eq!(import.source_file_length_units[0].name, "micron");
+        assert!((import.source_file_length_units[0].meters_per_unit - 1.0e-6).abs() < 1.0e-15);
+        let second_vertex_x =
+            f32::from_le_bytes(import.parts[0].mesh_bytes[36..40].try_into().unwrap());
+        assert!((second_vertex_x - 1.0e-5).abs() < 1.0e-10);
+    }
+
+    #[test]
+    fn rejects_unknown_units_required_extensions_and_invalid_transforms() {
+        let unknown = ASSEMBLY_XML.replace("unit=\"millimeter\"", "unit=\"parsec\"");
+        assert!(matches!(
+            import_model(&unknown),
+            Err(ImportError::InvalidModel(message)) if message.contains("unsupported 3MF length unit")
+        ));
+
+        let required = ASSEMBLY_XML.replace(
+            "<model unit=\"millimeter\">",
+            "<model unit=\"millimeter\" requiredextensions=\"vendor_ext\">",
+        );
+        assert!(matches!(
+            import_model(&required),
+            Err(ImportError::InvalidModel(message)) if message.contains("requires unsupported extension")
+        ));
+
+        for transform in [
+            "1 0 0 0.5 1 0 0 0 1 0 0 0",
+            "-1 0 0 0 1 0 0 0 1 0 0 0",
+            "0 0 0 0 1 0 0 0 1 0 0 0",
+        ] {
+            let model = ASSEMBLY_XML.replace(
+                "transform=\"0 1 0 -1 0 0 0 0 1 100 0 0\"",
+                &format!("transform=\"{transform}\""),
+            );
+            assert!(
+                matches!(import_model(&model), Err(ImportError::InvalidModel(_))),
+                "transform should be rejected: {transform}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_3mf_component_cycles_and_missing_references() {
+        let cycle = r#"<model unit="millimeter"><resources>
+<object id="1" type="model" name="A"><components><component objectid="2"/></components></object>
+<object id="2" type="model" name="B"><components><component objectid="1"/></components></object>
+</resources><build><item objectid="1"/></build></model>"#;
+        assert!(matches!(
+            import_model(cycle),
+            Err(ImportError::InvalidModel(message)) if message.contains("cycle")
+        ));
+
+        let missing = r#"<model unit="millimeter"><resources>
+<object id="1" type="model" name="A"><components><component objectid="99"/></components></object>
+</resources><build><item objectid="1"/></build></model>"#;
+        assert!(matches!(
+            import_model(missing),
+            Err(ImportError::InvalidModel(message)) if message.contains("missing component object")
+        ));
+    }
+
+    #[test]
+    fn rejects_unsafe_3mf_model_relationship_targets() {
+        let bytes = package(ASSEMBLY_XML, "../3dmodel.model");
+        let path = write_temp(&bytes);
+        let result = import_3mf_file(&path);
+        fs::remove_file(path).unwrap();
+        assert!(matches!(
+            result,
+            Err(ImportError::InvalidModel(message)) if message.contains("unsafe 3MF model part target")
+        ));
+    }
+
+    #[test]
+    fn reports_nonuniform_3mf_triangle_materials_without_faking_a_single_color() {
+        let model = ASSEMBLY_XML
+            .replace(
+                "<base name=\"Blue\" displaycolor=\"#336699FF\"/>",
+                "<base name=\"Blue\" displaycolor=\"#336699FF\"/><base name=\"Red\" displaycolor=\"#FF0000FF\"/>",
+            )
+            .replace(
+                "<triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\" pid=\"5\" p1=\"0\"/></triangles>",
+                "<triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\" pid=\"5\" p1=\"0\"/><triangle v1=\"0\" v2=\"2\" v3=\"1\" pid=\"5\" p1=\"1\"/></triangles>",
+            );
+        let (import, assembly) = import_model(&model).expect("varied 3MF colors should still import");
+        let gear = assembly
+            .definitions
+            .iter()
+            .find(|definition| definition.source_id == "3mf-object:1")
+            .unwrap();
+        assert!(gear.appearance.is_none());
+        assert!(
+            import
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("not uniform"))
+        );
+    }
+}
