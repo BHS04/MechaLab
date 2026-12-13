@@ -717,9 +717,10 @@ fn draw_internal(
         let pick_request = if gpu.supports_gpu_picking()
             && response.clicked_by(PointerButton::Primary)
         {
+            let generation = gpu.begin_pick_request();
             response
                 .interact_pointer_pos()
-                .and_then(|pointer| gpu_pick_request_from_pointer(pointer, rect))
+                .and_then(|pointer| gpu_pick_request_from_pointer(pointer, rect, generation))
         } else {
             None
         };
@@ -857,6 +858,7 @@ fn draw_internal(
 fn gpu_pick_request_from_pointer(
     pointer: egui::Pos2,
     rect: egui::Rect,
+    generation: u64,
 ) -> Option<GpuPickRequest> {
     if !rect.contains(pointer) || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return None;
@@ -870,6 +872,7 @@ fn gpu_pick_request_from_pointer(
     Some(GpuPickRequest {
         x: x.min(crate::viewport_gpu::TARGET_WIDTH - 1),
         y: y.min(crate::viewport_gpu::TARGET_HEIGHT - 1),
+        generation,
     })
 }
 
@@ -1384,15 +1387,15 @@ mod tests {
         );
 
         assert_eq!(
-            gpu_pick_request_from_pointer(egui::pos2(180.0, 120.0), rect),
-            Some(GpuPickRequest { x: 800, y: 450 }),
+            gpu_pick_request_from_pointer(egui::pos2(180.0, 120.0), rect, 7),
+            Some(GpuPickRequest { x: 800, y: 450, generation: 7 }),
         );
         assert_eq!(
-            gpu_pick_request_from_pointer(egui::pos2(20.1, 30.1), rect),
-            Some(GpuPickRequest { x: 0, y: 0 }),
+            gpu_pick_request_from_pointer(egui::pos2(20.1, 30.1), rect, 8),
+            Some(GpuPickRequest { x: 0, y: 0, generation: 8 }),
         );
         assert_eq!(
-            gpu_pick_request_from_pointer(egui::pos2(19.0, 30.0), rect),
+            gpu_pick_request_from_pointer(egui::pos2(19.0, 30.0), rect, 9),
             None,
         );
     }
