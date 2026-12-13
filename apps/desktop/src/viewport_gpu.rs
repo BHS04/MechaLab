@@ -149,6 +149,8 @@ struct GpuViewportResources {
     _pick_texture: Option<wgpu::Texture>,
     pick_view: Option<wgpu::TextureView>,
     pick_readback_buffer: Option<Arc<wgpu::Buffer>>,
+    pending_pick_component_ids: Option<Vec<uuid::Uuid>>,
+    pending_pick_repaint_context: Option<egui::Context>,
     pick_state: Arc<Mutex<PickReadbackState>>,
 }
 
@@ -472,6 +474,8 @@ impl GpuViewportResources {
             _pick_texture: pick_texture,
             pick_view,
             pick_readback_buffer,
+            pending_pick_component_ids: None,
+            pending_pick_repaint_context: None,
             pick_state,
         }
     }
@@ -552,12 +556,47 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if self.draw_data.instances.is_empty() {
-            return Vec::new();
-        }
         let Some(resources) = callback_resources.get_mut::<GpuViewportResources>() else {
             return Vec::new();
         };
+
+        // The previous frame's copy has now been submitted. Only now request
+        // mapping, so the readback buffer cannot become mapped before its GPU
+        // copy operation enters the queue.
+        if let (Some(component_ids), Some(readback)) = (
+            resources.pending_pick_component_ids.take(),
+            resources.pick_readback_buffer.as_ref(),
+        ) {
+            let readback = Arc::clone(readback);
+            let pick_state = Arc::clone(&resources.pick_state);
+            let repaint_context = resources
+                .pending_pick_repaint_context
+                .take()
+                .unwrap_or_else(|| self.repaint_context.clone());
+            readback.slice(..).map_async(wgpu::MapMode::Read, move |map_result| {
+                let picked_component = if map_result.is_ok() {
+                    let mapped = readback.slice(..).get_mapped_range();
+                    let encoded_id = u32::from_le_bytes([
+                        mapped[0], mapped[1], mapped[2], mapped[3],
+                    ]);
+                    drop(mapped);
+                    readback.unmap();
+                    resolve_picked_component(encoded_id, &component_ids)
+                } else {
+                    None
+                };
+
+                if let Ok(mut state) = pick_state.lock() {
+                    state.completed = Some(picked_component);
+                    state.in_flight = false;
+                }
+                repaint_context.request_repaint();
+            });
+        }
+
+        if self.draw_data.instances.is_empty() {
+            return Vec::new();
+        }
         resources.frame_index = resources.frame_index.saturating_add(1);
 
         // Mark meshes needed by this frame before inserting new uploads. LRU
@@ -775,35 +814,19 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                     },
                 );
 
-                let readback = Arc::clone(readback);
-                let pick_state = Arc::clone(&resources.pick_state);
-                let component_ids: Vec<uuid::Uuid> = self
-                    .draw_data
-                    .instances
-                    .iter()
-                    .take(instance_count)
-                    .map(|instance| instance.component_id)
-                    .collect();
-                let repaint_context = self.repaint_context.clone();
-                readback.slice(..).map_async(wgpu::MapMode::Read, move |map_result| {
-                    let picked_component = if map_result.is_ok() {
-                        let mapped = readback.slice(..).get_mapped_range();
-                        let encoded_id = u32::from_le_bytes([
-                            mapped[0], mapped[1], mapped[2], mapped[3],
-                        ]);
-                        drop(mapped);
-                        readback.unmap();
-                        resolve_picked_component(encoded_id, &component_ids)
-                    } else {
-                        None
-                    };
-
-                    if let Ok(mut state) = pick_state.lock() {
-                        state.completed = Some(picked_component);
-                        state.in_flight = false;
-                    }
-                    repaint_context.request_repaint();
-                });
+                let _ = readback;
+                resources.pending_pick_component_ids = Some(
+                    self.draw_data
+                        .instances
+                        .iter()
+                        .take(instance_count)
+                        .map(|instance| instance.component_id)
+                        .collect(),
+                );
+                resources.pending_pick_repaint_context = Some(self.repaint_context.clone());
+                // Guarantee a subsequent prepare cycle so mapping begins only
+                // after this callback's encoder has been submitted.
+                self.repaint_context.request_repaint();
             }
         }
         Vec::new()
