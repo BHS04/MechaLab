@@ -156,8 +156,8 @@ impl GpuViewportResources {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::LessEqual,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -227,7 +227,7 @@ impl GpuViewportResources {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
         let composite_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -359,6 +359,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             }),
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
         render_pass.set_pipeline(&resources.mesh_pipeline);
         render_pass.set_bind_group(0, &resources.mesh_uniform_bind_group, &[]);
