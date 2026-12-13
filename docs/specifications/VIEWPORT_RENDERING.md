@@ -12,6 +12,7 @@ The current preview:
 - Applies the full nested component transform chain (scale, quaternion rotation, translation) to geometry in SI coordinates.
 - Uses per-instance uniform appearance when present; otherwise it displays persisted definition-local per-face sRGBA ranges.
 - Provides orbit, pan, zoom, and view reset controls with a camera-relative XYZ triad and grid.
+- Supports approximate screen-space triangle picking; clicking a projected triangle selects its owning MechaLab component and updates the existing selection highlight.
 - Uses a bounded display LOD per mesh and a hard frame triangle budget; large source meshes are sampled for display while the immutable source mesh remains unchanged in the project.
 - Keeps a shared preview cache within a fixed triangle budget and prioritizes the selected component. A changed mesh SHA invalidates the old cached preview; stale background load results cannot replace the new content.
 
@@ -31,7 +32,7 @@ These are safety ceilings, not measured performance guarantees. A preview cache 
 
 ## Rendering limitations
 
-The initial version builds egui meshes on the CPU and submits a batched mesh to eframe's renderer. It sorts triangles by centroid depth; it does not have a dedicated depth buffer, robust hidden-surface removal, GPU mesh residency, frustum culling, GPU picking, or topology-aware selection. Triangle sorting is a useful first inspection preview, but intersecting/overlapping geometry can show incorrect visibility.
+The initial version builds egui meshes on the CPU and submits a batched mesh to eframe's renderer. It sorts triangles by centroid depth; it does not have a dedicated depth buffer, robust hidden-surface removal, GPU mesh residency, frustum culling, depth-correct picking, or topology-aware face/edge/vertex selection. Screen-space component picking uses the same approximate painter ordering and can be ambiguous where projected triangles overlap. Triangle sorting is a useful first inspection preview, but intersecting/overlapping geometry can show incorrect visibility.
 
 Per-face appearance is displayed from the triangle-index ranges currently persisted in schema v8. This does not make those ranges persistent topological face identities after source geometry changes.
 
