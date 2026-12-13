@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
-use mecha_domain::{Component, GeometryAsset, ProjectDocument, Transform};
+use mecha_domain::{Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Transform};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::viewport_gpu::{
@@ -25,6 +26,7 @@ struct ViewportTriangle {
 #[derive(Clone, Debug)]
 pub struct ViewportMesh {
     pub source_sha256: String,
+    face_appearance_sha256: String,
     triangles: Vec<ViewportTriangle>,
     source_triangle_count: usize,
     display_lod_stride: usize,
@@ -159,6 +161,7 @@ impl ViewportMesh {
 
         Ok(Self {
             source_sha256: asset.mesh_sha256.clone(),
+            face_appearance_sha256: face_appearance_digest(&asset.face_appearances),
             triangles,
             source_triangle_count,
             display_lod_stride: sampling_stride,
@@ -213,6 +216,31 @@ impl ViewportMesh {
             vertex_count,
         })
     }
+}
+
+fn face_appearance_digest(appearances: &[GeometryFaceAppearance]) -> String {
+    let mut canonical: Vec<_> = appearances.iter().collect();
+    canonical.sort_unstable_by(|left, right| {
+        left.first_index
+            .cmp(&right.first_index)
+            .then_with(|| left.index_count.cmp(&right.index_count))
+            .then_with(|| {
+                left.base_color_srgba
+                    .map(f32::to_bits)
+                    .cmp(&right.base_color_srgba.map(f32::to_bits))
+            })
+    });
+
+    let mut digest = Sha256::new();
+    digest.update(b"mechalab-face-appearance-v1");
+    for appearance in canonical {
+        digest.update(appearance.first_index.to_le_bytes());
+        digest.update(appearance.index_count.to_le_bytes());
+        for channel in appearance.base_color_srgba {
+            digest.update(channel.to_bits().to_le_bytes());
+        }
+    }
+    format!("{:x}", digest.finalize())
 }
 
 fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, String> {
@@ -448,6 +476,7 @@ fn draw_internal(
 
             let mesh_key = GpuMeshKey {
                 mesh_sha256: asset.mesh_sha256.clone(),
+                face_appearance_sha256: mesh.face_appearance_sha256.clone(),
                 display_lod_stride: mesh.display_lod_stride,
             };
             let mesh_is_resident = gpu.is_mesh_resident(&mesh_key);
@@ -1266,9 +1295,36 @@ mod tests {
     }
 
     #[test]
+    fn face_appearance_digest_is_order_independent_and_distinguishes_colors() {
+        let red = GeometryFaceAppearance {
+            source_id: "face/red".to_owned(),
+            first_index: 0,
+            index_count: 6,
+            base_color_srgba: [1.0, 0.0, 0.0, 1.0],
+        };
+        let blue = GeometryFaceAppearance {
+            source_id: "face/blue".to_owned(),
+            first_index: 6,
+            index_count: 6,
+            base_color_srgba: [0.0, 0.0, 1.0, 1.0],
+        };
+        let ordered = face_appearance_digest(&[red.clone(), blue.clone()]);
+        let reversed = face_appearance_digest(&[blue.clone(), red.clone()]);
+        assert_eq!(ordered, reversed);
+
+        let different_style = GeometryFaceAppearance {
+            base_color_srgba: [0.0, 1.0, 0.0, 1.0],
+            ..blue
+        };
+        assert_ne!(ordered, face_appearance_digest(&[red, different_style]));
+        assert_eq!(face_appearance_digest(&[]).len(), 64);
+    }
+
+    #[test]
     fn mesh_gpu_upload_keeps_definition_local_positions_normals_and_face_color() {
         let mesh = ViewportMesh {
             source_sha256: "a".repeat(64),
+            face_appearance_sha256: "c".repeat(64),
             triangles: vec![ViewportTriangle {
                 points: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
                 base_color: Color32::from_rgba_unmultiplied(200, 100, 50, 128),
