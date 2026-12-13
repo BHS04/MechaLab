@@ -21,6 +21,8 @@ pub struct StepXcafProtocolLimits {
     pub max_geometry_records: usize,
     pub max_cylindrical_features: usize,
     pub max_cylindrical_features_per_definition: usize,
+    pub max_face_appearances: usize,
+    pub max_face_appearances_per_geometry: usize,
     pub max_record_id_bytes: usize,
     pub max_mesh_record_bytes: usize,
     pub max_total_payload_bytes: usize,
@@ -36,6 +38,8 @@ impl Default for StepXcafProtocolLimits {
             max_geometry_records: 50_000,
             max_cylindrical_features: 50_000,
             max_cylindrical_features_per_definition: 4_096,
+            max_face_appearances: 100_000,
+            max_face_appearances_per_geometry: 4_096,
             max_record_id_bytes: 4096,
             max_mesh_record_bytes: 128 * 1024 * 1024,
             max_total_payload_bytes: 512 * 1024 * 1024,
@@ -211,6 +215,8 @@ pub enum StepXcafProtocolError {
     TooManyGeometryRecords,
     #[error("STEP/XCAF cylindrical-feature count exceeds the configured limit")]
     TooManyCylindricalFeatures,
+    #[error("STEP/XCAF face-appearance count exceeds the configured limit")]
+    TooManyFaceAppearances,
     #[error("STEP/XCAF record ID length is invalid")]
     InvalidRecordIdLength,
     #[error("STEP/XCAF record ID is not valid UTF-8")]
@@ -1821,6 +1827,7 @@ fn validate_geometry_mappings(
 ) -> Result<(), StepXcafProtocolError> {
     let mut geometry_by_id = HashMap::with_capacity(manifest.geometry_records.len());
     let mut definitions_with_geometry = HashSet::with_capacity(manifest.geometry_records.len());
+    let mut total_face_appearances = 0usize;
     for record in &manifest.geometry_records {
         if record.record_id.trim().is_empty()
             || record.definition_id.trim().is_empty()
@@ -1858,6 +1865,17 @@ fn validate_geometry_mappings(
             ));
         }
 
+        if record.face_appearances.len() > limits.max_face_appearances_per_geometry {
+            return Err(StepXcafProtocolError::InvalidField(
+                "geometry record face appearance count",
+            ));
+        }
+        total_face_appearances = total_face_appearances
+            .checked_add(record.face_appearances.len())
+            .ok_or(StepXcafProtocolError::TooManyFaceAppearances)?;
+        if total_face_appearances > limits.max_face_appearances {
+            return Err(StepXcafProtocolError::TooManyFaceAppearances);
+        }
         let mut face_ids = HashSet::with_capacity(record.face_appearances.len());
         let mut previous_end = 0_u64;
         for face in &record.face_appearances {
@@ -1879,7 +1897,12 @@ fn validate_geometry_mappings(
                     "geometry face appearance range/color",
                 ));
             }
-            previous_end = end.expect("validated face appearance end");
+            let Some(end) = end else {
+                return Err(StepXcafProtocolError::InvalidField(
+                    "geometry face appearance range overflow",
+                ));
+            };
+            previous_end = end;
         }
     }
     for definition in &manifest.definitions {
@@ -3097,6 +3120,15 @@ mod tests {
         assert_eq!(import.source_up_axis, mecha_domain::UpAxis::Z);
         assert_eq!(import.parts.len(), 1);
         assert_eq!(import.parts[0].vertex_count, 3);
+        assert_eq!(
+            import.parts[0].face_appearances,
+            vec![mecha_domain::GeometryFaceAppearance {
+                source_id: "face:1".to_owned(),
+                first_index: 0,
+                index_count: 3,
+                base_color_srgba: [1.0, 0.0, 0.0, 1.0],
+            }]
+        );
         assert_eq!(assembly.definitions.len(), 2);
         assert_eq!(assembly.occurrences.len(), 3);
         assert_eq!(assembly.definitions[0].geometry_part_index, None);
@@ -3207,6 +3239,85 @@ mod tests {
         let mesh_x = f32::from_le_bytes(import.parts[0].mesh_bytes[36..40].try_into().unwrap());
         assert!((mesh_x - 0.001).abs() < 1.0e-8);
         assert!((assembly.occurrences[1].transform.position_m[0] - 0.01).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn decoder_rejects_overlapping_duplicate_and_out_of_bounds_face_ranges() {
+        let source_bytes = b"face range validation fixture";
+        let digest = crate::sha256_hex(source_bytes);
+
+        let mut overlapping = decoded_bundle_for(source_bytes);
+        overlapping.manifest.geometry_records[0].face_appearances = vec![
+            StepXcafFaceAppearance {
+                source_id: "face:1".to_owned(),
+                first_index: 0,
+                index_count: 3,
+                base_color_srgba: [1.0, 0.0, 0.0, 1.0],
+            },
+            StepXcafFaceAppearance {
+                source_id: "face:2".to_owned(),
+                first_index: 0,
+                index_count: 3,
+                base_color_srgba: [0.0, 1.0, 0.0, 1.0],
+            },
+        ];
+        assert!(matches!(
+            validate_manifest(
+                &overlapping.manifest,
+                &digest,
+                StepXcafProtocolLimits::default()
+            ),
+            Err(StepXcafProtocolError::InvalidField(
+                "geometry face appearance range/color"
+            ))
+        ));
+
+        let mut duplicate = decoded_bundle_for(source_bytes);
+        duplicate.manifest.geometry_records[0].face_appearances = vec![
+            StepXcafFaceAppearance {
+                source_id: "face:1".to_owned(),
+                first_index: 0,
+                index_count: 3,
+                base_color_srgba: [1.0, 0.0, 0.0, 1.0],
+            },
+            StepXcafFaceAppearance {
+                source_id: "face:1".to_owned(),
+                first_index: 0,
+                index_count: 3,
+                base_color_srgba: [0.0, 1.0, 0.0, 1.0],
+            },
+        ];
+        assert!(matches!(
+            validate_manifest(
+                &duplicate.manifest,
+                &digest,
+                StepXcafProtocolLimits::default()
+            ),
+            Err(StepXcafProtocolError::InvalidField(
+                "geometry face appearance range/color"
+            ))
+        ));
+
+        let mut out_of_bounds = decoded_bundle_for(source_bytes);
+        out_of_bounds.manifest.geometry_records[0].face_appearances[0].first_index = 3;
+        assert!(matches!(
+            validate_manifest(
+                &out_of_bounds.manifest,
+                &digest,
+                StepXcafProtocolLimits::default()
+            ),
+            Err(StepXcafProtocolError::InvalidField(
+                "geometry face appearance range/color"
+            ))
+        ));
+
+        let mut over_limit = decoded_bundle_for(source_bytes);
+        let mut limits = StepXcafProtocolLimits::default();
+        limits.max_face_appearances = 0;
+        assert!(matches!(
+            validate_manifest(&over_limit.manifest, &digest, limits),
+            Err(StepXcafProtocolError::TooManyFaceAppearances)
+        ));
     }
 
     #[test]
