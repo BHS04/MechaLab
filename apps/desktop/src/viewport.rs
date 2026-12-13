@@ -312,15 +312,14 @@ fn draw_internal(
         }
     });
     let available = ui.available_size().max(Vec2::splat(120.0));
-    let target_aspect = crate::viewport_gpu::TARGET_WIDTH as f32
-        / crate::viewport_gpu::TARGET_HEIGHT as f32;
+    let target_aspect =
+        crate::viewport_gpu::TARGET_WIDTH as f32 / crate::viewport_gpu::TARGET_HEIGHT as f32;
     let viewport_size = if available.x / available.y.max(1.0) > target_aspect {
         Vec2::new(available.y * target_aspect, available.y)
     } else {
         Vec2::new(available.x, available.x / target_aspect)
     };
-    let (rect, response) =
-        ui.allocate_exact_size(viewport_size, egui::Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(viewport_size, egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, egui::CornerRadius::ZERO, Color32::from_gray(22));
 
@@ -569,10 +568,10 @@ fn camera_view_projection(
     let height = f64::from(rect.height().max(1.0));
     let scale_x = 2.0 * f64::from(pixels_per_unit) / width;
     let scale_y = 2.0 * f64::from(pixels_per_unit) / height;
-    let translate_x = 2.0 * f64::from(screen_center.x - rect.center().x) / width
-        - scale_x * center[0];
-    let translate_y = -2.0 * f64::from(screen_center.y - rect.center().y) / height
-        - scale_y * center[1];
+    let translate_x =
+        2.0 * f64::from(screen_center.x - rect.center().x) / width - scale_x * center[0];
+    let translate_y =
+        -2.0 * f64::from(screen_center.y - rect.center().y) / height - scale_y * center[1];
     let depth_range = (max_depth - min_depth).max(0.01);
 
     let rows = [
@@ -601,12 +600,7 @@ fn camera_view_projection(
         [rows[0][0] as f32, rows[1][0] as f32, rows[2][0] as f32, 0.0],
         [rows[0][1] as f32, rows[1][1] as f32, rows[2][1] as f32, 0.0],
         [rows[0][2] as f32, rows[1][2] as f32, rows[2][2] as f32, 0.0],
-        [
-            rows[0][3] as f32,
-            rows[1][3] as f32,
-            rows[2][3] as f32,
-            1.0,
-        ],
+        [rows[0][3] as f32, rows[1][3] as f32, rows[2][3] as f32, 1.0],
     ]
 }
 
@@ -887,19 +881,9 @@ mod tests {
     fn camera_view_projection_maps_center_and_reverses_depth_for_depth_test() {
         let camera = ViewportCamera::default();
         let basis = camera_basis(&camera);
-        let rect = egui::Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            Vec2::new(1600.0, 900.0),
-        );
-        let matrix = camera_view_projection(
-            basis,
-            [2.0, -3.0],
-            -5.0,
-            5.0,
-            rect,
-            rect.center(),
-            100.0,
-        );
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(1600.0, 900.0));
+        let matrix =
+            camera_view_projection(basis, [2.0, -3.0], -5.0, 5.0, rect, rect.center(), 100.0);
         let transform = |point: [f32; 3]| {
             let vector = [point[0], point[1], point[2], 1.0];
             let mut output = [0.0; 4];
