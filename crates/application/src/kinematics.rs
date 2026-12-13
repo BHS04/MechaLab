@@ -95,7 +95,9 @@ pub enum MatingFrameCorrectionError {
     MissingJoint { joint_id: Uuid },
     #[error("body {body_id} is not an endpoint of joint {joint_id}")]
     MovingBodyNotEndpoint { joint_id: Uuid, body_id: Uuid },
-    #[error("grounded body {body_id} cannot be selected as the moving endpoint for joint {joint_id}")]
+    #[error(
+        "grounded body {body_id} cannot be selected as the moving endpoint for joint {joint_id}"
+    )]
     GroundedBodyCannotMove { joint_id: Uuid, body_id: Uuid },
     #[error(
         "universal joint {joint_id} has parallel mating axes; a unique minimum-change correction cannot be proposed"
@@ -874,10 +876,8 @@ mod tests {
             .extend([moving_component.clone(), fixed_component.clone()]);
         let moving_body = AssemblyBody::new("Moving body A", moving_component.id, false);
         let fixed_body = AssemblyBody::new("Ground body B", fixed_component.id, true);
-        let moving_frame =
-            ReferenceFrame::new("Frame A", moving_body.id, Transform::identity());
-        let fixed_frame =
-            ReferenceFrame::new("Frame B", fixed_body.id, Transform::identity());
+        let moving_frame = ReferenceFrame::new("Frame A", moving_body.id, Transform::identity());
+        let fixed_frame = ReferenceFrame::new("Frame B", fixed_body.id, Transform::identity());
         let joint = AssemblyJoint::new(
             "Fixed A-to-B",
             JointType::Fixed,
@@ -886,10 +886,10 @@ mod tests {
             moving_frame.id,
             fixed_frame.id,
         );
-        project.bodies.extend([moving_body.clone(), fixed_body.clone()]);
         project
-            .reference_frames
-            .extend([moving_frame, fixed_frame]);
+            .bodies
+            .extend([moving_body.clone(), fixed_body.clone()]);
+        project.reference_frames.extend([moving_frame, fixed_frame]);
         project.joints.push(joint.clone());
 
         let proposal = preview_mating_frame_correction(
@@ -903,9 +903,13 @@ mod tests {
         assert_eq!(proposal.stationary_body_id, fixed_body.id);
         assert_eq!(proposal.moving_component_id, moving_component.id);
         assert!(proposal.proposed_report.is_compatible());
-        assert!(proposal.proposed_component_transform.position_m
-            .iter()
-            .all(|value| value.abs() < 1.0e-12));
+        assert!(
+            proposal
+                .proposed_component_transform
+                .position_m
+                .iter()
+                .all(|value| value.abs() < 1.0e-12)
+        );
     }
 
     #[test]
