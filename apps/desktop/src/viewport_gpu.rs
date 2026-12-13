@@ -584,6 +584,30 @@ mod tests {
         valid::{Capabilities, ValidationFlags, Validator},
     };
 
+    #[test]
+    fn gpu_mesh_cache_key_distinguishes_sampled_display_lods() {
+        let full_detail = GpuMeshKey {
+            mesh_sha256: "a".repeat(64),
+            display_lod_stride: 1,
+        };
+        let sampled = GpuMeshKey {
+            mesh_sha256: "a".repeat(64),
+            display_lod_stride: 4,
+        };
+        let same_sample = GpuMeshKey {
+            mesh_sha256: "a".repeat(64),
+            display_lod_stride: 4,
+        };
+
+        let mut cache_keys = HashSet::new();
+        cache_keys.insert(full_detail.clone());
+        cache_keys.insert(sampled.clone());
+        cache_keys.insert(same_sample);
+
+        assert_ne!(full_detail, sampled);
+        assert_eq!(cache_keys.len(), 2);
+    }
+
     fn validate_shader(label: &str, source: &str) {
         let module = wgsl::parse_str(source)
             .unwrap_or_else(|error| panic!("{label} WGSL parsing failed: {error}"));
