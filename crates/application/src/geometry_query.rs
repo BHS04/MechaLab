@@ -562,6 +562,7 @@ mod tests {
                 radius_m: 0.005,
                 axial_extent_m: [0.0, 0.02],
             }],
+            face_appearances: Vec::new(),
         }
     }
 
