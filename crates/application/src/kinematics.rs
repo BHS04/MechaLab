@@ -1497,7 +1497,17 @@ mod tests {
             proposal.original_component_transform,
             moving_assembly.transform
         );
-        assert!((proposal.proposed_component_transform.position_m[0] + 0.015).abs() < 1.0e-12);
+        // The proposal contains the absolute local transform to apply, not
+        // a delta. Because this assembly owns the body and its datum is at
+        // the assembly origin, aligning it with the grounded origin means 0 m.
+        assert!(
+            proposal
+                .proposed_component_transform
+                .position_m
+                .iter()
+                .all(|value| value.abs() < 1.0e-12)
+        );
+        assert!(proposal.proposed_report.is_compatible());
         assert_eq!(
             proposal.affected_component_ids,
             vec![moving_assembly.id, child_part.id]
