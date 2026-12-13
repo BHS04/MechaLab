@@ -512,15 +512,10 @@ fn load_step(
 
 /// Import one STEP, OBJ, STL, glTF, or GLB source into immutable original bytes
 /// plus one or more normalized triangle-mesh representations.
-pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, ImportError> {
-    if path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("3mf"))
-    {
-        return import_3mf_file(path).map(|(import, _assembly)| import);
-    }
-
+fn import_file_geometry_only(
+    path: &Path,
+    options: ImportOptions,
+) -> Result<ImportResult, ImportError> {
     let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
     if metadata.len() > MAX_SOURCE_BYTES {
         return Err(ImportError::SourceTooLarge {
@@ -592,6 +587,15 @@ pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, 
     })
 }
 
+/// Import a supported file and return its normalized geometry.
+///
+/// This compatibility API projects the result of the assembly-aware
+/// dispatcher onto geometry only. New application/front-end code should call
+/// import_file_with_assembly so reusable definitions and placed occurrences
+/// are not discarded when the selected backend can provide them.
+pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, ImportError> {
+    import_file_with_assembly(path, options).map(|(import, _assembly)| import)
+}
 /// Import a supported file and preserve assembly structure when the
 /// selected format/backend provides it. This is the front-end-neutral entry
 /// point for desktop, command-line, and future MCP adapters.
@@ -654,7 +658,7 @@ pub fn import_file_with_assembly(
         return Ok((import, Some(assembly)));
     }
 
-    import_file(path, options).map(|import| (import, None))
+    import_file_geometry_only(path, options).map(|import| (import, None))
 }
 #[cfg(test)]
 mod tests {
