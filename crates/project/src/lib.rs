@@ -2177,6 +2177,36 @@ mod tests {
     }
 
     #[test]
+    fn lazy_geometry_mesh_load_requires_a_current_asset_and_verifies_bytes() {
+        let path = temp_path();
+        let mut project = ProjectDocument::new("Lazy mesh read");
+        let (asset, objects) = asset_fixture();
+        let component = Component::imported_part("Part", asset.id, Transform::identity());
+        project.components.push(component);
+        project.geometry_assets.push(asset.clone());
+        save_project_with_assets(&path, &project, &objects).expect("save geometry objects");
+
+        let (loaded_asset, mesh) =
+            load_project_geometry_mesh(&path, asset.id).expect("load referenced mesh");
+        assert_eq!(loaded_asset, asset);
+        assert_eq!(mesh.sha256, asset.mesh_sha256);
+        assert_eq!(mesh.bytes, b"mesh-data");
+
+        assert!(matches!(
+            load_project_geometry_mesh(&path, Uuid::new_v4()),
+            Err(ProjectError::GeometryAssetNotFound(_))
+        ));
+
+        let object = object_path(&asset_store_path(&path), &asset.mesh_sha256);
+        fs::write(&object, b"changed!").expect("tamper mesh with same byte length");
+        assert!(matches!(
+            load_project_geometry_mesh(&path, asset.id),
+            Err(ProjectError::AssetHashMismatch { .. })
+        ));
+        cleanup_project(&path);
+    }
+
+    #[test]
     fn manifest_is_not_created_when_sidecar_objects_are_missing() {
         let path = temp_path();
         let mut project = ProjectDocument::new("Missing object");
