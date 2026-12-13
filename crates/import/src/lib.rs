@@ -1494,6 +1494,72 @@ mod tests {
     }
 
     #[test]
+    fn gltf_geometry_import_does_not_decode_unpreserved_texture_images() {
+        let path = temp_file("gltf", b"placeholder");
+        let binary_path = path.with_extension("bin");
+        let image_path = path.with_file_name("unused-texture.png");
+        let binary_name = binary_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("UTF-8 fixture buffer filename");
+        let mut binary = Vec::new();
+        for coordinate in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            binary.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        fs::write(&binary_path, binary).expect("write geometry buffer");
+        fs::write(&image_path, b"not a decodable PNG").expect("write unsupported texture bytes");
+
+        let model = format!(
+            r#"{{
+  "asset": {{"version": "2.0"}},
+  "scene": 0,
+  "scenes": [{{"nodes": [0]}}],
+  "nodes": [{{"name": "Textured part", "mesh": 0}}],
+  "meshes": [{{"primitives": [
+    {{"attributes": {{"POSITION": 0}}, "material": 0}}
+  ]}}],
+  "materials": [{{"pbrMetallicRoughness": {{
+    "baseColorTexture": {{"index": 0}}
+  }}}}],
+  "textures": [{{"source": 0}}],
+  "images": [{{"uri": "unused-texture.png"}}],
+  "buffers": [{{"uri": "{binary_name}", "byteLength": 36}}],
+  "bufferViews": [{{"buffer": 0, "byteLength": 36}}],
+  "accessors": [{{
+    "bufferView": 0,
+    "componentType": 5126,
+    "count": 3,
+    "type": "VEC3",
+    "min": [0, 0, 0],
+    "max": [1, 1, 0]
+  }}]
+}}"#
+        );
+        fs::write(&path, model).expect("write textured glTF fixture");
+
+        let (import, assembly) = import_file_with_assembly(&path, ImportOptions::default())
+            .expect("geometry import should not decode texture images it does not preserve");
+        assert_eq!(import.parts.len(), 1);
+        assert!(
+            import.parts[0]
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("base-color texture"))
+        );
+        let definition = assembly
+            .expect("glTF assembly should be present")
+            .definitions
+            .into_iter()
+            .find(|definition| definition.kind == ImportedDefinitionKind::Part)
+            .expect("mesh definition should be present");
+        assert_eq!(definition.appearance, None);
+
+        fs::remove_file(&image_path).unwrap();
+        fs::remove_file(&binary_path).unwrap();
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn gltf_import_does_not_flatten_mixed_primitive_colors_to_one_component_color() {
         let path = temp_file("gltf", b"placeholder");
         let binary_path = path.with_extension("bin");
