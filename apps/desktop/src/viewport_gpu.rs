@@ -613,7 +613,6 @@ mod tests {
         assert_eq!(cache_keys.len(), 2);
     }
 
-
     #[test]
     fn gpu_mesh_cache_key_distinguishes_face_appearance_metadata() {
         let default_style = GpuMeshKey {
