@@ -222,6 +222,7 @@ impl Default for ViewportCamera {
 
 #[derive(Clone, Copy)]
 struct ProjectedTriangle {
+    component_id: Uuid,
     points: [egui::Pos2; 3],
     depth: f64,
     color: Color32,
@@ -239,7 +240,7 @@ pub fn draw(
     project: &ProjectDocument,
     mesh_cache: &HashMap<Uuid, ViewportMesh>,
     camera: &mut ViewportCamera,
-    selected_component: Option<Uuid>,
+    selected_component: &mut Option<Uuid>,
 ) {
     let available = ui.available_size().max(Vec2::splat(120.0));
     let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
@@ -325,7 +326,7 @@ pub fn draw(
                 .appearance
                 .map(|appearance| srgba_color(appearance.base_color_srgba))
                 .unwrap_or(triangle.base_color);
-            let color = shade_color(base_color, shade, selected_component == Some(component.id));
+            let color = shade_color(base_color, shade, *selected_component == Some(component.id));
             let center = scale(add(add(a, b), c), 1.0 / 3.0);
             let mut projected = [egui::Pos2::ZERO; 3];
             for (index, point) in points.iter().enumerate() {
@@ -337,6 +338,7 @@ pub fn draw(
                 projected[index] = egui::pos2(view_point[0] as f32, view_point[1] as f32);
             }
             triangles.push(ProjectedTriangle {
+                component_id: component.id,
                 points: projected,
                 depth: dot(center, basis.view),
                 color,
@@ -379,6 +381,21 @@ pub fn draw(
     draw_axes(&painter, basis, center, scale, screen_center);
 
     triangles.sort_by(|left, right| left.depth.total_cmp(&right.depth));
+
+    // The painter draws far-to-near. Test hits in reverse order so the topmost
+    // projected triangle wins when surfaces overlap in the current CPU preview.
+    if response.clicked_by(PointerButton::Primary)
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        for triangle in triangles.iter().rev() {
+            let screen_points = triangle.points.map(project_screen);
+            if point_in_triangle(pointer, screen_points) {
+                *selected_component = Some(triangle.component_id);
+                break;
+            }
+        }
+    }
+
     let mut render_mesh = egui::epaint::Mesh::default();
     for triangle in &triangles {
         let first_index = render_mesh.vertices.len() as u32;
@@ -411,10 +428,24 @@ pub fn draw(
     painter.text(
         rect.left_bottom() + Vec2::new(12.0, -10.0),
         Align2::LEFT_BOTTOM,
-        "Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset view",
+        "Click: select component · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset",
         FontId::proportional(11.0),
         Color32::from_gray(145),
     );
+}
+
+fn point_in_triangle(point: egui::Pos2, triangle: [egui::Pos2; 3]) -> bool {
+    let [a, b, c] = triangle;
+    let denominator = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+    if denominator.abs() <= f32::EPSILON {
+        return false;
+    }
+    let alpha =
+        ((b.y - c.y) * (point.x - c.x) + (c.x - b.x) * (point.y - c.y)) / denominator;
+    let beta =
+        ((c.y - a.y) * (point.x - c.x) + (a.x - c.x) * (point.y - c.y)) / denominator;
+    let gamma = 1.0 - alpha - beta;
+    alpha >= -1.0e-4 && beta >= -1.0e-4 && gamma >= -1.0e-4
 }
 
 fn draw_empty_viewport(
@@ -658,6 +689,18 @@ fn normalize(vector: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_in_triangle_accepts_inside_and_edge_points_but_rejects_outside() {
+        let triangle = [
+            egui::pos2(0.0, 0.0),
+            egui::pos2(10.0, 0.0),
+            egui::pos2(0.0, 10.0),
+        ];
+        assert!(point_in_triangle(egui::pos2(2.0, 2.0), triangle));
+        assert!(point_in_triangle(egui::pos2(5.0, 0.0), triangle));
+        assert!(!point_in_triangle(egui::pos2(9.0, 9.0), triangle));
+    }
 
     #[test]
     fn mesh_decoder_rejects_inconsistent_counts_and_out_of_range_indices() {
