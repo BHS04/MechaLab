@@ -44,7 +44,9 @@ pub enum ProjectError {
     AssetHashMismatch { expected: String, actual: String },
     #[error("project is already being read or written by another process: {0}")]
     ProjectBusy(String),
-    #[error("project manifest changed since it was inspected (expected {expected:?}, found {actual:?}); reload before saving")]
+    #[error(
+        "project manifest changed since it was inspected (expected {expected:?}, found {actual:?}); reload before saving"
+    )]
     ExternalModification {
         expected: Option<String>,
         actual: Option<String>,
