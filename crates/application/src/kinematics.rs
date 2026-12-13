@@ -254,7 +254,7 @@ pub fn preview_mating_frame_correction(
     })?;
 
     let target_component_world =
-        component_pose_from_frame_pose(target_frame, &moving_frame.transform);
+        component_pose_from_frame_pose(&target_frame, &moving_frame.transform);
     let parent_world = match moving_component.parent_component_id {
         Some(parent_id) => {
             component_world_transform(parent_id, &components_by_id, &mut world_cache)?
@@ -773,6 +773,38 @@ fn rotate_vector(rotation: [f64; 4], vector: [f64; 3]) -> [f64; 3] {
         vector[1] + 2.0 * w * cross_a[1] + 2.0 * cross_b[1],
         vector[2] + 2.0 * w * cross_a[2] + 2.0 * cross_b[2],
     ]
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn subtract(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale(vector: [f64; 3], factor: f64) -> [f64; 3] {
+    [
+        vector[0] * factor,
+        vector[1] * factor,
+        vector[2] * factor,
+    ]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn norm(vector: [f64; 3]) -> f64 {
+    dot(vector, vector).sqrt()
 }
 
 fn to_kinematic_joint_kind(kind: JointType) -> JointKind {
