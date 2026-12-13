@@ -330,6 +330,9 @@ fn validate_feature(feature: &CylindricalAxisFeature) -> Result<(), JointSuggest
         feature_id: feature.source_feature_id.clone(),
         reason,
     };
+    if feature.component_id.is_nil() {
+        return Err(invalid("project component UUID must not be nil"));
+    }
     if feature.source_occurrence_id.trim().is_empty()
         || feature.source_definition_id.trim().is_empty()
         || feature.source_feature_id.trim().is_empty()
