@@ -464,6 +464,10 @@ fn vector_length(value: [f64; 3]) -> f64 {
 mod tests {
     use super::*;
 
+    fn owner(id: u128, occurrence: &str) -> (Uuid, &str) {
+        (Uuid::from_u128(id), occurrence)
+    }
+
     fn feature(
         owner: (Uuid, &str),
         definition: &str,
@@ -495,7 +499,7 @@ mod tests {
     fn suggests_coaxial_cylindrical_alignment_without_guessing_joint_kind() {
         let features = [
             feature(
-                "occurrence-a",
+            owner(1, "occurrence-a"),
                 "definition-a",
                 "cylinder-1",
                 [0.0, 0.0, 0.0],
@@ -504,7 +508,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-                "occurrence-b",
+            owner(2, "occurrence-b"),
                 "definition-b",
                 "cylinder-2",
                 [0.00002, 0.0, 0.005],
@@ -541,7 +545,7 @@ mod tests {
     fn ignores_features_on_the_same_occurrence_and_preserves_reused_definitions() {
         let features = [
             feature(
-                "same-instance",
+            owner(3, "same-instance"),
                 "shared-part",
                 "bore-a",
                 [0.0; 3],
@@ -550,7 +554,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-                "same-instance",
+            owner(3, "same-instance"),
                 "shared-part",
                 "bore-b",
                 [0.0; 3],
@@ -559,7 +563,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-                "second-instance",
+            owner(4, "second-instance"),
                 "shared-part",
                 "bore-a",
                 [0.0; 3],
@@ -588,7 +592,7 @@ mod tests {
     #[test]
     fn rejects_axis_angle_offset_radius_and_insufficient_overlap() {
         let base = feature(
-            "a",
+            owner(5, "a"),
             "da",
             "fa",
             [0.0; 3],
@@ -598,7 +602,7 @@ mod tests {
         );
         let cases = [
             feature(
-                "b",
+            owner(6, "b"),
                 "db",
                 "angle",
                 [0.0; 3],
@@ -607,7 +611,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-                "b",
+            owner(6, "b"),
                 "db",
                 "offset",
                 [0.001; 3],
@@ -616,7 +620,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-                "b",
+            owner(6, "b"),
                 "db",
                 "radius",
                 [0.0; 3],
@@ -625,7 +629,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-                "b",
+            owner(6, "b"),
                 "db",
                 "no-overlap",
                 [0.0; 3],
@@ -648,9 +652,9 @@ mod tests {
     }
 
     #[test]
-    fn identical_occurrence_ids_from_different_source_assets_remain_distinct() {
+    fn identical_source_occurrence_ids_from_separate_project_components_remain_distinct() {
         let mut first = feature(
-            "root/instance",
+            owner(8, "root/instance"),
             "definition",
             "cylinder",
             [0.0; 3],
@@ -659,7 +663,7 @@ mod tests {
             [0.0, 0.02],
         );
         let mut second = first.clone();
-        second.source_asset_sha256 = "b".repeat(64);
+        second.component_id = Uuid::from_u128(9);
         let suggestions = suggest_coaxial_joint_candidates(
             &[first.clone(), second.clone()],
             tolerance(),
@@ -668,6 +672,10 @@ mod tests {
         .unwrap();
         assert_eq!(suggestions.len(), 1);
         assert_ne!(
+            suggestions[0].component_a_id,
+            suggestions[0].component_b_id
+        );
+        assert_eq!(
             suggestions[0].source_asset_sha256_a,
             suggestions[0].source_asset_sha256_b
         );
@@ -685,7 +693,7 @@ mod tests {
     #[test]
     fn output_order_is_independent_of_feature_input_order() {
         let a = feature(
-            "a",
+            owner(5, "a"),
             "da",
             "fa",
             [0.0; 3],
@@ -694,7 +702,7 @@ mod tests {
             [0.0, 0.02],
         );
         let b = feature(
-            "b",
+            owner(6, "b"),
             "db",
             "fb",
             [0.0; 3],
@@ -703,7 +711,7 @@ mod tests {
             [0.0, 0.02],
         );
         let c = feature(
-            "c",
+            owner(7, "c"),
             "dc",
             "fc",
             [0.00001, 0.0, 0.0],
@@ -730,7 +738,7 @@ mod tests {
     fn candidate_limit_keeps_the_best_ranked_results_without_unbounded_storage() {
         let features = [
             feature(
-                "a",
+            owner(5, "a"),
                 "da",
                 "fa",
                 [0.0; 3],
@@ -739,7 +747,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-                "b",
+            owner(6, "b"),
                 "db",
                 "fb",
                 [0.00005, 0.0, 0.0],
@@ -748,7 +756,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-                "c",
+            owner(7, "c"),
                 "dc",
                 "fc",
                 [0.0; 3],
@@ -780,7 +788,7 @@ mod tests {
     #[test]
     fn invalid_features_tolerances_and_pair_budgets_are_rejected() {
         let invalid = feature(
-            "a",
+            owner(5, "a"),
             "da",
             "fa",
             [0.0; 3],
@@ -806,7 +814,7 @@ mod tests {
         );
         let features = [
             feature(
-                "a",
+            owner(5, "a"),
                 "da",
                 "fa",
                 [0.0; 3],
@@ -815,7 +823,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-                "b",
+            owner(6, "b"),
                 "db",
                 "fb",
                 [0.0; 3],
@@ -824,7 +832,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-                "c",
+            owner(7, "c"),
                 "dc",
                 "fc",
                 [0.0; 3],
