@@ -820,11 +820,7 @@ fn subtract(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 fn scale(vector: [f64; 3], factor: f64) -> [f64; 3] {
-    [
-        vector[0] * factor,
-        vector[1] * factor,
-        vector[2] * factor,
-    ]
+    [vector[0] * factor, vector[1] * factor, vector[2] * factor]
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
