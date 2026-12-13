@@ -704,7 +704,7 @@ mod tests {
             import_file(&path, ImportOptions::default()),
             Err(ImportError::UnitRequired("OBJ"))
         ));
-        let result = import_file(
+        let (result, assembly) = import_file_with_assembly(
             &path,
             ImportOptions {
                 source_unit: LengthUnit::Millimeter,
@@ -712,6 +712,7 @@ mod tests {
             },
         )
         .unwrap();
+        assert!(assembly.is_none());
         assert_eq!(result.format, GeometryFormat::Obj);
         assert_eq!(result.parts.len(), 1);
         assert_eq!(result.parts[0].vertex_count, 3);
