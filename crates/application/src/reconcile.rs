@@ -11,9 +11,8 @@ use crate::{
 };
 use mecha_domain::{
     AssemblyBody, Component, ComponentKind, GeometryAsset, GeometryCylindricalFeature,
-    ImportEntityKind, ImportIdentityMapping,
-    ImportIdentityStability, ImportLineage, ProjectDocument, ReferenceFrame, SourceFileLengthUnit,
-    Transform,
+    ImportEntityKind, ImportIdentityMapping, ImportIdentityStability, ImportLineage,
+    ProjectDocument, ReferenceFrame, SourceFileLengthUnit, Transform,
 };
 use mecha_import::{
     AssemblyValidationError, ImportResult, ImportedAssembly, ImportedCylindricalFeature,
@@ -1258,13 +1257,15 @@ fn apply_reconciliation_preview_internal(
             .iter()
             .filter(|definition| definition.geometry_part_index == Some(*part_index))
             .flat_map(|definition| definition.cylindrical_features.iter())
-            .map(|feature: &ImportedCylindricalFeature| GeometryCylindricalFeature {
-                source_id: feature.source_id.clone(),
-                axis_origin_m: feature.axis_origin_m,
-                axis_direction: feature.axis_direction,
-                radius_m: feature.radius_m,
-                axial_extent_m: feature.axial_extent_m,
-            })
+            .map(
+                |feature: &ImportedCylindricalFeature| GeometryCylindricalFeature {
+                    source_id: feature.source_id.clone(),
+                    axis_origin_m: feature.axis_origin_m,
+                    axis_direction: feature.axis_direction,
+                    radius_m: feature.radius_m,
+                    axial_extent_m: feature.axial_extent_m,
+                },
+            )
             .collect();
 
         let same_mesh = |asset: &&GeometryAsset| {
@@ -1279,17 +1280,14 @@ fn apply_reconciliation_preview_internal(
         let existing = project
             .geometry_assets
             .iter()
-            .find(|asset| {
-                same_mesh(asset) && asset.cylindrical_features == cylindrical_features
-            })
+            .find(|asset| same_mesh(asset) && asset.cylindrical_features == cylindrical_features)
             .or_else(|| {
                 cylindrical_features
                     .is_empty()
                     .then(|| {
-                        project
-                            .geometry_assets
-                            .iter()
-                            .find(|asset| same_mesh(asset) && !asset.cylindrical_features.is_empty())
+                        project.geometry_assets.iter().find(|asset| {
+                            same_mesh(asset) && !asset.cylindrical_features.is_empty()
+                        })
                     })
                     .flatten()
             });
@@ -1685,7 +1683,7 @@ mod tests {
             importer: "mecha-import".to_owned(),
             importer_version: "test".to_owned(),
             warnings: Vec::new(),
-                    cylindrical_features: Vec::new(),
+            cylindrical_features: Vec::new(),
         };
         let component =
             Component::imported_part("Existing component", asset.id, Transform::identity());
@@ -2951,15 +2949,20 @@ mod tests {
     #[test]
     fn approved_reconciliation_persists_definition_local_cylindrical_features_once_per_shared_asset() {
         let empty_project = ProjectDocument::new("Analytic feature import");
-        let (_, import, mut assembly) =
-            fixture(b"cylindrical definition", b"cylindrical source", Transform::identity());
-        assembly.definitions[0].cylindrical_features.push(ImportedCylindricalFeature {
-            source_id: "face:17".to_owned(),
-            axis_origin_m: [0.0, 0.0, 0.012],
-            axis_direction: [0.0, 0.0, 1.0],
-            radius_m: 0.004,
-            axial_extent_m: [0.0, 0.024],
-        });
+        let (_, import, mut assembly) = fixture(
+            b"cylindrical definition",
+            b"cylindrical source",
+            Transform::identity(),
+        );
+        assembly.definitions[0]
+            .cylindrical_features
+            .push(ImportedCylindricalFeature {
+                source_id: "face:17".to_owned(),
+                axis_origin_m: [0.0, 0.0, 0.012],
+                axis_direction: [0.0, 0.0, 1.0],
+                radius_m: 0.004,
+                axial_extent_m: [0.0, 0.024],
+            });
         assembly.occurrences.push(ImportedOccurrence {
             source_id: "occurrence-second".to_owned(),
             definition_id: "definition-1".to_owned(),
@@ -3015,10 +3018,7 @@ mod tests {
             [0.0, 0.0, 0.012]
         );
         assert_eq!(asset.cylindrical_features[0].radius_m, 0.004);
-        assert_eq!(
-            asset.cylindrical_features[0].axial_extent_m,
-            [0.0, 0.024]
-        );
+        assert_eq!(asset.cylindrical_features[0].axial_extent_m, [0.0, 0.024]);
         validate_project(session.document()).expect("persisted analytic asset should validate");
     }
 
