@@ -2926,6 +2926,121 @@ mod tests {
     }
 
     #[test]
+    fn import_transaction_persists_source_snapshot_and_recovers_interrupted_parse() {
+        let path = temp_path();
+        save_project(&path, &ProjectDocument::new("Import journal"))
+            .expect("save project before starting import");
+        let snapshot = AssetObject::from_bytes(b"exact source bytes for interrupted parser".to_vec());
+        let record = begin_import_transaction(&path, "gearbox.step", &snapshot)
+            .expect("begin durable parser transaction");
+        assert_eq!(record.stage, ImportTransactionStage::Parsing);
+        assert_eq!(record.source_sha256, snapshot.sha256);
+        assert_eq!(record.source_byte_length, snapshot.bytes.len() as u64);
+        assert_eq!(
+            read_import_transaction_snapshot(&path, record.transaction_id)
+                .expect("read staged source snapshot"),
+            snapshot
+        );
+
+        let awaiting = update_import_transaction(
+            &path,
+            record.transaction_id,
+            ImportTransactionStage::AwaitingApproval,
+            None,
+        )
+        .expect("record parser completion before review");
+        assert_eq!(awaiting.stage, ImportTransactionStage::AwaitingApproval);
+
+        let recovered = recover_import_transactions(&path)
+            .expect("recover import journal after simulated process restart");
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].transaction_id, record.transaction_id);
+        assert_eq!(recovered[0].stage, ImportTransactionStage::Interrupted);
+        assert!(
+            recovered[0]
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("source snapshot is retained"))
+        );
+        assert_eq!(
+            read_import_transaction_snapshot(&path, record.transaction_id)
+                .expect("interrupted source must remain retryable"),
+            snapshot
+        );
+
+        let journal = fs::read_to_string(import_transaction_path(&path, record.transaction_id))
+            .expect("read durable journal");
+        assert!(journal.contains("gearbox.step"));
+        assert!(!journal.contains(&std::env::current_dir().unwrap().display().to_string()));
+        cleanup_project(&path);
+    }
+
+    #[test]
+    fn import_transaction_rejects_invalid_transitions_and_collection_protects_snapshot() {
+        let path = temp_path();
+        save_project(&path, &ProjectDocument::new("Import collection"))
+            .expect("save project before import");
+        let snapshot = AssetObject::from_bytes(b"source retained during parse".to_vec());
+        let record = begin_import_transaction(&path, "assembly.iges", &snapshot)
+            .expect("begin parser transaction");
+
+        let error = update_import_transaction(
+            &path,
+            record.transaction_id,
+            ImportTransactionStage::Committed,
+            None,
+        )
+        .expect_err("a parsing import cannot jump directly to committed");
+        assert!(matches!(error, ProjectError::InvalidProject(message) if message.contains("invalid import transaction stage transition")));
+
+        let orphan = AssetObject::from_bytes(b"unreferenced stale mesh".to_vec());
+        write_object(&asset_store_path(&path), &orphan).expect("publish unrelated orphan");
+        let report = collect_unreferenced_project_assets(&path)
+            .expect("collect only unprotected content-addressed objects");
+        assert_eq!(report.objects_removed, 1);
+        assert_eq!(report.bytes_removed, orphan.bytes.len() as u64);
+        assert!(
+            object_path(&asset_store_path(&path), &snapshot.sha256).exists(),
+            "the import journal protects its staged source snapshot"
+        );
+        assert!(!object_path(&asset_store_path(&path), &orphan.sha256).exists());
+
+        remove_import_transaction(&path, record.transaction_id)
+            .expect("discard parser transaction explicitly");
+        let report = collect_unreferenced_project_assets(&path)
+            .expect("collect source snapshot after journal removal");
+        assert_eq!(report.objects_removed, 1);
+        assert_eq!(report.bytes_removed, snapshot.bytes.len() as u64);
+        assert!(!object_path(&asset_store_path(&path), &snapshot.sha256).exists());
+        cleanup_project(&path);
+    }
+
+    #[test]
+    fn import_recovery_marks_missing_source_snapshots_failed_without_guessing() {
+        let path = temp_path();
+        save_project(&path, &ProjectDocument::new("Missing parser snapshot"))
+            .expect("save project before import");
+        let snapshot = AssetObject::from_bytes(b"source that will disappear".to_vec());
+        let record = begin_import_transaction(&path, "part.step", &snapshot)
+            .expect("begin parser transaction");
+        let source_path = object_path(&asset_store_path(&path), &snapshot.sha256);
+        fs::remove_file(&source_path).expect("simulate crash before snapshot publication completed");
+
+        let recovered = recover_import_transactions(&path)
+            .expect("missing staged source should be reflected as failed recovery");
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].transaction_id, record.transaction_id);
+        assert_eq!(recovered[0].stage, ImportTransactionStage::Failed);
+        assert!(
+            recovered[0]
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("snapshot is missing"))
+        );
+        cleanup_project(&path);
+    }
+
+    #[test]
     fn project_writer_lock_supports_a_relative_manifest_path() {
         let path = PathBuf::from(format!("mechalab-relative-{}.json", Uuid::new_v4()));
         let first = ProjectWriteLock::acquire(&path).expect("relative writer lock");
