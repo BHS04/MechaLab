@@ -4,7 +4,9 @@ use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
 use mecha_domain::{Component, GeometryAsset, ProjectDocument, Transform};
 use uuid::Uuid;
 
-use crate::viewport_gpu::{GpuMeshInstance, GpuMeshKey, GpuMeshUpload, GpuViewportRenderer, ViewportDrawData};
+use crate::viewport_gpu::{
+    GpuMeshInstance, GpuMeshKey, GpuMeshUpload, GpuViewportRenderer, ViewportDrawData,
+};
 
 const MESH_MAGIC: &[u8; 8] = b"MLMESH01";
 const MESH_HEADER_BYTES: usize = 24;
@@ -1282,8 +1284,9 @@ mod tests {
         assert_eq!(upload.vertex_count, 3);
         assert_eq!(upload.vertex_bytes.len(), 3 * 40);
 
-        let read_f32 =
-            |offset: usize| f32::from_le_bytes(upload.vertex_bytes[offset..offset + 4].try_into().unwrap());
+        let read_f32 = |offset: usize| {
+            f32::from_le_bytes(upload.vertex_bytes[offset..offset + 4].try_into().unwrap())
+        };
         assert_eq!([read_f32(0), read_f32(4), read_f32(8)], [0.0, 0.0, 0.0]);
         assert_eq!([read_f32(12), read_f32(16), read_f32(20)], [0.0, 0.0, 1.0]);
         let expected = mesh.triangles[0].base_color.to_srgba_unmultiplied();
