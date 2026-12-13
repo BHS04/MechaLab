@@ -95,6 +95,8 @@ pub enum MatingFrameCorrectionError {
     MissingJoint { joint_id: Uuid },
     #[error("body {body_id} is not an endpoint of joint {joint_id}")]
     MovingBodyNotEndpoint { joint_id: Uuid, body_id: Uuid },
+    #[error("grounded body {body_id} cannot be selected as the moving endpoint for joint {joint_id}")]
+    GroundedBodyCannotMove { joint_id: Uuid, body_id: Uuid },
     #[error("universal joint {joint_id} has parallel mating axes; a unique minimum-change correction cannot be proposed")]
     AmbiguousUniversalAxis { joint_id: Uuid },
 }
@@ -205,6 +207,14 @@ pub fn preview_mating_frame_correction(
     )?;
     let world_frame_a = compose_rigid(&world_component_a, &frame_a.transform);
     let world_frame_b = compose_rigid(&world_component_b, &frame_b.transform);
+
+    let selected_moving_body = if moving_is_a { body_a } else { body_b };
+    if selected_moving_body.grounded {
+        return Err(MatingFrameCorrectionError::GroundedBodyCannotMove {
+            joint_id,
+            body_id: selected_moving_body.id,
+        });
+    }
 
     let (moving_body, stationary_body, moving_component, moving_frame, moving_world_frame, stationary_world_frame) =
         if moving_is_a {
@@ -850,18 +860,61 @@ mod tests {
         assert_eq!(proposal.affected_joint_ids, vec![joint.id]);
         assert_eq!(project, before);
 
-        let reverse_proposal = preview_mating_frame_correction(
-            &project,
-            17,
-            joint.id,
+        assert!(matches!(
+            preview_mating_frame_correction(
+                &project,
+                17,
+                joint.id,
+                fixed_body.id,
+                MatingFrameTolerance::default(),
+            ),
+            Err(MatingFrameCorrectionError::GroundedBodyCannotMove { .. })
+        ));
+    }
+
+    #[test]
+    fn mating_frame_correction_preview_can_move_body_a_when_body_b_is_grounded() {
+        let mut project = ProjectDocument::new("Move joint body A");
+        let mut moving_component = Component::placeholder("Moving A");
+        moving_component.transform.position_m = [0.0, 0.003, 0.0];
+        let fixed_component = Component::placeholder("Ground B");
+        project
+            .components
+            .extend([moving_component.clone(), fixed_component.clone()]);
+        let moving_body = AssemblyBody::new("Moving body A", moving_component.id, false);
+        let fixed_body = AssemblyBody::new("Ground body B", fixed_component.id, true);
+        let moving_frame =
+            ReferenceFrame::new("Frame A", moving_body.id, Transform::identity());
+        let fixed_frame =
+            ReferenceFrame::new("Frame B", fixed_body.id, Transform::identity());
+        let joint = AssemblyJoint::new(
+            "Fixed A-to-B",
+            JointType::Fixed,
+            moving_body.id,
             fixed_body.id,
+            moving_frame.id,
+            fixed_frame.id,
+        );
+        project.bodies.extend([moving_body.clone(), fixed_body.clone()]);
+        project
+            .reference_frames
+            .extend([moving_frame, fixed_frame]);
+        project.joints.push(joint.clone());
+
+        let proposal = preview_mating_frame_correction(
+            &project,
+            21,
+            joint.id,
+            moving_body.id,
             MatingFrameTolerance::default(),
         )
-        .expect("the opposite joint endpoint can be selected as the moving body");
-        assert_eq!(reverse_proposal.stationary_body_id, moving_body.id);
-        assert_eq!(reverse_proposal.moving_component_id, fixed_component.id);
-        assert!(reverse_proposal.proposed_report.is_compatible());
-        assert!((reverse_proposal.proposed_component_transform.position_m[0] - 0.005).abs() < 1.0e-12);
+        .expect("non-grounded body A can be moved toward grounded body B");
+        assert_eq!(proposal.stationary_body_id, fixed_body.id);
+        assert_eq!(proposal.moving_component_id, moving_component.id);
+        assert!(proposal.proposed_report.is_compatible());
+        assert!(proposal.proposed_component_transform.position_m
+            .iter()
+            .all(|value| value.abs() < 1.0e-12));
     }
 
     #[test]
