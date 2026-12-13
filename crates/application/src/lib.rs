@@ -10,8 +10,7 @@ pub mod reconcile;
 
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
-    CylindricalFeatureQuery, CylindricalFeatureQueryError, CylindricalFeatureQuerySkipReason,
-    GeometryQueryError, SkippedCylindricalFeature, find_coaxial_cylindrical_candidates,
+    CylindricalFeatureQuery, CylindricalFeatureQuerySkipReason, GeometryQueryError, SkippedCylindricalFeature, find_coaxial_cylindrical_candidates,
     query_project_cylindrical_features,
 };
 pub use kinematics::{
