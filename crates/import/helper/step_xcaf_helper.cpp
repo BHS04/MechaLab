@@ -765,7 +765,24 @@ std::string build_manifest(const std::string& source_sha256,
                << "\",\"definition_id\":\"" << json_escape(geometry.definition_id)
                << "\",\"mesh_encoding\":\"MLMESH01\",\"vertex_count\":" << geometry.vertex_count
                << ",\"index_count\":" << geometry.index_count
-               << ",\"payload_byte_length\":" << geometry.payload.size() << '}';
+               << ",\"payload_byte_length\":" << geometry.payload.size()
+               << ",\"face_appearances\":[";
+        for (std::size_t face_index = 0;
+             face_index < geometry.face_appearances.size();
+             ++face_index) {
+            if (face_index != 0) output << ',';
+            const auto& face = geometry.face_appearances[face_index];
+            output << "{\"source_id\":\"" << json_escape(face.source_id)
+                   << "\",\"first_index\":" << face.first_index
+                   << ",\"index_count\":" << face.index_count
+                   << ",\"base_color_srgba\":["
+                   << face.base_color_srgba[0] << ','
+                   << face.base_color_srgba[1] << ','
+                   << face.base_color_srgba[2] << ','
+                   << face.base_color_srgba[3] << "]}";
+            enforce_manifest_budget(output);
+        }
+        output << "]}";
         enforce_manifest_budget(output);
     }
     output << "]}";
@@ -1046,6 +1063,19 @@ int write_test_fixture(const std::string& path) {
         definition,
         Quantity_ColorRGBA(0.2F, 0.4F, 0.8F, 1.0F),
         XCAFDoc_ColorSurf);
+    std::size_t fixture_face_number = 0;
+    for (TopExp_Explorer explorer(cylinder, TopAbs_FACE); explorer.More(); explorer.Next()) {
+        ++fixture_face_number;
+        if (fixture_face_number > 2) {
+            break;
+        }
+        const TDF_Label face_label =
+            shape_tool->AddSubShape(definition, explorer.Current());
+        const Quantity_ColorRGBA face_color = fixture_face_number == 1
+            ? Quantity_ColorRGBA(0.95F, 0.15F, 0.10F, 1.0F)
+            : Quantity_ColorRGBA(0.10F, 0.90F, 0.20F, 1.0F);
+        color_tool->SetColor(face_label, face_color, XCAFDoc_ColorSurf);
+    }
 
     const TDF_Label assembly = shape_tool->NewShape();
     TDataStd_Name::Set(assembly, name_with_omega("Fixture assembly ?"));
