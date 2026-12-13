@@ -598,13 +598,21 @@ impl MechaLabApp {
         }
 
         // Interchange formats without a source assembly graph are represented
-        // as flat roots. The native XCAF helper can provide a real definition /
-        // occurrence graph; preserve it unchanged for preview and reconciliation.
-        let has_native_xcaf_identity = source_assembly.is_some();
-        let identity_namespace = if has_native_xcaf_identity {
-            "occt-xcaf-label-entry-path"
-        } else {
+        // as flat roots. Preserve the native source-ID namespace for each
+        // hierarchy-aware adapter; never label 3MF IDs as OCCT XCAF identities.
+        let has_source_assembly_identity = source_assembly.is_some();
+        let identity_namespace = if !has_source_assembly_identity {
             "mechalab-flat-import-index"
+        } else {
+            match result.format {
+                mecha_domain::GeometryFormat::Step | mecha_domain::GeometryFormat::Iges => {
+                    "occt-xcaf-label-entry-path"
+                }
+                mecha_domain::GeometryFormat::ThreeMf => {
+                    "3mf-object-and-build-component-path"
+                }
+                _ => "mechalab-interchange-source-id",
+            }
         }
         .to_owned();
         let identity_contract_version = "1".to_owned();
