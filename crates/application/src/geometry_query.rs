@@ -181,10 +181,7 @@ pub fn find_coaxial_cylindrical_candidates(
                 continue;
             }
 
-            let delta = subtract(
-                feature_b.axis_origin_world_m,
-                feature_a.axis_origin_world_m,
-            );
+            let delta = subtract(feature_b.axis_origin_world_m, feature_a.axis_origin_world_m);
             let direction_cross = cross(
                 feature_a.axis_direction_world,
                 feature_b.axis_direction_world,
@@ -193,25 +190,19 @@ pub fn find_coaxial_cylindrical_candidates(
             let axis_offset_m = if cross_norm > 1.0e-10 {
                 dot(delta, direction_cross).abs() / cross_norm
             } else {
-                norm(cross(
-                    delta,
-                    feature_a.axis_direction_world,
-                ))
+                norm(cross(delta, feature_a.axis_direction_world))
             };
             if axis_offset_m > tolerance.axis_offset_m {
                 continue;
             }
 
-            let radius_difference_m =
-                (feature_a.radius_world_m - feature_b.radius_world_m).abs();
+            let radius_difference_m = (feature_a.radius_world_m - feature_b.radius_world_m).abs();
             if radius_difference_m > tolerance.radius_difference_m {
                 continue;
             }
 
             let axial_overlap_m = axial_overlap(feature_a, feature_b);
-            if axial_overlap_m <= 0.0
-                || axial_overlap_m < tolerance.minimum_axial_overlap_m
-            {
+            if axial_overlap_m <= 0.0 || axial_overlap_m < tolerance.minimum_axial_overlap_m {
                 continue;
             }
 
@@ -230,11 +221,30 @@ pub fn find_coaxial_cylindrical_candidates(
         left.axis_offset_m
             .total_cmp(&right.axis_offset_m)
             .then_with(|| left.axis_angle_rad.total_cmp(&right.axis_angle_rad))
-            .then_with(|| left.radius_difference_m.total_cmp(&right.radius_difference_m))
-            .then_with(|| left.feature_a.component_id.cmp(&right.feature_a.component_id))
-            .then_with(|| left.feature_b.component_id.cmp(&right.feature_b.component_id))
-            .then_with(|| left.feature_a.feature_source_id.cmp(&right.feature_a.feature_source_id))
-            .then_with(|| left.feature_b.feature_source_id.cmp(&right.feature_b.feature_source_id))
+            .then_with(|| {
+                left.radius_difference_m
+                    .total_cmp(&right.radius_difference_m)
+            })
+            .then_with(|| {
+                left.feature_a
+                    .component_id
+                    .cmp(&right.feature_a.component_id)
+            })
+            .then_with(|| {
+                left.feature_b
+                    .component_id
+                    .cmp(&right.feature_b.component_id)
+            })
+            .then_with(|| {
+                left.feature_a
+                    .feature_source_id
+                    .cmp(&right.feature_a.feature_source_id)
+            })
+            .then_with(|| {
+                left.feature_b
+                    .feature_source_id
+                    .cmp(&right.feature_b.feature_source_id)
+            })
     });
     Ok(candidates)
 }
@@ -411,7 +421,11 @@ fn transform_cylindrical_feature(
 }
 
 fn quaternion_matrix(rotation_xyzw: [f64; 4]) -> [[f64; 3]; 3] {
-    let length = rotation_xyzw.iter().map(|value| value * value).sum::<f64>().sqrt();
+    let length = rotation_xyzw
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
     let [x, y, z, w] = rotation_xyzw.map(|value| value / length);
     [
         [
@@ -450,10 +464,7 @@ fn matrix_vector_multiply(matrix: [[f64; 3]; 3], vector: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn axial_overlap(
-    a: &CylindricalFeatureOccurrence,
-    b: &CylindricalFeatureOccurrence,
-) -> f64 {
+fn axial_overlap(a: &CylindricalFeatureOccurrence, b: &CylindricalFeatureOccurrence) -> f64 {
     let reference_direction = a.axis_direction_world;
     let a_origin = dot(a.axis_origin_world_m, reference_direction);
     let b_origin = dot(b.axis_origin_world_m, reference_direction);
@@ -461,10 +472,10 @@ fn axial_overlap(
         a_origin + a.axial_extent_world_m[0],
         a_origin + a.axial_extent_world_m[1],
     ];
-    let b_start = b_origin + dot(b.axis_direction_world, reference_direction)
-        * b.axial_extent_world_m[0];
-    let b_end = b_origin + dot(b.axis_direction_world, reference_direction)
-        * b.axial_extent_world_m[1];
+    let b_start =
+        b_origin + dot(b.axis_direction_world, reference_direction) * b.axial_extent_world_m[0];
+    let b_end =
+        b_origin + dot(b.axis_direction_world, reference_direction) * b.axial_extent_world_m[1];
     let b_extent = [b_start.min(b_end), b_start.max(b_end)];
     (a_extent[1].min(b_extent[1]) - a_extent[0].max(b_extent[0])).max(0.0)
 }
@@ -505,11 +516,7 @@ fn norm(vector: [f64; 3]) -> f64 {
 }
 
 fn scale(vector: [f64; 3], amount: f64) -> [f64; 3] {
-    [
-        vector[0] * amount,
-        vector[1] * amount,
-        vector[2] * amount,
-    ]
+    [vector[0] * amount, vector[1] * amount, vector[2] * amount]
 }
 
 fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -555,10 +562,7 @@ mod tests {
         }
     }
 
-    fn project_with_component(
-        component: Component,
-        mut asset: GeometryAsset,
-    ) -> ProjectDocument {
+    fn project_with_component(component: Component, mut asset: GeometryAsset) -> ProjectDocument {
         let mut project = ProjectDocument::new("Cylinder query");
         asset.id = component.geometry_asset_id.unwrap();
         let mut component = component;
@@ -567,11 +571,13 @@ mod tests {
         project.components.push(component);
         project.geometry_assets.push(asset);
         project.bodies.push(body.clone());
-        project.reference_frames.push(mecha_domain::ReferenceFrame::new(
-            "Origin",
-            body.id,
-            Transform::identity(),
-        ));
+        project
+            .reference_frames
+            .push(mecha_domain::ReferenceFrame::new(
+                "Origin",
+                body.id,
+                Transform::identity(),
+            ));
         project
     }
 
@@ -621,11 +627,13 @@ mod tests {
         project.components.extend([component.clone(), assembly]);
         let body = AssemblyBody::new("Pin body", component.id, true);
         project.bodies.push(body.clone());
-        project.reference_frames.push(mecha_domain::ReferenceFrame::new(
-            "Origin",
-            body.id,
-            Transform::identity(),
-        ));
+        project
+            .reference_frames
+            .push(mecha_domain::ReferenceFrame::new(
+                "Origin",
+                body.id,
+                Transform::identity(),
+            ));
         project.geometry_assets.push(asset);
 
         let result = query_project_cylindrical_features(&project).unwrap();
