@@ -18,8 +18,8 @@ pub use assembly::{
 };
 
 use mecha_domain::{
-    ComponentAppearance, GeometryFaceAppearance, GeometryFormat, LengthUnit,
-    SourceFileLengthUnit, Transform, UpAxis,
+    ComponentAppearance, GeometryFaceAppearance, GeometryFormat, LengthUnit, SourceFileLengthUnit,
+    Transform, UpAxis,
 };
 use sha2::{Digest, Sha256};
 use std::{
