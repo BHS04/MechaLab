@@ -94,6 +94,21 @@ The Assembly Workbench displays this impact report and discards the preview when
 
 This is a one-joint geometric proposal, not a simultaneous assembly solver. A joint may improve while another connected joint becomes incompatible; that effect is shown in the impact list and is not optimized away. Preview is read-only. Applying a proposal is a separate operation that requires explicit user confirmation, recomputes the proposal against the current document revision, rejects tampered/stale previews, and commits one undoable component-transform command. Apply does not alter bodies, frames, joints, or geometry assets.
 
+### 4.2 Deterministic geometric candidate screening
+
+The kinematics crate exposes an initial `suggest_coaxial_joint_candidates` service. It accepts analytic cylindrical-feature descriptors supplied by a CAD adapter, expressed in one MechaLab assembly frame in meters. It screens pairs on distinct occurrences using four explicit measurements:
+
+- Axis angular residual, treating parallel and anti-parallel axes as equivalent.
+- Distance between the two infinite axis lines.
+- Difference between the two cylinder radii.
+- Overlap of their finite axial intervals.
+
+Candidates are ranked by normalized geometric residuals and overlap, with hard limits on feature count and pair evaluations. The result records the source occurrence, definition and feature IDs plus the exact tolerances and residuals used. Feature IDs are ephemeral and scoped to the exact source asset; they are not persistent component identities or re-import matching keys.
+
+A coaxial cylindrical pair does not determine whether the intended joint is revolute, prismatic or cylindrical. The service therefore returns those as possible joint kinds without selecting one. It does not create a joint, infer a mating frame, ground a body, or mutate the project. The user must choose the intended relationship and review a separate mating-frame/constraint preview.
+
+This is an initial deterministic screening API only. Native XCAF extraction of analytic face descriptors and desktop presentation are not yet connected. Triangle meshes are not reverse-engineered into analytic cylinders for this feature, and names, face-array order, centroids or approximate proximity are not accepted as identity evidence.
+
 ## 5. Four-bar position solver
 
 FourBarSolver accepts four positive finite lengths:
