@@ -8,17 +8,36 @@ const MESH_MAGIC: &[u8; 8] = b"MLMESH01";
 const MESH_HEADER_BYTES: usize = 24;
 const MAX_VIEWPORT_VERTICES: usize = 20_000_000;
 const MAX_VIEWPORT_INDICES: usize = 60_000_000;
+pub const MAX_VIEWPORT_TRIANGLES_PER_ASSET: usize = 100_000;
+pub const MAX_VIEWPORT_CACHED_TRIANGLES: usize = 1_000_000;
+const MAX_VIEWPORT_TRIANGLES_PER_FRAME: usize = 250_000;
+
+#[derive(Clone, Copy, Debug)]
+struct ViewportTriangle {
+    points: [[f32; 3]; 3],
+    base_color: Color32,
+}
 
 #[derive(Clone, Debug)]
 pub struct ViewportMesh {
     pub source_sha256: String,
-    positions: Vec<[f64; 3]>,
-    indices: Vec<u32>,
-    face_appearances: Vec<mecha_domain::GeometryFaceAppearance>,
+    triangles: Vec<ViewportTriangle>,
+    source_triangle_count: usize,
 }
 
 impl ViewportMesh {
     pub fn decode(asset: &GeometryAsset, bytes: &[u8]) -> Result<Self, String> {
+        Self::decode_with_budget(asset, bytes, MAX_VIEWPORT_TRIANGLES_PER_ASSET)
+    }
+
+    pub fn decode_with_budget(
+        asset: &GeometryAsset,
+        bytes: &[u8],
+        triangle_budget: usize,
+    ) -> Result<Self, String> {
+        if triangle_budget == 0 {
+            return Err("viewport triangle budget is zero".to_owned());
+        }
         if bytes.len() as u64 != asset.mesh_byte_length {
             return Err(format!(
                 "mesh {} has {} bytes; manifest expects {}",
@@ -31,15 +50,13 @@ impl ViewportMesh {
             return Err("mesh header is invalid".to_owned());
         }
 
-        let vertex_count = read_u64(bytes, 8)?;
-        let index_count = read_u64(bytes, 16)?;
-        let vertex_count = usize::try_from(vertex_count)
+        let vertex_count = usize::try_from(read_u64(bytes, 8)?)
             .map_err(|_| "mesh vertex count exceeds addressable memory".to_owned())?;
-        let index_count = usize::try_from(index_count)
+        let index_count = usize::try_from(read_u64(bytes, 16)?)
             .map_err(|_| "mesh index count exceeds addressable memory".to_owned())?;
         if vertex_count == 0
             || index_count == 0
-            || index_count % 3 != 0
+            || !index_count.is_multiple_of(3)
             || vertex_count > MAX_VIEWPORT_VERTICES
             || index_count > MAX_VIEWPORT_INDICES
             || vertex_count as u64 != asset.vertex_count
@@ -54,39 +71,17 @@ impl ViewportMesh {
         let index_bytes = index_count
             .checked_mul(4)
             .ok_or_else(|| "mesh index payload length overflow".to_owned())?;
-        let expected_length = MESH_HEADER_BYTES
+        let index_start = MESH_HEADER_BYTES
             .checked_add(vertex_bytes)
-            .and_then(|length| length.checked_add(index_bytes))
+            .ok_or_else(|| "mesh index offset overflow".to_owned())?;
+        let expected_length = index_start
+            .checked_add(index_bytes)
             .ok_or_else(|| "mesh payload length overflow".to_owned())?;
         if bytes.len() != expected_length {
             return Err(format!(
                 "mesh payload has {} bytes; encoded counts require {expected_length}",
                 bytes.len()
             ));
-        }
-
-        let mut positions = Vec::with_capacity(vertex_count);
-        for vertex in bytes[MESH_HEADER_BYTES..MESH_HEADER_BYTES + vertex_bytes].chunks_exact(12) {
-            let x = read_f32(vertex, 0)? as f64;
-            let y = read_f32(vertex, 4)? as f64;
-            let z = read_f32(vertex, 8)? as f64;
-            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                return Err("mesh contains a non-finite vertex".to_owned());
-            }
-            positions.push([x, y, z]);
-        }
-
-        let mut indices = Vec::with_capacity(index_count);
-        for index in bytes[MESH_HEADER_BYTES + vertex_bytes..].chunks_exact(4) {
-            let value = u32::from_le_bytes(
-                index
-                    .try_into()
-                    .map_err(|_| "mesh index payload is truncated".to_owned())?,
-            );
-            if value as usize >= vertex_count {
-                return Err(format!("mesh index {value} is outside the vertex buffer"));
-            }
-            indices.push(value);
         }
 
         for appearance in &asset.face_appearances {
@@ -97,19 +92,79 @@ impl ViewportMesh {
                 ));
             }
         }
+        let mut appearance_ranges: Vec<_> = asset.face_appearances.iter().collect();
+        appearance_ranges.sort_unstable_by_key(|appearance| appearance.first_index);
+
+        let source_triangle_count = index_count / 3;
+        let sampling_stride = source_triangle_count.div_ceil(triangle_budget).max(1);
+        let sampled_triangle_count = source_triangle_count.div_ceil(sampling_stride);
+        let default_color = srgba_color([0.72, 0.76, 0.82, 1.0]);
+        let mut triangles = Vec::with_capacity(sampled_triangle_count);
+        let mut appearance_index = 0usize;
+
+        for triangle_index in (0..source_triangle_count).step_by(sampling_stride) {
+            let first_index = triangle_index
+                .checked_mul(3)
+                .ok_or_else(|| "mesh triangle index overflow".to_owned())?;
+            let first_index_u64 = first_index as u64;
+            while appearance_index < appearance_ranges.len() {
+                let appearance = appearance_ranges[appearance_index];
+                let end = appearance
+                    .first_index
+                    .checked_add(appearance.index_count)
+                    .ok_or_else(|| "face-appearance range overflow".to_owned())?;
+                if first_index_u64 >= end {
+                    appearance_index += 1;
+                } else {
+                    break;
+                }
+            }
+            let color = appearance_ranges
+                .get(appearance_index)
+                .filter(|appearance| {
+                    appearance.first_index <= first_index_u64
+                        && first_index_u64 < appearance.first_index + appearance.index_count
+                })
+                .map(|appearance| srgba_color(appearance.base_color_srgba))
+                .unwrap_or(default_color);
+
+            let mut points = [[0.0_f32; 3]; 3];
+            for corner in 0..3 {
+                let index_offset = index_start + (first_index + corner) * 4;
+                let vertex_index = read_u32(bytes, index_offset)? as usize;
+                if vertex_index >= vertex_count {
+                    return Err(format!(
+                        "mesh index {vertex_index} is outside the vertex buffer"
+                    ));
+                }
+                let vertex_offset = MESH_HEADER_BYTES + vertex_index * 12;
+                for axis in 0..3 {
+                    let value = read_f32(bytes, vertex_offset + axis * 4)?;
+                    if !value.is_finite() {
+                        return Err("mesh contains a non-finite vertex".to_owned());
+                    }
+                    points[corner][axis] = value;
+                }
+            }
+            triangles.push(ViewportTriangle { points, base_color: color });
+        }
 
         Ok(Self {
             source_sha256: asset.mesh_sha256.clone(),
-            positions,
-            indices,
-            face_appearances: asset.face_appearances.clone(),
+            triangles,
+            source_triangle_count,
         })
     }
 
     pub fn triangle_count(&self) -> usize {
-        self.indices.len() / 3
+        self.triangles.len()
+    }
+
+    pub fn source_triangle_count(&self) -> usize {
+        self.source_triangle_count
     }
 }
+
 
 fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, String> {
     let slice = bytes
@@ -119,6 +174,17 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, String> {
         slice
             .try_into()
             .map_err(|_| "mesh header is truncated".to_owned())?,
+    ))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, String> {
+    let slice = bytes
+        .get(offset..offset + 4)
+        .ok_or_else(|| "mesh index payload is truncated".to_owned())?;
+    Ok(u32::from_le_bytes(
+        slice
+            .try_into()
+            .map_err(|_| "mesh index payload is truncated".to_owned())?,
     ))
 }
 
@@ -210,11 +276,12 @@ pub fn draw(
         .map(|asset| (asset.id, asset))
         .collect();
 
-    let mut world_meshes = Vec::new();
+    let mut triangles = Vec::new();
     let mut missing_meshes = 0usize;
-    let mut total_triangles = 0usize;
+    let mut source_triangle_count = 0usize;
     let mut bounds_min = [f64::INFINITY; 2];
     let mut bounds_max = [f64::NEG_INFINITY; 2];
+    let mut remaining_budget = MAX_VIEWPORT_TRIANGLES_PER_FRAME;
 
     for component in &project.components {
         let Some(asset_id) = component.geometry_asset_id else {
@@ -232,67 +299,51 @@ pub fn draw(
             continue;
         }
 
-        let Some(world_positions) =
-            component_world_positions(component, &component_map, &mesh.positions)
-        else {
-            continue;
-        };
-        if world_positions.is_empty() {
+        source_triangle_count =
+            source_triangle_count.saturating_add(mesh.source_triangle_count());
+        if remaining_budget == 0 {
             continue;
         }
-
-        let projected_positions: Vec<[f64; 3]> = world_positions
-            .iter()
-            .map(|point| project_camera_point(*point, basis))
-            .collect();
-        for point in &projected_positions {
-            bounds_min[0] = bounds_min[0].min(point[0]);
-            bounds_min[1] = bounds_min[1].min(point[1]);
-            bounds_max[0] = bounds_max[0].max(point[0]);
-            bounds_max[1] = bounds_max[1].max(point[1]);
-        }
-
-        let face_colors = face_colors(mesh, component);
-        let mut triangles = Vec::with_capacity(mesh.triangle_count());
-        for (triangle_index, indices) in mesh.indices.chunks_exact(3).enumerate() {
-            let a = indices[0] as usize;
-            let b = indices[1] as usize;
-            let c = indices[2] as usize;
-            let pa = world_positions[a];
-            let pb = world_positions[b];
-            let pc = world_positions[c];
-            let normal = normalize(cross(sub(pb, pa), sub(pc, pa)));
-            let light = [0.35, -0.45, 0.82];
-            let diffuse = dot(normal, light).abs().clamp(0.0, 1.0);
+        let stride = mesh.triangle_count().div_ceil(remaining_budget).max(1);
+        for triangle in mesh.triangles.iter().step_by(stride) {
+            if remaining_budget == 0 {
+                break;
+            }
+            let Some(points) = component_world_triangle(component, &component_map, triangle.points)
+            else {
+                continue;
+            };
+            let a = points[0];
+            let b = points[1];
+            let c = points[2];
+            let normal = normalize(cross(sub(b, a), sub(c, a)));
+            let diffuse = dot(normal, [0.35, -0.45, 0.82]).abs().clamp(0.0, 1.0);
             let shade = 0.34 + diffuse * 0.66;
-            let base = face_colors[triangle_index];
-            let color = shade_color(base, shade, selected_component == Some(component.id));
-            let center = scale(add(add(pa, pb), pc), 1.0 / 3.0);
-            let depth = dot(center, basis.view);
+            let base_color = component
+                .appearance
+                .map(|appearance| srgba_color(appearance.base_color_srgba))
+                .unwrap_or(triangle.base_color);
+            let color = shade_color(base_color, shade, selected_component == Some(component.id));
+            let center = scale(add(add(a, b), c), 1.0 / 3.0);
+            let mut projected = [egui::Pos2::ZERO; 3];
+            for (index, point) in points.iter().enumerate() {
+                let view_point = project_camera_point(*point, basis);
+                bounds_min[0] = bounds_min[0].min(view_point[0]);
+                bounds_min[1] = bounds_min[1].min(view_point[1]);
+                bounds_max[0] = bounds_max[0].max(view_point[0]);
+                bounds_max[1] = bounds_max[1].max(view_point[1]);
+                projected[index] = egui::pos2(view_point[0] as f32, view_point[1] as f32);
+            }
             triangles.push(ProjectedTriangle {
-                points: [
-                    egui::pos2(
-                        projected_positions[a][0] as f32,
-                        projected_positions[a][1] as f32,
-                    ),
-                    egui::pos2(
-                        projected_positions[b][0] as f32,
-                        projected_positions[b][1] as f32,
-                    ),
-                    egui::pos2(
-                        projected_positions[c][0] as f32,
-                        projected_positions[c][1] as f32,
-                    ),
-                ],
-                depth,
+                points: projected,
+                depth: dot(center, basis.view),
                 color,
             });
+            remaining_budget -= 1;
         }
-        total_triangles += triangles.len();
-        world_meshes.push(triangles);
     }
 
-    if !bounds_min[0].is_finite() || !bounds_max[0].is_finite() {
+    if triangles.is_empty() || !bounds_min[0].is_finite() || !bounds_max[0].is_finite() {
         draw_empty_viewport(&painter, rect, project.components.len(), missing_meshes);
         return;
     }
@@ -324,10 +375,8 @@ pub fn draw(
         screen_center,
     );
     draw_axes(&painter, basis, center, scale, screen_center);
-    
-    let mut triangles: Vec<ProjectedTriangle> = world_meshes.into_iter().flatten().collect();
-    triangles.sort_by(|left, right| left.depth.total_cmp(&right.depth));
 
+    triangles.sort_by(|left, right| left.depth.total_cmp(&right.depth));
     let mut render_mesh = egui::epaint::Mesh::default();
     for triangle in &triangles {
         let first_index = render_mesh.vertices.len() as u32;
@@ -342,17 +391,16 @@ pub fn draw(
             .indices
             .extend_from_slice(&[first_index, first_index + 1, first_index + 2]);
     }
-    if !render_mesh.indices.is_empty() {
-        painter.add(egui::Shape::mesh(render_mesh));
-    }
+    painter.add(egui::Shape::mesh(render_mesh));
 
     painter.text(
         rect.left_top() + Vec2::new(12.0, 10.0),
         Align2::LEFT_TOP,
         format!(
-            "{} components · {} triangles · {} mesh(s) loading",
+            "{} components · {} / {} triangles · {} mesh(s) pending",
             project.components.len(),
-            total_triangles,
+            triangles.len(),
+            source_triangle_count,
             missing_meshes
         ),
         FontId::proportional(12.0),
@@ -366,6 +414,7 @@ pub fn draw(
         Color32::from_gray(145),
     );
 }
+
 
 fn draw_empty_viewport(
     painter: &egui::Painter,
@@ -495,26 +544,6 @@ fn draw_axes(
     }
 }
 
-fn face_colors(mesh: &ViewportMesh, component: &Component) -> Vec<Color32> {
-    let default_color = component
-        .appearance
-        .map(|appearance| appearance.base_color_srgba)
-        .unwrap_or([0.72, 0.76, 0.82, 1.0]);
-    let mut colors = vec![srgba_color(default_color); mesh.triangle_count()];
-    if component.appearance.is_some() {
-        return colors;
-    }
-    for appearance in &mesh.face_appearances {
-        let start = (appearance.first_index / 3) as usize;
-        let end = ((appearance.first_index + appearance.index_count) / 3) as usize;
-        let color = srgba_color(appearance.base_color_srgba);
-        for triangle in start..end.min(colors.len()) {
-            colors[triangle] = color;
-        }
-    }
-    colors
-}
-
 fn shade_color(color: Color32, shade: f64, selected: bool) -> Color32 {
     let mut channels = [
         color.r() as f64 / 255.0,
@@ -544,14 +573,14 @@ fn srgba_color(color: [f32; 4]) -> Color32 {
     )
 }
 
-fn component_world_positions(
+fn component_world_triangle(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
-    positions: &[[f64; 3]],
-) -> Option<Vec<[f64; 3]>> {
-    let mut world = Vec::with_capacity(positions.len());
-    for position in positions {
-        let mut point = *position;
+    points: [[f32; 3]; 3],
+) -> Option<[[f64; 3]; 3]> {
+    let mut world = [[0.0; 3]; 3];
+    for (index, position) in points.iter().enumerate() {
+        let mut point = [f64::from(position[0]), f64::from(position[1]), f64::from(position[2])];
         let mut current = Some(component);
         let mut visited = 0usize;
         while let Some(item) = current {
@@ -570,10 +599,11 @@ fn component_world_positions(
         if point.iter().any(|value| !value.is_finite()) {
             return None;
         }
-        world.push(point);
+        world[index] = point;
     }
     Some(world)
 }
+
 
 fn transform_point(transform: &Transform, point: [f64; 3]) -> [f64; 3] {
     let scaled = [
@@ -661,7 +691,7 @@ mod tests {
         asset.mesh_byte_length = bytes.len() as u64;
         let mesh = ViewportMesh::decode(&asset, &bytes).expect("valid mesh");
         assert_eq!(mesh.triangle_count(), 1);
-        assert_eq!(mesh.positions[1], [1.0, 0.0, 0.0]);
+        assert_eq!(mesh.triangles[0].points[1], [1.0, 0.0, 0.0]);
 
         let mut invalid = bytes.clone();
         let last = invalid.len() - 4;
