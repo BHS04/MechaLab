@@ -23,6 +23,10 @@ jobs:
 
       - name: Install Linux build dependencies
         run: |
+          # Hosted Ubuntu images may include an optional Microsoft feed that
+          # can return 403 and break apt-get update even though none of this
+          # workflow's dependencies come from it.
+          sudo bash -c 'for source in /etc/apt/sources.list.d/*; do if [ -f "$source" ] && grep -q "packages.microsoft.com" "$source"; then rm -f "$source"; fi; done'
           sudo apt-get update
           sudo apt-get install -y \
             libxcb-render0-dev \
