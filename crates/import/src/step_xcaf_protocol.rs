@@ -2637,11 +2637,9 @@ mod tests {
         let source = placeholder.with_extension("iges");
         std::fs::rename(&placeholder, &source).expect("rename external IGES fixture");
 
-        let (import, assembly) = crate::import_file_with_assembly(
-            &source,
-            crate::ImportOptions::default(),
-        )
-        .expect("assembly-aware import service should dispatch to native XCAF");
+        let (import, assembly) =
+            crate::import_file_with_assembly(&source, crate::ImportOptions::default())
+                .expect("assembly-aware import service should dispatch to native XCAF");
         let assembly = assembly.expect("native IGES import should preserve assembly structure");
 
         assert_eq!(import.format, mecha_domain::GeometryFormat::Iges);
