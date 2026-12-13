@@ -1283,6 +1283,7 @@ fn apply_reconciliation_preview_internal(
             importer: import.importer.clone(),
             importer_version: import.importer_version.clone(),
             warnings,
+                    cylindrical_features: Vec::new(),
         };
         objects_by_hash
             .entry(mesh_object.sha256.clone())
@@ -1651,6 +1652,7 @@ mod tests {
             importer: "mecha-import".to_owned(),
             importer_version: "test".to_owned(),
             warnings: Vec::new(),
+                    cylindrical_features: Vec::new(),
         };
         let component =
             Component::imported_part("Existing component", asset.id, Transform::identity());
