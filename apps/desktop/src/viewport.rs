@@ -658,9 +658,7 @@ fn draw_internal(
                     triangle.vertex_depths,
                 );
             }
-            if let Some((_, component_id)) = best_hit {
-                *selected_component = Some(component_id);
-            }
+            apply_component_pick(selected_component, best_hit);
         }
     }
 
@@ -736,9 +734,7 @@ fn draw_internal(
                 }
             }
 
-            if let Some((_, component_id)) = best_hit {
-                *selected_component = Some(component_id);
-            }
+            apply_component_pick(selected_component, best_hit);
         }
         for instance in &mut visible_instances {
             instance.selected = *selected_component == Some(instance.component_id);
@@ -894,6 +890,15 @@ fn triangle_depth_at_point(
         + f64::from(beta) * vertex_depths[1]
         + f64::from(gamma) * vertex_depths[2];
     depth.is_finite().then_some(depth)
+}
+
+fn apply_component_pick(
+    selected_component: &mut Option<Uuid>,
+    best_hit: Option<(f64, Uuid)>,
+) {
+    // A click in empty viewport space clears the previous selection, matching
+    // the behavior expected from a CAD viewport rather than leaving stale focus.
+    *selected_component = best_hit.map(|(_, component_id)| component_id);
 }
 
 fn update_nearest_component_hit(
@@ -1411,6 +1416,21 @@ mod tests {
             .expect("edge point should hit");
         assert!((edge - 2.0).abs() < 1.0e-6);
         assert!(triangle_depth_at_point(egui::pos2(9.0, 9.0), triangle, depths).is_none());
+    }
+
+    #[test]
+    fn empty_viewport_click_clears_previous_component_selection() {
+        let mut selected = Some(Uuid::from_u128(42));
+        apply_component_pick(&mut selected, None);
+        assert_eq!(selected, None);
+    }
+
+    #[test]
+    fn viewport_pick_replaces_selection_with_nearest_component() {
+        let mut selected = Some(Uuid::from_u128(42));
+        let hit = Some((3.5, Uuid::from_u128(7)));
+        apply_component_pick(&mut selected, hit);
+        assert_eq!(selected, Some(Uuid::from_u128(7)));
     }
 
     #[test]
