@@ -6,7 +6,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::viewport_gpu::{
-    GpuMeshInstance, GpuMeshKey, GpuMeshUpload, GpuViewportRenderer, ViewportDrawData,
+    GpuMeshInstance, GpuMeshKey, GpuMeshUpload, GpuPickRequest, GpuViewportRenderer,
+    ViewportDrawData,
 };
 
 const MESH_MAGIC: &[u8; 8] = b"MLMESH01";
@@ -406,6 +407,12 @@ fn draw_internal(
     selected_component: &mut Option<Uuid>,
     gpu: Option<&GpuViewportRenderer>,
 ) {
+    if let Some(renderer) = gpu
+        && let Some(picked_component) = renderer.take_pick_result()
+    {
+        *selected_component = picked_component;
+    }
+
     ui.horizontal(|ui| {
         ui.label("View:");
         if ui.small_button("Isometric").clicked() {
@@ -702,10 +709,20 @@ fn draw_internal(
         }
         visible_instances.retain(|instance| available_meshes.contains(&instance.key));
 
-        // Picking traverses the same visible, budget-approved display meshes
-        // that are submitted to the depth-tested renderer. It does not rely on
-        // triangle-centroid painter ordering or hidden/off-screen instances.
-        if response.clicked_by(PointerButton::Primary)
+        // GPU-capable adapters resolve the actual visible pixel asynchronously.
+        // Only adapters without an integer render target use the CPU triangle picker.
+        let pick_request = if gpu.supports_gpu_picking()
+            && response.clicked_by(PointerButton::Primary)
+        {
+            response
+                .interact_pointer_pos()
+                .and_then(|pointer| gpu_pick_request_from_pointer(pointer, rect))
+        } else {
+            None
+        };
+
+        if !gpu.supports_gpu_picking()
+            && response.clicked_by(PointerButton::Primary)
             && let Some(pointer) = response.interact_pointer_pos()
         {
             let mut best_hit = None;
@@ -740,7 +757,6 @@ fn draw_internal(
                     );
                 }
             }
-
             apply_component_pick(selected_component, best_hit);
         }
         for instance in &mut visible_instances {
@@ -748,6 +764,9 @@ fn draw_internal(
         }
 
         if visible_instances.is_empty() {
+            if pick_request.is_some() {
+                *selected_component = None;
+            }
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -772,6 +791,7 @@ fn draw_internal(
                     mesh_uploads: gpu_mesh_uploads,
                     instances: visible_instances,
                     view_projection,
+                    pick_request,
                 },
             );
         }
@@ -814,7 +834,11 @@ fn draw_internal(
         Color32::from_gray(190),
     );
     let renderer_hint = if gpu.is_some() {
-        "WGPU depth test · depth-correct display-LOD component pick · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
+        if gpu.is_some_and(GpuViewportRenderer::supports_gpu_picking) {
+            "WGPU depth test · click-only asynchronous GPU pixel pick · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
+        } else {
+            "WGPU depth test · CPU fallback component pick · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
+        }
     } else {
         "CPU sorted preview · approximate component pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
     };
@@ -825,6 +849,25 @@ fn draw_internal(
         FontId::proportional(11.0),
         Color32::from_gray(145),
     );
+}
+
+fn gpu_pick_request_from_pointer(
+    pointer: egui::Pos2,
+    rect: egui::Rect,
+) -> Option<GpuPickRequest> {
+    if !rect.contains(pointer) || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return None;
+    }
+    let x = ((pointer.x - rect.left()) / rect.width()
+        * crate::viewport_gpu::TARGET_WIDTH as f32)
+        .floor() as u32;
+    let y = ((pointer.y - rect.top()) / rect.height()
+        * crate::viewport_gpu::TARGET_HEIGHT as f32)
+        .floor() as u32;
+    Some(GpuPickRequest {
+        x: x.min(crate::viewport_gpu::TARGET_WIDTH - 1),
+        y: y.min(crate::viewport_gpu::TARGET_HEIGHT - 1),
+    })
 }
 
 fn camera_view_projection(
