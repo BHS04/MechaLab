@@ -902,9 +902,8 @@ mod tests {
         append_gpu_vertex(&mut bytes, [1.0, 2.0, 3.0], color);
 
         assert_eq!(bytes.len(), 28);
-        let read_channel = |offset: usize| {
-            f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-        };
+        let read_channel =
+            |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
         let channels = [
             read_channel(12),
             read_channel(16),
