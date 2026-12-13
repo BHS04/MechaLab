@@ -1,6 +1,6 @@
 use mecha_domain::{
-    Component, GeometryFormat, ImportEntityKind, ImportIdentityMapping, ImportIdentityStability,
-    ImportLineage, LengthUnit, ProjectDocument, UpAxis,
+    Component, GeometryAsset, GeometryFormat, ImportEntityKind, ImportIdentityMapping,
+    ImportIdentityStability, ImportLineage, LengthUnit, ProjectDocument, UpAxis,
 };
 use mecha_project::{
     AssetObject, ProjectError, load_project, save_project_with_assets,
@@ -55,6 +55,33 @@ fn project_with_lineage() -> ProjectDocument {
     source.snapshot_complete = false;
     project.components.push(component);
     project.import_lineages.push(source);
+    project
+}
+
+fn project_with_geometry_lineage() -> ProjectDocument {
+    let mut project = project_with_lineage();
+    let asset_id = Uuid::new_v4();
+    project.geometry_assets.push(GeometryAsset {
+        id: asset_id,
+        name: "Imported gear geometry".into(),
+        source_file_name: "gear.step".into(),
+        source_format: GeometryFormat::Step,
+        source_sha256: "a".repeat(64),
+        source_byte_length: 1024,
+        mesh_sha256: "b".repeat(64),
+        mesh_byte_length: 60,
+        vertex_count: 3,
+        index_count: 3,
+        source_unit: LengthUnit::Millimeter,
+        source_up_axis: UpAxis::Z,
+        importer: "mecha-import".into(),
+        importer_version: "0.1.0".into(),
+        warnings: Vec::new(),
+        cylindrical_features: Vec::new(),
+    });
+    project.components[0].geometry_asset_id = Some(asset_id);
+    project.import_lineages[0].mappings[0].geometry_asset_id = Some(asset_id);
+    validate_project(&project).expect("fixture geometry lineage should be valid");
     project
 }
 
@@ -239,7 +266,7 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
 
 #[test]
 fn schema_v4_lineages_migrate_to_v7_with_empty_source_units_appearance_and_analytic_features() {
-    let mut project = project_with_lineage();
+    let mut project = project_with_geometry_lineage();
     project.import_lineages[0].source_file_length_units = Vec::new();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
     value["schema_version"] = serde_json::Value::from(4);
@@ -259,6 +286,15 @@ fn schema_v4_lineages_migrate_to_v7_with_empty_source_units_appearance_and_analy
             .remove("source_file_length_units");
     }
 
+    for asset in value["geometry_assets"]
+        .as_array_mut()
+        .expect("geometry asset list")
+    {
+        asset
+            .as_object_mut()
+            .expect("geometry asset object")
+            .remove("cylindrical_features");
+    }
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode v4 fixture"),
     )
@@ -287,7 +323,7 @@ fn schema_v4_lineages_migrate_to_v7_with_empty_source_units_appearance_and_analy
 
 #[test]
 fn schema_v5_components_migrate_through_v6_to_v7_without_changing_identity() {
-    let project = project_with_lineage();
+    let project = project_with_geometry_lineage();
     let mut value = serde_json::to_value(&project).expect("serialize current schema v7 project");
     value["schema_version"] = serde_json::Value::from(5);
     for component in value["components"].as_array_mut().expect("component list") {
@@ -297,6 +333,15 @@ fn schema_v5_components_migrate_through_v6_to_v7_without_changing_identity() {
             .remove("appearance");
     }
 
+    for asset in value["geometry_assets"]
+        .as_array_mut()
+        .expect("geometry asset list")
+    {
+        asset
+            .as_object_mut()
+            .expect("geometry asset object")
+            .remove("cylindrical_features");
+    }
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode schema v5 fixture"),
     )
