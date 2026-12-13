@@ -997,6 +997,12 @@ fn write_journal_atomic(path: &Path, journal: &SaveTransactionJournal) -> Result
     })?;
     fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
     let bytes = serde_json::to_vec_pretty(journal)?;
+    if bytes.len() as u64 > MAX_TRANSACTION_JOURNAL_BYTES {
+        return Err(ProjectError::InvalidProject(format!(
+            "save transaction journal exceeds {} MiB",
+            MAX_TRANSACTION_JOURNAL_BYTES / (1024 * 1024)
+        )));
+    }
     let mut temporary_name = path.as_os_str().to_owned();
     temporary_name.push(format!(".{}.tmp", Uuid::new_v4()));
     let temporary = PathBuf::from(temporary_name);
@@ -1094,10 +1100,8 @@ fn validate_journal(
         )));
     }
 
-    let temp_prefix = format!(".{}.", journal.manifest_file_name);
-    if !journal.manifest_temp_file_name.starts_with(&temp_prefix)
-        || !journal.manifest_temp_file_name.ends_with(".tmp")
-    {
+    let expected_temp_name = format!(".mechalab-{}.tmp", journal.transaction_id);
+    if journal.manifest_temp_file_name != expected_temp_name {
         return Err(ProjectError::InvalidProject(format!(
             "save transaction journal {} contains an unexpected temporary manifest name",
             journal_path.display()
@@ -1627,7 +1631,7 @@ pub fn save_project_with_assets_from_checked(
         })?
         .to_owned();
     let transaction_id = Uuid::new_v4();
-    let manifest_temp_file_name = format!(".{manifest_file_name}.{transaction_id}.tmp");
+    let manifest_temp_file_name = format!(".mechalab-{transaction_id}.tmp");
     let manifest_temp_path = parent.join(&manifest_temp_file_name);
     let previous_manifest_sha256 = manifest_sha256_if_present(path)?;
     match &expected_manifest {
@@ -2147,7 +2151,7 @@ mod tests {
             manifest_file_name: name.clone(),
             previous_manifest_sha256,
             target_manifest_sha256: sha256_hex(b"uncommitted future manifest"),
-            manifest_temp_file_name: format!(".{name}.{transaction_id}.tmp"),
+            manifest_temp_file_name: format!(".mechalab-{transaction_id}.tmp"),
             protected_objects: vec![object.clone()],
             created_objects: vec![object],
         };
@@ -2188,7 +2192,7 @@ mod tests {
             manifest_file_name: name.clone(),
             previous_manifest_sha256: Some("a".repeat(64)),
             target_manifest_sha256: manifest_digest,
-            manifest_temp_file_name: format!(".{name}.{transaction_id}.tmp"),
+            manifest_temp_file_name: format!(".mechalab-{transaction_id}.tmp"),
             protected_objects: referenced.clone(),
             created_objects: Vec::new(),
         };
@@ -2276,7 +2280,7 @@ mod tests {
             manifest_file_name: name.clone(),
             previous_manifest_sha256: Some(previous_digest),
             target_manifest_sha256: sha256_hex(b"expected next manifest"),
-            manifest_temp_file_name: format!(".{name}.{transaction_id}.tmp"),
+            manifest_temp_file_name: format!(".mechalab-{transaction_id}.tmp"),
             protected_objects: vec![object.clone()],
             created_objects: vec![object],
         };
