@@ -2894,10 +2894,9 @@ mod tests {
             .as_array_mut()
             .expect("geometry asset array");
         for asset in assets {
-            asset
-                .as_object_mut()
-                .expect("geometry asset object")
-                .remove("cylindrical_features");
+            let asset = asset.as_object_mut().expect("geometry asset object");
+            asset.remove("cylindrical_features");
+            asset.remove("face_appearances");
         }
 
         let contents = serde_json::to_string(&value).expect("encode schema-v6 manifest");
