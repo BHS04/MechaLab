@@ -39,7 +39,7 @@ fn update_import_journal_stage(
     if let Some((project_path, transaction_id)) = journal {
         mecha_project::update_import_transaction(project_path, *transaction_id, stage, detail)
             .map(|_| ())
-        .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
