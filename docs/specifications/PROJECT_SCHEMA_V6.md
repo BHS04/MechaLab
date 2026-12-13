@@ -1,8 +1,8 @@
 # Native Project Document Schema v6
 
-**Status:** Current schema on the desktop foundation branch.  
+**Status:** Historical schema; schema v7 is current on the desktop foundation branch.  
 **Format identifier:** `mechalab-project`  
-**Schema version:** `6`  
+**Schema version:** `6` (superseded by [schema v7](PROJECT_SCHEMA_V7.md))  
 **Manifest:** UTF-8 JSON with a `.json` extension.  
 **Geometry sidecar:** sibling directory formed by appending `.assets` to the manifest filename.
 
@@ -55,4 +55,4 @@ The current STEP/XCAF helper retrieves a uniform surface color first and falls b
 
 The current representation intentionally does not flatten subshape colors into one misleading color when they differ. Per-face/per-edge colors, colors assigned by layer, SHUO/instance-specific overrides, transparency beyond the uniform alpha channel, textures, and XCAF visual-material attributes remain unsupported and must be reported as not preserved. The import is still tessellated display geometry, not editable B-rep or parametric CAD.
 
-See [Geometry Interchange Import Formats](IMPORT_FORMATS.md), [STEP/XCAF Helper Bridge](STEP_XCAF_HELPER_BRIDGE.md), and [Schema v5](PROJECT_SCHEMA_V5.md).
+Schema v7 adds validated definition-local cylindrical geometry descriptors on reusable geometry assets. See [Schema v7](PROJECT_SCHEMA_V7.md), [Geometry Interchange Import Formats](IMPORT_FORMATS.md), and [STEP/XCAF Helper Bridge](STEP_XCAF_HELPER_BRIDGE.md).
