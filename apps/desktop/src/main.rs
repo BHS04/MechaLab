@@ -2929,11 +2929,12 @@ impl MechaLabApp {
                 .iter()
                 .find(|object| object.sha256 == asset.mesh_sha256)
             {
-                match if budget == viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET {
-                viewport::ViewportMesh::decode(&asset, &object.bytes)
-            } else {
-                viewport::ViewportMesh::decode_with_budget(&asset, &object.bytes, budget)
-            } {
+                let decoded = if budget == viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET {
+                    viewport::ViewportMesh::decode(&asset, &object.bytes)
+                } else {
+                    viewport::ViewportMesh::decode_with_budget(&asset, &object.bytes, budget)
+                };
+                match decoded {
                     Ok(mesh) => {
                         self.viewport_mesh_cache.insert(asset.id, mesh);
                     }
