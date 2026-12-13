@@ -2430,9 +2430,8 @@ mod tests {
         assert!(x_positions.iter().any(|x| (x - 0.02).abs() < 1.0e-8));
         assert!(x_positions.iter().any(|x| (x + 0.02).abs() < 1.0e-8));
 
-        let geometry_only_projection =
-            crate::import_file(&source, crate::ImportOptions::default())
-                .expect("legacy import API should use the same native XCAF backend");
+        let geometry_only_projection = crate::import_file(&source, crate::ImportOptions::default())
+            .expect("legacy import API should use the same native XCAF backend");
         assert_eq!(geometry_only_projection.source_sha256, import.source_sha256);
         assert_eq!(geometry_only_projection.parts.len(), import.parts.len());
 
