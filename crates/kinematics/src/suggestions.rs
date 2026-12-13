@@ -6,6 +6,10 @@
 //! ephemeral and must be scoped to the exact source asset and definition.
 
 use crate::JointKind;
+use std::{
+    cmp::Ordering,
+    collections::BinaryHeap,
+};
 use thiserror::Error;
 
 const AXIS_UNIT_TOLERANCE: f64 = 1.0e-6;
@@ -202,7 +206,10 @@ pub fn suggest_coaxial_joint_candidates(
         }
     }
 
-    let mut suggestions = Vec::new();
+    if limits.max_candidates == 0 {
+        return Ok(Vec::new());
+    }
+    let mut best = BinaryHeap::with_capacity(limits.max_candidates.min(pair_count));
     for index_a in 0..ordered.len() {
         for index_b in (index_a + 1)..ordered.len() {
             let a = ordered[index_a];
@@ -213,32 +220,62 @@ pub fn suggest_coaxial_joint_candidates(
                 continue;
             }
             if let Some(suggestion) = compare_features(a, b, tolerance) {
-                suggestions.push(suggestion);
+                let ranked = RankedSuggestion(suggestion);
+                if best.len() < limits.max_candidates {
+                    best.push(ranked);
+                } else if best.peek().is_some_and(|worst| ranked < *worst) {
+                    best.pop();
+                    best.push(ranked);
+                }
             }
         }
     }
 
-    suggestions.sort_by(|a, b| {
-        a.normalized_worst_residual
-            .total_cmp(&b.normalized_worst_residual)
-            .then_with(|| {
-                a.normalized_total_residual
-                    .total_cmp(&b.normalized_total_residual)
-            })
-            .then_with(|| {
-                b.evidence
-                    .axial_overlap_m
-                    .total_cmp(&a.evidence.axial_overlap_m)
-            })
-            .then_with(|| a.source_asset_sha256_a.cmp(&b.source_asset_sha256_a))
-            .then_with(|| a.source_asset_sha256_b.cmp(&b.source_asset_sha256_b))
-            .then_with(|| a.occurrence_a_id.cmp(&b.occurrence_a_id))
-            .then_with(|| a.occurrence_b_id.cmp(&b.occurrence_b_id))
-            .then_with(|| a.feature_a_id.cmp(&b.feature_a_id))
-            .then_with(|| a.feature_b_id.cmp(&b.feature_b_id))
-    });
-    suggestions.truncate(limits.max_candidates);
+    let mut suggestions: Vec<_> = best.into_iter().map(|ranked| ranked.0).collect();
+    suggestions.sort_by(compare_suggestions);
     Ok(suggestions)
+}
+
+fn compare_suggestions(a: &JointSuggestion, b: &JointSuggestion) -> Ordering {
+    a.normalized_worst_residual
+        .total_cmp(&b.normalized_worst_residual)
+        .then_with(|| {
+            a.normalized_total_residual
+                .total_cmp(&b.normalized_total_residual)
+        })
+        .then_with(|| {
+            b.evidence
+                .axial_overlap_m
+                .total_cmp(&a.evidence.axial_overlap_m)
+        })
+        .then_with(|| a.source_asset_sha256_a.cmp(&b.source_asset_sha256_a))
+        .then_with(|| a.source_asset_sha256_b.cmp(&b.source_asset_sha256_b))
+        .then_with(|| a.occurrence_a_id.cmp(&b.occurrence_a_id))
+        .then_with(|| a.occurrence_b_id.cmp(&b.occurrence_b_id))
+        .then_with(|| a.feature_a_id.cmp(&b.feature_a_id))
+        .then_with(|| a.feature_b_id.cmp(&b.feature_b_id))
+}
+
+struct RankedSuggestion(JointSuggestion);
+
+impl PartialEq for RankedSuggestion {
+    fn eq(&self, other: &Self) -> bool {
+        compare_suggestions(&self.0, &other.0) == Ordering::Equal
+    }
+}
+
+impl Eq for RankedSuggestion {}
+
+impl PartialOrd for RankedSuggestion {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RankedSuggestion {
+    fn cmp(&self, other: &Self) -> Ordering {
+        compare_suggestions(&self.0, &other.0)
+    }
 }
 
 fn validate_feature(feature: &CylindricalAxisFeature) -> Result<(), JointSuggestionError> {
@@ -638,6 +675,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn candidate_limit_keeps_the_best_ranked_results_without_unbounded_storage() {
+        let features = [
+            feature("a", "da", "fa", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
+            feature("b", "db", "fb", [0.00005, 0.0, 0.0], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
+            feature("c", "dc", "fc", [0.0; 3], [0.0, 0.0, 1.0], 0.01, [0.0, 0.02]),
+        ];
+        let all = suggest_coaxial_joint_candidates(
+            &features,
+            tolerance(),
+            JointSuggestionLimits::default(),
+        )
+        .unwrap();
+        let limited = suggest_coaxial_joint_candidates(
+            &features,
+            tolerance(),
+            JointSuggestionLimits {
+                max_features: 3,
+                max_pair_evaluations: 3,
+                max_candidates: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0], all[0]);
     }
 
     #[test]
