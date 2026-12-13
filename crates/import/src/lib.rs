@@ -359,7 +359,9 @@ fn validate_gltf_external_document(
             // The gltf crate also accepts file: URIs and resolves them against
             // the process working directory instead of the model directory.
             // Only relative paths and data: URIs are allowed.
-            return Err(ImportError::ExternalResourceOutsideModel(PathBuf::from(uri)));
+            return Err(ImportError::ExternalResourceOutsideModel(PathBuf::from(
+                uri,
+            )));
         }
         let relative = Path::new(uri);
         if relative.components().any(|component| {
@@ -454,16 +456,15 @@ fn load_gltf_document_and_buffers(
                     .map_err(|error| ImportError::InvalidModel(error.to_string()))?
             }
             gltf::buffer::Source::Uri(uri) => {
-                let decoded_uri = decode_gltf_uri_path(uri).map_err(|_| {
-                    ImportError::ExternalResourceOutsideModel(PathBuf::from(uri))
-                })?;
+                let decoded_uri = decode_gltf_uri_path(uri)
+                    .map_err(|_| ImportError::ExternalResourceOutsideModel(PathBuf::from(uri)))?;
                 if decoded_uri.contains(':')
                     || decoded_uri.starts_with('/')
                     || decoded_uri.contains('\\')
                 {
-                    return Err(ImportError::ExternalResourceOutsideModel(
-                        PathBuf::from(decoded_uri),
-                    ));
+                    return Err(ImportError::ExternalResourceOutsideModel(PathBuf::from(
+                        decoded_uri,
+                    )));
                 }
                 let relative = Path::new(&decoded_uri);
                 let candidate = root
@@ -475,7 +476,9 @@ fn load_gltf_document_and_buffers(
                 }
 
                 let mut file = open_gltf_external_buffer(&candidate)?;
-                let metadata = file.metadata().map_err(|source| io_error(&candidate, source))?;
+                let metadata = file
+                    .metadata()
+                    .map_err(|source| io_error(&candidate, source))?;
                 if !metadata.is_file() {
                     return Err(ImportError::ExternalResourceOutsideModel(candidate));
                 }
@@ -510,11 +513,11 @@ fn load_gltf_document_and_buffers(
                 buffer.index()
             )));
         }
-        total_buffer_bytes = total_buffer_bytes
-            .checked_add(data.len() as u64)
-            .ok_or(ImportError::GltfBuffersTotalTooLarge {
+        total_buffer_bytes = total_buffer_bytes.checked_add(data.len() as u64).ok_or(
+            ImportError::GltfBuffersTotalTooLarge {
                 limit: MAX_TOTAL_GLTF_BUFFER_BYTES,
-            })?;
+            },
+        )?;
         if total_buffer_bytes > MAX_TOTAL_GLTF_BUFFER_BYTES {
             return Err(ImportError::GltfBuffersTotalTooLarge {
                 limit: MAX_TOTAL_GLTF_BUFFER_BYTES,
@@ -1183,8 +1186,7 @@ fn import_gltf_file_with_assembly(
             limit: MAX_SOURCE_BYTES,
         });
     }
-    let (parts, warnings, assembly) =
-        load_gltf_with_assembly(path, &source_bytes, &source_sha256)?;
+    let (parts, warnings, assembly) = load_gltf_with_assembly(path, &source_bytes, &source_sha256)?;
     let format = if extension == "glb" {
         GeometryFormat::Glb
     } else {
