@@ -2947,7 +2947,7 @@ mod tests {
     }
 
     #[test]
-    fn approved_reconciliation_persists_definition_local_cylindrical_features_once_per_shared_asset() {
+    fn persists_shared_definition_cylindrical_features_once_per_asset() {
         let empty_project = ProjectDocument::new("Analytic feature import");
         let (_, import, mut assembly) = fixture(
             b"cylindrical definition",
