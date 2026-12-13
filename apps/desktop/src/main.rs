@@ -225,12 +225,16 @@ impl Default for MechaLabApp {
 impl MechaLabApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        let has_wgpu_render_state = cc.wgpu_render_state.is_some();
         let viewport_gpu = cc
             .wgpu_render_state
             .as_ref()
-            .map(viewport_gpu::GpuViewportRenderer::new);
+            .and_then(viewport_gpu::GpuViewportRenderer::new);
         let status = if viewport_gpu.is_some() {
             "Ready. Depth-buffered WGPU viewport initialized; mesh uploads remain frame-local."
+                .to_owned()
+        } else if has_wgpu_render_state {
+            "Ready. Software WGPU adapter detected; using the bounded CPU inspection preview."
                 .to_owned()
         } else {
             "Ready. WGPU is unavailable; using the bounded CPU inspection preview.".to_owned()
