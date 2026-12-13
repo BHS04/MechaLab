@@ -5,6 +5,9 @@
 //! application validates, previews, and commits as one command transaction.
 
 pub mod assembly;
+mod threemf;
+
+pub use threemf::import_3mf_file;
 
 #[cfg(feature = "step-xcaf-protocol-poc")]
 pub mod step_xcaf_protocol;
