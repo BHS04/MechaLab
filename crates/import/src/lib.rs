@@ -351,7 +351,10 @@ fn validate_gltf_external_resources(path: &Path) -> Result<(), ImportError> {
             ImportError::ExternalResourceOutsideModel(PathBuf::from(uri))
         })?;
         let uri = decoded_uri.as_str();
-        if uri.contains("://") || uri.starts_with('/') || uri.contains('\\') {
+        if uri.contains(':')
+            || uri.starts_with('/')
+            || uri.contains('\\')
+        {
             return Err(ImportError::ExternalResourceOutsideModel(PathBuf::from(
                 uri,
             )));
@@ -1481,6 +1484,39 @@ mod tests {
 
         fs::remove_file(&binary_path).unwrap();
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn gltf_file_scheme_is_rejected_even_when_it_looks_like_a_relative_path() {
+        for uri in ["file:relative/outside.bin", "file:%2e%2e/outside.bin", "https:%2f%2fexample.com/model.bin"] {
+            let decoded = decode_gltf_uri_path(uri.trim_start_matches("file:"))
+                .unwrap_or_else(|_| uri.to_owned());
+            assert!(
+                decoded.starts_with("..") || decoded.contains(':') || uri.starts_with("https:"),
+                "fixture should exercise scheme/path rejection: {uri}"
+            );
+        }
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("mecha-gltf-scheme-root-{nonce}"));
+        fs::create_dir(&root).unwrap();
+        let model = root.join("scene.gltf");
+        fs::write(
+            &model,
+            br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"file:relative.bin","byteLength":1}]}"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            validate_gltf_external_resources(&model),
+            Err(ImportError::ExternalResourceOutsideModel(_))
+        ));
+
+        fs::remove_file(model).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]
