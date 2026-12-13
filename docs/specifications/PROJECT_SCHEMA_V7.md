@@ -78,4 +78,4 @@ The optional native OCCT/XCAF STEP and IGES helper extracts analytic cylindrical
 
 Only the geometric surface parameters are currently retained. The import does not determine whether a cylinder is an internal bore or external shaft, does not infer clearances or fasteners, and does not create joints. Future application queries may transform these local descriptors through nested component placements and rank possible interfaces; every such result must remain a reviewable candidate rather than an automatic assembly constraint.
 
-See [Schema v6](PROJECT_SCHEMA_V6.md), [Geometry Interchange Import Formats](IMPORT_FORMATS.md), [STEP/XCAF Helper Bridge](STEP_XCAF_HELPER_BRIDGE.md), and [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
+See [Analytic Geometry Queries](ANALYTIC_GEOMETRY_QUERIES.md), [Schema v6](PROJECT_SCHEMA_V6.md), [Geometry Interchange Import Formats](IMPORT_FORMATS.md), [STEP/XCAF Helper Bridge](STEP_XCAF_HELPER_BRIDGE.md), and [ADR-0013](../architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md).
