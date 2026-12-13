@@ -22,6 +22,7 @@ const JOINT_CANDIDATE_KINDS: [JointKind; 3] = [
 /// revisions; it is meaningful only within its source definition and digest.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CylindricalAxisFeature {
+    pub source_asset_sha256: String,
     pub source_occurrence_id: String,
     pub source_definition_id: String,
     pub source_feature_id: String,
@@ -107,6 +108,8 @@ pub struct CoaxialAlignmentEvidence {
 /// cannot distinguish revolute, prismatic, and cylindrical freedom.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JointSuggestion {
+    pub source_asset_sha256_a: String,
+    pub source_asset_sha256_b: String,
     pub occurrence_a_id: String,
     pub occurrence_b_id: String,
     pub definition_a_id: String,
@@ -181,13 +184,15 @@ pub fn suggest_coaxial_joint_candidates(
         validate_feature(feature)?;
     }
     ordered.sort_by(|a, b| {
-        a.source_occurrence_id
-            .cmp(&b.source_occurrence_id)
+        a.source_asset_sha256
+            .cmp(&b.source_asset_sha256)
+            .then_with(|| a.source_occurrence_id.cmp(&b.source_occurrence_id))
             .then_with(|| a.source_feature_id.cmp(&b.source_feature_id))
             .then_with(|| a.source_definition_id.cmp(&b.source_definition_id))
     });
     for pair in ordered.windows(2) {
-        if pair[0].source_occurrence_id == pair[1].source_occurrence_id
+        if pair[0].source_asset_sha256 == pair[1].source_asset_sha256
+            && pair[0].source_occurrence_id == pair[1].source_occurrence_id
             && pair[0].source_feature_id == pair[1].source_feature_id
         {
             return Err(JointSuggestionError::DuplicateFeature {
@@ -202,7 +207,9 @@ pub fn suggest_coaxial_joint_candidates(
         for index_b in (index_a + 1)..ordered.len() {
             let a = ordered[index_a];
             let b = ordered[index_b];
-            if a.source_occurrence_id == b.source_occurrence_id {
+            if a.source_asset_sha256 == b.source_asset_sha256
+                && a.source_occurrence_id == b.source_occurrence_id
+            {
                 continue;
             }
             if let Some(suggestion) = compare_features(a, b, tolerance) {
@@ -307,6 +314,8 @@ fn compare_features(
     let normalized_total_residual = normalized_angle + normalized_offset + normalized_radius;
 
     Some(JointSuggestion {
+        source_asset_sha256_a: a.source_asset_sha256.clone(),
+        source_asset_sha256_b: b.source_asset_sha256.clone(),
         occurrence_a_id: a.source_occurrence_id.clone(),
         occurrence_b_id: b.source_occurrence_id.clone(),
         definition_a_id: a.source_definition_id.clone(),
@@ -536,6 +545,41 @@ mod tests {
                 .is_empty()
             );
         }
+    }
+
+    #[test]
+    fn identical_occurrence_ids_from_different_source_assets_remain_distinct() {
+        let mut first = feature(
+            "root/instance",
+            "definition",
+            "cylinder",
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            0.01,
+            [0.0, 0.02],
+        );
+        let mut second = first.clone();
+        second.source_asset_sha256 = "b".repeat(64);
+        let suggestions = suggest_coaxial_joint_candidates(
+            &[first.clone(), second.clone()],
+            tolerance(),
+            JointSuggestionLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(suggestions.len(), 1);
+        assert_ne!(
+            suggestions[0].source_asset_sha256_a,
+            suggestions[0].source_asset_sha256_b
+        );
+        first.source_asset_sha256 = "not-a-digest".to_owned();
+        assert!(matches!(
+            suggest_coaxial_joint_candidates(
+                &[first],
+                tolerance(),
+                JointSuggestionLimits::default()
+            ),
+            Err(JointSuggestionError::InvalidFeature { .. })
+        ));
     }
 
     #[test]
