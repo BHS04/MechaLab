@@ -1113,6 +1113,179 @@ mod tests {
     }
 
     #[test]
+    fn gltf_import_preserves_nested_scene_transforms_and_reuses_mesh_definitions() {
+        let path = temp_file("gltf", b"placeholder");
+        let binary_path = path.with_extension("bin");
+        let binary_name = binary_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("UTF-8 fixture buffer filename");
+        let mut binary = Vec::new();
+        for coordinate in [
+            0.0_f32, 0.0, 0.0, // vertex 0
+            1.0, 0.0, 0.0, // vertex 1
+            0.0, 1.0, 0.0, // vertex 2
+        ] {
+            binary.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        fs::write(&binary_path, binary).expect("write glTF fixture buffer");
+
+        let model = format!(
+            r#"{{
+  "asset": {{"version": "2.0", "generator": "MechaLab test"}},
+  "scene": 0,
+  "scenes": [{{"name": "Nested test scene", "nodes": [0]}}],
+  "nodes": [
+    {{"name": "Root", "translation": [0, 2, 0], "children": [1]}},
+    {{"name": "Module", "translation": [0, 0, 1], "mesh": 0, "children": [2, 3]}},
+    {{"name": "Left", "translation": [1, 0, 0], "mesh": 0}},
+    {{"name": "Right", "translation": [-1, 0, 0], "mesh": 0}}
+  ],
+  "meshes": [{{
+    "name": "Shared triangle",
+    "primitives": [{{"attributes": {{"POSITION": 0}}}}]
+  }}],
+  "buffers": [{{"uri": "{binary_name}", "byteLength": 36}}],
+  "bufferViews": [{{"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962}}],
+  "accessors": [{{
+    "bufferView": 0,
+    "componentType": 5126,
+    "count": 3,
+    "type": "VEC3",
+    "min": [0, 0, 0],
+    "max": [1, 1, 0]
+  }}]
+}}"#
+        );
+        fs::write(&path, model).expect("write glTF scene fixture");
+
+        let (import, assembly) = import_file_with_assembly(&path, ImportOptions::default())
+            .expect("glTF scene should import");
+        let assembly = assembly.expect("glTF import should preserve its node hierarchy");
+        assembly.validate(import.parts.len()).expect("valid glTF staging graph");
+
+        assert_eq!(import.format, GeometryFormat::Gltf);
+        assert_eq!(import.source_unit, LengthUnit::Meter);
+        assert_eq!(import.source_up_axis, UpAxis::Y);
+        assert_eq!(import.parts.len(), 1);
+        assert_eq!(assembly.definitions.len(), 3);
+        assert_eq!(assembly.occurrences.len(), 5);
+
+        let mesh_definition = assembly
+            .definitions
+            .iter()
+            .find(|definition| definition.source_id == "gltf-mesh-definition:0")
+            .expect("one reusable mesh definition");
+        assert_eq!(mesh_definition.kind, ImportedDefinitionKind::Part);
+        assert_eq!(mesh_definition.geometry_part_index, Some(0));
+
+        let root = assembly
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.name == "Root")
+            .expect("root scene node");
+        assert!(root.parent_occurrence_id.is_none());
+        assert_eq!(root.transform.position_m, [0.0, 0.0, 2.0]);
+
+        let module = assembly
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.name == "Module")
+            .expect("nested assembly node");
+        assert_eq!(
+            module.parent_occurrence_id.as_deref(),
+            Some(root.source_id.as_str())
+        );
+        assert_eq!(module.transform.position_m, [0.0, -1.0, 0.0]);
+
+        let mesh_occurrences: Vec<_> = assembly
+            .occurrences
+            .iter()
+            .filter(|occurrence| occurrence.definition_id == mesh_definition.source_id)
+            .collect();
+        assert_eq!(mesh_occurrences.len(), 3);
+        let mesh_occurrence_ids: std::collections::HashSet<_> = mesh_occurrences
+            .iter()
+            .map(|occurrence| occurrence.source_id.as_str())
+            .collect();
+        assert_eq!(mesh_occurrence_ids.len(), 3);
+
+        let module_mesh = mesh_occurrences
+            .iter()
+            .find(|occurrence| occurrence.name.starts_with("Module —"))
+            .expect("mesh attached directly to a node that also has children");
+        assert_eq!(
+            module_mesh.parent_occurrence_id.as_deref(),
+            Some(module.source_id.as_str())
+        );
+        assert_eq!(module_mesh.transform, Transform::identity());
+
+        let left = mesh_occurrences
+            .iter()
+            .find(|occurrence| occurrence.name == "Left")
+            .expect("left mesh instance");
+        let right = mesh_occurrences
+            .iter()
+            .find(|occurrence| occurrence.name == "Right")
+            .expect("right mesh instance");
+        assert_eq!(
+            left.parent_occurrence_id.as_deref(),
+            Some(module.source_id.as_str())
+        );
+        assert_eq!(
+            right.parent_occurrence_id.as_deref(),
+            Some(module.source_id.as_str())
+        );
+        assert_eq!(left.transform.position_m, [1.0, 0.0, 0.0]);
+        assert_eq!(right.transform.position_m, [-1.0, 0.0, 0.0]);
+
+        // The second source vertex is one meter along X; the third is one
+        // meter along source Y and therefore one meter along MechaLab +Z.
+        let mesh = &import.parts[0].mesh_bytes;
+        assert_eq!(&mesh[..8], b"MLMESH01");
+        let second_vertex_x = f32::from_le_bytes(mesh[36..40].try_into().unwrap());
+        let third_vertex_z = f32::from_le_bytes(mesh[56..60].try_into().unwrap());
+        assert_eq!(second_vertex_x, 1.0);
+        assert_eq!(third_vertex_z, 1.0);
+
+        // The compatibility projection must use the same scene-aware backend
+        // rather than re-enter the old transform-baking geometry-only loader.
+        let projected = import_file(&path, ImportOptions::default())
+            .expect("legacy glTF import API should remain compatible");
+        assert_eq!(projected.source_sha256, import.source_sha256);
+        assert_eq!(projected.parts.len(), import.parts.len());
+
+        fs::remove_file(&binary_path).unwrap();
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn gltf_import_rejects_non_positive_node_scales_instead_of_losing_transform_fidelity() {
+        let path = temp_file("gltf", b"not a valid glTF");
+        let binary_path = path.with_extension("bin");
+        let mut binary = Vec::new();
+        for coordinate in [
+            0.0_f32, 0.0, 0.0,
+            1.0, 0.0, 0.0,
+            0.0, 1.0, 0.0,
+        ] {
+            binary.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        fs::write(&binary_path, binary).unwrap();
+        let binary_name = binary_path.file_name().unwrap().to_string_lossy();
+        let model = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"scale":[-1,1,1]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"buffers":[{{"uri":"{binary_name}","byteLength":36}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}}]}}"#
+        );
+        fs::write(&path, model).unwrap();
+        assert!(matches!(
+            import_file_with_assembly(&path, ImportOptions::default()),
+            Err(ImportError::InvalidModel(message)) if message.contains("non-finite transform or non-positive scale")
+        ));
+        fs::remove_file(&binary_path).unwrap();
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn unsupported_file_extension_is_rejected() {
         let path = temp_file("fcstd", b"not a project");
         assert!(matches!(
