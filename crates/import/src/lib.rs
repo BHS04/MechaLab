@@ -590,6 +590,65 @@ pub fn import_file(path: &Path, options: ImportOptions) -> Result<ImportResult, 
     })
 }
 
+/// Import a supported file and preserve assembly structure when the
+/// selected format/backend provides it. This is the front-end-neutral entry
+/// point for desktop, command-line, and future MCP adapters.
+///
+/// With the optional Linux native XCAF helper enabled, STEP/STP/IGS/IGES files
+/// use the same OCCT/XCAF process boundary and return an ImportedAssembly.
+/// Without that feature, STEP uses the configured geometry-only backend and
+/// IGES reports its existing backend-unavailable error. 3MF always returns its
+/// parsed assembly model.
+pub fn import_file_with_assembly(
+    path: &Path,
+    options: ImportOptions,
+) -> Result<(ImportResult, Option<ImportedAssembly>), ImportError> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if extension == "3mf" {
+        return import_3mf_file(path).map(|(import, assembly)| (import, Some(assembly)));
+    }
+
+    #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
+    if matches!(extension.as_str(), "step" | "stp" | "igs" | "iges") {
+        let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
+        if !metadata.is_file() {
+            return Err(ImportError::InvalidModel(
+                "CAD import source is not a regular file".to_owned(),
+            ));
+        }
+        if metadata.len() > MAX_SOURCE_BYTES {
+            return Err(ImportError::SourceTooLarge {
+                limit: MAX_SOURCE_BYTES,
+            });
+        }
+        let source_bytes = fs::read(path).map_err(|source| io_error(path, source))?;
+        if source_bytes.is_empty() {
+            return Err(ImportError::InvalidModel(
+                "CAD import source is empty".to_owned(),
+            ));
+        }
+        let source_file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("source.cad");
+        let (import, assembly) = step_xcaf_protocol::import_xcaf_with_bundled_helper(
+            path,
+            source_bytes,
+            source_file_name,
+            std::time::Duration::from_secs(120),
+            step_xcaf_protocol::StepXcafProtocolLimits::default(),
+        )
+        .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+        return Ok((import, Some(assembly)));
+    }
+
+    import_file(path, options).map(|import| (import, None))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
