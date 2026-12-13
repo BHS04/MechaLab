@@ -10,8 +10,7 @@ use mecha_application::{
 };
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, ImportEntityKind, ImportIdentityStability, JointType,
-    LengthUnit,
-    ProjectDocument, ReferenceFrame, Transform, UpAxis,
+    LengthUnit, ProjectDocument, ReferenceFrame, Transform, UpAxis,
 };
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
@@ -28,7 +27,10 @@ use rfd::FileDialog;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{mpsc::{self, Receiver, Sender, TryRecvError}, Arc},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender, TryRecvError},
+    },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -255,6 +257,9 @@ impl MechaLabApp {
                 self.current_file_sha256 = None;
                 self.selected_component = None;
                 self.staged_asset_objects.clear();
+                self.viewport_mesh_cache.clear();
+                self.viewport_mesh_requested.clear();
+                self.viewport_camera = viewport::ViewportCamera::default();
                 self.status = format!("Created new project: {}", self.session.document().name);
             }
             Err(error) => {
@@ -2824,10 +2829,8 @@ impl MechaLabApp {
                     }
                     Err(error) => {
                         self.viewport_mesh_requested.insert(asset.id);
-                        self.status = format!(
-                            "Viewport could not decode geometry {}: {error}",
-                            asset.name
-                        );
+                        self.status =
+                            format!("Viewport could not decode geometry {}: {error}", asset.name);
                     }
                 }
                 continue;
