@@ -10,12 +10,14 @@ use crate::{
     CommandReceipt, DocumentCommand, DocumentSession, SessionError, commit_import_approval,
 };
 use mecha_domain::{
-    AssemblyBody, Component, ComponentKind, GeometryAsset, ImportEntityKind, ImportIdentityMapping,
+    AssemblyBody, Component, ComponentKind, GeometryAsset, GeometryCylindricalFeature,
+    ImportEntityKind, ImportIdentityMapping,
     ImportIdentityStability, ImportLineage, ProjectDocument, ReferenceFrame, SourceFileLengthUnit,
     Transform,
 };
 use mecha_import::{
-    AssemblyValidationError, ImportResult, ImportedAssembly, ImportedDefinitionKind, sha256_hex,
+    AssemblyValidationError, ImportResult, ImportedAssembly, ImportedCylindricalFeature,
+    ImportedDefinitionKind, sha256_hex,
 };
 use mecha_project::{AssetObject, ProjectError, validate_project};
 use std::collections::{HashMap, HashSet};
@@ -1251,16 +1253,47 @@ fn apply_reconciliation_preview_internal(
     for part_index in &required_part_indices {
         let part = &import.parts[*part_index];
         let mesh_object = AssetObject::from_bytes(part.mesh_bytes.clone());
+        let cylindrical_features: Vec<GeometryCylindricalFeature> = assembly
+            .definitions
+            .iter()
+            .filter(|definition| definition.geometry_part_index == Some(*part_index))
+            .flat_map(|definition| definition.cylindrical_features.iter())
+            .map(|feature: &ImportedCylindricalFeature| GeometryCylindricalFeature {
+                source_id: feature.source_id.clone(),
+                axis_origin_m: feature.axis_origin_m,
+                axis_direction: feature.axis_direction,
+                radius_m: feature.radius_m,
+                axial_extent_m: feature.axial_extent_m,
+            })
+            .collect();
 
-        // Exact content reuse is safe: the content-addressed mesh bytes and
-        // count metadata must agree. This prevents repeated occurrences of one
-        // definition from creating parallel asset IDs.
-        if let Some(existing) = project.geometry_assets.iter().find(|asset| {
+        let same_mesh = |asset: &&GeometryAsset| {
             asset.mesh_sha256 == mesh_object.sha256
                 && asset.mesh_byte_length == mesh_object.bytes.len() as u64
                 && asset.vertex_count == part.vertex_count
                 && asset.index_count == part.index_count
-        }) {
+        };
+        // Prefer exact analytic metadata. If this adapter cannot currently
+        // recognize features on an otherwise byte-identical mesh, keep any
+        // previously validated feature records rather than throwing them away.
+        let existing = project
+            .geometry_assets
+            .iter()
+            .find(|asset| {
+                same_mesh(&asset) && asset.cylindrical_features == cylindrical_features
+            })
+            .or_else(|| {
+                cylindrical_features
+                    .is_empty()
+                    .then(|| {
+                        project
+                            .geometry_assets
+                            .iter()
+                            .find(|asset| same_mesh(asset) && !asset.cylindrical_features.is_empty())
+                    })
+                    .flatten()
+            });
+        if let Some(existing) = existing {
             assets_by_part.insert(*part_index, existing.clone());
             continue;
         }
@@ -1283,7 +1316,7 @@ fn apply_reconciliation_preview_internal(
             importer: import.importer.clone(),
             importer_version: import.importer_version.clone(),
             warnings,
-                    cylindrical_features: Vec::new(),
+            cylindrical_features,
         };
         objects_by_hash
             .entry(mesh_object.sha256.clone())
