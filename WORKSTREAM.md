@@ -2,8 +2,8 @@
 
 **Branch:** `work/desktop-foundation`  
 **Priority:** P0 — foundational  
-**Current branch head at last review:** `pending verification`  
-**Status:** A substantial desktop/CAD foundation is implemented on this branch. This is not yet a release-ready parametric CAD system. The remaining gates are depth-correct selection, overlays, reference-machine measurements, end-to-end desktop lifecycle validation, and additional transaction/recovery hardening.
+**Current branch:** `work/desktop-foundation`  
+**Status:** A substantial desktop/CAD foundation is implemented on this branch. This is not yet a release-ready parametric CAD system. Component-level depth-correct viewport selection is implemented for capable WGPU adapters, with bounded CPU fallback; remaining gates include overlays, reference-machine measurements, end-to-end desktop lifecycle validation, and additional transaction/recovery hardening.
 
 ## Mission and boundaries
 
@@ -35,14 +35,15 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 
 ### Viewport
 - Bounded CPU mesh inspection and WGPU depth-buffered rendering with shared definition-local GPU buffers, nested transforms, face appearance, per-instance overrides, selection highlighting, deterministic LOD, projected-AABB culling, and bounded LRU caching.
-- WGPU component picking uses an on-demand integer ID pass against the scene depth buffer. A single clicked pixel is copied to a small readback buffer and mapped asynchronously; per-frame readback and synchronous device waits are avoided.
-- GPU IDs map back to stable component UUIDs for the exact submitted instance list. Empty-space clicks clear selection; delayed results for components removed from the document are discarded.
-- CPU screen-space component picking remains the fallback when the adapter cannot render the integer ID target, and the non-WGPU viewport remains available. Selection is component/display-mesh level only; sampled display triangles are not persistent B-rep topology.
+- WGPU component picking uses an optional `R32Uint` ID pass against the scene depth buffer. The ID pass is dispatched only on click and scissored to the clicked pixel; a single pixel is copied into a 256-byte-aligned readback buffer and mapped asynchronously after the copy frame is submitted. There is no per-frame readback or synchronous device wait.
+- Per-draw integer IDs map back to stable component UUIDs for the exact submitted instance list. Rapid clicks retain the latest queued request, stale generations cannot overwrite newer intent, empty-space clicks clear selection, and delayed results for deleted components are ignored.
+- CPU screen-space component picking remains the fallback when integer ID rendering is unavailable. The non-WGPU preview is capped at 50,000 display triangles per frame, while the WGPU scene budget remains 250,000. These are display limits only; imported/source geometry is retained.
+- Selection is component/display-mesh level only; sampled display triangles are not persistent B-rep face/edge/vertex topology.
 
 ## Next implementation priorities
 
 1. **Viewport overlays:** restore the grid in WGPU mode and add depth-aware edge/wire overlays without corrupting scene depth.
-2. **Reference-machine performance:** measure both hardware-GPU and software/CPU-adapter behavior, including click-pick latency, frame time, first-mesh latency, upload bytes, host/GPU memory, cache hit/eviction behavior, and frame-budget saturation on the documented low-memory Linux machine.
+2. **Reference-machine performance:** measure hardware-GPU, software/CPU-adapter, and no-WGPU CPU-preview behavior, including click-pick latency, frame time, first-mesh latency, upload bytes, host/GPU memory, cache hit/eviction behavior, and frame-budget saturation on the documented low-memory Linux machine. Verify the 50k CPU preview budget under realistic imported assemblies.
 3. **Numerical transform gates:** add explicit quaternion point-mapping, nested transform composition, inverse, and normal-matrix property tests before further geometry features depend on them.
 4. **Topology selection contract:** add persistent face/edge/vertex identity only when source topology or a stable derived-topology map exists; never expose sampled triangle indices as CAD topology.
 5. **Lifecycle and crash tests:** add create/save/close/reopen integration coverage, persistent import-parser staging/progress journal, process-kill/power-loss crash injection, and progress/cancellation for large imports.
