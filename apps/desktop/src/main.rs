@@ -1,5 +1,6 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 mod viewport;
+mod viewport_gpu;
 use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
     MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
@@ -134,6 +135,7 @@ struct MechaLabApp {
     viewport_mesh_cache: HashMap<Uuid, viewport::ViewportMesh>,
     viewport_mesh_requested: HashMap<Uuid, String>,
     viewport_camera: viewport::ViewportCamera,
+    viewport_gpu: Option<viewport_gpu::GpuViewportRenderer>,
     show_import_settings: bool,
     pending_import_path: Option<PathBuf>,
     import_unit: LengthUnit,
@@ -189,6 +191,7 @@ impl Default for MechaLabApp {
             viewport_mesh_cache: HashMap::new(),
             viewport_mesh_requested: HashMap::new(),
             viewport_camera: viewport::ViewportCamera::default(),
+            viewport_gpu: None,
             show_import_settings: false,
             pending_import_path: None,
             import_unit: LengthUnit::Unknown,
@@ -222,7 +225,20 @@ impl Default for MechaLabApp {
 impl MechaLabApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        Self::default()
+        let mut app = Self::default();
+        app.viewport_gpu = cc
+            .wgpu_render_state
+            .as_ref()
+            .map(viewport_gpu::GpuViewportRenderer::new);
+        if app.viewport_gpu.is_some() {
+            app.status =
+                "Ready. Depth-buffered WGPU viewport initialized; mesh uploads remain frame-local."
+                    .to_owned();
+        } else {
+            app.status =
+                "Ready. WGPU is unavailable; using the bounded CPU inspection preview.".to_owned();
+        }
+        app
     }
 
     fn request_document_action(&mut self, action: PendingDocumentAction) {
@@ -2958,13 +2974,24 @@ impl MechaLabApp {
     }
     fn draw_viewport(&mut self, ui: &mut egui::Ui) {
         self.ensure_viewport_meshes();
-        viewport::draw(
-            ui,
-            self.session.document(),
-            &self.viewport_mesh_cache,
-            &mut self.viewport_camera,
-            &mut self.selected_component,
-        );
+        if let Some(gpu) = &self.viewport_gpu {
+            viewport::draw_gpu(
+                ui,
+                self.session.document(),
+                &self.viewport_mesh_cache,
+                &mut self.viewport_camera,
+                &mut self.selected_component,
+                gpu,
+            );
+        } else {
+            viewport::draw(
+                ui,
+                self.session.document(),
+                &self.viewport_mesh_cache,
+                &mut self.viewport_camera,
+                &mut self.selected_component,
+            );
+        }
     }
 }
 
