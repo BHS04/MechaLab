@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use mecha_domain::{
-    AssemblyBody, Component, JointType, ProjectDocument, ReferenceFrame, Transform,
+    AssemblyBody, Component, ComponentKind, JointType, ProjectDocument, ReferenceFrame, Transform,
 };
 use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
 use mecha_kinematics::{
@@ -264,24 +264,43 @@ pub fn preview_mating_frame_correction(
         }
     })?;
 
-    let target_component_world =
-        component_pose_from_frame_pose(&target_frame, &moving_frame.transform);
-    let parent_world = match moving_component.parent_component_id {
+    // A body is often attached to a part nested inside an assembly. Correct
+    // the nearest containing assembly as one rigid subassembly, preserving all
+    // child-local placements; otherwise a mating correction would move only
+    // the selected leaf and silently distort the imported assembly layout.
+    let correction_component = moving_component
+        .parent_component_id
+        .and_then(|parent_id| components_by_id.get(&parent_id).copied())
+        .filter(|parent| parent.kind == ComponentKind::Assembly)
+        .unwrap_or(moving_component);
+    let correction_component_world = component_world_transform(
+        correction_component.id,
+        &components_by_id,
+        &mut world_cache,
+    )?;
+    let body_relative_to_correction_component =
+        local_transform_from_world_pose(&correction_component_world, &moving_component_world);
+    let frame_relative_to_correction_component =
+        compose_rigid(&body_relative_to_correction_component, &moving_frame.transform);
+    let target_correction_component_world =
+        component_pose_from_frame_pose(&target_frame, &frame_relative_to_correction_component);
+
+    let correction_parent_world = match correction_component.parent_component_id {
         Some(parent_id) => {
             component_world_transform(parent_id, &components_by_id, &mut world_cache)?
         }
         None => Transform::identity(),
     };
     let proposed_local_transform =
-        local_transform_from_world_pose(&parent_world, &target_component_world);
+        local_transform_from_world_pose(&correction_parent_world, &target_correction_component_world);
 
     let mut candidate = project.clone();
     let candidate_component = candidate
         .components
         .iter_mut()
-        .find(|component| component.id == moving_component.id)
+        .find(|component| component.id == correction_component.id)
         .ok_or(ProjectKinematicsError::MissingComponent {
-            component_id: moving_component.id,
+            component_id: correction_component.id,
         })?;
     candidate_component.transform = proposed_local_transform.clone();
 
@@ -292,7 +311,7 @@ pub fn preview_mating_frame_correction(
         .cloned()
         .ok_or(MatingFrameCorrectionError::MissingJoint { joint_id })?;
 
-    let affected_component_set = descendant_component_ids(&candidate, moving_component.id);
+    let affected_component_set = descendant_component_ids(&candidate, correction_component.id);
     let affected_component_ids = candidate
         .components
         .iter()
@@ -345,8 +364,8 @@ pub fn preview_mating_frame_correction(
         joint_name: joint.name.clone(),
         stationary_body_id: stationary_body.id,
         moving_body_id: moving_body.id,
-        moving_component_id: moving_component.id,
-        original_component_transform: moving_component.transform.clone(),
+        moving_component_id: correction_component.id,
+        original_component_transform: correction_component.transform.clone(),
         proposed_component_transform: proposed_local_transform,
         original_report: original_report.report,
         proposed_report: proposed_report.report,
@@ -1322,6 +1341,12 @@ mod tests {
             MatingFrameTolerance::default(),
         )
         .expect("nested correction preview should succeed");
+        assert_eq!(proposal.moving_component_id, moving_assembly.id);
+        assert_eq!(
+            proposal.original_component_transform,
+            moving_assembly.transform
+        );
+        assert!((proposal.proposed_component_transform.position_m[0] + 0.01).abs() < 1.0e-12);
         assert_eq!(
             proposal.affected_component_ids,
             vec![moving_assembly.id, moving_child.id]
