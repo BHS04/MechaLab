@@ -308,16 +308,34 @@ fn validate_unit_scale(
 }
 
 fn compose_rigid(parent: &Transform, local: &Transform) -> Transform {
-    let rotated_position = rotate_vector(parent.rotation_xyzw, local.position_m);
+    // Project schema validation permits a small quaternion normalization
+    // tolerance. Normalize here before applying rotation and multiplication
+    // so the stricter kinematics pose validator receives a true unit quaternion.
+    let parent_rotation = normalize_quaternion(parent.rotation_xyzw);
+    let local_rotation = normalize_quaternion(local.rotation_xyzw);
+    let rotated_position = rotate_vector(parent_rotation, local.position_m);
     Transform {
         position_m: [
             parent.position_m[0] + rotated_position[0],
             parent.position_m[1] + rotated_position[1],
             parent.position_m[2] + rotated_position[2],
         ],
-        rotation_xyzw: multiply_quaternions(parent.rotation_xyzw, local.rotation_xyzw),
+        rotation_xyzw: normalize_quaternion(multiply_quaternions(
+            parent_rotation,
+            local_rotation,
+        )),
         scale: [1.0, 1.0, 1.0],
     }
+}
+
+fn normalize_quaternion(rotation: [f64; 4]) -> [f64; 4] {
+    let norm = rotation.iter().map(|value| value * value).sum::<f64>().sqrt();
+    [
+        rotation[0] / norm,
+        rotation[1] / norm,
+        rotation[2] / norm,
+        rotation[3] / norm,
+    ]
 }
 
 fn multiply_quaternions(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
@@ -523,6 +541,44 @@ mod tests {
                 .contains(&mecha_kinematics::MatingFrameViolation::TranslationResidual)
         );
         assert_eq!(project, before);
+    }
+
+    #[test]
+    fn mating_frame_query_normalizes_quaternions_accepted_by_project_schema() {
+        let mut project = ProjectDocument::new("Quaternion normalization boundary");
+        let component_a = Component::placeholder("Ground");
+        let mut component_b = Component::placeholder("Link");
+        // validate_project accepts norms within 1e-3; the kinematics core uses
+        // a stricter 1e-6 tolerance and expects this adapter to normalize it.
+        component_b.transform.rotation_xyzw = [0.0, 0.0, 0.0, 1.0002];
+        project
+            .components
+            .extend([component_a.clone(), component_b.clone()]);
+        let body_a = AssemblyBody::new("Ground body", component_a.id, true);
+        let body_b = AssemblyBody::new("Link body", component_b.id, false);
+        let frame_a = ReferenceFrame::new("Ground datum", body_a.id, Transform::identity());
+        let frame_b = ReferenceFrame::new("Link datum", body_b.id, Transform::identity());
+        project.bodies.extend([body_a.clone(), body_b.clone()]);
+        project
+            .reference_frames
+            .extend([frame_a.clone(), frame_b.clone()]);
+        project.joints.push(AssemblyJoint::new(
+            "Fixed",
+            JointType::Fixed,
+            body_a.id,
+            body_b.id,
+            frame_a.id,
+            frame_b.id,
+        ));
+
+        let reports = validate_project_mating_frames(&project, MatingFrameTolerance::default())
+            .expect("project-valid quaternion should be normalized by adapter");
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].report.is_compatible());
+        assert!(reports[0]
+            .report
+            .orientation_residual_rad
+            .is_some_and(|angle| angle < 1.0e-12));
     }
 
     #[test]
