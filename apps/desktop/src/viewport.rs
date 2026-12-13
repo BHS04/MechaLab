@@ -899,10 +899,7 @@ fn triangle_depth_at_point(
     depth.is_finite().then_some(depth)
 }
 
-fn apply_component_pick(
-    selected_component: &mut Option<Uuid>,
-    best_hit: Option<(f64, Uuid)>,
-) {
+fn apply_component_pick(selected_component: &mut Option<Uuid>, best_hit: Option<(f64, Uuid)>) {
     // A click in empty viewport space clears the previous selection, matching
     // the behavior expected from a CAD viewport rather than leaving stale focus.
     *selected_component = best_hit.map(|(_, component_id)| component_id);
