@@ -16,6 +16,7 @@ pub const TARGET_HEIGHT: u32 = 900;
 pub const MAX_GPU_VIEWPORT_TRIANGLES: usize = 250_000;
 pub const MAX_GPU_VIEWPORT_INSTANCES: usize = 16_384;
 pub const MAX_GPU_MESH_CACHE_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_GPU_GRID_VERTICES: usize = 1_024;
 const VERTEX_STRIDE: u64 = 40;
 const INSTANCE_UNIFORM_BYTES: u64 = 224;
 const PICK_READBACK_BYTES_PER_ROW: u32 = 256;
@@ -129,6 +130,9 @@ pub struct ViewportDrawData {
     pub instances: Vec<GpuMeshInstance>,
     /// Column-major view-projection matrix.
     pub view_projection: [[f32; 4]; 4],
+    /// Definition-independent XY ground grid as position/normal/sRGBA line vertices.
+    pub grid_vertex_bytes: Vec<u8>,
+    pub grid_vertex_count: u32,
     /// Set only for a click; never causes per-frame readback.
     pub pick_request: Option<GpuPickRequest>,
 }
@@ -222,6 +226,10 @@ struct CachedGpuMesh {
 
 struct GpuViewportResources {
     mesh_pipeline: wgpu::RenderPipeline,
+    grid_pipeline: wgpu::RenderPipeline,
+    grid_vertex_buffer: wgpu::Buffer,
+    grid_uniform_buffer: wgpu::Buffer,
+    grid_uniform_bind_group: wgpu::BindGroup,
     instance_uniform_buffer: wgpu::Buffer,
     instance_uniform_bind_group: wgpu::BindGroup,
     instance_uniform_stride: u64,
@@ -374,6 +382,74 @@ impl GpuViewportResources {
             multiview_mask: None,
             cache: None,
         });
+        // The ground grid uses the same camera/mesh shader and the scene's depth
+        // attachment, but it never writes depth. Foreground geometry therefore
+        // occludes grid lines instead of being painted over by an egui overlay.
+        let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mechalab-viewport-depth-aware-grid-pipeline"),
+            layout: Some(&mesh_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(vertex_layout.clone())],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let grid_vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mechalab-viewport-ground-grid-vertices"),
+            size: (MAX_GPU_GRID_VERTICES * VERTEX_STRIDE as usize) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let grid_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mechalab-viewport-ground-grid-uniforms"),
+            size: INSTANCE_UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let grid_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mechalab-viewport-ground-grid-uniform-bind-group"),
+            layout: &mesh_uniform_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &grid_uniform_buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(INSTANCE_UNIFORM_BYTES),
+                }),
+            }],
+        });
+
         // R32Uint picking uses the adapter's ordinary format support; no
         // optional GPU feature is required. Keep CPU picking when unsupported.
         let pick_format_supported = adapter
@@ -548,6 +624,10 @@ impl GpuViewportResources {
 
         Self {
             mesh_pipeline,
+            grid_pipeline,
+            grid_vertex_buffer,
+            grid_uniform_buffer,
+            grid_uniform_bind_group,
             instance_uniform_buffer,
             instance_uniform_bind_group,
             instance_uniform_stride,
@@ -819,6 +899,75 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             render_pass.draw(0..mesh.vertex_count, 0..1);
         }
         drop(render_pass);
+
+        // Reuse the active camera, an identity grid model transform, and a +Z
+        // normal matrix. The grid is rendered after the scene with depth writes
+        // disabled and Load operations for both attachments.
+        if self.draw_data.grid_vertex_count > 0 {
+            let expected_grid_bytes = usize::try_from(self.draw_data.grid_vertex_count)
+                .ok()
+                .and_then(|count| count.checked_mul(VERTEX_STRIDE as usize));
+            if expected_grid_bytes == Some(self.draw_data.grid_vertex_bytes.len())
+                && self.draw_data.grid_vertex_count as usize <= MAX_GPU_GRID_VERTICES
+            {
+                let identity = [
+                    [1.0_f32, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ];
+                let mut grid_uniform_bytes = Vec::with_capacity(INSTANCE_UNIFORM_BYTES as usize);
+                for matrix in [self.draw_data.view_projection, identity, identity] {
+                    for column in matrix {
+                        for value in column {
+                            grid_uniform_bytes.extend_from_slice(&value.to_le_bytes());
+                        }
+                    }
+                }
+                for _ in 0..8 {
+                    grid_uniform_bytes.extend_from_slice(&0.0_f32.to_le_bytes());
+                }
+                queue.write_buffer(&resources.grid_uniform_buffer, 0, &grid_uniform_bytes);
+                queue.write_buffer(
+                    &resources.grid_vertex_buffer,
+                    0,
+                    &self.draw_data.grid_vertex_bytes,
+                );
+
+                let mut grid_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mechalab-viewport-depth-aware-ground-grid-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &resources.color_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &resources.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                grid_pass.set_pipeline(&resources.grid_pipeline);
+                grid_pass.set_bind_group(0, &resources.grid_uniform_bind_group, &[0]);
+                grid_pass.set_vertex_buffer(
+                    0,
+                    resources
+                        .grid_vertex_buffer
+                        .slice(0..expected_grid_bytes.unwrap_or_default() as u64),
+                );
+                grid_pass.draw(0..self.draw_data.grid_vertex_count, 0..1);
+            }
+        }
 
         // Serialize access to the single readback buffer. When another click
         // arrives while it is mapped, retain only the newest request and replay
