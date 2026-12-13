@@ -515,7 +515,9 @@ impl MechaLabApp {
             .spawn(move || {
                 let mut import_journal: Option<(PathBuf, Uuid)> = None;
                 let mut staged_source_sha256 = None;
-                let mut result = if let Some(journal_path) = project_path.as_ref() {
+                let staging_result: Result<(), String> = if let Some(journal_path) =
+                    project_path.as_ref()
+                {
                     match mecha_import::read_import_source_snapshot(&path) {
                         Ok(source_bytes) => {
                             let source_object = AssetObject::from_bytes(source_bytes);
@@ -541,9 +543,9 @@ impl MechaLabApp {
                                 )),
                             }
                         }
-                        Err(error) => Err(format!(
-                            "Could not stage import source snapshot: {error}"
-                        )),
+                        Err(error) => {
+                            Err(format!("Could not stage import source snapshot: {error}"))
+                        }
                     }
                 } else {
                     // An unsaved project has no durable sidecar yet. Parsing
@@ -552,17 +554,16 @@ impl MechaLabApp {
                     Ok(())
                 };
 
-                if result.is_ok() {
-                    result = mecha_import::import_file_with_assembly(&path, options)
-                        .map_err(|error| error.to_string());
-                }
+                let mut result: Result<(ImportResult, Option<ImportedAssembly>), String> =
+                    match staging_result {
+                        Ok(()) => mecha_import::import_file_with_assembly(&path, options)
+                            .map_err(|error| error.to_string()),
+                        Err(error) => Err(error),
+                    };
 
                 if let Some((journal_path, transaction_id)) = import_journal.as_ref() {
-                    match result {
-                        Ok((ref import, _))
-                            if staged_source_sha256.as_deref()
-                                == Some(import.source_sha256.as_str()) =>
-                        {
+                    if let Ok((import, _)) = &result {
+                        if staged_source_sha256.as_deref() == Some(import.source_sha256.as_str()) {
                             if let Err(error) = mecha_project::update_import_transaction(
                                 journal_path,
                                 *transaction_id,
@@ -573,8 +574,7 @@ impl MechaLabApp {
                                     "Import parsed, but its recovery journal could not be advanced: {error}"
                                 ));
                             }
-                        }
-                        Ok(_) => {
+                        } else {
                             let detail =
                                 "source file changed between journal staging and parser read";
                             let _ = mecha_project::update_import_transaction(
@@ -585,14 +585,13 @@ impl MechaLabApp {
                             );
                             result = Err(detail.to_owned());
                         }
-                        Err(ref error) => {
-                            let _ = mecha_project::update_import_transaction(
-                                journal_path,
-                                *transaction_id,
-                                mecha_project::ImportTransactionStage::Failed,
-                                Some(error.chars().take(4000).collect()),
-                            );
-                        }
+                    } else if let Err(error) = &result {
+                        let _ = mecha_project::update_import_transaction(
+                            journal_path,
+                            *transaction_id,
+                            mecha_project::ImportTransactionStage::Failed,
+                            Some(error.chars().take(4000).collect()),
+                        );
                     }
                 }
 
