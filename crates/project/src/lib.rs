@@ -987,11 +987,18 @@ fn remove_journal(path: &Path) -> Result<(), ProjectError> {
 }
 
 fn manifest_sha256_if_present(path: &Path) -> Result<Option<String>, ProjectError> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(sha256_hex(&bytes))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(io_error(path, source)),
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(io_error(path, source)),
+    };
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err(ProjectError::InvalidProject(
+            "manifest exceeds 64 MiB".to_owned(),
+        ));
     }
+    let bytes = fs::read(path).map_err(|source| io_error(path, source))?;
+    Ok(Some(sha256_hex(&bytes)))
 }
 
 fn project_object_references(project: &ProjectDocument) -> Vec<JournalObject> {
@@ -1542,17 +1549,112 @@ pub fn save_project(path: &Path, project: &ProjectDocument) -> Result<(), Projec
     save_project_with_assets(path, project, &[])
 }
 
+/// Recover any interrupted manifest-last save while holding the project
+/// writer lock. The returned count is the number of transaction journals
+/// completed or rolled back.
+pub fn recover_project_transactions(path: &Path) -> Result<usize, ProjectError> {
+    let _lock = ProjectWriteLock::acquire(path)?;
+    recover_project_transactions_locked(path)
+}
+
+/// Load and verify a project while excluding concurrent writers. Incomplete
+/// transactions are resolved before the manifest is exposed to the caller.
 pub fn load_project(path: &Path) -> Result<ProjectDocument, ProjectError> {
-    let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
-    if metadata.len() > MAX_MANIFEST_BYTES {
-        return Err(ProjectError::InvalidProject(
-            "manifest exceeds 64 MiB".to_owned(),
-        ));
-    }
-    let contents = fs::read_to_string(path).map_err(|source| io_error(path, source))?;
-    let project = deserialize_project(&contents)?;
+    let _lock = ProjectWriteLock::acquire(path)?;
+    recover_project_transactions_locked(path)?;
+    let project = load_manifest_without_recovery(path)?;
     verify_project_objects(path, &project)?;
     Ok(project)
+}
+
+/// Delete only well-formed, hash-verified sidecar objects that are not
+/// referenced by the current manifest or any outstanding transaction journal.
+/// Malformed files, temporary files, mismatching objects and unknown directory
+/// entries are deliberately retained.
+pub fn collect_unreferenced_project_assets(
+    path: &Path,
+) -> Result<AssetCollectionReport, ProjectError> {
+    let _lock = ProjectWriteLock::acquire(path)?;
+    recover_project_transactions_locked(path)?;
+    let project = load_manifest_without_recovery(path)?;
+    verify_project_objects(path, &project)?;
+
+    let mut protected: HashSet<String> = project_object_references(&project)
+        .into_iter()
+        .map(|object| object.sha256)
+        .collect();
+    for (_, journal) in read_transaction_journals(path)? {
+        protected.extend(
+            journal
+                .protected_objects
+                .into_iter()
+                .map(|object| object.sha256),
+        );
+    }
+
+    let sha_root = asset_store_path(path).join("sha256");
+    let shards = match fs::read_dir(&sha_root) {
+        Ok(shards) => shards,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(AssetCollectionReport::default());
+        }
+        Err(source) => return Err(io_error(&sha_root, source)),
+    };
+    let mut report = AssetCollectionReport::default();
+    for shard in shards {
+        let shard = shard.map_err(|source| io_error(&sha_root, source))?;
+        let shard_path = shard.path();
+        let shard_name = shard.file_name();
+        let Some(shard_name) = shard_name.to_str() else {
+            continue;
+        };
+        if shard_name.len() != 2
+            || !shard_name
+                .as_bytes()
+                .iter()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+        {
+            continue;
+        }
+        let metadata = fs::metadata(&shard_path).map_err(|source| io_error(&shard_path, source))?;
+        if !metadata.is_dir() {
+            continue;
+        }
+        let files = fs::read_dir(&shard_path).map_err(|source| io_error(&shard_path, source))?;
+        let mut removed_from_shard = false;
+        for entry in files {
+            let entry = entry.map_err(|source| io_error(&shard_path, source))?;
+            let object_path = entry.path();
+            let Some(digest) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !is_sha256(&digest)
+                || !digest.starts_with(shard_name)
+                || protected.contains(&digest)
+            {
+                continue;
+            }
+            let metadata =
+                fs::metadata(&object_path).map_err(|source| io_error(&object_path, source))?;
+            if !metadata.is_file() {
+                continue;
+            }
+            let bytes = fs::read(&object_path).map_err(|source| io_error(&object_path, source))?;
+            if sha256_hex(&bytes) != digest {
+                continue;
+            }
+            fs::remove_file(&object_path).map_err(|source| io_error(&object_path, source))?;
+            report.objects_removed += 1;
+            report.bytes_removed = report.bytes_removed.saturating_add(metadata.len());
+            removed_from_shard = true;
+        }
+        if removed_from_shard {
+            sync_directory(&shard_path)?;
+            let _ = fs::remove_dir(&shard_path);
+        }
+    }
+    sync_directory(&sha_root)?;
+    Ok(report)
 }
 
 #[cfg(test)]
