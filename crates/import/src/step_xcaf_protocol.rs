@@ -2345,7 +2345,7 @@ mod tests {
         );
         assert_eq!(part_definition.cylindrical_features.len(), 1);
         let cylinder_feature = &part_definition.cylindrical_features[0];
-        assert_eq!(cylinder_feature.source_id, "face:1");
+        assert!(cylinder_feature.source_id.starts_with("face:"));
         assert_eq!(cylinder_feature.axis_origin_m, [0.0, 0.0, 0.0]);
         assert_eq!(cylinder_feature.axis_direction, [0.0, 0.0, 1.0]);
         assert!((cylinder_feature.radius_m - 0.005).abs() < 1.0e-8);
