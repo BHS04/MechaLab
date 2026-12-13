@@ -556,6 +556,7 @@ impl MechaLabApp {
                     name: part.name.clone(),
                     kind: mecha_import::ImportedDefinitionKind::Part,
                     geometry_part_index: Some(index),
+                    appearance: None,
                 })
                 .collect();
             let occurrences: Vec<_> = result
