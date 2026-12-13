@@ -32,7 +32,7 @@ use thiserror::Error;
 pub const IMPORTER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_EXTERNAL_RESOURCE_BYTES: u64 = 512 * 1024 * 1024;
-pub const MAX_TOTAL_EXTERNAL_RESOURCE_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_TOTAL_EXTERNAL_RESOURCE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_MESH_VERTICES: usize = 20_000_000;
 const MAX_MESH_INDICES: usize = 60_000_000;
 
@@ -1442,6 +1442,49 @@ mod tests {
         );
 
         fs::remove_file(&binary_path).unwrap();
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn gltf_external_resources_have_an_aggregate_size_limit() {
+        let path = temp_file(
+            "gltf",
+            br#"{
+  "asset": {"version": "2.0"},
+  "buffers": [
+    {"uri": "buffer-a.bin", "byteLength": 1},
+    {"uri": "buffer-b.bin", "byteLength": 1}
+  ]
+}"#,
+        );
+        let first = path.with_file_name(format!(
+            "{}-buffer-a.bin",
+            path.file_stem().and_then(|stem| stem.to_str()).unwrap()
+        ));
+        let second = path.with_file_name(format!(
+            "{}-buffer-b.bin",
+            path.file_stem().and_then(|stem| stem.to_str()).unwrap()
+        ));
+        fs::File::create(&first)
+            .unwrap()
+            .set_len(300 * 1024 * 1024)
+            .expect("create sparse first resource");
+        fs::File::create(&second)
+            .unwrap()
+            .set_len(300 * 1024 * 1024)
+            .expect("create sparse second resource");
+
+        let error = validate_gltf_external_resources(&path)
+            .expect_err("external resource aggregate must stay below one GiB");
+        assert!(matches!(
+            error,
+            ImportError::ExternalResourcesTotalTooLarge {
+                limit: MAX_TOTAL_EXTERNAL_RESOURCE_BYTES
+            }
+        ));
+
+        fs::remove_file(first).unwrap();
+        fs::remove_file(second).unwrap();
         fs::remove_file(path).unwrap();
     }
 
