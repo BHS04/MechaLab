@@ -12,7 +12,7 @@ const MAX_VIEWPORT_VERTICES: usize = 20_000_000;
 const MAX_VIEWPORT_INDICES: usize = 60_000_000;
 pub const MAX_VIEWPORT_TRIANGLES_PER_ASSET: usize = 100_000;
 pub const MAX_VIEWPORT_CACHED_TRIANGLES: usize = 1_000_000;
-const MAX_VIEWPORT_TRIANGLES_PER_FRAME: usize = 250_000;
+const MAX_VIEWPORT_TRIANGLES_PER_FRAME: usize = crate::viewport_gpu::MAX_GPU_VIEWPORT_TRIANGLES;
 
 #[derive(Clone, Copy, Debug)]
 struct ViewportTriangle {
