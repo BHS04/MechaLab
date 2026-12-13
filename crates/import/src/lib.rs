@@ -13,8 +13,8 @@ pub use threemf::import_3mf_file;
 pub mod step_xcaf_protocol;
 
 pub use assembly::{
-    AssemblyValidationError, ImportedAssembly, ImportedDefinition, ImportedDefinitionKind,
-    ImportedOccurrence,
+    AssemblyValidationError, ImportedAssembly, ImportedCylindricalFeature, ImportedDefinition,
+    ImportedDefinitionKind, ImportedOccurrence,
 };
 
 use mecha_domain::{GeometryFormat, LengthUnit, SourceFileLengthUnit, Transform, UpAxis};
