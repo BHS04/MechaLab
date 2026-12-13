@@ -18,7 +18,8 @@ pub use assembly::{
 };
 
 use mecha_domain::{
-    ComponentAppearance, GeometryFormat, LengthUnit, SourceFileLengthUnit, Transform, UpAxis,
+    ComponentAppearance, GeometryFaceAppearance, GeometryFormat, LengthUnit,
+    SourceFileLengthUnit, Transform, UpAxis,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -64,6 +65,8 @@ pub struct ImportedPart {
     pub mesh_bytes: Vec<u8>,
     pub vertex_count: u64,
     pub index_count: u64,
+    /// Definition-local, triangle-index-aligned source face appearance ranges.
+    pub face_appearances: Vec<GeometryFaceAppearance>,
     pub warnings: Vec<String>,
 }
 
@@ -210,6 +213,7 @@ fn make_part(
         vertex_count: converted.len() as u64,
         index_count: indices.len() as u64,
         mesh_bytes: bytes,
+        face_appearances: Vec::new(),
         warnings,
     })
 }
