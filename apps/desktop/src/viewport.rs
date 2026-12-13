@@ -545,7 +545,7 @@ fn draw_internal(
             gpu_triangle_count = gpu_triangle_count.saturating_add(mesh.triangle_count());
             gpu_triangle_budget -= mesh.triangle_count();
 
-            if let Some((local_min, local_max, depth_min, depth_max)) = camera_bounds {
+            if let Some(camera_bounds) = camera_bounds {
                 for axis in 0..2 {
                     bounds_min[axis] = bounds_min[axis].min(camera_bounds.min[axis]);
                     bounds_max[axis] = bounds_max[axis].max(camera_bounds.max[axis]);
