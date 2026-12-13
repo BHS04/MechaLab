@@ -1,12 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
 use mecha_domain::{Component, GeometryAsset, ProjectDocument, Transform};
 use uuid::Uuid;
 
-use crate::viewport_gpu::{
-    GpuMeshInstance, GpuMeshUpload, GpuViewportRenderer, ViewportDrawData,
-};
+use crate::viewport_gpu::{GpuMeshInstance, GpuMeshUpload, GpuMeshKey, GpuViewportRenderer, ViewportDrawData};
 
 const MESH_MAGIC: &[u8; 8] = b"MLMESH01";
 const MESH_HEADER_BYTES: usize = 24;
@@ -27,6 +25,7 @@ pub struct ViewportMesh {
     pub source_sha256: String,
     triangles: Vec<ViewportTriangle>,
     source_triangle_count: usize,
+    display_lod_stride: usize,
 }
 
 impl ViewportMesh {
@@ -160,6 +159,7 @@ impl ViewportMesh {
             source_sha256: asset.mesh_sha256.clone(),
             triangles,
             source_triangle_count,
+            display_lod_stride: sampling_stride,
         })
     }
 
@@ -171,14 +171,10 @@ impl ViewportMesh {
         self.source_triangle_count
     }
 
-    fn to_gpu_upload(&self, mesh_sha256: &str) -> Option<GpuMeshUpload> {
+    fn to_gpu_upload(&self, key: GpuMeshKey) -> Option<GpuMeshUpload> {
         let vertex_count = self.triangles.len().checked_mul(3)?;
         let vertex_count = u32::try_from(vertex_count).ok()?;
-        let byte_count = self
-            .triangles
-            .len()
-            .checked_mul(3)?
-            .checked_mul(40)?;
+        let byte_count = self.triangles.len().checked_mul(3)?.checked_mul(40)?;
         let mut vertex_bytes = Vec::with_capacity(byte_count);
 
         for triangle in &self.triangles {
@@ -204,14 +200,13 @@ impl ViewportMesh {
                     vertex_bytes.extend_from_slice(&(coordinate as f32).to_le_bytes());
                 }
                 for channel in triangle.base_color.to_srgba_unmultiplied() {
-                    vertex_bytes
-                        .extend_from_slice(&(f32::from(channel) / 255.0).to_le_bytes());
+                    vertex_bytes.extend_from_slice(&(f32::from(channel) / 255.0).to_le_bytes());
                 }
             }
         }
 
         Some(GpuMeshUpload {
-            mesh_sha256: mesh_sha256.to_owned(),
+            key,
             vertex_bytes,
             vertex_count,
         })
@@ -449,10 +444,13 @@ fn draw_internal(
                 continue;
             };
 
-            let mesh_sha256 = asset.mesh_sha256.clone();
-            let mesh_is_resident = gpu.is_mesh_resident(&mesh_sha256);
-            if !mesh_is_resident && gpu_uploaded_meshes.insert(mesh_sha256.clone()) {
-                let Some(upload) = mesh.to_gpu_upload(&mesh_sha256) else {
+            let mesh_key = GpuMeshKey {
+                mesh_sha256: asset.mesh_sha256.clone(),
+                display_lod_stride: mesh.display_lod_stride,
+            };
+            let mesh_is_resident = gpu.is_mesh_resident(&mesh_key);
+            if !mesh_is_resident && gpu_uploaded_meshes.insert(mesh_key.clone()) {
+                let Some(upload) = mesh.to_gpu_upload(mesh_key.clone()) else {
                     continue;
                 };
                 gpu_mesh_uploads.push(upload);
@@ -463,7 +461,7 @@ fn draw_internal(
                 .map(|appearance| appearance.base_color_srgba)
                 .unwrap_or([0.0; 4]);
             gpu_instances.push(GpuMeshInstance {
-                mesh_sha256,
+                key: mesh_key,
                 model_matrix,
                 normal_matrix,
                 appearance_override_srgba,
@@ -1274,6 +1272,7 @@ mod tests {
                 base_color: Color32::from_rgba_unmultiplied(200, 100, 50, 128),
             }],
             source_triangle_count: 1,
+            display_lod_stride: 1,
         };
 
         let upload = mesh.to_gpu_upload(&"b".repeat(64)).expect("valid GPU upload");
@@ -1281,20 +1280,13 @@ mod tests {
         assert_eq!(upload.vertex_count, 3);
         assert_eq!(upload.vertex_bytes.len(), 3 * 40);
 
-        let read_f32 = |offset: usize| {
-            f32::from_le_bytes(
-                upload.vertex_bytes[offset..offset + 4]
-                    .try_into()
-                    .unwrap(),
-            )
-        };
+        let read_f32 =
+            |offset: usize| f32::from_le_bytes(upload.vertex_bytes[offset..offset + 4].try_into().unwrap());
         assert_eq!([read_f32(0), read_f32(4), read_f32(8)], [0.0, 0.0, 0.0]);
         assert_eq!([read_f32(12), read_f32(16), read_f32(20)], [0.0, 0.0, 1.0]);
         let expected = mesh.triangles[0].base_color.to_srgba_unmultiplied();
         for (index, channel) in expected.into_iter().enumerate() {
-            assert!(
-                (read_f32(24 + index * 4) - f32::from(channel) / 255.0).abs() < 1.0e-7
-            );
+            assert!((read_f32(24 + index * 4) - f32::from(channel) / 255.0).abs() < 1.0e-7);
         }
         assert_eq!([read_f32(40), read_f32(44), read_f32(48)], [1.0, 0.0, 0.0]);
         assert_eq!([read_f32(80), read_f32(84), read_f32(88)], [0.0, 1.0, 0.0]);
