@@ -8,6 +8,7 @@
 use crate::JointKind;
 use std::{cmp::Ordering, collections::BinaryHeap};
 use thiserror::Error;
+use uuid::Uuid;
 
 const AXIS_UNIT_TOLERANCE: f64 = 1.0e-6;
 const JOINT_CANDIDATE_KINDS: [JointKind; 3] = [
@@ -23,6 +24,7 @@ const JOINT_CANDIDATE_KINDS: [JointKind; 3] = [
 /// revisions; it is meaningful only within its source definition and digest.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CylindricalAxisFeature {
+    pub component_id: Uuid,
     pub source_asset_sha256: String,
     pub source_occurrence_id: String,
     pub source_definition_id: String,
@@ -109,6 +111,8 @@ pub struct CoaxialAlignmentEvidence {
 /// cannot distinguish revolute, prismatic, and cylindrical freedom.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JointSuggestion {
+    pub component_a_id: Uuid,
+    pub component_b_id: Uuid,
     pub source_asset_sha256_a: String,
     pub source_asset_sha256_b: String,
     pub occurrence_a_id: String,
@@ -136,12 +140,14 @@ pub enum JointSuggestionError {
         "cylindrical feature {feature_id:?} on occurrence {occurrence_id:?} is invalid: {reason}"
     )]
     InvalidFeature {
+        component_id: Uuid,
         occurrence_id: String,
         feature_id: String,
         reason: &'static str,
     },
     #[error("duplicate cylindrical feature {feature_id:?} on occurrence {occurrence_id:?}")]
     DuplicateFeature {
+        component_id: Uuid,
         occurrence_id: String,
         feature_id: String,
     },
@@ -185,18 +191,20 @@ pub fn suggest_coaxial_joint_candidates(
         validate_feature(feature)?;
     }
     ordered.sort_by(|a, b| {
-        a.source_asset_sha256
-            .cmp(&b.source_asset_sha256)
+        a.component_id
+            .cmp(&b.component_id)
+            .then_with(|| a.source_asset_sha256.cmp(&b.source_asset_sha256))
             .then_with(|| a.source_occurrence_id.cmp(&b.source_occurrence_id))
             .then_with(|| a.source_feature_id.cmp(&b.source_feature_id))
             .then_with(|| a.source_definition_id.cmp(&b.source_definition_id))
     });
     for pair in ordered.windows(2) {
-        if pair[0].source_asset_sha256 == pair[1].source_asset_sha256
-            && pair[0].source_occurrence_id == pair[1].source_occurrence_id
+        if pair[0].component_id == pair[1].component_id
+            && pair[0].source_asset_sha256 == pair[1].source_asset_sha256
             && pair[0].source_feature_id == pair[1].source_feature_id
         {
             return Err(JointSuggestionError::DuplicateFeature {
+                component_id: pair[0].component_id,
                 occurrence_id: pair[0].source_occurrence_id.clone(),
                 feature_id: pair[0].source_feature_id.clone(),
             });
@@ -209,8 +217,7 @@ pub fn suggest_coaxial_joint_candidates(
     let mut best = BinaryHeap::with_capacity(limits.max_candidates.min(pair_count));
     for (index_a, a) in ordered.iter().enumerate() {
         for b in ordered.iter().skip(index_a + 1) {
-            if a.source_asset_sha256 == b.source_asset_sha256
-                && a.source_occurrence_id == b.source_occurrence_id
+            if a.component_id == b.component_id
             {
                 continue;
             }
@@ -243,6 +250,8 @@ fn compare_suggestions(a: &JointSuggestion, b: &JointSuggestion) -> Ordering {
                 .axial_overlap_m
                 .total_cmp(&a.evidence.axial_overlap_m)
         })
+        .then_with(|| a.component_a_id.cmp(&b.component_a_id))
+        .then_with(|| a.component_b_id.cmp(&b.component_b_id))
         .then_with(|| a.source_asset_sha256_a.cmp(&b.source_asset_sha256_a))
         .then_with(|| a.source_asset_sha256_b.cmp(&b.source_asset_sha256_b))
         .then_with(|| a.occurrence_a_id.cmp(&b.occurrence_a_id))
@@ -316,6 +325,7 @@ impl Ord for RankedSuggestion {
 
 fn validate_feature(feature: &CylindricalAxisFeature) -> Result<(), JointSuggestionError> {
     let invalid = |reason| JointSuggestionError::InvalidFeature {
+        component_id: feature.component_id,
         occurrence_id: feature.source_occurrence_id.clone(),
         feature_id: feature.source_feature_id.clone(),
         reason,
@@ -399,6 +409,8 @@ fn compare_features(
     let normalized_total_residual = normalized_angle + normalized_offset + normalized_radius;
 
     Some(JointSuggestion {
+        component_a_id: a.component_id,
+        component_b_id: b.component_id,
         source_asset_sha256_a: a.source_asset_sha256.clone(),
         source_asset_sha256_b: b.source_asset_sha256.clone(),
         occurrence_a_id: a.source_occurrence_id.clone(),
@@ -453,7 +465,7 @@ mod tests {
     use super::*;
 
     fn feature(
-        occurrence: &str,
+        owner: (Uuid, &str),
         definition: &str,
         feature: &str,
         origin: [f64; 3],
@@ -462,9 +474,10 @@ mod tests {
         extent: [f64; 2],
     ) -> CylindricalAxisFeature {
         CylindricalAxisFeature {
+            component_id: owner.0,
             source_asset_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 .to_owned(),
-            source_occurrence_id: occurrence.to_owned(),
+            source_occurrence_id: owner.1.to_owned(),
             source_definition_id: definition.to_owned(),
             source_feature_id: feature.to_owned(),
             axis_origin_m: origin,
