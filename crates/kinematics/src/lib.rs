@@ -3,6 +3,8 @@
 //! No renderer, CAD-kernel handles, physics runtime, or model-provider
 //! dependency is required. Inputs use stable IDs and SI/radian values.
 
+pub mod suggestions;
+
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use uuid::Uuid;
