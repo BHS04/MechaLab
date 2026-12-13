@@ -4,7 +4,9 @@ use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
 use mecha_domain::{Component, GeometryAsset, ProjectDocument, Transform};
 use uuid::Uuid;
 
-use crate::viewport_gpu::{GpuViewportRenderer, ViewportDrawData};
+use crate::viewport_gpu::{
+    GpuMeshInstance, GpuMeshUpload, GpuViewportRenderer, ViewportDrawData,
+};
 
 const MESH_MAGIC: &[u8; 8] = b"MLMESH01";
 const MESH_HEADER_BYTES: usize = 24;
@@ -167,6 +169,52 @@ impl ViewportMesh {
 
     pub fn source_triangle_count(&self) -> usize {
         self.source_triangle_count
+    }
+
+    fn to_gpu_upload(&self, mesh_sha256: &str) -> Option<GpuMeshUpload> {
+        let vertex_count = self.triangles.len().checked_mul(3)?;
+        let vertex_count = u32::try_from(vertex_count).ok()?;
+        let byte_count = self
+            .triangles
+            .len()
+            .checked_mul(3)?
+            .checked_mul(40)?;
+        let mut vertex_bytes = Vec::with_capacity(byte_count);
+
+        for triangle in &self.triangles {
+            let a = triangle.points[0];
+            let b = triangle.points[1];
+            let c = triangle.points[2];
+            let edge_a = [
+                f64::from(b[0] - a[0]),
+                f64::from(b[1] - a[1]),
+                f64::from(b[2] - a[2]),
+            ];
+            let edge_b = [
+                f64::from(c[0] - a[0]),
+                f64::from(c[1] - a[1]),
+                f64::from(c[2] - a[2]),
+            ];
+            let normal = normalize(cross(edge_a, edge_b));
+            for point in triangle.points {
+                for coordinate in point {
+                    vertex_bytes.extend_from_slice(&coordinate.to_le_bytes());
+                }
+                for coordinate in normal {
+                    vertex_bytes.extend_from_slice(&(coordinate as f32).to_le_bytes());
+                }
+                for channel in triangle.base_color.to_srgba_unmultiplied() {
+                    vertex_bytes
+                        .extend_from_slice(&(f32::from(channel) / 255.0).to_le_bytes());
+                }
+            }
+        }
+
+        Some(GpuMeshUpload {
+            mesh_sha256: mesh_sha256.to_owned(),
+            vertex_bytes,
+            vertex_count,
+        })
     }
 }
 
@@ -363,8 +411,11 @@ fn draw_internal(
     let mut bounds_max = [f64::NEG_INFINITY; 2];
     let mut bounds_depth_min = f64::INFINITY;
     let mut bounds_depth_max = f64::NEG_INFINITY;
-    let mut gpu_vertex_bytes = Vec::new();
-    let mut gpu_vertex_count = 0usize;
+    let mut gpu_mesh_uploads = Vec::new();
+    let mut gpu_uploaded_meshes = HashSet::new();
+    let mut gpu_instances = Vec::new();
+    let mut gpu_triangle_count = 0usize;
+    let mut gpu_triangle_budget = MAX_VIEWPORT_TRIANGLES_PER_FRAME;
     let mut remaining_budget = MAX_VIEWPORT_TRIANGLES_PER_FRAME;
 
     for component in &project.components {
@@ -384,6 +435,39 @@ fn draw_internal(
         }
 
         source_triangle_count = source_triangle_count.saturating_add(mesh.source_triangle_count());
+
+        if let Some(gpu) = gpu
+            && mesh.triangle_count() > 0
+            && mesh.triangle_count() <= gpu_triangle_budget
+            && gpu_instances.len() < crate::viewport_gpu::MAX_GPU_VIEWPORT_INSTANCES
+        {
+            let mesh_sha256 = asset.mesh_sha256.clone();
+            let world_matrices = component_world_matrices(component, &component_map);
+            if let Some((model_matrix, normal_matrix)) = world_matrices {
+                if !gpu.is_mesh_resident(&mesh_sha256)
+                    && gpu_uploaded_meshes.insert(mesh_sha256.clone())
+                    && let Some(upload) = mesh.to_gpu_upload(&mesh_sha256)
+                {
+                    gpu_mesh_uploads.push(upload);
+                }
+
+                let appearance_override_srgba = component
+                    .appearance
+                    .map(|appearance| appearance.base_color_srgba)
+                    .unwrap_or([0.0; 4]);
+                gpu_instances.push(GpuMeshInstance {
+                    mesh_sha256,
+                    model_matrix,
+                    normal_matrix,
+                    appearance_override_srgba,
+                    has_appearance_override: component.appearance.is_some(),
+                    selected: *selected_component == Some(component.id),
+                });
+                gpu_triangle_count = gpu_triangle_count.saturating_add(mesh.triangle_count());
+                gpu_triangle_budget -= mesh.triangle_count();
+            }
+        }
+
         if remaining_budget == 0 {
             continue;
         }
@@ -407,12 +491,6 @@ fn draw_internal(
                 .map(|appearance| srgba_color(appearance.base_color_srgba))
                 .unwrap_or(triangle.base_color);
             let color = shade_color(base_color, shade, *selected_component == Some(component.id));
-            if gpu.is_some() {
-                for point in points {
-                    append_gpu_vertex(&mut gpu_vertex_bytes, point, color);
-                    gpu_vertex_count += 1;
-                }
-            }
             let center = scale(add(add(a, b), c), 1.0 / 3.0);
             let mut projected = [egui::Pos2::ZERO; 3];
             for (index, point) in points.iter().enumerate() {
@@ -437,7 +515,7 @@ fn draw_internal(
         }
     }
 
-    if (triangles.is_empty() && gpu_vertex_count == 0)
+    if (triangles.is_empty() && gpu_instances.is_empty())
         || !bounds_min[0].is_finite()
         || !bounds_max[0].is_finite()
     {
@@ -495,29 +573,27 @@ fn draw_internal(
     }
 
     if let Some(gpu) = gpu {
-        if let Ok(vertex_count) = u32::try_from(gpu_vertex_count) {
-            let view_projection = camera_view_projection(
-                basis,
-                center,
-                bounds_depth_min,
-                bounds_depth_max,
-                rect,
-                screen_center,
-                scale,
-            );
-            gpu.add_callback(
-                &painter,
-                rect,
-                ViewportDrawData {
-                    vertex_bytes: gpu_vertex_bytes,
-                    vertex_count,
-                    view_projection,
-                },
-            );
-            // Keep the XYZ triad as a lightweight egui overlay; grid depth
-            // and scene visibility are now handled by the GPU pass itself.
-            draw_axes(&painter, basis, center, scale, screen_center);
-        }
+        let view_projection = camera_view_projection(
+            basis,
+            center,
+            bounds_depth_min,
+            bounds_depth_max,
+            rect,
+            screen_center,
+            scale,
+        );
+        gpu.add_callback(
+            &painter,
+            rect,
+            ViewportDrawData {
+                mesh_uploads: gpu_mesh_uploads,
+                instances: gpu_instances,
+                view_projection,
+            },
+        );
+        // Keep the XYZ triad as a lightweight egui overlay; grid depth
+        // and scene visibility are now handled by the GPU pass itself.
+        draw_axes(&painter, basis, center, scale, screen_center);
     } else {
         let mut render_mesh = egui::epaint::Mesh::default();
         for triangle in &triangles {
@@ -543,7 +619,7 @@ fn draw_internal(
             "{} components · {} / {} source triangles shown · {} mesh asset(s) unavailable",
             project.components.len(),
             if gpu.is_some() {
-                gpu_vertex_count / 3
+                gpu_triangle_count
             } else {
                 triangles.len()
             },
@@ -565,17 +641,6 @@ fn draw_internal(
         FontId::proportional(11.0),
         Color32::from_gray(145),
     );
-}
-
-fn append_gpu_vertex(output: &mut Vec<u8>, position_m: [f64; 3], color: Color32) {
-    for coordinate in position_m {
-        output.extend_from_slice(&(coordinate as f32).to_le_bytes());
-    }
-    // Color32 stores premultiplied sRGBA. The GPU shader performs its own
-    // sRGB-to-linear conversion and the pipeline uses straight-alpha blending.
-    for channel in color.to_srgba_unmultiplied() {
-        output.extend_from_slice(&(f32::from(channel) / 255.0).to_le_bytes());
-    }
 }
 
 fn camera_view_projection(
@@ -794,6 +859,106 @@ fn srgba_color(color: [f32; 4]) -> Color32 {
         (color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
         (color[3].clamp(0.0, 1.0) * 255.0).round() as u8,
     )
+}
+
+fn component_world_point(
+    component: &Component,
+    components: &HashMap<Uuid, &Component>,
+    point: [f64; 3],
+) -> Option<[f64; 3]> {
+    let mut point = point;
+    let mut current = Some(component);
+    let mut visited = 0usize;
+    while let Some(item) = current {
+        point = transform_point(&item.transform, point);
+        if point.iter().any(|value| !value.is_finite()) {
+            return None;
+        }
+        visited += 1;
+        if visited > components.len() {
+            return None;
+        }
+        current = item
+            .parent_component_id
+            .and_then(|parent_id| components.get(&parent_id).copied());
+        if item.parent_component_id.is_some() && current.is_none() {
+            return None;
+        }
+    }
+    Some(point)
+}
+
+fn component_world_matrices(
+    component: &Component,
+    components: &HashMap<Uuid, &Component>,
+) -> Option<([[f32; 4]; 4], [[f32; 4]; 4])> {
+    let origin = component_world_point(component, components, [0.0, 0.0, 0.0])?;
+    let x = component_world_point(component, components, [1.0, 0.0, 0.0])?;
+    let y = component_world_point(component, components, [0.0, 1.0, 0.0])?;
+    let z = component_world_point(component, components, [0.0, 0.0, 1.0])?;
+    let basis = [sub(x, origin), sub(y, origin), sub(z, origin)];
+
+    // The mathematical linear transform is assembled row-major here; the
+    // returned GPU matrices are column-major.
+    let a = [
+        [basis[0][0], basis[1][0], basis[2][0]],
+        [basis[0][1], basis[1][1], basis[2][1]],
+        [basis[0][2], basis[1][2], basis[2][2]],
+    ];
+    let determinant = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if !determinant.is_finite() || determinant.abs() <= 1.0e-12 {
+        return None;
+    }
+
+    let inverse = [
+        [
+            (a[1][1] * a[2][2] - a[1][2] * a[2][1]) / determinant,
+            (a[0][2] * a[2][1] - a[0][1] * a[2][2]) / determinant,
+            (a[0][1] * a[1][2] - a[0][2] * a[1][1]) / determinant,
+        ],
+        [
+            (a[1][2] * a[2][0] - a[1][0] * a[2][2]) / determinant,
+            (a[0][0] * a[2][2] - a[0][2] * a[2][0]) / determinant,
+            (a[0][2] * a[1][0] - a[0][0] * a[1][2]) / determinant,
+        ],
+        [
+            (a[1][0] * a[2][1] - a[1][1] * a[2][0]) / determinant,
+            (a[0][1] * a[2][0] - a[0][0] * a[2][1]) / determinant,
+            (a[0][0] * a[1][1] - a[0][1] * a[1][0]) / determinant,
+        ],
+    ];
+    if inverse.iter().flatten().any(|value| !value.is_finite()) {
+        return None;
+    }
+
+    let model = [
+        [basis[0][0], basis[0][1], basis[0][2], 0.0],
+        [basis[1][0], basis[1][1], basis[1][2], 0.0],
+        [basis[2][0], basis[2][1], basis[2][2], 0.0],
+        [origin[0], origin[1], origin[2], 1.0],
+    ];
+    let normal = [
+        [inverse[0][0], inverse[0][1], inverse[0][2], 0.0],
+        [inverse[1][0], inverse[1][1], inverse[1][2], 0.0],
+        [inverse[2][0], inverse[2][1], inverse[2][2], 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let to_f32 = |matrix: [[f64; 4]; 4]| -> Option<[[f32; 4]; 4]> {
+        let mut result = [[0.0_f32; 4]; 4];
+        for column in 0..4 {
+            for row in 0..4 {
+                let value = matrix[column][row] as f32;
+                if !value.is_finite() {
+                    return None;
+                }
+                result[column][row] = value;
+            }
+        }
+        Some(result)
+    };
+    Some((to_f32(model)?, to_f32(normal)?))
 }
 
 fn component_world_triangle(
