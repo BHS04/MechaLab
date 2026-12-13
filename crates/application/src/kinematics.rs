@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use mecha_domain::{
     AssemblyBody, Component, JointType, ProjectDocument, ReferenceFrame, Transform,
 };
+use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
 use mecha_kinematics::{
     AssemblyModel, Body as KinematicBody, Joint as KinematicJoint, JointKind, KinematicMode,
     MatingFrameError, MatingFramePose, MatingFrameReport, MatingFrameTolerance, MobilityError,
@@ -353,6 +354,68 @@ pub fn preview_mating_frame_correction(
         affected_joint_ids,
         affected_joint_impacts,
     })
+}
+
+#[derive(Debug, Error)]
+pub enum MatingFrameCorrectionApplyError {
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    #[error(transparent)]
+    Preview(#[from] MatingFrameCorrectionError),
+    #[error("the approved correction preview no longer matches the current project state")]
+    PreviewChanged,
+    #[error("the selected joint remains incompatible after the proposed correction")]
+    TargetJointStillIncompatible,
+}
+
+/// Apply a previously reviewed correction as one undoable component-transform
+/// command. The service recomputes the complete proposal from the current
+/// document and compares it with the approved preview; caller-supplied
+/// transforms or impact reports are never trusted.
+///
+/// The session revision must still match both the explicit expected revision
+/// and the revision recorded in the preview. Only the selected joint is
+/// required to pass its tolerance after the move. Other connected-joint
+/// effects are allowed only after the caller has explicitly reviewed the
+/// complete impact report carried by the proposal.
+pub fn apply_mating_frame_correction(
+    session: &mut DocumentSession,
+    expected_revision: u64,
+    approved_proposal: &MatingFrameCorrectionProposal,
+) -> Result<CommandReceipt, MatingFrameCorrectionApplyError> {
+    let current_revision = session.revision();
+    if current_revision != expected_revision {
+        return Err(SessionError::StaleRevision {
+            expected: expected_revision,
+            actual: current_revision,
+        }
+        .into());
+    }
+    if approved_proposal.project_revision != expected_revision {
+        return Err(MatingFrameCorrectionApplyError::PreviewChanged);
+    }
+
+    let recomputed = preview_mating_frame_correction(
+        session.document(),
+        expected_revision,
+        approved_proposal.joint_id,
+        approved_proposal.moving_body_id,
+        approved_proposal.tolerance,
+    )?;
+    if recomputed != *approved_proposal {
+        return Err(MatingFrameCorrectionApplyError::PreviewChanged);
+    }
+    if !recomputed.proposed_report.is_compatible() {
+        return Err(MatingFrameCorrectionApplyError::TargetJointStillIncompatible);
+    }
+
+    Ok(session.execute(
+        DocumentCommand::SetComponentTransform {
+            component_id: recomputed.moving_component_id,
+            transform: recomputed.proposed_component_transform,
+        },
+        expected_revision,
+    )?)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -861,6 +924,184 @@ mod tests {
             rotation_xyzw,
             scale: [1.0; 3],
         }
+    }
+
+    #[test]
+    fn applying_confirmed_mating_correction_recomputes_and_commits_one_undoable_transform() {
+        let mut project = ProjectDocument::new("Apply mating correction");
+        let fixed_component = Component::placeholder("Ground");
+        let mut moving_component = Component::placeholder("Moving component");
+        moving_component.transform.position_m = [0.006, -0.002, 0.0];
+        let moving_component_id = moving_component.id;
+        project
+            .components
+            .extend([fixed_component.clone(), moving_component]);
+        let fixed_body = AssemblyBody::new("Ground body", fixed_component.id, true);
+        let moving_body = AssemblyBody::new("Moving body", moving_component_id, false);
+        let fixed_frame = ReferenceFrame::new("Ground datum", fixed_body.id, Transform::identity());
+        let moving_frame =
+            ReferenceFrame::new("Moving datum", moving_body.id, Transform::identity());
+        let joint = AssemblyJoint::new(
+            "Fixed connection",
+            JointType::Fixed,
+            fixed_body.id,
+            moving_body.id,
+            fixed_frame.id,
+            moving_frame.id,
+        );
+        project.bodies.extend([fixed_body, moving_body.clone()]);
+        project
+            .reference_frames
+            .extend([fixed_frame, moving_frame]);
+        project.joints.push(joint.clone());
+
+        let mut session = DocumentSession::new_unsaved(project).expect("valid project");
+        let before = session.document().clone();
+        let revision = session.revision();
+        let proposal = preview_mating_frame_correction(
+            session.document(),
+            revision,
+            joint.id,
+            moving_body.id,
+            MatingFrameTolerance::default(),
+        )
+        .expect("correction preview");
+        assert!(proposal.proposed_report.is_compatible());
+
+        let receipt = apply_mating_frame_correction(&mut session, revision, &proposal)
+            .expect("approved proposal should commit");
+        assert!(receipt.changed);
+        assert_eq!(receipt.revision, revision + 1);
+        let updated_component = session
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == moving_component_id)
+            .expect("moving component remains");
+        assert_eq!(updated_component.transform, proposal.proposed_component_transform);
+        assert_eq!(session.document().bodies, before.bodies);
+        assert_eq!(session.document().reference_frames, before.reference_frames);
+        assert_eq!(session.document().joints, before.joints);
+        assert_eq!(session.document().geometry_assets, before.geometry_assets);
+
+        session.undo(session.revision()).expect("correction can be undone");
+        assert_eq!(session.document(), &before);
+        session.redo(session.revision()).expect("correction can be redone");
+        assert_eq!(
+            session
+                .document()
+                .components
+                .iter()
+                .find(|component| component.id == moving_component_id)
+                .unwrap()
+                .transform,
+            proposal.proposed_component_transform
+        );
+    }
+
+    #[test]
+    fn applying_mating_correction_rejects_stale_revision_without_mutation() {
+        let mut project = ProjectDocument::new("Stale correction");
+        let fixed_component = Component::placeholder("Ground");
+        let moving_component = Component::placeholder("Moving");
+        project
+            .components
+            .extend([fixed_component.clone(), moving_component.clone()]);
+        let fixed_body = AssemblyBody::new("Ground body", fixed_component.id, true);
+        let moving_body = AssemblyBody::new("Moving body", moving_component.id, false);
+        let fixed_frame = ReferenceFrame::new("Ground", fixed_body.id, Transform::identity());
+        let moving_frame = ReferenceFrame::new("Moving", moving_body.id, Transform::identity());
+        let joint = AssemblyJoint::new(
+            "Fixed",
+            JointType::Fixed,
+            fixed_body.id,
+            moving_body.id,
+            fixed_frame.id,
+            moving_frame.id,
+        );
+        project.bodies.extend([fixed_body, moving_body.clone()]);
+        project
+            .reference_frames
+            .extend([fixed_frame, moving_frame]);
+        project.joints.push(joint.clone());
+
+        let mut session = DocumentSession::new_unsaved(project).expect("valid project");
+        let proposal = preview_mating_frame_correction(
+            session.document(),
+            session.revision(),
+            joint.id,
+            moving_body.id,
+            MatingFrameTolerance::default(),
+        )
+        .expect("correction preview");
+        session
+            .execute(
+                DocumentCommand::RenameProject {
+                    name: "Changed after preview".to_owned(),
+                },
+                session.revision(),
+            )
+            .expect("advance document revision");
+
+        let before = session.document().clone();
+        let current_revision = session.revision();
+        let error = apply_mating_frame_correction(&mut session, proposal.project_revision, &proposal)
+            .expect_err("a stale preview cannot be applied");
+        assert!(matches!(
+            error,
+            MatingFrameCorrectionApplyError::Session(SessionError::StaleRevision { .. })
+        ));
+        assert_eq!(session.document(), &before);
+        assert_eq!(session.revision(), current_revision);
+    }
+
+    #[test]
+    fn applying_mating_correction_rejects_a_tampered_preview_token() {
+        let mut project = ProjectDocument::new("Tampered correction");
+        let fixed_component = Component::placeholder("Ground");
+        let moving_component = Component::placeholder("Moving");
+        project
+            .components
+            .extend([fixed_component.clone(), moving_component.clone()]);
+        let fixed_body = AssemblyBody::new("Ground body", fixed_component.id, true);
+        let moving_body = AssemblyBody::new("Moving body", moving_component.id, false);
+        let fixed_frame = ReferenceFrame::new("Ground", fixed_body.id, Transform::identity());
+        let moving_frame = ReferenceFrame::new("Moving", moving_body.id, Transform::identity());
+        let joint = AssemblyJoint::new(
+            "Fixed",
+            JointType::Fixed,
+            fixed_body.id,
+            moving_body.id,
+            fixed_frame.id,
+            moving_frame.id,
+        );
+        project.bodies.extend([fixed_body, moving_body.clone()]);
+        project
+            .reference_frames
+            .extend([fixed_frame, moving_frame]);
+        project.joints.push(joint.clone());
+
+        let mut session = DocumentSession::new_unsaved(project).expect("valid project");
+        let revision = session.revision();
+        let mut proposal = preview_mating_frame_correction(
+            session.document(),
+            revision,
+            joint.id,
+            moving_body.id,
+            MatingFrameTolerance::default(),
+        )
+        .expect("correction preview");
+        proposal.proposed_component_transform.position_m[0] += 1.0;
+
+        let before = session.document().clone();
+        let error = apply_mating_frame_correction(&mut session, revision, &proposal)
+            .expect_err("caller-modified transform is not trusted");
+        assert!(matches!(
+            error,
+            MatingFrameCorrectionApplyError::PreviewChanged
+        ));
+        assert_eq!(session.document(), &before);
+        assert_eq!(session.revision(), revision);
     }
 
     #[test]
