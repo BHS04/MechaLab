@@ -1336,14 +1336,21 @@ mod tests {
             .joints
             .extend([primary_joint.clone(), dependent_joint.clone()]);
 
+        let mut session = DocumentSession::new_unsaved(project).expect("valid nested assembly");
+        let before = session.document().clone();
+        let revision = session.revision();
         let proposal = preview_mating_frame_correction(
-            &project,
-            9,
+            session.document(),
+            revision,
             primary_joint.id,
             moving_body.id,
             MatingFrameTolerance::default(),
         )
         .expect("nested correction preview should succeed");
+
+        // The correction moves the nearest containing assembly, not the leaf
+        // part. This preserves the part's local placement and every other
+        // descendant's position relative to the subassembly.
         assert_eq!(proposal.moving_component_id, moving_assembly.id);
         assert_eq!(
             proposal.original_component_transform,
@@ -1387,6 +1394,47 @@ mod tests {
         );
         assert!(dependent_impact.proposed_report.is_compatible());
         assert!(proposal.proposed_report.is_compatible());
+
+        apply_mating_frame_correction(&mut session, revision, &proposal)
+            .expect("the reviewed subassembly correction should commit");
+        let updated_assembly = session
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == moving_assembly.id)
+            .expect("moving assembly remains");
+        let updated_child = session
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == moving_child.id)
+            .expect("moving child remains");
+        assert_eq!(
+            updated_assembly.transform,
+            proposal.proposed_component_transform
+        );
+        assert_eq!(updated_child.transform, moving_child.transform);
+        assert_eq!(session.document().bodies, before.bodies);
+        assert_eq!(session.document().reference_frames, before.reference_frames);
+        assert_eq!(session.document().joints, before.joints);
+        let updated_reports = validate_project_mating_frames(
+            session.document(),
+            MatingFrameTolerance::default(),
+        )
+        .expect("all mating frames should still be valid");
+        assert!(
+            updated_reports
+                .iter()
+                .filter(|report| {
+                    report.joint_id == primary_joint.id || report.joint_id == dependent_joint.id
+                })
+                .all(|report| report.report.is_compatible())
+        );
+
+        session
+            .undo(session.revision())
+            .expect("nested assembly correction should undo");
+        assert_eq!(session.document(), &before);
     }
 
     #[test]
