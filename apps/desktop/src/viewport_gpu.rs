@@ -387,3 +387,28 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         render_pass.draw(0..3, 0..1);
     }
 }
+#[cfg(test)]
+mod tests {
+    use naga::{
+        front::wgsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+
+    fn validate_shader(label: &str, source: &str) {
+        let module = wgsl::parse_str(source)
+            .unwrap_or_else(|error| panic!("{label} WGSL parsing failed: {error}"));
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("{label} WGSL validation failed: {error}"));
+    }
+
+    #[test]
+    fn viewport_mesh_shader_parses_and_validates() {
+        validate_shader("viewport mesh", include_str!("viewport_mesh.wgsl"));
+    }
+
+    #[test]
+    fn viewport_composite_shader_parses_and_validates() {
+        validate_shader("viewport composite", include_str!("viewport_composite.wgsl"));
+    }
+}
