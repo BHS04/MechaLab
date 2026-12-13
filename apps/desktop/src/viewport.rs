@@ -860,7 +860,7 @@ fn draw_internal(
             "WGPU depth test · CPU fallback component pick · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
         }
     } else {
-        "CPU sorted preview · approximate component pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
+        "CPU preview · 50k display-triangle/frame cap · approximate component pick · Drag: orbit · Right-drag: pan · Wheel: zoom"
     };
     painter.text(
         rect.left_bottom() + Vec2::new(12.0, -10.0),
