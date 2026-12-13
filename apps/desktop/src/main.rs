@@ -2,8 +2,9 @@ use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval, OccurrenceDecision,
     ReconciliationAction, ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
-    ReconciliationTolerance, analyze_project_mobility, apply_reconciliation_preview_with_lineage,
-    build_import_detachment_preview, build_reconciliation_preview, validate_project_mating_frames,
+    MatingFrameCorrectionProposal, ReconciliationTolerance, analyze_project_mobility,
+    apply_reconciliation_preview_with_lineage, build_import_detachment_preview,
+    build_reconciliation_preview, preview_mating_frame_correction, validate_project_mating_frames,
 };
 use mecha_domain::{
     AssemblyBody, Component, ImportEntityKind, ImportIdentityStability, JointType, LengthUnit,
@@ -114,6 +115,9 @@ struct MechaLabApp {
     assembly_mode: KinematicMode,
     assembly_frame_translation_tolerance_mm: f64,
     assembly_frame_angle_tolerance_deg: f64,
+    mating_correction_joint_id: Option<Uuid>,
+    mating_correction_moving_body_id: Option<Uuid>,
+    pending_mating_correction: Option<MatingFrameCorrectionProposal>,
 }
 
 impl Default for MechaLabApp {
@@ -159,6 +163,9 @@ impl Default for MechaLabApp {
             assembly_mode: KinematicMode::Spatial,
             assembly_frame_translation_tolerance_mm: 0.1,
             assembly_frame_angle_tolerance_deg: 1.0,
+            mating_correction_joint_id: None,
+            mating_correction_moving_body_id: None,
+            pending_mating_correction: None,
         }
     }
 }
@@ -1713,6 +1720,19 @@ impl MechaLabApp {
             return;
         }
 
+        let current_revision = self.session.revision();
+        let mating_tolerance = MatingFrameTolerance::new(
+            self.assembly_frame_translation_tolerance_mm * 0.001,
+            self.assembly_frame_angle_tolerance_deg.to_radians(),
+        );
+        let mut stale_preview_cleared = false;
+        if self.pending_mating_correction.as_ref().is_some_and(|proposal| {
+            proposal.project_revision != current_revision || proposal.tolerance != mating_tolerance
+        }) {
+            self.pending_mating_correction = None;
+            stale_preview_cleared = true;
+        }
+
         // Clone the current assembly data so the window can safely update
         // workbench controls and then dispatch commands after drawing.
         let document = self.session.document().clone();
@@ -1726,6 +1746,8 @@ impl MechaLabApp {
         let mut delete_frame = None;
         let mut create_joint = None;
         let mut delete_joint = None;
+        let mut preview_correction_request = None;
+        let mut dismiss_correction_preview = false;
 
         egui::Window::new("Assembly Workbench")
             .open(&mut self.show_assembly_workbench)
@@ -2011,10 +2033,6 @@ impl MechaLabApp {
                             .suffix("°"),
                     );
                 });
-                let mating_tolerance = MatingFrameTolerance::new(
-                    self.assembly_frame_translation_tolerance_mm * 0.001,
-                    self.assembly_frame_angle_tolerance_deg.to_radians(),
-                );
                 match validate_project_mating_frames(&document, mating_tolerance) {
                     Ok(reports) if reports.is_empty() => {
                         ui.weak("No joints are defined yet. Add mating frames and joints to validate compatibility.");
@@ -2060,6 +2078,179 @@ impl MechaLabApp {
                     }
                 }
                 ui.weak("These are read-only geometric checks. No component or mating frame is automatically moved.");
+
+                ui.separator();
+                ui.heading("Preview a mating-frame correction");
+                if stale_preview_cleared {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        "The previous preview was discarded because the project revision or tolerance changed.",
+                    );
+                }
+                if joints.is_empty() {
+                    ui.weak("Create a joint before requesting a correction preview.");
+                } else {
+                    let selected_joint_id = self
+                        .mating_correction_joint_id
+                        .filter(|id| joints.iter().any(|joint| joint.id == *id))
+                        .or_else(|| joints.first().map(|joint| joint.id));
+                    self.mating_correction_joint_id = selected_joint_id;
+
+                    egui::ComboBox::from_id_salt("mating-correction-joint")
+                        .selected_text(
+                            selected_joint_id
+                                .and_then(|id| joints.iter().find(|joint| joint.id == id))
+                                .map(|joint| joint.name.as_str())
+                                .unwrap_or("Select joint"),
+                        )
+                        .show_ui(ui, |ui| {
+                            for joint in &joints {
+                                ui.selectable_value(
+                                    &mut self.mating_correction_joint_id,
+                                    Some(joint.id),
+                                    joint.name.as_str(),
+                                );
+                            }
+                        });
+
+                    let selected_joint = selected_joint_id
+                        .and_then(|id| joints.iter().find(|joint| joint.id == id));
+                    if let Some(joint) = selected_joint {
+                        let movable_bodies: Vec<_> = [joint.body_a_id, joint.body_b_id]
+                            .into_iter()
+                            .filter_map(|id| bodies.iter().find(|body| body.id == id))
+                            .filter(|body| !body.grounded)
+                            .collect();
+                        let selected_moving_body_id = self
+                            .mating_correction_moving_body_id
+                            .filter(|id| {
+                                movable_bodies.iter().any(|body| body.id == *id)
+                            })
+                            .or_else(|| movable_bodies.first().map(|body| body.id));
+                        self.mating_correction_moving_body_id = selected_moving_body_id;
+
+                        if movable_bodies.is_empty() {
+                            ui.colored_label(
+                                Color32::YELLOW,
+                                "Both endpoints are grounded. Choose a non-grounded endpoint before previewing a correction.",
+                            );
+                        } else {
+                            egui::ComboBox::from_id_salt("mating-correction-moving-body")
+                                .selected_text(
+                                    selected_moving_body_id
+                                        .and_then(|id| {
+                                            movable_bodies
+                                                .iter()
+                                                .find(|body| body.id == id)
+                                        })
+                                        .map(|body| body.name.as_str())
+                                        .unwrap_or("Select moving body"),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for body in &movable_bodies {
+                                        let component_name = components
+                                            .iter()
+                                            .find(|component| component.id == body.component_id)
+                                            .map(|component| component.name.as_str())
+                                            .unwrap_or("Missing component");
+                                        ui.selectable_value(
+                                            &mut self.mating_correction_moving_body_id,
+                                            Some(body.id),
+                                            format!("{} — {}", body.name, component_name),
+                                        );
+                                    }
+                                });
+                            if ui.button("Preview alignment (no changes)").clicked()
+                                && let Some(moving_body_id) = selected_moving_body_id
+                            {
+                                preview_correction_request = Some((
+                                    joint.id,
+                                    moving_body_id,
+                                    current_revision,
+                                    mating_tolerance,
+                                ));
+                            }
+                        }
+                    }
+                }
+
+                if let Some(proposal) = self.pending_mating_correction.as_ref() {
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(format!("Correction preview — {}", proposal.joint_name));
+                            if proposal.proposed_report.is_compatible() {
+                                ui.colored_label(Color32::LIGHT_GREEN, "Target joint compatible");
+                            } else {
+                                ui.colored_label(Color32::YELLOW, "Residual remains");
+                            }
+                        });
+                        ui.small(format!(
+                            "Project revision: {}. Moving body {} while holding body {} fixed.",
+                            proposal.project_revision,
+                            &proposal.moving_body_id.to_string()[..8],
+                            &proposal.stationary_body_id.to_string()[..8]
+                        ));
+                        ui.small(format!(
+                            "Translation residual: {:.4} mm → {:.4} mm",
+                            proposal.original_report.translation_residual_m * 1000.0,
+                            proposal.proposed_report.translation_residual_m * 1000.0
+                        ));
+                        if let (Some(before), Some(after)) = (
+                            proposal.original_report.orientation_residual_rad,
+                            proposal.proposed_report.orientation_residual_rad,
+                        ) {
+                            ui.small(format!(
+                                "Orientation residual: {:.4}° → {:.4}°",
+                                before.to_degrees(),
+                                after.to_degrees()
+                            ));
+                        }
+                        if let (Some(before), Some(after)) = (
+                            proposal.original_report.axis_residual_rad,
+                            proposal.proposed_report.axis_residual_rad,
+                        ) {
+                            ui.small(format!(
+                                "Axis residual: {:.4}° → {:.4}°",
+                                before.to_degrees(),
+                                after.to_degrees()
+                            ));
+                        }
+                        ui.small(format!(
+                            "Proposed component-local position: [{:.3}, {:.3}, {:.3}] mm",
+                            proposal.proposed_component_transform.position_m[0] * 1000.0,
+                            proposal.proposed_component_transform.position_m[1] * 1000.0,
+                            proposal.proposed_component_transform.position_m[2] * 1000.0
+                        ));
+                        let affected_components = proposal
+                            .affected_component_ids
+                            .iter()
+                            .filter_map(|id| {
+                                components
+                                    .iter()
+                                    .find(|component| component.id == *id)
+                                    .map(|component| component.name.as_str())
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let affected_joints = proposal
+                            .affected_joint_ids
+                            .iter()
+                            .filter_map(|id| {
+                                joints
+                                    .iter()
+                                    .find(|joint| joint.id == *id)
+                                    .map(|joint| joint.name.as_str())
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        ui.small(format!("Affected components: {affected_components}"));
+                        ui.small(format!("Affected joints: {affected_joints}"));
+                        ui.weak("Preview only. The project has not been modified or saved.");
+                        if ui.button("Discard preview").clicked() {
+                            dismiss_correction_preview = true;
+                        }
+                    });
+                }
             });
 
         if let Some(component_id) = create_body {
@@ -2090,6 +2281,38 @@ impl MechaLabApp {
             ) {
                 Ok(_) => self.status = "Assembly joint removed.".to_owned(),
                 Err(error) => self.status = format!("Could not remove joint: {error}"),
+            }
+        }
+
+        if dismiss_correction_preview {
+            self.pending_mating_correction = None;
+        }
+        if let Some((joint_id, moving_body_id, expected_revision, tolerance)) =
+            preview_correction_request
+        {
+            if self.session.revision() != expected_revision {
+                self.status =
+                    "Correction preview cancelled because the project changed during review."
+                        .to_owned();
+                self.pending_mating_correction = None;
+            } else {
+                match preview_mating_frame_correction(
+                    self.session.document(),
+                    expected_revision,
+                    joint_id,
+                    moving_body_id,
+                    tolerance,
+                ) {
+                    Ok(proposal) => {
+                        self.pending_mating_correction = Some(proposal);
+                        self.status =
+                            "Read-only mating-frame correction preview created.".to_owned();
+                    }
+                    Err(error) => {
+                        self.pending_mating_correction = None;
+                        self.status = format!("Could not preview mating-frame correction: {error}");
+                    }
+                }
             }
         }
     }
