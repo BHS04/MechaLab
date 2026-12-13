@@ -292,9 +292,7 @@ fn schema_v4_lineages_migrate_to_v8_with_empty_source_units_appearance_and_analy
         .as_array_mut()
         .expect("geometry asset list")
     {
-        let asset = asset
-            .as_object_mut()
-            .expect("geometry asset object");
+        let asset = asset.as_object_mut().expect("geometry asset object");
         asset.remove("cylindrical_features");
         asset.remove("face_appearances");
     }
