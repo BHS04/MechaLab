@@ -1220,11 +1220,8 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_3mf_model_relationship_targets() {
-        let bytes = package_with_relationship_target(
-            ASSEMBLY_XML,
-            "3D/3dmodel.model",
-            "../3dmodel.model",
-        );
+        let bytes =
+            package_with_relationship_target(ASSEMBLY_XML, "3D/3dmodel.model", "../3dmodel.model");
         let path = write_temp(&bytes);
         let result = import_3mf_file(&path);
         fs::remove_file(path).unwrap();
