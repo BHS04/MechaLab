@@ -1445,6 +1445,72 @@ mod tests {
     }
 
     #[test]
+    fn gltf_external_resource_parent_directory_traversal_is_rejected() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("mecha-gltf-root-{nonce}"));
+        fs::create_dir(&root).unwrap();
+        let outside_name = format!("mecha-gltf-outside-{nonce}.bin");
+        let outside = root.parent().unwrap().join(&outside_name);
+        fs::write(&outside, b"outside resource").unwrap();
+        let model = root.join("scene.gltf");
+        fs::write(
+            &model,
+            format!(
+                r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"uri":"../{outside_name}","byteLength":1}}]}}"#
+            ),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            validate_gltf_external_resources(&model),
+            Err(ImportError::ExternalResourceOutsideModel(_))
+        ));
+
+        fs::remove_file(model).unwrap();
+        fs::remove_file(outside).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gltf_external_resource_symlink_cannot_escape_model_directory() {
+        use std::os::unix::fs::symlink;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("mecha-gltf-symlink-root-{nonce}"));
+        fs::create_dir(&root).unwrap();
+        let outside = root
+            .parent()
+            .unwrap()
+            .join(format!("mecha-gltf-symlink-outside-{nonce}.bin"));
+        fs::write(&outside, b"outside resource").unwrap();
+        let link = root.join("linked.bin");
+        symlink(&outside, &link).unwrap();
+        let model = root.join("scene.gltf");
+        fs::write(
+            &model,
+            br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"linked.bin","byteLength":1}]}"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            validate_gltf_external_resources(&model),
+            Err(ImportError::ExternalResourceOutsideModel(_))
+        ));
+
+        fs::remove_file(model).unwrap();
+        fs::remove_file(link).unwrap();
+        fs::remove_file(outside).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn gltf_external_resources_have_an_aggregate_size_limit() {
         let path = temp_file("gltf", b"placeholder");
         let stem = path.file_stem().and_then(|value| value.to_str()).unwrap();
