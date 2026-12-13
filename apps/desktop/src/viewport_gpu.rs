@@ -164,8 +164,7 @@ impl GpuViewportResources {
             u64::from(device.limits().min_uniform_buffer_offset_alignment.max(1));
         let instance_uniform_stride =
             INSTANCE_UNIFORM_BYTES.div_ceil(uniform_alignment) * uniform_alignment;
-        let instance_uniform_size =
-            instance_uniform_stride * MAX_GPU_VIEWPORT_INSTANCES as u64;
+        let instance_uniform_size = instance_uniform_stride * MAX_GPU_VIEWPORT_INSTANCES as u64;
         let mesh_uniform_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("mechalab-viewport-instance-uniform-layout"),
@@ -252,19 +251,18 @@ impl GpuViewportResources {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let instance_uniform_bind_group =
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("mechalab-viewport-instance-uniform-bind-group"),
-                layout: &mesh_uniform_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &instance_uniform_buffer,
-                        offset: 0,
-                        size: NonZeroU64::new(INSTANCE_UNIFORM_BYTES),
-                    }),
-                }],
-            });
+        let instance_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mechalab-viewport-instance-uniform-bind-group"),
+            layout: &mesh_uniform_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &instance_uniform_buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(INSTANCE_UNIFORM_BYTES),
+                }),
+            }],
+        });
 
         let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mechalab-viewport-composite-shader"),
@@ -381,7 +379,9 @@ impl GpuViewportResources {
             return;
         }
 
-        while self.mesh_cache_bytes.saturating_add(upload.vertex_bytes.len())
+        while self
+            .mesh_cache_bytes
+            .saturating_add(upload.vertex_bytes.len())
             > MAX_GPU_MESH_CACHE_BYTES
         {
             let evict_key = self
@@ -497,7 +497,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                     cursor += 4;
                 }
                 let flags = [
-                    if instance.has_appearance_override { 1.0 } else { 0.0 },
+                    if instance.has_appearance_override {
+                        1.0
+                    } else {
+                        0.0
+                    },
                     if instance.selected { 1.0 } else { 0.0 },
                     0.0,
                     0.0,
