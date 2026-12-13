@@ -2138,8 +2138,13 @@ mod tests {
         };
         assembly.definitions[0].appearance = Some(source_appearance);
 
-        let reviewed = preview(&project, &import, &assembly, &decision(ReconciliationTarget::AddAsNew))
-            .expect("explicit Add should be planned");
+        let reviewed = preview(
+            &project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::AddAsNew),
+        )
+        .expect("explicit Add should be planned");
         assert!(matches!(
             reviewed.entries[0].disposition,
             ReconciliationDisposition::Planned(ReconciliationAction::AddComponent { .. })
@@ -2156,7 +2161,10 @@ mod tests {
             .find(|component| result.added_component_ids.contains(&component.id))
             .expect("newly added source component");
         assert_eq!(added.appearance, Some(source_appearance));
-        assert_eq!(added.geometry_asset_id, Some(session.document().geometry_assets[0].id));
+        assert_eq!(
+            added.geometry_asset_id,
+            Some(session.document().geometry_assets[0].id)
+        );
     }
 
     #[test]
@@ -2177,7 +2185,9 @@ mod tests {
             &project,
             &import,
             &assembly,
-            &decision(ReconciliationTarget::ExistingComponent(project.components[0].id)),
+            &decision(ReconciliationTarget::ExistingComponent(
+                project.components[0].id,
+            )),
         )
         .expect("changed geometry should be reviewed as replacement");
         assert!(matches!(
