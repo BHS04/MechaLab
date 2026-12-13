@@ -1104,6 +1104,19 @@ mod tests {
                 .iter()
                 .all(|impact| impact.proposed_report.is_compatible())
         );
+        let dependent_impact = proposal
+            .affected_joint_impacts
+            .iter()
+            .find(|impact| impact.joint_id == dependent_joint.id)
+            .expect("dependent joint impact should be included");
+        assert!(!dependent_impact.original_report.is_compatible());
+        assert!(
+            dependent_impact
+                .original_report
+                .violations
+                .contains(&mecha_kinematics::MatingFrameViolation::TranslationResidual)
+        );
+        assert!(dependent_impact.proposed_report.is_compatible());
         assert!(proposal.proposed_report.is_compatible());
     }
 
