@@ -2219,20 +2219,28 @@ pub fn recover_import_transactions(
 ) -> Result<Vec<ImportTransactionRecord>, ProjectError> {
     let _lock = ProjectWriteLock::acquire(manifest_path)?;
     recover_project_transactions_locked(manifest_path)?;
-    let referenced: HashSet<String> = match load_manifest_without_recovery(manifest_path) {
-        Ok(project) => project_object_references(&project)
+    let referenced: HashSet<String> = if manifest_sha256_if_present(manifest_path)?.is_some() {
+        project_object_references(&load_manifest_without_recovery(manifest_path)?)
             .into_iter()
             .map(|object| object.sha256)
-            .collect(),
-        Err(error) if matches!(error, ProjectError::Io { .. }) => HashSet::new(),
-        Err(error) => return Err(error),
+            .collect()
+    } else {
+        HashSet::new()
     };
     let records = read_import_transactions_locked(manifest_path)?;
     let mut recovered = Vec::with_capacity(records.len());
     for (path, mut record) in records {
-        let has_source_snapshot =
-            verify_object(&asset_store_path(manifest_path), &record.source_sha256, record.source_byte_length)
-                .is_ok();
+        let has_source_snapshot = match read_verified_object(
+            &asset_store_path(manifest_path),
+            &record.source_sha256,
+            record.source_byte_length,
+        ) {
+            Ok(_) => true,
+            Err(ProjectError::MissingAssetObject(_)
+                | ProjectError::AssetHashMismatch { .. }
+                | ProjectError::InvalidProject(_)) => false,
+            Err(error) => return Err(error),
+        };
         let next_stage = if record.stage == ImportTransactionStage::AppliedUnsaved
             && referenced.contains(&record.source_sha256)
             && has_source_snapshot
