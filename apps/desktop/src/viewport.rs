@@ -397,7 +397,7 @@ pub fn draw(
         rect.left_top() + Vec2::new(12.0, 10.0),
         Align2::LEFT_TOP,
         format!(
-            "{} components · {} / {} triangles · {} mesh(s) pending",
+            "{} components · {} / {} source triangles shown · {} mesh asset(s) unavailable",
             project.components.len(),
             triangles.len(),
             source_triangle_count,
