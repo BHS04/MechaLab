@@ -1214,6 +1214,13 @@ impl MechaLabApp {
     }
 
     fn start_open_worker(&mut self, path: PathBuf) {
+        let path = match normalize_project_path(path) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = format!("Could not open project: {error}");
+                return;
+            }
+        };
         let display_path = path.display().to_string();
         let task_tx = self.task_tx.clone();
 
