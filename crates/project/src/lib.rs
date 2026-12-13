@@ -1009,7 +1009,10 @@ fn project_object_references(project: &ProjectDocument) -> Vec<JournalObject> {
         .collect()
 }
 
-fn validate_journal(journal_path: &Path, journal: &SaveTransactionJournal) -> Result<(), ProjectError> {
+fn validate_journal(
+    journal_path: &Path,
+    journal: &SaveTransactionJournal,
+) -> Result<(), ProjectError> {
     if journal.schema_version != 1
         || !is_sha256(&journal.target_manifest_sha256)
         || journal
@@ -1022,10 +1025,21 @@ fn validate_journal(journal_path: &Path, journal: &SaveTransactionJournal) -> Re
             journal_path.display()
         )));
     }
+
     let expected_name = format!("{}.json", journal.transaction_id);
     if journal_path.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str()) {
         return Err(ProjectError::InvalidProject(format!(
             "save transaction journal {} has a mismatched transaction ID",
+            journal_path.display()
+        )));
+    }
+
+    let temp_prefix = format!(".{}.", journal.manifest_file_name);
+    if !journal.manifest_temp_file_name.starts_with(&temp_prefix)
+        || !journal.manifest_temp_file_name.ends_with(".tmp")
+    {
+        return Err(ProjectError::InvalidProject(format!(
+            "save transaction journal {} contains an unexpected temporary manifest name",
             journal_path.display()
         )));
     }
@@ -1043,28 +1057,35 @@ fn validate_journal(journal_path: &Path, journal: &SaveTransactionJournal) -> Re
             )));
         }
     }
-    let mut digests = HashSet::new();
-    for object in journal.protected_objects.iter().chain(&journal.created_objects) {
+
+    let mut protected = HashMap::<&str, u64>::new();
+    for object in &journal.protected_objects {
         if !is_sha256(&object.sha256)
-            || !digests.insert((object.sha256.as_str(), object.byte_length))
+            || protected
+                .insert(object.sha256.as_str(), object.byte_length)
+                .is_some()
         {
             return Err(ProjectError::InvalidProject(format!(
-                "save transaction journal {} contains invalid or duplicate object metadata",
+                "save transaction journal {} contains invalid or duplicate protected objects",
                 journal_path.display()
             )));
         }
     }
-    if journal.created_objects.iter().any(|created| {
-        !journal.protected_objects.iter().any(|target| target == created)
-    }) {
-        return Err(ProjectError::InvalidProject(format!(
-            "save transaction journal {} marks an object as created that is not in its target manifest",
-            journal_path.display()
-        )));
+
+    let mut created = HashSet::new();
+    for object in &journal.created_objects {
+        if !is_sha256(&object.sha256)
+            || !created.insert(object.sha256.as_str())
+            || protected.get(object.sha256.as_str()) != Some(&object.byte_length)
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "save transaction journal {} contains invalid created-object metadata",
+                journal_path.display()
+            )));
+        }
     }
     Ok(())
 }
-
 fn read_transaction_journals(
     manifest_path: &Path,
 ) -> Result<Vec<(PathBuf, SaveTransactionJournal)>, ProjectError> {
