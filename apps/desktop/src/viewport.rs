@@ -30,6 +30,8 @@ pub struct ViewportMesh {
     triangles: Vec<ViewportTriangle>,
     source_triangle_count: usize,
     display_lod_stride: usize,
+    local_bounds_min: [f64; 3],
+    local_bounds_max: [f64; 3],
 }
 
 impl ViewportMesh {
@@ -107,6 +109,8 @@ impl ViewportMesh {
         let sampled_triangle_count = source_triangle_count.div_ceil(sampling_stride);
         let default_color = srgba_color([0.72, 0.76, 0.82, 1.0]);
         let mut triangles = Vec::with_capacity(sampled_triangle_count);
+        let mut local_bounds_min = [f64::INFINITY; 3];
+        let mut local_bounds_max = [f64::NEG_INFINITY; 3];
         let mut appearance_index = 0usize;
 
         for triangle_index in (0..source_triangle_count).step_by(sampling_stride) {
@@ -151,6 +155,10 @@ impl ViewportMesh {
                         return Err("mesh contains a non-finite vertex".to_owned());
                     }
                     *coordinate = value;
+                    local_bounds_min[axis] =
+                        local_bounds_min[axis].min(f64::from(value));
+                    local_bounds_max[axis] =
+                        local_bounds_max[axis].max(f64::from(value));
                 }
             }
             triangles.push(ViewportTriangle {
@@ -165,6 +173,8 @@ impl ViewportMesh {
             triangles,
             source_triangle_count,
             display_lod_stride: sampling_stride,
+            local_bounds_min,
+            local_bounds_max,
         })
     }
 
@@ -474,6 +484,15 @@ fn draw_internal(
                 continue;
             };
 
+            let camera_bounds = if retain_cpu_triangles {
+                None
+            } else {
+                component_camera_bounds(mesh, component, &component_map, basis)
+            };
+            if !retain_cpu_triangles && camera_bounds.is_none() {
+                continue;
+            }
+
             let mesh_key = GpuMeshKey {
                 mesh_sha256: asset.mesh_sha256.clone(),
                 face_appearance_sha256: mesh.face_appearance_sha256.clone(),
@@ -501,6 +520,16 @@ fn draw_internal(
             });
             gpu_triangle_count = gpu_triangle_count.saturating_add(mesh.triangle_count());
             gpu_triangle_budget -= mesh.triangle_count();
+
+            if let Some((local_min, local_max, depth_min, depth_max)) = camera_bounds {
+                for axis in 0..2 {
+                    bounds_min[axis] = bounds_min[axis].min(local_min[axis]);
+                    bounds_max[axis] = bounds_max[axis].max(local_max[axis]);
+                }
+                bounds_depth_min = bounds_depth_min.min(depth_min);
+                bounds_depth_max = bounds_depth_max.max(depth_max);
+                continue;
+            }
         }
 
         if remaining_budget == 0 {
@@ -1000,6 +1029,44 @@ fn component_world_matrices(
     Some((to_f32(model)?, to_f32(normal)?))
 }
 
+fn component_camera_bounds(
+    mesh: &ViewportMesh,
+    component: &Component,
+    components: &HashMap<Uuid, &Component>,
+    basis: CameraBasis,
+) -> Option<([f64; 2], [f64; 2], f64, f64)> {
+    if mesh
+        .local_bounds_min
+        .iter()
+        .chain(mesh.local_bounds_max.iter())
+        .any(|value| !value.is_finite())
+    {
+        return None;
+    }
+
+    let mut bounds_min = [f64::INFINITY; 2];
+    let mut bounds_max = [f64::NEG_INFINITY; 2];
+    let mut depth_min = f64::INFINITY;
+    let mut depth_max = f64::NEG_INFINITY;
+
+    for x in [mesh.local_bounds_min[0], mesh.local_bounds_max[0]] {
+        for y in [mesh.local_bounds_min[1], mesh.local_bounds_max[1]] {
+            for z in [mesh.local_bounds_min[2], mesh.local_bounds_max[2]] {
+                let world = component_world_point(component, components, [x, y, z])?;
+                let view = project_camera_point(world, basis);
+                bounds_min[0] = bounds_min[0].min(view[0]);
+                bounds_min[1] = bounds_min[1].min(view[1]);
+                bounds_max[0] = bounds_max[0].max(view[0]);
+                bounds_max[1] = bounds_max[1].max(view[1]);
+                depth_min = depth_min.min(view[2]);
+                depth_max = depth_max.max(view[2]);
+            }
+        }
+    }
+
+    Some((bounds_min, bounds_max, depth_min, depth_max))
+}
+
 fn component_world_triangle(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
@@ -1307,6 +1374,8 @@ mod tests {
             }],
             source_triangle_count: 1,
             display_lod_stride: 1,
+            local_bounds_min: [0.0, 0.0, 0.0],
+            local_bounds_max: [1.0, 1.0, 0.0],
         };
 
         let key = GpuMeshKey {
@@ -1374,6 +1443,63 @@ mod tests {
         };
         let components = HashMap::from([(component.id, &component)]);
         assert!(component_world_matrices(&component, &components).is_none());
+    }
+
+    #[test]
+    fn component_camera_bounds_transforms_cached_local_aabb_corners() {
+        let parent = Component::assembly(
+            "Scaled parent",
+            Transform {
+                position_m: [2.0, -1.0, 3.0],
+                scale: [2.0, 3.0, 4.0],
+                ..Transform::identity()
+            },
+        );
+        let child = Component {
+            parent_component_id: Some(parent.id),
+            transform: Transform {
+                position_m: [1.0, 2.0, 3.0],
+                ..Transform::identity()
+            },
+            ..Component::placeholder("Nested child")
+        };
+        let components = HashMap::from([(parent.id, &parent), (child.id, &child)]);
+        let mesh = ViewportMesh {
+            source_sha256: "a".repeat(64),
+            face_appearance_sha256: "b".repeat(64),
+            triangles: Vec::new(),
+            source_triangle_count: 0,
+            display_lod_stride: 1,
+            local_bounds_min: [0.0, 0.0, 0.0],
+            local_bounds_max: [1.0, 1.0, 1.0],
+        };
+        let basis = camera_basis(&ViewportCamera::default());
+        let (minimum, maximum, depth_min, depth_max) =
+            component_camera_bounds(&mesh, &child, &components, basis)
+                .expect("valid transformed local bounds");
+
+        assert!(minimum[0].is_finite() && minimum[1].is_finite());
+        assert!(maximum[0].is_finite() && maximum[1].is_finite());
+        assert!(depth_min.is_finite() && depth_max.is_finite());
+        assert!(minimum[0] < maximum[0]);
+        assert!(minimum[1] < maximum[1]);
+        assert!(depth_min < depth_max);
+
+        for x in [0.0, 1.0] {
+            for y in [0.0, 1.0] {
+                for z in [0.0, 1.0] {
+                    let world = component_world_point(&child, &components, [x, y, z])
+                        .expect("finite world-space corner");
+                    let view = project_camera_point(world, basis);
+                    assert!(view[0] >= minimum[0] - 1.0e-9);
+                    assert!(view[0] <= maximum[0] + 1.0e-9);
+                    assert!(view[1] >= minimum[1] - 1.0e-9);
+                    assert!(view[1] <= maximum[1] + 1.0e-9);
+                    assert!(view[2] >= depth_min - 1.0e-9);
+                    assert!(view[2] <= depth_max + 1.0e-9);
+                }
+            }
+        }
     }
 
     #[test]
