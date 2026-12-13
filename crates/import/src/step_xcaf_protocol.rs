@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
 const MAGIC: &[u8; 8] = b"MLXCAF01";
-const PROTOCOL_VERSION: u32 = 3;
+const PROTOCOL_VERSION: u32 = 4;
 const MESH_MAGIC: &[u8; 8] = b"MLMESH01";
 const MESH_HEADER_BYTES: usize = 24;
 
@@ -184,6 +184,17 @@ pub struct StepXcafGeometryRecord {
     pub vertex_count: u64,
     pub index_count: u64,
     pub payload_byte_length: u64,
+    #[serde(default)]
+    pub face_appearances: Vec<StepXcafFaceAppearance>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepXcafFaceAppearance {
+    pub source_id: String,
+    pub first_index: u64,
+    pub index_count: u64,
+    pub base_color_srgba: [f32; 4],
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
@@ -1297,12 +1308,23 @@ pub fn import_step_xcaf_bundle(
             }
             convert_mesh_payload_to_meters(&mut payload, scale, record_id)?;
             let part_index = parts.len();
+            let face_appearances = record
+                .face_appearances
+                .iter()
+                .map(|face| mecha_domain::GeometryFaceAppearance {
+                    source_id: face.source_id.clone(),
+                    first_index: face.first_index,
+                    index_count: face.index_count,
+                    base_color_srgba: face.base_color_srgba,
+                })
+                .collect();
             parts.push(ImportedPart {
                 name: definition.name.clone(),
                 transform: Transform::identity(),
                 mesh_bytes: payload,
                 vertex_count: record.vertex_count,
                 index_count: record.index_count,
+                face_appearances,
                 warnings: part_warnings,
             });
             part_by_record.insert(record_id.to_owned(), part_index);
@@ -1835,6 +1857,30 @@ fn validate_geometry_mappings(
                 record.definition_id.clone(),
             ));
         }
+
+        let mut face_ids = HashSet::with_capacity(record.face_appearances.len());
+        let mut previous_end = 0_u64;
+        for face in &record.face_appearances {
+            let end = face.first_index.checked_add(face.index_count);
+            if face.source_id.trim().is_empty()
+                || face.source_id.len() > limits.max_record_id_bytes
+                || !face_ids.insert(face.source_id.as_str())
+                || face.index_count == 0
+                || !face.first_index.is_multiple_of(3)
+                || !face.index_count.is_multiple_of(3)
+                || face.first_index < previous_end
+                || end.is_none_or(|value| value > record.index_count)
+                || face
+                    .base_color_srgba
+                    .iter()
+                    .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
+            {
+                return Err(StepXcafProtocolError::InvalidField(
+                    "geometry face appearance range/color",
+                ));
+            }
+            previous_end = end.expect("validated face appearance end");
+        }
     }
     for definition in &manifest.definitions {
         if let Some(record_id) = definition.geometry_record_id.as_deref() {
@@ -1991,7 +2037,7 @@ mod tests {
         };
         format!(
             r#"{{
-                "protocol_version":3,
+                "protocol_version":4,
                 "source_format":"{source_format}",
                 "source_document_sha256":"{source_sha256}",
                 "backend":{{"occt_version":"7.8.1","helper_version":"mechalab-xcaf-2"}},
@@ -2009,7 +2055,7 @@ mod tests {
                     {{"source_id":"gear-right","definition_id":"gear-def","parent_occurrence_id":"root-occ","name":"Gear right","transform_local_to_parent":[[1.0,0.0,0.0,-10.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]],"placement_status":"resolved"}}
                 ],
                 "diagnostics":[],
-                "geometry_records":[{{"record_id":"mesh-gear","definition_id":"gear-def","mesh_encoding":"MLMESH01","vertex_count":3,"index_count":3,"payload_byte_length":{payload_length}}}]
+                "geometry_records":[{{"record_id":"mesh-gear","definition_id":"gear-def","mesh_encoding":"MLMESH01","vertex_count":3,"index_count":3,"payload_byte_length":{payload_length},"face_appearances":[{{"source_id":"face:1","first_index":0,"index_count":3,"base_color_srgba":[1.0,0.0,0.0,1.0]}}]}}]
             }}"#
         )
         .into_bytes()
