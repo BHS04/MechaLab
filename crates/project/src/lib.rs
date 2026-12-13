@@ -120,7 +120,6 @@ pub struct ImportTransactionRecord {
     pub detail: Option<String>,
 }
 
-
 /// A project save journal is written and synced before any sidecar object is
 /// published. The target reference set protects pre-existing objects during
 /// recovery; created_objects allows safe rollback of objects created by this
