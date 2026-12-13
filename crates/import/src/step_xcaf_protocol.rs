@@ -2377,8 +2377,7 @@ mod tests {
     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
     #[test]
     fn bundled_native_helper_imports_external_mayo_iges_fixture_with_source_units() {
-        const SOURCE_BYTES: &[u8] =
-            include_bytes!("../tests/fixtures/iges/mayo_cube.iges");
+        const SOURCE_BYTES: &[u8] = include_bytes!("../tests/fixtures/iges/mayo_cube.iges");
         let placeholder = temporary_source(SOURCE_BYTES);
         let source = placeholder.with_extension("iges");
         std::fs::rename(&placeholder, &source).expect("rename external IGES fixture");
@@ -2404,7 +2403,10 @@ mod tests {
             "the original IGES global-section millimeter units must be retained: {:?}",
             import.source_file_length_units
         );
-        assert!(!import.parts.is_empty(), "external IGES must produce mesh geometry");
+        assert!(
+            !import.parts.is_empty(),
+            "external IGES must produce mesh geometry"
+        );
         assert!(
             import.parts.iter().all(|part| {
                 part.vertex_count > 0
@@ -2428,8 +2430,8 @@ mod tests {
         // second time after OCCT's document-unit normalization.
         let mut maximum_coordinate_m = 0.0_f32;
         for part in &import.parts {
-            let (positions, _) = decode_mesh_payload(&part.mesh_bytes)
-                .expect("adapted IGES mesh must decode");
+            let (positions, _) =
+                decode_mesh_payload(&part.mesh_bytes).expect("adapted IGES mesh must decode");
             for point in positions {
                 maximum_coordinate_m = maximum_coordinate_m
                     .max(point[0].abs())
