@@ -587,6 +587,335 @@ fn import_file_geometry_only(
     })
 }
 
+fn gltf_transform_to_mecha(
+    node: &gltf::Node<'_>,
+) -> Result<Transform, ImportError> {
+    let (translation, rotation, scale) = node.transform().decomposed();
+    if translation
+        .iter()
+        .chain(rotation.iter())
+        .chain(scale.iter())
+        .any(|value| !value.is_finite())
+        || scale.iter().any(|value| *value <= 0.0)
+    {
+        return Err(ImportError::InvalidModel(format!(
+            "glTF node {} has a non-finite transform or non-positive scale",
+            node.index()
+        )));
+    }
+
+    let half_sqrt = std::f32::consts::FRAC_1_SQRT_2;
+    let basis = [half_sqrt, 0.0, 0.0, half_sqrt];
+    let basis_inverse = [-half_sqrt, 0.0, 0.0, half_sqrt];
+    let multiply_quaternions = |a: [f32; 4], b: [f32; 4]| {
+        let [ax, ay, az, aw] = a;
+        let [bx, by, bz, bw] = b;
+        [
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz,
+        ]
+    };
+    let converted_rotation = multiply_quaternions(
+        multiply_quaternions(basis, rotation),
+        basis_inverse,
+    );
+    let norm_squared = converted_rotation.iter().map(|value| value * value).sum::<f32>();
+    if !norm_squared.is_finite() || norm_squared <= f32::EPSILON {
+        return Err(ImportError::InvalidModel(format!(
+            "glTF node {} has an invalid rotation quaternion",
+            node.index()
+        )));
+    }
+    let inverse_norm = norm_squared.sqrt().recip();
+
+    Ok(Transform {
+        position_m: [
+            f64::from(translation[0]),
+            f64::from(-translation[2]),
+            f64::from(translation[1]),
+        ],
+        rotation_xyzw: converted_rotation.map(|value| f64::from(value * inverse_norm)),
+        // The Y-up to Z-up basis change exchanges the Y and Z scale axes.
+        scale: [
+            f64::from(scale[0]),
+            f64::from(scale[2]),
+            f64::from(scale[1]),
+        ],
+    })
+}
+
+fn load_gltf_mesh_definition(
+    mesh: gltf::Mesh<'_>,
+    buffers: &[gltf::buffer::Data],
+    parts: &mut Vec<ImportedPart>,
+    warnings: &mut Vec<String>,
+) -> Result<Option<usize>, ImportError> {
+    let mut merged_positions = Vec::new();
+    let mut merged_indices = Vec::new();
+    let mut primitive_count = 0_usize;
+
+    for (primitive_index, primitive) in mesh.primitives().enumerate() {
+        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
+        let Some(position_iter) = reader.read_positions() else {
+            warnings.push(format!(
+                "glTF mesh {} primitive {} has no positions and was skipped.",
+                mesh.index(),
+                primitive_index
+            ));
+            continue;
+        };
+        let positions: Vec<[f32; 3]> = position_iter.collect();
+        let raw_indices: Vec<u32> = reader
+            .read_indices()
+            .map(|indices| indices.into_u32().collect())
+            .unwrap_or_else(|| (0..positions.len() as u32).collect());
+        let Some(indices) = triangle_indices(primitive.mode(), &raw_indices) else {
+            warnings.push(format!(
+                "glTF mesh {} primitive {} is not triangle geometry and was skipped.",
+                mesh.index(),
+                primitive_index
+            ));
+            continue;
+        };
+        if indices.iter().any(|index| *index as usize >= positions.len()) {
+            return Err(ImportError::InvalidModel(format!(
+                "glTF mesh {} primitive {} contains an out-of-range index",
+                mesh.index(),
+                primitive_index
+            )));
+        }
+        let offset = u32::try_from(merged_positions.len())
+            .map_err(|_| ImportError::MeshTooLarge)?;
+        let next_vertices = merged_positions
+            .len()
+            .checked_add(positions.len())
+            .ok_or(ImportError::MeshTooLarge)?;
+        let next_indices = merged_indices
+            .len()
+            .checked_add(indices.len())
+            .ok_or(ImportError::MeshTooLarge)?;
+        if next_vertices > MAX_MESH_VERTICES || next_indices > MAX_MESH_INDICES {
+            return Err(ImportError::MeshTooLarge);
+        }
+        merged_positions.extend(positions);
+        merged_indices.extend(indices.into_iter().map(|index| index + offset));
+        primitive_count += 1;
+    }
+
+    if merged_positions.is_empty() || merged_indices.is_empty() {
+        warnings.push(format!(
+            "glTF mesh {} has no supported triangle primitives.",
+            mesh.index()
+        ));
+        return Ok(None);
+    }
+
+    let name = mesh
+        .name()
+        .map(str::to_owned)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| format!("glTF mesh {}", mesh.index()));
+    let mut part_warnings = vec![
+        "glTF mesh materials, textures, skins, morph targets, and animations are not preserved in this import slice.".to_owned(),
+    ];
+    if primitive_count > 1 {
+        part_warnings.push(format!(
+            "The {} triangle primitives of this glTF mesh were merged into one reusable geometry asset; per-primitive material assignments are not preserved.",
+            primitive_count
+        ));
+    }
+    let part = make_part(
+        name,
+        merged_positions,
+        merged_indices,
+        1.0,
+        UpAxis::Y,
+        part_warnings,
+    )?;
+    let part_index = parts.len();
+    parts.push(part);
+    Ok(Some(part_index))
+}
+
+fn append_gltf_node_occurrences(
+    node: gltf::Node<'_>,
+    parent_occurrence_id: Option<&str>,
+    parent_path: &str,
+    mesh_definition_ids: &HashMap<usize, String>,
+    assembly: &mut ImportedAssembly,
+) -> Result<(), ImportError> {
+    let definition_id = format!("gltf-node-definition:{}", node.index());
+    let local_path_segment = format!("node:{}", node.index());
+    let occurrence_id = if parent_path.is_empty() {
+        local_path_segment
+    } else {
+        format!("{parent_path}/{local_path_segment}")
+    };
+    let name = node
+        .name()
+        .map(str::to_owned)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| format!("glTF node {}", node.index()));
+
+    assembly.definitions.push(ImportedDefinition {
+        source_id: definition_id.clone(),
+        name: name.clone(),
+        kind: ImportedDefinitionKind::Assembly,
+        geometry_part_index: None,
+        appearance: None,
+        cylindrical_features: Vec::new(),
+    });
+    assembly.occurrences.push(ImportedOccurrence {
+        source_id: occurrence_id.clone(),
+        definition_id,
+        name: name.clone(),
+        parent_occurrence_id: parent_occurrence_id.map(str::to_owned),
+        transform: gltf_transform_to_mecha(&node)?,
+    });
+
+    if let Some(mesh) = node.mesh() {
+        let mesh_definition_id = mesh_definition_ids
+            .get(&mesh.index())
+            .ok_or_else(|| ImportError::InvalidModel(format!(
+                "glTF node {} references missing mesh definition {}",
+                node.index(),
+                mesh.index()
+            )))?;
+        let mesh_name = mesh
+            .name()
+            .map(str::to_owned)
+            .filter(|mesh_name| !mesh_name.trim().is_empty())
+            .unwrap_or_else(|| format!("glTF mesh {}", mesh.index()));
+        assembly.occurrences.push(ImportedOccurrence {
+            source_id: format!("{occurrence_id}/mesh:{}", mesh.index()),
+            definition_id: mesh_definition_id.clone(),
+            name: format!("{name} — {mesh_name}"),
+            parent_occurrence_id: Some(occurrence_id.clone()),
+            transform: Transform::identity(),
+        });
+    }
+
+    for child in node.children() {
+        append_gltf_node_occurrences(
+            child,
+            Some(&occurrence_id),
+            &occurrence_id,
+            mesh_definition_ids,
+            assembly,
+        )?;
+    }
+    Ok(())
+}
+
+fn load_gltf_with_assembly(
+    path: &Path,
+    source_sha256: &str,
+) -> Result<(Vec<ImportedPart>, Vec<String>, ImportedAssembly), ImportError> {
+    validate_gltf_external_resources(path)?;
+    let (document, buffers, _images) =
+        gltf::import(path).map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+    let scene = document
+        .default_scene()
+        .or_else(|| document.scenes().next())
+        .ok_or_else(|| ImportError::InvalidModel("glTF document has no scene".to_owned()))?;
+
+    let mut parts = Vec::new();
+    let mut warnings = vec![
+        "glTF scene hierarchy, reusable mesh definitions, and local node transforms are preserved. Materials/textures, skins, morph targets, and animations are not imported in this slice.".to_owned(),
+    ];
+    let mut assembly = ImportedAssembly {
+        source_document_id: Some(format!("gltf:{source_sha256}")),
+        definitions: Vec::new(),
+        occurrences: Vec::new(),
+    };
+    let mut mesh_definition_ids = HashMap::new();
+
+    for mesh in document.meshes() {
+        let definition_id = format!("gltf-mesh-definition:{}", mesh.index());
+        let geometry_part_index =
+            load_gltf_mesh_definition(mesh.clone(), &buffers, &mut parts, &mut warnings)?;
+        let name = mesh
+            .name()
+            .map(str::to_owned)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| format!("glTF mesh {}", mesh.index()));
+        assembly.definitions.push(ImportedDefinition {
+            source_id: definition_id.clone(),
+            name,
+            kind: ImportedDefinitionKind::Part,
+            geometry_part_index,
+            appearance: None,
+            cylindrical_features: Vec::new(),
+        });
+        mesh_definition_ids.insert(mesh.index(), definition_id);
+    }
+
+    for root in scene.nodes() {
+        append_gltf_node_occurrences(
+            root,
+            None,
+            "",
+            &mesh_definition_ids,
+            &mut assembly,
+        )?;
+    }
+
+    if parts.is_empty() {
+        return Err(ImportError::NoGeometry);
+    }
+    assembly
+        .validate(parts.len())
+        .map_err(|error| ImportError::InvalidModel(error.to_string()))?;
+    Ok((parts, warnings, assembly))
+}
+
+fn import_gltf_file_with_assembly(
+    path: &Path,
+    extension: &str,
+) -> Result<(ImportResult, Option<ImportedAssembly>), ImportError> {
+    let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
+    if !metadata.is_file() {
+        return Err(ImportError::InvalidModel(
+            "glTF import source is not a regular file".to_owned(),
+        ));
+    }
+    if metadata.len() > MAX_SOURCE_BYTES {
+        return Err(ImportError::SourceTooLarge {
+            limit: MAX_SOURCE_BYTES,
+        });
+    }
+    let source_bytes = fs::read(path).map_err(|source| io_error(path, source))?;
+    if source_bytes.is_empty() {
+        return Err(ImportError::InvalidModel(
+            "glTF import source is empty".to_owned(),
+        ));
+    }
+    let source_sha256 = sha256_hex(&source_bytes);
+    let (parts, warnings, assembly) = load_gltf_with_assembly(path, &source_sha256)?;
+    let format = if extension == "glb" {
+        GeometryFormat::Glb
+    } else {
+        GeometryFormat::Gltf
+    };
+    Ok((
+        ImportResult {
+            format,
+            source_bytes,
+            source_sha256,
+            source_unit: LengthUnit::Meter,
+            source_file_length_units: Vec::new(),
+            source_up_axis: UpAxis::Y,
+            importer: "mecha-gltf-scene".to_owned(),
+            importer_version: IMPORTER_VERSION.to_owned(),
+            warnings,
+            parts,
+        },
+        Some(assembly),
+    ))
+}
+
 /// Import a supported file and return its normalized geometry.
 ///
 /// This compatibility API projects the result of the assembly-aware
