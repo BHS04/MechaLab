@@ -217,8 +217,7 @@ pub fn suggest_coaxial_joint_candidates(
     let mut best = BinaryHeap::with_capacity(limits.max_candidates.min(pair_count));
     for (index_a, a) in ordered.iter().enumerate() {
         for b in ordered.iter().skip(index_a + 1) {
-            if a.component_id == b.component_id
-            {
+            if a.component_id == b.component_id {
                 continue;
             }
             if let Some(suggestion) = compare_features(a, b, tolerance) {
@@ -502,7 +501,7 @@ mod tests {
     fn suggests_coaxial_cylindrical_alignment_without_guessing_joint_kind() {
         let features = [
             feature(
-            owner(1, "occurrence-a"),
+                owner(1, "occurrence-a"),
                 "definition-a",
                 "cylinder-1",
                 [0.0, 0.0, 0.0],
@@ -511,7 +510,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-            owner(2, "occurrence-b"),
+                owner(2, "occurrence-b"),
                 "definition-b",
                 "cylinder-2",
                 [0.00002, 0.0, 0.005],
@@ -548,7 +547,7 @@ mod tests {
     fn ignores_features_on_the_same_occurrence_and_preserves_reused_definitions() {
         let features = [
             feature(
-            owner(3, "same-instance"),
+                owner(3, "same-instance"),
                 "shared-part",
                 "bore-a",
                 [0.0; 3],
@@ -557,7 +556,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-            owner(3, "same-instance"),
+                owner(3, "same-instance"),
                 "shared-part",
                 "bore-b",
                 [0.0; 3],
@@ -566,7 +565,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-            owner(4, "second-instance"),
+                owner(4, "second-instance"),
                 "shared-part",
                 "bore-a",
                 [0.0; 3],
@@ -605,7 +604,7 @@ mod tests {
         );
         let cases = [
             feature(
-            owner(6, "b"),
+                owner(6, "b"),
                 "db",
                 "angle",
                 [0.0; 3],
@@ -614,7 +613,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-            owner(6, "b"),
+                owner(6, "b"),
                 "db",
                 "offset",
                 [0.001; 3],
@@ -623,7 +622,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-            owner(6, "b"),
+                owner(6, "b"),
                 "db",
                 "radius",
                 [0.0; 3],
@@ -632,7 +631,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-            owner(6, "b"),
+                owner(6, "b"),
                 "db",
                 "no-overlap",
                 [0.0; 3],
@@ -674,10 +673,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(suggestions.len(), 1);
-        assert_ne!(
-            suggestions[0].component_a_id,
-            suggestions[0].component_b_id
-        );
+        assert_ne!(suggestions[0].component_a_id, suggestions[0].component_b_id);
         assert_eq!(
             suggestions[0].source_asset_sha256_a,
             suggestions[0].source_asset_sha256_b
@@ -741,7 +737,7 @@ mod tests {
     fn candidate_limit_keeps_the_best_ranked_results_without_unbounded_storage() {
         let features = [
             feature(
-            owner(5, "a"),
+                owner(5, "a"),
                 "da",
                 "fa",
                 [0.0; 3],
@@ -750,7 +746,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-            owner(6, "b"),
+                owner(6, "b"),
                 "db",
                 "fb",
                 [0.00005, 0.0, 0.0],
@@ -759,7 +755,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-            owner(7, "c"),
+                owner(7, "c"),
                 "dc",
                 "fc",
                 [0.0; 3],
@@ -817,7 +813,7 @@ mod tests {
         );
         let features = [
             feature(
-            owner(5, "a"),
+                owner(5, "a"),
                 "da",
                 "fa",
                 [0.0; 3],
@@ -826,7 +822,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-            owner(6, "b"),
+                owner(6, "b"),
                 "db",
                 "fb",
                 [0.0; 3],
@@ -835,7 +831,7 @@ mod tests {
                 [0.0, 0.02],
             ),
             feature(
-            owner(7, "c"),
+                owner(7, "c"),
                 "dc",
                 "fc",
                 [0.0; 3],
