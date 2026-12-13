@@ -74,6 +74,7 @@ pub enum ProjectKinematicsError {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatingFrameCorrectionProposal {
     pub project_revision: u64,
+    pub tolerance: MatingFrameTolerance,
     pub joint_id: Uuid,
     pub joint_name: String,
     pub stationary_body_id: Uuid,
@@ -303,6 +304,7 @@ pub fn preview_mating_frame_correction(
 
     Ok(MatingFrameCorrectionProposal {
         project_revision,
+        tolerance,
         joint_id,
         joint_name: joint.name.clone(),
         stationary_body_id: stationary_body.id,
