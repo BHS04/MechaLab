@@ -17,6 +17,8 @@ authors = ["MechaLab Contributors"]
 [workspace.dependencies]
 eframe = "0.38.0"
 gltf = { version = "1.4", features = ["import"] }
+roxmltree = "0.20"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
 cc = "1.2"
 libc = "0.2"
 rfd = "0.18.0"
