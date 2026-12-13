@@ -2280,6 +2280,19 @@ pub fn recover_import_transactions(
     Ok(recovered)
 }
 
+/// List import transaction records without changing their lifecycle state.
+/// Use this for UI refreshes; call `recover_import_transactions` when opening a
+/// project after a process restart.
+pub fn list_import_transactions(
+    manifest_path: &Path,
+) -> Result<Vec<ImportTransactionRecord>, ProjectError> {
+    let _lock = ProjectWriteLock::acquire(manifest_path)?;
+    Ok(read_import_transactions_locked(manifest_path)?
+        .into_iter()
+        .map(|(_, record)| record)
+        .collect())
+}
+
 /// Remove a transaction record after the user has discarded it or after its
 /// committed source is safely represented by the project manifest. The source
 /// object is left for explicit, hash-verified sidecar collection.
