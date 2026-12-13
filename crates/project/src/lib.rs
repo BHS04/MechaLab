@@ -88,6 +88,39 @@ pub struct AssetCollectionReport {
     pub bytes_removed: u64,
 }
 
+/// Durable lifecycle state for an import parser transaction. This journal is
+/// intentionally separate from the manifest-last project save journal:
+/// parser progress never mutates the active project document.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportTransactionStage {
+    Preparing,
+    Parsing,
+    AwaitingApproval,
+    AppliedUnsaved,
+    Interrupted,
+    Failed,
+    Cancelled,
+    Committed,
+}
+
+/// Public, path-free view of a durable import transaction.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportTransactionRecord {
+    pub schema_version: u32,
+    pub transaction_id: Uuid,
+    /// Basename only; absolute source paths are never persisted.
+    pub source_file_name: String,
+    pub source_sha256: String,
+    pub source_byte_length: u64,
+    pub stage: ImportTransactionStage,
+    pub created_at_unix_ms: u64,
+    pub updated_at_unix_ms: u64,
+    pub detail: Option<String>,
+}
+
+
 /// A project save journal is written and synced before any sidecar object is
 /// published. The target reference set protects pre-existing objects during
 /// recovery; created_objects allows safe rollback of objects created by this
