@@ -75,7 +75,8 @@ Achievements:
 - [x] Implement first standalone planar/spatial nominal mobility analysis with ground-connectivity and invalid-reference diagnostics (initial branch implementation).
 - [x] Implement a planar four-bar position solver returning both assembly branches and closure residual (initial branch implementation).
 - [x] Implement project-aware mating-frame coincidence/axis compatibility checks with residuals, configurable tolerances, nested component-transform composition, and read-only desktop reporting.
-- [ ] Implement previewable mating-frame correction proposals and a bounded general position-constraint solver with Jacobian/rank and singularity handling.
+- [x] Implement read-only single-joint mating-frame correction previews with revision/tolerance binding, grounded-body protection, and before/after reports for every connected joint.
+- [ ] Implement a separate revision-checked, explicitly confirmed correction-apply command; then build a bounded general position-constraint solver with Jacobian/rank and singularity handling.
 - [x] Connect persisted body/joint records to nominal planar/spatial mobility analysis and show connectivity/DOF diagnostics in the Assembly Workbench.
 - [ ] Add a driven-motion timeline, velocity/acceleration analysis, and visualize solved motion in a geometry-backed viewport.
 - [x] Add a standalone desktop Kinematics Workbench for four-bar dimensions, input pose, branch selection, nominal mobility, closure diagnostics, and schematic preview.
