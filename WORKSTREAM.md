@@ -2,7 +2,7 @@
 
 **Branch:** `work/desktop-foundation`  
 **Priority:** P0 — foundational  
-**Current branch head at last review:** `892cc347ef6a5a2973e3ee23ddbba753081f9008`  
+**Current branch head at last review:** `pending verification`  
 **Status:** A substantial desktop/CAD foundation is implemented on this branch. This is not yet a release-ready parametric CAD system. The remaining gates are depth-correct selection, overlays, reference-machine measurements, end-to-end desktop lifecycle validation, and additional transaction/recovery hardening.
 
 ## Mission and boundaries
@@ -35,14 +35,16 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 
 ### Viewport
 - Bounded CPU mesh inspection and WGPU depth-buffered rendering with shared definition-local GPU buffers, nested transforms, face appearance, per-instance overrides, selection highlighting, deterministic LOD, projected-AABB culling, and bounded LRU caching.
-- Current picking is approximate CPU screen-space picking, not depth-correct. Sampled display triangles are not persistent B-rep topology.
+- WGPU component picking uses an on-demand integer ID pass against the scene depth buffer. A single clicked pixel is copied to a small readback buffer and mapped asynchronously; per-frame readback and synchronous device waits are avoided.
+- GPU IDs map back to stable component UUIDs for the exact submitted instance list. Empty-space clicks clear selection; delayed results for components removed from the document are discarded.
+- CPU screen-space component picking remains the fallback when the adapter cannot render the integer ID target, and the non-WGPU viewport remains available. Selection is component/display-mesh level only; sampled display triangles are not persistent B-rep topology.
 
 ## Next implementation priorities
 
-1. **Depth-correct component selection:** add a GPU ID/depth picking path that returns the owning component identity. Keep persistent face/edge/vertex topology selection as a separate contract; never expose sampled triangle indices as CAD topology.
-2. **Viewport overlays:** restore the grid in WGPU mode and add depth-aware edge/wire overlays without corrupting scene depth.
+1. **Viewport overlays:** restore the grid in WGPU mode and add depth-aware edge/wire overlays without corrupting scene depth.
+2. **Reference-machine performance:** measure both hardware-GPU and software/CPU-adapter behavior, including click-pick latency, frame time, first-mesh latency, upload bytes, host/GPU memory, cache hit/eviction behavior, and frame-budget saturation on the documented low-memory Linux machine.
 3. **Numerical transform gates:** add explicit quaternion point-mapping, nested transform composition, inverse, and normal-matrix property tests before further geometry features depend on them.
-4. **Reference-machine performance:** record frame time, first-mesh latency, upload bytes, peak host/GPU memory, cache hit/eviction behavior, and frame-budget saturation on the documented low-memory Linux machine.
+4. **Topology selection contract:** add persistent face/edge/vertex identity only when source topology or a stable derived-topology map exists; never expose sampled triangle indices as CAD topology.
 5. **Lifecycle and crash tests:** add create/save/close/reopen integration coverage, persistent import-parser staging/progress journal, process-kill/power-loss crash injection, and progress/cancellation for large imports.
 6. **CAD fidelity:** validate more externally authored STEP/IGES samples and supported OCCT versions; extend appearance/constraint adapters only with explicit source-format evidence.
 7. **Broader document services:** add query/change-summary contracts and command coverage as geometry, assembly, and simulation operations expand.
