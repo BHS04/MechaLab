@@ -17,7 +17,9 @@ pub use assembly::{
     ImportedDefinitionKind, ImportedOccurrence,
 };
 
-use mecha_domain::{GeometryFormat, LengthUnit, SourceFileLengthUnit, Transform, UpAxis};
+use mecha_domain::{
+    ComponentAppearance, GeometryFormat, LengthUnit, SourceFileLengthUnit, Transform, UpAxis,
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -655,10 +657,14 @@ fn load_gltf_mesh_definition(
     buffers: &[gltf::buffer::Data],
     parts: &mut Vec<ImportedPart>,
     warnings: &mut Vec<String>,
-) -> Result<Option<usize>, ImportError> {
+) -> Result<(Option<usize>, Option<ComponentAppearance>), ImportError> {
     let mut merged_positions = Vec::new();
     let mut merged_indices = Vec::new();
     let mut primitive_count = 0_usize;
+    let mut common_base_color: Option<[f32; 4]> = None;
+    let mut uniform_base_color = true;
+    let mut has_explicit_material = false;
+    let mut has_texture_material = false;
 
     for (primitive_index, primitive) in mesh.primitives().enumerate() {
         let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
@@ -706,6 +712,22 @@ fn load_gltf_mesh_definition(
         if next_vertices > MAX_MESH_VERTICES || next_indices > MAX_MESH_INDICES {
             return Err(ImportError::MeshTooLarge);
         }
+        let material = primitive.material();
+        let material_color = material.pbr_metallic_roughness().base_color_factor();
+        has_explicit_material |= material.index().is_some();
+        has_texture_material |= material
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .is_some();
+        if let Some(existing) = common_base_color {
+            uniform_base_color &= existing
+                .iter()
+                .zip(material_color)
+                .all(|(left, right)| (*left - right).abs() <= 1.0e-6);
+        } else {
+            common_base_color = Some(material_color);
+        }
+
         merged_positions.extend(positions);
         merged_indices.extend(indices.into_iter().map(|index| index + offset));
         primitive_count += 1;
@@ -716,7 +738,7 @@ fn load_gltf_mesh_definition(
             "glTF mesh {} has no supported triangle primitives.",
             mesh.index()
         ));
-        return Ok(None);
+        return Ok((None, None));
     }
 
     let name = mesh
@@ -733,6 +755,21 @@ fn load_gltf_mesh_definition(
             primitive_count
         ));
     }
+    if has_texture_material {
+        part_warnings.push(
+            "This glTF mesh uses a base-color texture; texture images and UV-driven appearance are not preserved.".to_owned(),
+        );
+    }
+    let appearance = if has_explicit_material && uniform_base_color && !has_texture_material {
+        common_base_color.map(|base_color_srgba| ComponentAppearance { base_color_srgba })
+    } else {
+        if has_explicit_material && !uniform_base_color {
+            part_warnings.push(
+                "This glTF mesh has different primitive base colors; a single component appearance cannot represent them, so the colors were omitted.".to_owned(),
+            );
+        }
+        None
+    };
     let part = make_part(
         name,
         merged_positions,
@@ -743,7 +780,7 @@ fn load_gltf_mesh_definition(
     )?;
     let part_index = parts.len();
     parts.push(part);
-    Ok(Some(part_index))
+    Ok((Some(part_index), appearance))
 }
 
 fn append_gltf_node_occurrences(
@@ -871,7 +908,7 @@ fn load_gltf_with_assembly(
 
     for mesh in document.meshes() {
         let definition_id = format!("gltf-mesh-definition:{}", mesh.index());
-        let geometry_part_index =
+        let (geometry_part_index, appearance) =
             load_gltf_mesh_definition(&mesh, &buffers, &mut parts, &mut warnings)?;
         let name = mesh
             .name()
@@ -883,7 +920,7 @@ fn load_gltf_with_assembly(
             name,
             kind: ImportedDefinitionKind::Part,
             geometry_part_index,
-            appearance: None,
+            appearance,
             cylindrical_features: Vec::new(),
         });
         mesh_definition_ids.insert(mesh.index(), definition_id);
@@ -1124,6 +1161,133 @@ mod tests {
         .unwrap();
         assert_eq!(result.format, GeometryFormat::Stl);
         assert_eq!(result.parts[0].index_count, 3);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn gltf_import_preserves_uniform_pbr_base_color_on_reusable_mesh_definition() {
+        let path = temp_file("gltf", b"placeholder");
+        let binary_path = path.with_extension("bin");
+        let binary_name = binary_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("UTF-8 fixture buffer filename");
+        let mut binary = Vec::new();
+        for coordinate in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            binary.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        fs::write(&binary_path, binary).expect("write glTF fixture buffer");
+
+        let model = format!(
+            r#"{{
+  "asset": {{"version": "2.0"}},
+  "scene": 0,
+  "scenes": [{{"nodes": [0]}}],
+  "nodes": [{{"name": "Painted part", "mesh": 0}}],
+  "meshes": [{{"name": "Blue part", "primitives": [
+    {{"attributes": {{"POSITION": 0}}, "material": 0}},
+    {{"attributes": {{"POSITION": 0}}, "material": 1}}
+  ]}}],
+  "materials": [
+    {{"pbrMetallicRoughness": {{"baseColorFactor": [0.2, 0.4, 0.8, 1.0]}}}},
+    {{"pbrMetallicRoughness": {{"baseColorFactor": [0.2, 0.4, 0.8, 1.0]}}}}
+  ],
+  "buffers": [{{"uri": "{binary_name}", "byteLength": 36}}],
+  "bufferViews": [{{"buffer": 0, "byteLength": 36}}],
+  "accessors": [{{
+    "bufferView": 0,
+    "componentType": 5126,
+    "count": 3,
+    "type": "VEC3",
+    "min": [0, 0, 0],
+    "max": [1, 1, 0]
+  }}]
+}}"#
+        );
+        fs::write(&path, model).expect("write glTF material fixture");
+
+        let (import, assembly) = import_file_with_assembly(&path, ImportOptions::default())
+            .expect("glTF material fixture should import");
+        let assembly = assembly.expect("glTF assembly should be returned");
+        let definition = assembly
+            .definitions
+            .iter()
+            .find(|definition| definition.source_id == "gltf-mesh-definition:0")
+            .expect("mesh definition should exist");
+        assert_eq!(
+            definition.appearance,
+            Some(ComponentAppearance {
+                base_color_srgba: [0.2, 0.4, 0.8, 1.0],
+            })
+        );
+        assert_eq!(import.parts.len(), 1);
+        assert!(import.parts[0].warnings.iter().any(|warning| {
+            warning.contains("per-primitive material assignments are not preserved")
+        }));
+
+        fs::remove_file(&binary_path).unwrap();
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn gltf_import_does_not_flatten_mixed_primitive_colors_to_one_component_color() {
+        let path = temp_file("gltf", b"placeholder");
+        let binary_path = path.with_extension("bin");
+        let binary_name = binary_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("UTF-8 fixture buffer filename");
+        let mut binary = Vec::new();
+        for coordinate in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            binary.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        fs::write(&binary_path, binary).expect("write glTF fixture buffer");
+
+        let model = format!(
+            r#"{{
+  "asset": {{"version": "2.0"}},
+  "scene": 0,
+  "scenes": [{{"nodes": [0]}}],
+  "nodes": [{{"name": "Mixed part", "mesh": 0}}],
+  "meshes": [{{"primitives": [
+    {{"attributes": {{"POSITION": 0}}, "material": 0}},
+    {{"attributes": {{"POSITION": 0}}, "material": 1}}
+  ]}}],
+  "materials": [
+    {{"pbrMetallicRoughness": {{"baseColorFactor": [1.0, 0.0, 0.0, 1.0]}}}},
+    {{"pbrMetallicRoughness": {{"baseColorFactor": [0.0, 0.0, 1.0, 1.0]}}}}
+  ],
+  "buffers": [{{"uri": "{binary_name}", "byteLength": 36}}],
+  "bufferViews": [{{"buffer": 0, "byteLength": 36}}],
+  "accessors": [{{
+    "bufferView": 0,
+    "componentType": 5126,
+    "count": 3,
+    "type": "VEC3",
+    "min": [0, 0, 0],
+    "max": [1, 1, 0]
+  }}]
+}}"#
+        );
+        fs::write(&path, model).expect("write mixed-material glTF fixture");
+
+        let (import, assembly) = import_file_with_assembly(&path, ImportOptions::default())
+            .expect("mixed-material glTF fixture should import");
+        let assembly = assembly.expect("glTF assembly should be returned");
+        let definition = assembly
+            .definitions
+            .iter()
+            .find(|definition| definition.source_id == "gltf-mesh-definition:0")
+            .expect("mesh definition should exist");
+        assert_eq!(definition.appearance, None);
+        assert!(
+            import.parts[0]
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("different primitive base colors"))
+        );
+
+        fs::remove_file(&binary_path).unwrap();
         fs::remove_file(path).unwrap();
     }
 
