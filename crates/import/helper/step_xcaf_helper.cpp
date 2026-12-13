@@ -5,6 +5,7 @@
 #include <Bnd_Box.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Precision.hxx>
+#include <Quantity_ColorRGBA.hxx>
 #include <STEPCAFControl_Controller.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
@@ -35,6 +36,8 @@
 #include <TopoDS_Face.hxx>
 #include <gp_Pnt.hxx>
 #include <XCAFApp_Application.hxx>
+#include <XCAFDoc_ColorTool.hxx>
+#include <XCAFDoc_ColorType.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 
@@ -90,6 +93,7 @@ struct Definition {
     std::string kind;
     std::string source_label;
     std::optional<std::string> geometry_record_id;
+    std::optional<std::array<float, 4>> surface_color_rgba_srgb;
 };
 
 struct Occurrence {
@@ -377,6 +381,28 @@ std::optional<GeometryRecord> mesh_definition(const TDF_Label& definition,
     return record;
 }
 
+std::optional<std::array<float, 4>> definition_surface_color(const TDF_Label& label) {
+    Quantity_ColorRGBA color;
+    if (!XCAFDoc_ColorTool::GetColor(label, XCAFDoc_ColorSurf, color)
+        && !XCAFDoc_ColorTool::GetColor(label, XCAFDoc_ColorGen, color)) {
+        return std::nullopt;
+    }
+
+    const Quantity_Color& rgb = color.GetRGB();
+    const std::array<float, 4> channels{
+        static_cast<float>(rgb.Red()),
+        static_cast<float>(rgb.Green()),
+        static_cast<float>(rgb.Blue()),
+        color.Alpha(),
+    };
+    if (std::any_of(channels.begin(), channels.end(), [](float channel) {
+            return !std::isfinite(channel) || channel < 0.0F || channel > 1.0F;
+        })) {
+        return std::nullopt;
+    }
+    return channels;
+}
+
 std::size_t ensure_definition(const TDF_Label& label, BuildState& state) {
     const std::string entry = label_entry(label);
     const auto found = state.definitions_by_label.find(entry);
@@ -395,6 +421,7 @@ std::size_t ensure_definition(const TDF_Label& label, BuildState& state) {
     definition.name = display_name(label, "Definition " + entry);
     definition.kind = XCAFDoc_ShapeTool::IsAssembly(label) ? "assembly" : "part";
     definition.source_label = entry;
+    definition.surface_color_rgba_srgb = definition_surface_color(label);
     if (definition.kind == "part") {
         const std::string record_id = "G:" + entry;
         auto geometry = mesh_definition(label, definition.source_id, record_id, state.diagnostics);
@@ -539,8 +566,16 @@ std::string build_manifest(const std::string& source_sha256,
         } else {
             output << "null";
         }
-        output << ",\"appearance_status\":\"not_supported\",\"source_label\":\""
-               << json_escape(definition.source_label) << "\"}";
+        if (definition.surface_color_rgba_srgb.has_value()) {
+            const auto& color = *definition.surface_color_rgba_srgb;
+            output << ",\"appearance_status\":\"preserved\","
+                   << "\"surface_color_rgba_srgb\":["
+                   << color[0] << ',' << color[1] << ',' << color[2] << ',' << color[3] << ']';
+        } else {
+            output << ",\"appearance_status\":\"not_supported\","
+                   << "\"surface_color_rgba_srgb\":null";
+        }
+        output << ",\"source_label\":\"" << json_escape(definition.source_label) << "\"}";
         enforce_manifest_budget(output);
     }
     output << "],\"occurrences\":[";
@@ -843,6 +878,12 @@ int write_test_fixture(const std::string& path) {
     const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
     const TDF_Label definition = shape_tool->AddShape(box, Standard_False);
     TDataStd_Name::Set(definition, TCollection_ExtendedString("Shared box definition"));
+    Handle(XCAFDoc_ColorTool) color_tool =
+        XCAFDoc_DocumentTool::ColorTool(document->Main());
+    color_tool->SetColor(
+        definition,
+        Quantity_ColorRGBA(0.2F, 0.4F, 0.8F, 1.0F),
+        XCAFDoc_ColorSurf);
 
     const TDF_Label assembly = shape_tool->NewShape();
     TDataStd_Name::Set(assembly, name_with_omega("Fixture assembly ?"));
