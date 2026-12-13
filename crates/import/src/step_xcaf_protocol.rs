@@ -2335,7 +2335,7 @@ mod tests {
             .definitions
             .iter()
             .find(|definition| definition.kind == crate::ImportedDefinitionKind::Part)
-            .expect("shared box part definition");
+            .expect("shared cylinder part definition");
         assert_eq!(
             part_definition.appearance,
             Some(mecha_domain::ComponentAppearance {
@@ -2343,6 +2343,14 @@ mod tests {
             }),
             "the native XCAF round-trip should preserve the uniform source surface color"
         );
+        assert_eq!(part_definition.cylindrical_features.len(), 1);
+        let cylinder_feature = &part_definition.cylindrical_features[0];
+        assert_eq!(cylinder_feature.source_id, "face:1");
+        assert_eq!(cylinder_feature.axis_origin_m, [0.0, 0.0, 0.0]);
+        assert_eq!(cylinder_feature.axis_direction, [0.0, 0.0, 1.0]);
+        assert!((cylinder_feature.radius_m - 0.005).abs() < 1.0e-8);
+        assert!((cylinder_feature.axial_extent_m[0]).abs() < 1.0e-8);
+        assert!((cylinder_feature.axial_extent_m[1] - 0.02).abs() < 1.0e-8);
         let part_definition_id = part_definition.source_id.as_str();
         let part_occurrences: Vec<_> = assembly
             .occurrences
