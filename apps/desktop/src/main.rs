@@ -3,8 +3,7 @@ use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval, OccurrenceDecision,
     ReconciliationAction, ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
     ReconciliationTolerance, analyze_project_mobility, apply_reconciliation_preview_with_lineage,
-    validate_project_mating_frames,
-    build_import_detachment_preview, build_reconciliation_preview,
+    build_import_detachment_preview, build_reconciliation_preview, validate_project_mating_frames,
 };
 use mecha_domain::{
     AssemblyBody, Component, ImportEntityKind, ImportIdentityStability, JointType, LengthUnit,
