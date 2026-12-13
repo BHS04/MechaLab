@@ -4,9 +4,16 @@
 //! than mutating project records directly. A session is the single in-memory
 //! writer for one open project document.
 
+pub mod geometry_query;
 pub mod kinematics;
 pub mod reconcile;
 
+pub use geometry_query::{
+    CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
+    CylindricalFeatureQuery, CylindricalFeatureQueryError, CylindricalFeatureQuerySkipReason,
+    GeometryQueryError, SkippedCylindricalFeature, find_coaxial_cylindrical_candidates,
+    query_project_cylindrical_features,
+};
 pub use kinematics::{
     MatingFrameCorrectionApplyError, MatingFrameCorrectionError, MatingFrameCorrectionJointImpact,
     MatingFrameCorrectionProposal, ProjectJointMatingFrameReport, ProjectKinematicsError,
