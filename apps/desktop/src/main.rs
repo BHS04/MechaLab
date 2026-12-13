@@ -72,6 +72,7 @@ enum ProjectTaskResult {
     Opened {
         path: PathBuf,
         result: Result<(ProjectDocument, String), String>,
+        import_recovery: Result<Vec<mecha_project::ImportTransactionRecord>, String>,
     },
     ImportPathSelected(Option<PathBuf>),
     Imported {
@@ -133,6 +134,8 @@ struct MechaLabApp {
     import_unit: LengthUnit,
     import_up_axis: UpAxis,
     pending_reconciliation: Option<PendingReconciliationReview>,
+    import_transactions: Vec<mecha_project::ImportTransactionRecord>,
+    show_import_recovery: bool,
     show_assembly_workbench: bool,
     assembly_component_id: Option<Uuid>,
     assembly_frame_body_id: Option<Uuid>,
@@ -183,6 +186,8 @@ impl Default for MechaLabApp {
             import_unit: LengthUnit::Unknown,
             import_up_axis: UpAxis::Z,
             pending_reconciliation: None,
+            import_transactions: Vec::new(),
+            show_import_recovery: false,
             show_assembly_workbench: false,
             assembly_component_id: None,
             assembly_frame_body_id: None,
