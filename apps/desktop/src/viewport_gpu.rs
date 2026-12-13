@@ -82,6 +82,7 @@ impl GpuViewportRenderer {
         let resident_meshes = Arc::new(RwLock::new(HashSet::new()));
         let pick_state = Arc::new(Mutex::new(PickReadbackState::default()));
         let resources = GpuViewportResources::new(
+            &render_state.adapter,
             &render_state.device,
             render_state.target_format,
             Arc::clone(&resident_meshes),
@@ -147,6 +148,7 @@ struct GpuViewportResources {
 
 impl GpuViewportResources {
     fn new(
+        adapter: &wgpu::Adapter,
         device: &wgpu::Device,
         surface_format: wgpu::TextureFormat,
         resident_meshes: Arc<RwLock<HashSet<GpuMeshKey>>>,
@@ -275,7 +277,7 @@ impl GpuViewportResources {
         });
         // R32Uint picking uses the adapter's ordinary format support; no
         // optional GPU feature is required. Keep CPU picking when unsupported.
-        let pick_format_supported = device
+        let pick_format_supported = adapter
             .get_texture_format_features(wgpu::TextureFormat::R32Uint)
             .allowed_usages
             .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
