@@ -627,6 +627,7 @@ impl MechaLabApp {
                     kind: mecha_import::ImportedDefinitionKind::Part,
                     geometry_part_index: Some(index),
                     appearance: None,
+                    cylindrical_features: Vec::new(),
                 })
                 .collect();
             let occurrences: Vec<_> = result
