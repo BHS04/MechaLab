@@ -1275,7 +1275,9 @@ mod tests {
             display_lod_stride: 1,
         };
 
-        let upload = mesh.to_gpu_upload(&"b".repeat(64)).expect("valid GPU upload");
+        let upload = mesh
+            .to_gpu_upload(&"b".repeat(64))
+            .expect("valid GPU upload");
         assert_eq!(upload.mesh_sha256, "b".repeat(64));
         assert_eq!(upload.vertex_count, 3);
         assert_eq!(upload.vertex_bytes.len(), 3 * 40);
