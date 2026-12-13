@@ -2321,6 +2321,7 @@ impl MechaLabApp {
         if self.confirm_mating_correction_apply {
             let proposal_for_dialog = self.pending_mating_correction.clone();
             let mut dialog_open = true;
+            let mut cancel_clicked = false;
             let mut confirm_clicked = false;
             egui::Window::new("Confirm mating-frame correction")
                 .collapsible(false)
@@ -2389,7 +2390,7 @@ impl MechaLabApp {
                         );
                         ui.horizontal(|ui| {
                             if ui.button("Cancel").clicked() {
-                                dialog_open = false;
+                                cancel_clicked = true;
                             }
                             if ui
                                 .add_enabled(
@@ -2408,7 +2409,8 @@ impl MechaLabApp {
                         );
                     }
                 });
-            self.confirm_mating_correction_apply = dialog_open && !confirm_clicked;
+            self.confirm_mating_correction_apply =
+                dialog_open && !cancel_clicked && !confirm_clicked;
             if confirm_clicked {
                 approved_correction = proposal_for_dialog;
                 self.confirm_mating_correction_apply = false;
