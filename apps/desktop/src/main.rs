@@ -508,19 +508,111 @@ impl MechaLabApp {
             source_up_axis: self.import_up_axis,
         };
         let display_path = path.display().to_string();
+        let project_path = self.current_file.clone();
         let task_tx = self.task_tx.clone();
         let spawn_result = thread::Builder::new()
             .name("mechalab-model-import".to_owned())
             .spawn(move || {
-                let result = mecha_import::import_file_with_assembly(&path, options)
-                    .map_err(|error| error.to_string());
-                let _ = task_tx.send(ProjectTaskResult::Imported { path, result });
+                let mut import_journal: Option<(PathBuf, Uuid)> = None;
+                let mut staged_source_sha256 = None;
+                let mut result = if let Some(journal_path) = project_path.as_ref() {
+                    match mecha_import::read_import_source_snapshot(&path) {
+                        Ok(source_bytes) => {
+                            let source_object = AssetObject::from_bytes(source_bytes);
+                            staged_source_sha256 = Some(source_object.sha256.clone());
+                            let source_file_name = path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "imported-model".to_owned());
+                            match mecha_project::begin_import_transaction(
+                                journal_path,
+                                &source_file_name,
+                                &source_object,
+                            ) {
+                                Ok(record) => {
+                                    import_journal = Some((
+                                        journal_path.clone(),
+                                        record.transaction_id,
+                                    ));
+                                    Ok(())
+                                }
+                                Err(error) => Err(format!(
+                                    "Could not persist import recovery snapshot: {error}"
+                                )),
+                            }
+                        }
+                        Err(error) => Err(format!(
+                            "Could not stage import source snapshot: {error}"
+                        )),
+                    }
+                } else {
+                    // An unsaved project has no durable sidecar yet. Parsing
+                    // may proceed, but crash recovery becomes available after
+                    // the first project save.
+                    Ok(())
+                };
+
+                if result.is_ok() {
+                    result = mecha_import::import_file_with_assembly(&path, options)
+                        .map_err(|error| error.to_string());
+                }
+
+                if let Some((journal_path, transaction_id)) = import_journal.as_ref() {
+                    match result {
+                        Ok((ref import, _))
+                            if staged_source_sha256.as_deref()
+                                == Some(import.source_sha256.as_str()) =>
+                        {
+                            if let Err(error) = mecha_project::update_import_transaction(
+                                journal_path,
+                                *transaction_id,
+                                mecha_project::ImportTransactionStage::AwaitingApproval,
+                                None,
+                            ) {
+                                result = Err(format!(
+                                    "Import parsed, but its recovery journal could not be advanced: {error}"
+                                ));
+                            }
+                        }
+                        Ok(_) => {
+                            let detail =
+                                "source file changed between journal staging and parser read";
+                            let _ = mecha_project::update_import_transaction(
+                                journal_path,
+                                *transaction_id,
+                                mecha_project::ImportTransactionStage::Failed,
+                                Some(detail.to_owned()),
+                            );
+                            result = Err(detail.to_owned());
+                        }
+                        Err(ref error) => {
+                            let _ = mecha_project::update_import_transaction(
+                                journal_path,
+                                *transaction_id,
+                                mecha_project::ImportTransactionStage::Failed,
+                                Some(error.chars().take(4000).collect()),
+                            );
+                        }
+                    }
+                }
+
+                let _ = task_tx.send(ProjectTaskResult::Imported {
+                    path,
+                    result,
+                    import_journal,
+                });
             });
         match spawn_result {
             Ok(_worker) => {
                 self.busy = true;
                 self.show_import_settings = false;
-                self.status = format!("Importing geometry from {display_path}...");
+                self.status = if self.current_file.is_some() {
+                    format!("Staging and importing geometry from {display_path}...")
+                } else {
+                    format!(
+                        "Importing geometry from {display_path}... Save the project to enable durable parser recovery."
+                    )
+                };
             }
             Err(error) => {
                 self.status = format!("Could not start geometry import worker: {error}");
