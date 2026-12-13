@@ -3,8 +3,9 @@ use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
     MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
-    ReconciliationTolerance, analyze_project_mobility, apply_reconciliation_preview_with_lineage,
-    build_import_detachment_preview, build_reconciliation_preview, preview_mating_frame_correction,
+    ReconciliationTolerance, analyze_project_mobility, apply_mating_frame_correction,
+    apply_reconciliation_preview_with_lineage, build_import_detachment_preview,
+    build_reconciliation_preview, preview_mating_frame_correction,
     validate_project_mating_frames,
 };
 use mecha_domain::{
@@ -119,6 +120,8 @@ struct MechaLabApp {
     mating_correction_joint_id: Option<Uuid>,
     mating_correction_moving_body_id: Option<Uuid>,
     pending_mating_correction: Option<MatingFrameCorrectionProposal>,
+    confirm_mating_correction_apply: bool,
+    mating_correction_apply_acknowledged: bool,
 }
 
 impl Default for MechaLabApp {
@@ -167,6 +170,8 @@ impl Default for MechaLabApp {
             mating_correction_joint_id: None,
             mating_correction_moving_body_id: None,
             pending_mating_correction: None,
+            confirm_mating_correction_apply: false,
+            mating_correction_apply_acknowledged: false,
         }
     }
 }
@@ -1709,6 +1714,8 @@ impl MechaLabApp {
             })
         {
             self.pending_mating_correction = None;
+            self.confirm_mating_correction_apply = false;
+            self.mating_correction_apply_acknowledged = false;
             stale_preview_cleared = true;
         }
 
@@ -1727,6 +1734,7 @@ impl MechaLabApp {
         let mut delete_joint = None;
         let mut preview_correction_request = None;
         let mut dismiss_correction_preview = false;
+        let mut request_correction_apply_confirmation = false;
 
         egui::Window::new("Assembly Workbench")
             .open(&mut self.show_assembly_workbench)
@@ -2251,6 +2259,13 @@ impl MechaLabApp {
                             });
                         }
                         ui.weak("Preview only. The project has not been modified or saved.");
+                        if proposal.proposed_report.is_compatible() {
+                            if ui.button("Review apply confirmation").clicked() {
+                                request_correction_apply_confirmation = true;
+                            }
+                        } else {
+                            ui.weak("The selected joint remains outside tolerance; this proposal cannot be applied.");
+                        }
                         if ui.button("Discard preview").clicked() {
                             dismiss_correction_preview = true;
                         }
@@ -2291,7 +2306,144 @@ impl MechaLabApp {
 
         if dismiss_correction_preview {
             self.pending_mating_correction = None;
+            self.confirm_mating_correction_apply = false;
+            self.mating_correction_apply_acknowledged = false;
         }
+
+        if request_correction_apply_confirmation
+            && self.pending_mating_correction.is_some()
+        {
+            self.confirm_mating_correction_apply = true;
+            self.mating_correction_apply_acknowledged = false;
+        }
+
+        let mut approved_correction = None;
+        if self.confirm_mating_correction_apply {
+            let proposal_for_dialog = self.pending_mating_correction.clone();
+            let mut dialog_open = true;
+            let mut confirm_clicked = false;
+            egui::Window::new("Confirm mating-frame correction")
+                .collapsible(false)
+                .resizable(true)
+                .open(&mut dialog_open)
+                .show(ctx, |ui| {
+                    if let Some(proposal) = proposal_for_dialog.as_ref() {
+                        ui.strong(format!("Apply correction to {}", proposal.joint_name));
+                        ui.label(format!(
+                            "Move component {} by changing its local transform. Body {} remains stationary.",
+                            &proposal.moving_component_id.to_string()[..8],
+                            &proposal.stationary_body_id.to_string()[..8]
+                        ));
+                        ui.label(format!(
+                            "{} component(s) will move, affecting {} connected joint(s).",
+                            proposal.affected_component_ids.len(),
+                            proposal.affected_joint_impacts.len()
+                        ));
+                        ui.separator();
+                        ui.strong("Connected-joint effects");
+                        for impact in &proposal.affected_joint_impacts {
+                            ui.horizontal(|ui| {
+                                ui.label(&impact.joint_name);
+                                if impact.proposed_report.is_compatible() {
+                                    ui.colored_label(
+                                        Color32::LIGHT_GREEN,
+                                        "Within tolerance",
+                                    );
+                                } else {
+                                    ui.colored_label(
+                                        Color32::YELLOW,
+                                        "Remains outside tolerance",
+                                    );
+                                }
+                            });
+                            ui.small(format!(
+                                "Translation residual: {:.4} → {:.4} mm",
+                                impact.original_report.translation_residual_m * 1000.0,
+                                impact.proposed_report.translation_residual_m * 1000.0
+                            ));
+                            if let (Some(before), Some(after)) = (
+                                impact.original_report.orientation_residual_rad,
+                                impact.proposed_report.orientation_residual_rad,
+                            ) {
+                                ui.small(format!(
+                                    "Orientation residual: {:.4}° → {:.4}°",
+                                    before.to_degrees(),
+                                    after.to_degrees()
+                                ));
+                            }
+                            if let (Some(before), Some(after)) = (
+                                impact.original_report.axis_residual_rad,
+                                impact.proposed_report.axis_residual_rad,
+                            ) {
+                                ui.small(format!(
+                                    "Axis residual: {:.4}° → {:.4}°",
+                                    before.to_degrees(),
+                                    after.to_degrees()
+                                ));
+                            }
+                        }
+                        ui.separator();
+                        ui.checkbox(
+                            &mut self.mating_correction_apply_acknowledged,
+                            "I reviewed and accept the reported effects on all connected joints.",
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                dialog_open = false;
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.mating_correction_apply_acknowledged,
+                                    egui::Button::new("Apply reviewed transform"),
+                                )
+                                .clicked()
+                            {
+                                confirm_clicked = true;
+                            }
+                        });
+                    } else {
+                        ui.colored_label(
+                            Color32::LIGHT_RED,
+                            "The preview no longer exists. Create a new preview before applying.",
+                        );
+                    }
+                });
+            self.confirm_mating_correction_apply = dialog_open && !confirm_clicked;
+            if confirm_clicked {
+                approved_correction = proposal_for_dialog;
+                self.confirm_mating_correction_apply = false;
+                self.mating_correction_apply_acknowledged = false;
+            } else if !dialog_open {
+                self.confirm_mating_correction_apply = false;
+                self.mating_correction_apply_acknowledged = false;
+            }
+        }
+
+        if let Some(proposal) = approved_correction {
+            let expected_revision = proposal.project_revision;
+            match apply_mating_frame_correction(
+                &mut self.session,
+                expected_revision,
+                &proposal,
+            ) {
+                Ok(receipt) => {
+                    self.pending_mating_correction = None;
+                    self.confirm_mating_correction_apply = false;
+                    self.mating_correction_apply_acknowledged = false;
+                    self.status = format!(
+                        "Applied reviewed mating-frame correction in revision {}. Undo is available.",
+                        receipt.revision
+                    );
+                }
+                Err(error) => {
+                    self.pending_mating_correction = None;
+                    self.confirm_mating_correction_apply = false;
+                    self.mating_correction_apply_acknowledged = false;
+                    self.status = format!("Correction was not applied: {error}");
+                }
+            }
+        }
+
         if let Some((joint_id, moving_body_id, expected_revision, tolerance)) =
             preview_correction_request
         {
