@@ -2494,16 +2494,18 @@ mod tests {
 
         assert_eq!(import.source_bytes, source_bytes);
         assert_eq!(import.format, mecha_domain::GeometryFormat::Iges);
-        // OCCT's IGES writer serializes this fixture with the IGES global
-        // section's unit set to meters, even though the source XCAF document
-        // was configured in millimeters. The importer must preserve the file's
-        // actual declared unit instead of assuming the pre-transfer unit.
+        // The generated IGES file declares millimeters in its Global
+        // Section. Preserve that original source unit independently from the
+        // XCAF document unit used to normalize the transferred mesh.
         assert!(
             import
                 .source_file_length_units
                 .iter()
-                .any(|unit| { (unit.meters_per_unit - 1.0).abs() < 1.0e-12 }),
-            "IGES writer's declared meter unit must be retained: {:?}",
+                .any(|unit| {
+                    unit.name.eq_ignore_ascii_case("MM")
+                        && (unit.meters_per_unit - 0.001).abs() < 1.0e-12
+                }),
+            "IGES writer's declared millimeter unit must be retained: {:?}",
             import.source_file_length_units
         );
         assert_eq!(import.parts.len(), 1);
