@@ -747,7 +747,6 @@ fn append_gltf_node_occurrences(
     mesh_definition_ids: &HashMap<usize, String>,
     assembly: &mut ImportedAssembly,
 ) -> Result<(), ImportError> {
-    let definition_id = format!("gltf-node-definition:{}", node.index());
     let local_path_segment = format!("node:{}", node.index());
     let occurrence_id = if parent_path.is_empty() {
         local_path_segment
@@ -759,7 +758,34 @@ fn append_gltf_node_occurrences(
         .map(str::to_owned)
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| format!("glTF node {}", node.index()));
+    let transform = gltf_transform_to_mecha(&node)?;
+    let children: Vec<_> = node.children().collect();
 
+    // A leaf node that directly references a mesh can be represented by the
+    // mesh definition occurrence itself. Nodes that also contain descendants
+    // get an assembly wrapper so their own mesh and children keep the same
+    // local coordinate frame and parent relationship.
+    if let Some(mesh) = node.mesh()
+        && children.is_empty()
+    {
+        let mesh_definition_id = mesh_definition_ids
+            .get(&mesh.index())
+            .ok_or_else(|| ImportError::InvalidModel(format!(
+                "glTF node {} references missing mesh definition {}",
+                node.index(),
+                mesh.index()
+            )))?;
+        assembly.occurrences.push(ImportedOccurrence {
+            source_id: occurrence_id,
+            definition_id: mesh_definition_id.clone(),
+            name,
+            parent_occurrence_id: parent_occurrence_id.map(str::to_owned),
+            transform,
+        });
+        return Ok(());
+    }
+
+    let definition_id = format!("gltf-node-definition:{}", node.index());
     assembly.definitions.push(ImportedDefinition {
         source_id: definition_id.clone(),
         name: name.clone(),
@@ -773,7 +799,7 @@ fn append_gltf_node_occurrences(
         definition_id,
         name: name.clone(),
         parent_occurrence_id: parent_occurrence_id.map(str::to_owned),
-        transform: gltf_transform_to_mecha(&node)?,
+        transform,
     });
 
     if let Some(mesh) = node.mesh() {
@@ -798,7 +824,7 @@ fn append_gltf_node_occurrences(
         });
     }
 
-    for child in node.children() {
+    for child in children {
         append_gltf_node_occurrences(
             child,
             Some(&occurrence_id),
