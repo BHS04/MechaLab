@@ -1988,17 +1988,17 @@ mod tests {
         };
         format!(
             r#"{{
-                "protocol_version":2,
+                "protocol_version":3,
                 "source_format":"{source_format}",
                 "source_document_sha256":"{source_sha256}",
-                "backend":{{"occt_version":"7.8.1","helper_version":"mecha-xcaf-2"}},
+                "backend":{{"occt_version":"7.8.1","helper_version":"mechalab-xcaf-2"}},
                 "step_schema":{step_schema},
                 "file_length_units":[{{"name":"MILLI_METRE","meters_per_unit":0.001}}],
                 "document_length_unit":"millimeter",
                 "coordinate_convention":"right_handed_z_up",
                 "definitions":[
-                    {{"source_id":"root-def","name":"Gearbox","kind":"assembly","geometry_record_id":null,"appearance_status":"not_present","source_label":"0:1"}},
-                    {{"source_id":"gear-def","name":"Gear","kind":"part","geometry_record_id":"mesh-gear","appearance_status":"preserved","surface_color_rgba_srgb":[0.2,0.4,0.8,1.0],"source_label":"0:1:1"}}
+                    {{"source_id":"root-def","name":"Gearbox","kind":"assembly","geometry_record_id":null,"appearance_status":"not_present","source_label":"0:1","cylindrical_features":[]}},
+                    {{"source_id":"gear-def","name":"Gear","kind":"part","geometry_record_id":"mesh-gear","appearance_status":"preserved","surface_color_rgba_srgb":[0.2,0.4,0.8,1.0],"source_label":"0:1:1","cylindrical_features":[{"source_id":"face:1","axis_origin":[10.0,20.0,30.0],"axis_direction":[0.0,0.0,1.0],"radius":5.0,"axial_extent":[0.0,10.0]}]}}
                 ],
                 "occurrences":[
                     {{"source_id":"root-occ","definition_id":"root-def","parent_occurrence_id":null,"name":"Gearbox","transform_local_to_parent":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]],"placement_status":"resolved"}},
@@ -2773,6 +2773,57 @@ mod tests {
         assert!(matches!(
             decode_step_xcaf_bundle(&wire, SOURCE_SHA, limits),
             Err(StepXcafProtocolError::TotalPayloadTooLarge)
+        ));
+    }
+
+    #[test]
+    fn import_converts_definition_local_cylindrical_features_to_meters() {
+        let source_bytes = b"fixture STEP source";
+        let bundle = decoded_bundle_for(source_bytes);
+        let (import, assembly) = import_step_xcaf_bundle(
+            bundle,
+            source_bytes.to_vec(),
+            "fixture.step",
+            StepXcafProtocolLimits::default(),
+        )
+        .expect("fixture should import");
+        let gear = assembly
+            .definitions
+            .iter()
+            .find(|definition| definition.source_id == "gear-def")
+            .expect("gear definition");
+        assert_eq!(gear.cylindrical_features.len(), 1);
+        let feature = &gear.cylindrical_features[0];
+        assert_eq!(feature.source_id, "face:1");
+        assert_eq!(feature.axis_origin_m, [0.01, 0.02, 0.03]);
+        assert_eq!(feature.axis_direction, [0.0, 0.0, 1.0]);
+        assert!((feature.radius_m - 0.005).abs() < 1.0e-12);
+        assert_eq!(feature.axial_extent_m, [0.0, 0.01]);
+        assert_eq!(import.source_unit, mecha_domain::LengthUnit::Millimeter);
+    }
+
+    #[test]
+    fn rejects_invalid_and_over_budget_cylindrical_features() {
+        let source_bytes = b"fixture STEP source";
+        let digest = crate::sha256_hex(source_bytes);
+        let mut manifest = decoded_bundle_for(source_bytes).manifest;
+        manifest.definitions[1].cylindrical_features[0].axis_direction = [0.0, 0.0, 2.0];
+        assert!(matches!(
+            validate_manifest(
+                &manifest,
+                &digest,
+                StepXcafProtocolLimits::default()
+            ),
+            Err(StepXcafProtocolError::InvalidField("definition cylindrical feature"))
+        ));
+
+        let limits = StepXcafProtocolLimits {
+            max_cylindrical_features: 0,
+            ..StepXcafProtocolLimits::default()
+        };
+        assert!(matches!(
+            decode_step_xcaf_bundle(&wire(&digest), &digest, limits),
+            Err(StepXcafProtocolError::TooManyCylindricalFeatures)
         ));
     }
 
