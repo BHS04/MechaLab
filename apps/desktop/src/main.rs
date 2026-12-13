@@ -18,7 +18,8 @@ use mecha_kinematics::{
     JointKind, KinematicMode, analyze_mobility,
 };
 use mecha_project::{
-    AssetObject, load_project, normalize_project_path, save_project_with_assets_from,
+    AssetObject, ManifestExpectation, load_project_with_fingerprint, manifest_expectation,
+    normalize_project_path, save_project_with_assets_from_checked,
 };
 use rfd::FileDialog;
 use std::{
@@ -31,15 +32,15 @@ use uuid::Uuid;
 
 enum ProjectTaskResult {
     OpenPathSelected(Option<PathBuf>),
-    SavePathSelected(Option<PathBuf>),
+    SavePathSelected(Result<Option<(PathBuf, ManifestExpectation)>, String>),
     Saved {
         path: PathBuf,
         snapshot: DocumentSnapshot,
-        result: Result<(), String>,
+        result: Result<String, String>,
     },
     Opened {
         path: PathBuf,
-        result: Result<ProjectDocument, String>,
+        result: Result<(ProjectDocument, String), String>,
     },
     ImportPathSelected(Option<PathBuf>),
     Imported {
@@ -81,6 +82,7 @@ struct MechaLabApp {
     session: DocumentSession,
     project_name_input: String,
     current_file: Option<PathBuf>,
+    current_file_sha256: Option<String>,
     selected_component: Option<Uuid>,
     status: String,
     busy: bool,
@@ -123,6 +125,7 @@ impl Default for MechaLabApp {
             project_name_input: project.name.clone(),
             session,
             current_file: None,
+            current_file_sha256: None,
             selected_component: None,
             status: "Ready. Create a project or open an existing project.".to_owned(),
             busy: false,
@@ -189,6 +192,7 @@ impl MechaLabApp {
             Ok(session) => {
                 self.session = session;
                 self.current_file = None;
+                self.current_file_sha256 = None;
                 self.selected_component = None;
                 self.staged_asset_objects.clear();
                 self.status = format!("Created new project: {}", self.session.document().name);
@@ -271,7 +275,14 @@ impl MechaLabApp {
         }
 
         if let Some(path) = self.current_file.clone() {
-            self.start_save_worker(path);
+            let Some(fingerprint) = self.current_file_sha256.clone() else {
+                self.status =
+                    "This project has no verified manifest fingerprint. Reopen it before saving to protect against overwriting external changes."
+                        .to_owned();
+                self.restore_unsaved_prompt_if_needed();
+                return;
+            };
+            self.start_save_worker(path, ManifestExpectation::Sha256(fingerprint));
         } else {
             self.choose_save_file();
         }
@@ -285,6 +296,7 @@ impl MechaLabApp {
 
     fn choose_save_file(&mut self) {
         let current_file = self.current_file.clone();
+        let current_file_sha256 = self.current_file_sha256.clone();
         let task_tx = self.task_tx.clone();
 
         let spawn_result = thread::Builder::new()
@@ -309,7 +321,29 @@ impl MechaLabApp {
                     .unwrap_or_else(|| "project.json".to_owned());
 
                 let selected = dialog.set_file_name(suggested_name).save_file();
-                let _ = task_tx.send(ProjectTaskResult::SavePathSelected(selected));
+                let result = selected
+                    .map(|selected_path| {
+                        let path = normalize_project_path(selected_path)
+                            .map_err(|error| error.to_string())?;
+                        let expectation = if current_file.as_ref() == Some(&path) {
+                            match current_file_sha256 {
+                                Some(fingerprint) => ManifestExpectation::Sha256(fingerprint),
+                                None => {
+                                    return Err(
+                                        "The current project has no verified manifest fingerprint. Reopen it before overwriting."
+                                            .to_owned(),
+                                    );
+                                }
+                            }
+                        } else {
+                            manifest_expectation(&path).map_err(|error| error.to_string())?
+                        };
+                        Ok((path, expectation))
+                    })
+                    .transpose();
+                let _ = task_tx.send(ProjectTaskResult::SavePathSelected(
+                    result.map_err(|error| error.to_string()),
+                ));
             });
 
         match spawn_result {
@@ -359,7 +393,11 @@ impl MechaLabApp {
         }
     }
 
-    fn start_save_worker(&mut self, path: PathBuf) {
+    fn start_save_worker(
+        &mut self,
+        path: PathBuf,
+        expected_manifest: ManifestExpectation,
+    ) {
         let path = match normalize_project_path(path) {
             Ok(path) => path,
             Err(error) => {
@@ -379,11 +417,12 @@ impl MechaLabApp {
         let spawn_result = thread::Builder::new()
             .name("mechalab-project-save".to_owned())
             .spawn(move || {
-                let result = save_project_with_assets_from(
+                let result = save_project_with_assets_from_checked(
                     &path,
                     &project_snapshot,
                     &staged_asset_objects,
                     source_project_path.as_deref(),
+                    expected_manifest,
                 )
                 .map_err(|error| error.to_string());
                 let _ = task_tx.send(ProjectTaskResult::Saved {
@@ -1185,7 +1224,7 @@ impl MechaLabApp {
         let spawn_result = thread::Builder::new()
             .name("mechalab-project-open".to_owned())
             .spawn(move || {
-                let result = load_project(&path).map_err(|error| error.to_string());
+                let result = load_project_with_fingerprint(&path).map_err(|error| error.to_string());
                 let _ = task_tx.send(ProjectTaskResult::Opened { path, result });
             });
 
@@ -1238,12 +1277,18 @@ impl MechaLabApp {
                         None => self.status = "Open cancelled.".to_owned(),
                     }
                 }
-                Ok(ProjectTaskResult::SavePathSelected(selected)) => {
+                Ok(ProjectTaskResult::SavePathSelected(result)) => {
                     self.busy = false;
-                    match selected {
-                        Some(path) => self.start_save_worker(path),
-                        None => {
+                    match result {
+                        Ok(Some((path, expectation))) => {
+                            self.start_save_worker(path, expectation);
+                        }
+                        Ok(None) => {
                             self.status = "Save cancelled.".to_owned();
+                            self.restore_unsaved_prompt_if_needed();
+                        }
+                        Err(error) => {
+                            self.status = format!("Could not prepare save: {error}");
                             self.restore_unsaved_prompt_if_needed();
                         }
                     }
@@ -1255,9 +1300,10 @@ impl MechaLabApp {
                 }) => {
                     self.busy = false;
                     match result {
-                        Ok(()) => match self.session.mark_saved(&snapshot) {
+                        Ok(manifest_sha256) => match self.session.mark_saved(&snapshot) {
                             Ok(()) => {
                                 self.current_file = Some(path.clone());
+                                self.current_file_sha256 = Some(manifest_sha256);
                                 self.staged_asset_objects.clear();
                                 self.status = format!("Saved project to {}", path.display());
 
@@ -1304,12 +1350,13 @@ impl MechaLabApp {
                 Ok(ProjectTaskResult::Opened { path, result }) => {
                     self.busy = false;
                     match result {
-                        Ok(project) => match DocumentSession::new_clean(project) {
+                        Ok((project, manifest_sha256)) => match DocumentSession::new_clean(project) {
                             Ok(session) => {
                                 self.project_name_input = session.document().name.clone();
                                 self.selected_component = None;
                                 self.session = session;
                                 self.current_file = Some(path.clone());
+                                self.current_file_sha256 = Some(manifest_sha256);
                                 self.staged_asset_objects.clear();
                                 self.pending_document_action = None;
                                 self.show_unsaved_dialog = false;
