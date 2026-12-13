@@ -338,9 +338,7 @@ fn schema_v5_components_migrate_through_v6_and_v7_to_v8_without_changing_identit
         .as_array_mut()
         .expect("geometry asset list")
     {
-        let asset = asset
-            .as_object_mut()
-            .expect("geometry asset object");
+        let asset = asset.as_object_mut().expect("geometry asset object");
         asset.remove("cylindrical_features");
         asset.remove("face_appearances");
     }
