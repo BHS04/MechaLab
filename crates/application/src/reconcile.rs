@@ -2094,6 +2094,82 @@ mod tests {
     }
 
     #[test]
+    fn keeping_existing_component_preserves_user_appearance_on_source_reimport() {
+        let (mut project, import, mut assembly) =
+            fixture(b"same mesh", b"source bytes", Transform::identity());
+        let user_appearance = mecha_domain::ComponentAppearance {
+            base_color_srgba: [0.9, 0.2, 0.1, 1.0],
+        };
+        let source_appearance = mecha_domain::ComponentAppearance {
+            base_color_srgba: [0.2, 0.4, 0.8, 1.0],
+        };
+        project.components[0].appearance = Some(user_appearance);
+        assembly.definitions[0].appearance = Some(source_appearance);
+
+        let reviewed = preview(
+            &project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::ExistingComponent(project.components[0].id)),
+        )
+        .expect("unchanged geometry should be reviewed as Keep");
+        assert!(matches!(
+            reviewed.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::Keep { .. })
+        ));
+
+        let mut session = DocumentSession::new_clean(project).unwrap();
+        apply(&mut session, 0, &import, &assembly, &reviewed)
+            .expect("reviewed Keep should commit");
+        assert_eq!(
+            session.document().components[0].appearance,
+            Some(user_appearance),
+            "a Keep decision must not overwrite local display appearance"
+        );
+    }
+
+    #[test]
+    fn explicit_geometry_replacement_applies_source_appearance_and_undo_restores_user_appearance() {
+        let (mut project, mut import, mut assembly) =
+            fixture(b"original mesh", b"source bytes", Transform::identity());
+        let user_appearance = mecha_domain::ComponentAppearance {
+            base_color_srgba: [0.9, 0.2, 0.1, 1.0],
+        };
+        let source_appearance = mecha_domain::ComponentAppearance {
+            base_color_srgba: [0.2, 0.4, 0.8, 1.0],
+        };
+        project.components[0].appearance = Some(user_appearance);
+        import.parts[0].mesh_bytes = canonical_mesh(b"replacement geometry");
+        assembly.definitions[0].appearance = Some(source_appearance);
+
+        let reviewed = preview(
+            &project,
+            &import,
+            &assembly,
+            &decision(ReconciliationTarget::ExistingComponent(project.components[0].id)),
+        )
+        .expect("changed geometry should be reviewed as replacement");
+        assert!(matches!(
+            reviewed.entries[0].disposition,
+            ReconciliationDisposition::Planned(ReconciliationAction::ReplaceGeometry { .. })
+        ));
+
+        let original = project.clone();
+        let mut session = DocumentSession::new_clean(project).unwrap();
+        apply(&mut session, 0, &import, &assembly, &reviewed)
+            .expect("explicit replacement should commit");
+        assert_eq!(
+            session.document().components[0].appearance,
+            Some(source_appearance)
+        );
+
+        session
+            .undo(session.revision())
+            .expect("geometry and appearance replacement should undo together");
+        assert_eq!(session.document(), &original);
+    }
+
+    #[test]
     fn replacing_geometry_on_placeholder_undoes_back_to_no_geometry() {
         let placeholder = Component::placeholder("Placeholder");
         let mut project = ProjectDocument::new("Placeholder replacement");
