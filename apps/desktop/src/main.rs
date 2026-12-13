@@ -2238,19 +2238,45 @@ impl MechaLabApp {
                             })
                             .collect::<Vec<_>>()
                             .join(", ");
-                        let affected_joints = proposal
-                            .affected_joint_ids
-                            .iter()
-                            .filter_map(|id| {
-                                joints
-                                    .iter()
-                                    .find(|joint| joint.id == *id)
-                                    .map(|joint| joint.name.as_str())
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ");
                         ui.small(format!("Affected components: {affected_components}"));
-                        ui.small(format!("Affected joints: {affected_joints}"));
+                        ui.strong("Connected-joint impact");
+                        for impact in &proposal.affected_joint_impacts {
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(&impact.joint_name);
+                                    if impact.proposed_report.is_compatible() {
+                                        ui.colored_label(Color32::LIGHT_GREEN, "Compatible after preview");
+                                    } else {
+                                        ui.colored_label(Color32::YELLOW, "Still incompatible");
+                                    }
+                                });
+                                ui.small(format!(
+                                    "Constrained translation residual: {:.4} → {:.4} mm",
+                                    impact.original_report.translation_residual_m * 1000.0,
+                                    impact.proposed_report.translation_residual_m * 1000.0
+                                ));
+                                if let (Some(before), Some(after)) = (
+                                    impact.original_report.orientation_residual_rad,
+                                    impact.proposed_report.orientation_residual_rad,
+                                ) {
+                                    ui.small(format!(
+                                        "Orientation residual: {:.4}° → {:.4}°",
+                                        before.to_degrees(),
+                                        after.to_degrees()
+                                    ));
+                                }
+                                if let (Some(before), Some(after)) = (
+                                    impact.original_report.axis_residual_rad,
+                                    impact.proposed_report.axis_residual_rad,
+                                ) {
+                                    ui.small(format!(
+                                        "Axis residual: {:.4}° → {:.4}°",
+                                        before.to_degrees(),
+                                        after.to_degrees()
+                                    ));
+                                }
+                            });
+                        }
                         ui.weak("Preview only. The project has not been modified or saved.");
                         if ui.button("Discard preview").clicked() {
                             dismiss_correction_preview = true;
