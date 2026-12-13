@@ -237,11 +237,17 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
 }
 
 #[test]
-fn schema_v4_lineages_migrate_to_v5_with_empty_source_file_units() {
+fn schema_v4_lineages_migrate_to_v6_with_empty_source_file_units_and_default_appearance() {
     let mut project = project_with_lineage();
     project.import_lineages[0].source_file_length_units = Vec::new();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
     value["schema_version"] = serde_json::Value::from(4);
+    for component in value["components"].as_array_mut().expect("component list") {
+        component
+            .as_object_mut()
+            .expect("component object")
+            .remove("appearance");
+    }
     for lineage in value["import_lineages"]
         .as_array_mut()
         .expect("lineage list")
@@ -255,9 +261,9 @@ fn schema_v4_lineages_migrate_to_v5_with_empty_source_file_units() {
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode v4 fixture"),
     )
-    .expect("schema v4 should migrate to v5");
+    .expect("schema v4 should migrate through v5 to v6");
 
-    assert_eq!(migrated.schema_version, 5);
+    assert_eq!(migrated.schema_version, 6);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(
@@ -269,6 +275,80 @@ fn schema_v4_lineages_migrate_to_v5_with_empty_source_file_units() {
             .source_file_length_units
             .is_empty()
     );
+}
+
+#[test]
+fn schema_v5_components_migrate_to_v6_without_changing_identity() {
+    let project = project_with_lineage();
+    let mut value = serde_json::to_value(&project).expect("serialize schema v6 project");
+    value["schema_version"] = serde_json::Value::from(5);
+    for component in value["components"].as_array_mut().expect("component list") {
+        component
+            .as_object_mut()
+            .expect("component object")
+            .remove("appearance");
+    }
+
+    let migrated = mecha_project::deserialize_project(
+        &serde_json::to_string(&value).expect("encode schema v5 fixture"),
+    )
+    .expect("schema v5 should migrate to v6");
+
+    assert_eq!(migrated.schema_version, 6);
+    assert_eq!(migrated.project_id, project.project_id);
+    assert_eq!(migrated.components[0].id, project.components[0].id);
+    assert_eq!(migrated.components[0].appearance, None);
+    assert_eq!(migrated.import_lineages[0].id, project.import_lineages[0].id);
+    assert_eq!(migrated.geometry_assets, project.geometry_assets);
+}
+
+#[test]
+fn schema_v6_component_appearance_round_trips_and_validates() {
+    let mut project = project_with_lineage();
+    let appearance = mecha_domain::ComponentAppearance {
+        base_color_srgba: [0.15, 0.35, 0.75, 0.8],
+    };
+    project.components[0].appearance = Some(appearance);
+
+    validate_project(&project).expect("normalized sRGB appearance is valid");
+    let encoded = serde_json::to_string(&project).expect("serialize schema v6 appearance");
+    let decoded = mecha_project::deserialize_project(&encoded).expect("reload schema v6 project");
+    assert_eq!(decoded.components[0].appearance, Some(appearance));
+
+    for base_color_srgba in [
+        [f32::NAN, 0.0, 0.0, 1.0],
+        [0.0, f32::INFINITY, 0.0, 1.0],
+        [-0.01, 0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.01, 1.0],
+    ] {
+        let mut invalid = project.clone();
+        invalid.components[0].appearance = Some(mecha_domain::ComponentAppearance {
+            base_color_srgba,
+        });
+        assert!(matches!(
+            validate_project(&invalid),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("invalid sRGB appearance color")
+        ));
+    }
+}
+
+#[test]
+fn schema_v5_rejects_appearance_fields_from_a_future_schema() {
+    let project = project_with_lineage();
+    let mut value = serde_json::to_value(&project).expect("serialize schema v6 project");
+    value["schema_version"] = serde_json::Value::from(5);
+    value["components"][0]["appearance"] = serde_json::json!({
+        "base_color_srgba": [1.0, 0.0, 0.0, 1.0]
+    });
+
+    assert!(matches!(
+        mecha_project::deserialize_project(
+            &serde_json::to_string(&value).expect("encode invalid schema v5 fixture")
+        ),
+        Err(ProjectError::InvalidProject(message))
+            if message.contains("schema v5 component contains schema-v6 appearance metadata")
+    ));
 }
 
 #[test]
