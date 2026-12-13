@@ -80,6 +80,8 @@ jobs:
             -w /workspace \
             archlinux:base-devel \
             /bin/bash -euo pipefail -c '
+              pacman-key --init
+              pacman-key --populate archlinux
               pacman -Sy --noconfirm archlinux-keyring
               pacman -Syu --noconfirm --needed git rustup openssl opencascade
               rustup toolchain install stable --profile minimal
