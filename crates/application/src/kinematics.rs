@@ -72,6 +72,14 @@ pub enum ProjectKinematicsError {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct MatingFrameCorrectionJointImpact {
+    pub joint_id: Uuid,
+    pub joint_name: String,
+    pub original_report: MatingFrameReport,
+    pub proposed_report: MatingFrameReport,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct MatingFrameCorrectionProposal {
     pub project_revision: u64,
     pub tolerance: MatingFrameTolerance,
@@ -86,6 +94,7 @@ pub struct MatingFrameCorrectionProposal {
     pub proposed_report: MatingFrameReport,
     pub affected_component_ids: Vec<Uuid>,
     pub affected_joint_ids: Vec<Uuid>,
+    pub affected_joint_impacts: Vec<MatingFrameCorrectionJointImpact>,
 }
 
 #[derive(Debug, Error, PartialEq)]
@@ -123,8 +132,9 @@ pub fn preview_mating_frame_correction(
 ) -> Result<MatingFrameCorrectionProposal, MatingFrameCorrectionError> {
     let original_reports = validate_project_mating_frames(project, tolerance)?;
     let original_report = original_reports
-        .into_iter()
+        .iter()
         .find(|item| item.joint_id == joint_id)
+        .cloned()
         .ok_or(MatingFrameCorrectionError::MissingJoint { joint_id })?;
 
     let joint = project
@@ -274,9 +284,11 @@ pub fn preview_mating_frame_correction(
         })?;
     candidate_component.transform = proposed_local_transform.clone();
 
-    let proposed_report = validate_project_mating_frames(&candidate, tolerance)?
-        .into_iter()
+    let proposed_reports = validate_project_mating_frames(&candidate, tolerance)?;
+    let proposed_report = proposed_reports
+        .iter()
         .find(|item| item.joint_id == joint_id)
+        .cloned()
         .ok_or(MatingFrameCorrectionError::MissingJoint { joint_id })?;
 
     let affected_component_set = descendant_component_ids(&candidate, moving_component.id);
@@ -292,7 +304,7 @@ pub fn preview_mating_frame_correction(
         .filter(|body| affected_component_set.contains(&body.component_id))
         .map(|body| body.id)
         .collect();
-    let affected_joint_ids = candidate
+    let affected_joint_ids: Vec<Uuid> = candidate
         .joints
         .iter()
         .filter(|item| {
@@ -300,6 +312,29 @@ pub fn preview_mating_frame_correction(
                 || affected_body_ids.contains(&item.body_b_id)
         })
         .map(|item| item.id)
+        .collect();
+    let original_reports_by_id: HashMap<Uuid, &MatingFrameReport> = original_reports
+        .iter()
+        .map(|item| (item.joint_id, &item.report))
+        .collect();
+    let proposed_reports_by_id: HashMap<Uuid, &MatingFrameReport> = proposed_reports
+        .iter()
+        .map(|item| (item.joint_id, &item.report))
+        .collect();
+    let affected_joint_impacts = candidate
+        .joints
+        .iter()
+        .filter(|item| affected_joint_ids.contains(&item.id))
+        .filter_map(|item| {
+            let original_report = original_reports_by_id.get(&item.id)?;
+            let proposed_report = proposed_reports_by_id.get(&item.id)?;
+            Some(MatingFrameCorrectionJointImpact {
+                joint_id: item.id,
+                joint_name: item.name.clone(),
+                original_report: (*original_report).clone(),
+                proposed_report: (*proposed_report).clone(),
+            })
+        })
         .collect();
 
     Ok(MatingFrameCorrectionProposal {
@@ -316,6 +351,7 @@ pub fn preview_mating_frame_correction(
         proposed_report: proposed_report.report,
         affected_component_ids,
         affected_joint_ids,
+        affected_joint_impacts,
     })
 }
 
@@ -1056,6 +1092,21 @@ mod tests {
         assert_eq!(
             proposal.affected_joint_ids,
             vec![primary_joint.id, dependent_joint.id]
+        );
+        assert_eq!(proposal.affected_joint_impacts.len(), 2);
+        assert_eq!(
+            proposal.affected_joint_impacts[0].joint_id,
+            primary_joint.id
+        );
+        assert_eq!(
+            proposal.affected_joint_impacts[1].joint_id,
+            dependent_joint.id
+        );
+        assert!(
+            proposal
+                .affected_joint_impacts
+                .iter()
+                .all(|impact| impact.proposed_report.is_compatible())
         );
         assert!(proposal.proposed_report.is_compatible());
     }
