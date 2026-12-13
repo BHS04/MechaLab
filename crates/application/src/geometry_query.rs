@@ -704,11 +704,13 @@ mod tests {
             let body = AssemblyBody::new(format!("{} body", component.name), component.id, false);
             project.components.push(component);
             project.bodies.push(body.clone());
-            project.reference_frames.push(mecha_domain::ReferenceFrame::new(
-                "Origin",
-                body.id,
-                Transform::identity(),
-            ));
+            project
+                .reference_frames
+                .push(mecha_domain::ReferenceFrame::new(
+                    "Origin",
+                    body.id,
+                    Transform::identity(),
+                ));
         }
         project.bodies[0].grounded = true;
         project.geometry_assets.push(asset);
