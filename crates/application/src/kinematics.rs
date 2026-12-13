@@ -41,7 +41,9 @@ pub enum ProjectKinematicsError {
     MissingBody { joint_id: Uuid, body_id: Uuid },
     #[error("joint {joint_id} references missing frame {frame_id}")]
     MissingFrame { joint_id: Uuid, frame_id: Uuid },
-    #[error("joint {joint_id} assigns frame {frame_id} to body {actual_body_id}, not {expected_body_id}")]
+    #[error(
+        "joint {joint_id} assigns frame {frame_id} to body {actual_body_id}, not {expected_body_id}"
+    )]
     FrameBodyMismatch {
         joint_id: Uuid,
         frame_id: Uuid,
@@ -55,8 +57,13 @@ pub enum ProjectKinematicsError {
     #[error("component hierarchy contains a cycle involving {component_id}")]
     ComponentHierarchyCycle { component_id: Uuid },
     #[error("component hierarchy for {component_id} exceeds the {max_depth} level analysis limit")]
-    ComponentHierarchyTooDeep { component_id: Uuid, max_depth: usize },
-    #[error("{entity} {id} has non-unit scale; rigid-body mating frames do not support scaled ancestors")]
+    ComponentHierarchyTooDeep {
+        component_id: Uuid,
+        max_depth: usize,
+    },
+    #[error(
+        "{entity} {id} has non-unit scale; rigid-body mating frames do not support scaled ancestors"
+    )]
     NonRigidScale { entity: &'static str, id: Uuid },
     #[error(transparent)]
     MatingFrame(#[from] MatingFrameError),
@@ -129,11 +136,8 @@ pub fn validate_project_mating_frames(
         .iter()
         .map(|component| (component.id, component))
         .collect();
-    let bodies_by_id: HashMap<Uuid, &AssemblyBody> = project
-        .bodies
-        .iter()
-        .map(|body| (body.id, body))
-        .collect();
+    let bodies_by_id: HashMap<Uuid, &AssemblyBody> =
+        project.bodies.iter().map(|body| (body.id, body)).collect();
     let frames_by_id: HashMap<Uuid, &ReferenceFrame> = project
         .reference_frames
         .iter()
@@ -445,16 +449,15 @@ mod tests {
             std::f64::consts::FRAC_1_SQRT_2,
         ];
 
-        let carrier = Component::assembly(
-            "Carrier",
-            transform([1.0, 0.0, 0.0], quarter_turn_z),
-        );
+        let carrier = Component::assembly("Carrier", transform([1.0, 0.0, 0.0], quarter_turn_z));
         let mut moving_component = Component::placeholder("Moving component");
         moving_component.parent_component_id = Some(carrier.id);
         moving_component.transform = transform([1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
         let mut fixed_component = Component::placeholder("Ground component");
         fixed_component.transform = transform([0.0, 1.0, 0.0], quarter_turn_z);
-        project.components.extend([carrier, moving_component.clone(), fixed_component.clone()]);
+        project
+            .components
+            .extend([carrier, moving_component.clone(), fixed_component.clone()]);
 
         let body_a = AssemblyBody::new("Ground body", fixed_component.id, true);
         let body_b = AssemblyBody::new("Moving body", moving_component.id, false);
@@ -490,7 +493,9 @@ mod tests {
         let component_a = Component::placeholder("A");
         let mut component_b = Component::placeholder("B");
         component_b.transform.position_m = [0.005, 0.0, 0.0];
-        project.components.extend([component_a.clone(), component_b.clone()]);
+        project
+            .components
+            .extend([component_a.clone(), component_b.clone()]);
 
         let body_a = AssemblyBody::new("Body A", component_a.id, true);
         let body_b = AssemblyBody::new("Body B", component_b.id, false);
@@ -574,7 +579,9 @@ mod tests {
         let frame_a = ReferenceFrame::new("A", body_a.id, Transform::identity());
         let frame_b = ReferenceFrame::new("B", body_a.id, Transform::identity());
         project.bodies.extend([body_a.clone(), body_b.clone()]);
-        project.reference_frames.extend([frame_a.clone(), frame_b.clone()]);
+        project
+            .reference_frames
+            .extend([frame_a.clone(), frame_b.clone()]);
         project.joints.push(AssemblyJoint::new(
             "Bad joint",
             JointType::Revolute,
