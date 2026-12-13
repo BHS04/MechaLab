@@ -2824,7 +2824,12 @@ impl MechaLabApp {
 
         if let Some(selected_asset_id) = self
             .selected_component
-            .and_then(|selected_id| document.components.iter().find(|item| item.id == selected_id))
+            .and_then(|selected_id| {
+                document
+                    .components
+                    .iter()
+                    .find(|item| item.id == selected_id)
+            })
             .and_then(|component| component.geometry_asset_id)
         {
             required_assets.sort_by_key(|asset| asset.id != selected_asset_id);
