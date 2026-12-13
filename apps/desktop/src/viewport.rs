@@ -105,12 +105,28 @@ impl ViewportMesh {
         appearance_ranges.sort_unstable_by_key(|appearance| appearance.first_index);
 
         let source_triangle_count = index_count / 3;
+
+        // Bounds must describe the complete source mesh, not only triangles
+        // sampled into the current display LOD. Also reject non-finite source
+        // vertices even when a low LOD would otherwise omit them.
+        let mut local_bounds_min = [f64::INFINITY; 3];
+        let mut local_bounds_max = [f64::NEG_INFINITY; 3];
+        for vertex_index in 0..vertex_count {
+            let vertex_offset = MESH_HEADER_BYTES + vertex_index * 12;
+            for axis in 0..3 {
+                let value = read_f32(bytes, vertex_offset + axis * 4)?;
+                if !value.is_finite() {
+                    return Err("mesh contains a non-finite vertex".to_owned());
+                }
+                local_bounds_min[axis] = local_bounds_min[axis].min(f64::from(value));
+                local_bounds_max[axis] = local_bounds_max[axis].max(f64::from(value));
+            }
+        }
+
         let sampling_stride = source_triangle_count.div_ceil(triangle_budget).max(1);
         let sampled_triangle_count = source_triangle_count.div_ceil(sampling_stride);
         let default_color = srgba_color([0.72, 0.76, 0.82, 1.0]);
         let mut triangles = Vec::with_capacity(sampled_triangle_count);
-        let mut local_bounds_min = [f64::INFINITY; 3];
-        let mut local_bounds_max = [f64::NEG_INFINITY; 3];
         let mut appearance_index = 0usize;
 
         for triangle_index in (0..source_triangle_count).step_by(sampling_stride) {
@@ -155,8 +171,6 @@ impl ViewportMesh {
                         return Err("mesh contains a non-finite vertex".to_owned());
                     }
                     *coordinate = value;
-                    local_bounds_min[axis] = local_bounds_min[axis].min(f64::from(value));
-                    local_bounds_max[axis] = local_bounds_max[axis].max(f64::from(value));
                 }
             }
             triangles.push(ViewportTriangle {
@@ -1333,6 +1347,10 @@ mod tests {
             .expect("LOD sampling should remain valid");
         assert_eq!(lod.source_triangle_count(), 2);
         assert_eq!(lod.triangle_count(), 1);
+        // The second triangle is omitted from the sampled LOD, but its
+        // top-left vertex still contributes to the complete source AABB.
+        assert_eq!(lod.local_bounds_min, [0.0, 0.0, 0.0]);
+        assert_eq!(lod.local_bounds_max, [1.0, 1.0, 0.0]);
     }
 
     #[test]
