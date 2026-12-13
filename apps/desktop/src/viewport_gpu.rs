@@ -62,6 +62,10 @@ struct PickReadbackState {
     queued: Option<(GpuPickRequest, Vec<uuid::Uuid>)>,
 }
 
+fn prefers_cpu_preview_for_adapter(device_type: wgpu::DeviceType) -> bool {
+    device_type == wgpu::DeviceType::Cpu
+}
+
 fn resolve_picked_component(encoded_id: u32, component_ids: &[uuid::Uuid]) -> Option<uuid::Uuid> {
     encoded_id
         .checked_sub(1)
@@ -138,7 +142,15 @@ pub struct GpuViewportRenderer {
 }
 
 impl GpuViewportRenderer {
-    pub fn new(render_state: &egui_wgpu::RenderState) -> Self {
+    pub fn new(render_state: &egui_wgpu::RenderState) -> Option<Self> {
+        // A WGPU software rasterizer is still CPU rendering. Prefer the
+        // deliberately bounded egui preview instead of routing the whole CAD
+        // scene through a software ID/depth pipeline.
+        let adapter_info = render_state.adapter.get_info();
+        if prefers_cpu_preview_for_adapter(adapter_info.device_type) {
+            return None;
+        }
+
         let resident_meshes = Arc::new(RwLock::new(HashSet::new()));
         let pick_state = Arc::new(Mutex::new(PickReadbackState::default()));
         let resources = GpuViewportResources::new(
@@ -154,11 +166,11 @@ impl GpuViewportRenderer {
             .write()
             .callback_resources
             .insert(resources);
-        Self {
+        Some(Self {
             resident_meshes,
             pick_state,
             picking_supported,
-        }
+        })
     }
 
     #[must_use]
@@ -968,6 +980,17 @@ mod tests {
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
     };
+
+    #[test]
+    fn cpu_software_adapter_uses_the_bounded_cpu_preview() {
+        assert!(prefers_cpu_preview_for_adapter(wgpu::DeviceType::Cpu));
+        assert!(!prefers_cpu_preview_for_adapter(
+            wgpu::DeviceType::IntegratedGpu
+        ));
+        assert!(!prefers_cpu_preview_for_adapter(
+            wgpu::DeviceType::DiscreteGpu
+        ));
+    }
 
     #[test]
     fn newer_pick_generation_invalidates_old_queued_clicks() {
