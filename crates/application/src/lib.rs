@@ -8,7 +8,8 @@ pub mod kinematics;
 pub mod reconcile;
 
 pub use kinematics::{
-    ProjectJointMatingFrameReport, ProjectKinematicsError, analyze_project_mobility,
+    MatingFrameCorrectionError, MatingFrameCorrectionProposal, ProjectJointMatingFrameReport,
+    ProjectKinematicsError, analyze_project_mobility, preview_mating_frame_correction,
     validate_project_mating_frames,
 };
 pub use reconcile::{
