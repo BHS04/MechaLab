@@ -1553,16 +1553,33 @@ impl MechaLabApp {
                                         && current.mesh_byte_length == asset.mesh_byte_length
                                 });
                             if still_current {
-                                match viewport::ViewportMesh::decode(&asset, &object.bytes) {
-                                    Ok(mesh) => {
-                                        self.viewport_mesh_cache.insert(asset_id, Arc::new(mesh));
-                                    }
-                                    Err(error) => {
-                                        self.viewport_mesh_requested.insert(asset_id);
-                                        self.status = format!(
-                                            "Viewport could not decode geometry {}: {error}",
-                                            asset.name
-                                        );
+                                let cached_triangles: usize = self
+                                    .viewport_mesh_cache
+                                    .values()
+                                    .map(|mesh| mesh.triangle_count())
+                                    .sum();
+                                let budget = viewport::MAX_VIEWPORT_CACHED_TRIANGLES
+                                    .saturating_sub(cached_triangles)
+                                    .min(viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET);
+                                if budget == 0 {
+                                    self.viewport_mesh_requested.insert(asset_id);
+                                    self.status = "Viewport preview cache is full; remaining geometry stays available in the project and is not loaded into memory.".to_owned();
+                                } else {
+                                    match viewport::ViewportMesh::decode_with_budget(
+                                        &asset,
+                                        &object.bytes,
+                                        budget,
+                                    ) {
+                                        Ok(mesh) => {
+                                            self.viewport_mesh_cache.insert(asset_id, Arc::new(mesh));
+                                        }
+                                        Err(error) => {
+                                            self.viewport_mesh_requested.insert(asset_id);
+                                            self.status = format!(
+                                                "Viewport could not decode geometry {}: {error}",
+                                                asset.name
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -2795,7 +2812,7 @@ impl MechaLabApp {
 
     fn ensure_viewport_meshes(&mut self) {
         let document = self.session.document();
-        let required_assets: Vec<GeometryAsset> = document
+        let mut required_assets: Vec<GeometryAsset> = document
             .components
             .iter()
             .filter_map(|component| component.geometry_asset_id)
@@ -2808,6 +2825,14 @@ impl MechaLabApp {
             })
             .collect();
 
+        if let Some(selected_asset_id) = self
+            .selected_component
+            .and_then(|selected_id| document.components.iter().find(|item| item.id == selected_id))
+            .and_then(|component| component.geometry_asset_id)
+        {
+            required_assets.sort_by_key(|asset| asset.id != selected_asset_id);
+        }
+
         for asset in required_assets {
             if self
                 .viewport_mesh_cache
@@ -2818,12 +2843,26 @@ impl MechaLabApp {
                 continue;
             }
 
+            let cached_triangles: usize = self
+                .viewport_mesh_cache
+                .values()
+                .map(|mesh| mesh.triangle_count())
+                .sum();
+            let budget = viewport::MAX_VIEWPORT_CACHED_TRIANGLES
+                .saturating_sub(cached_triangles)
+                .min(viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET);
+            if budget == 0 {
+                self.viewport_mesh_requested.insert(asset.id);
+                self.status = "Viewport preview cache is full; remaining geometry stays available in the project and is not loaded into memory.".to_owned();
+                continue;
+            }
+
             if let Some(object) = self
                 .staged_asset_objects
                 .iter()
                 .find(|object| object.sha256 == asset.mesh_sha256)
             {
-                match viewport::ViewportMesh::decode(&asset, &object.bytes) {
+                match viewport::ViewportMesh::decode_with_budget(&asset, &object.bytes, budget) {
                     Ok(mesh) => {
                         self.viewport_mesh_cache.insert(asset.id, Arc::new(mesh));
                     }
@@ -2855,7 +2894,6 @@ impl MechaLabApp {
             }
         }
     }
-
     fn draw_viewport(&mut self, ui: &mut egui::Ui) {
         self.ensure_viewport_meshes();
         viewport::draw(
