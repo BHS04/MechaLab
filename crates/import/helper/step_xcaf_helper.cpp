@@ -965,7 +965,7 @@ int write_test_fixture(const std::string& path) {
         XCAFDoc_DocumentTool::ShapeTool(document->Main());
     const TopoDS_Shape cylinder = BRepPrimAPI_MakeCylinder(5.0, 20.0).Shape();
     const TDF_Label definition = shape_tool->AddShape(cylinder, Standard_False);
-    TDataStd_Name::Set(definition, TCollection_ExtendedString("Shared box definition"));
+    TDataStd_Name::Set(definition, TCollection_ExtendedString("Shared cylinder definition"));
     Handle(XCAFDoc_ColorTool) color_tool =
         XCAFDoc_DocumentTool::ColorTool(document->Main());
     color_tool->SetColor(
