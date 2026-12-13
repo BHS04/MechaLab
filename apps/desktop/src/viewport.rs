@@ -16,6 +16,7 @@ const MAX_VIEWPORT_VERTICES: usize = 20_000_000;
 const MAX_VIEWPORT_INDICES: usize = 60_000_000;
 pub const MAX_VIEWPORT_TRIANGLES_PER_ASSET: usize = 100_000;
 pub const MAX_VIEWPORT_CACHED_TRIANGLES: usize = 1_000_000;
+pub const MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME: usize = 50_000;
 const MAX_VIEWPORT_TRIANGLES_PER_FRAME: usize = crate::viewport_gpu::MAX_GPU_VIEWPORT_TRIANGLES;
 
 #[derive(Clone, Copy, Debug)]
@@ -492,7 +493,13 @@ fn draw_internal(
     let mut gpu_instance_bounds = Vec::new();
     let mut gpu_instance_triangle_counts = Vec::new();
     let mut gpu_triangle_count = 0usize;
-    let mut remaining_budget = MAX_VIEWPORT_TRIANGLES_PER_FRAME;
+    // CPU-only rendering uses a stricter frame budget so low-power machines
+    // retain responsive navigation. Source geometry remains intact in assets.
+    let mut remaining_budget = if gpu.is_some() {
+        MAX_VIEWPORT_TRIANGLES_PER_FRAME
+    } else {
+        MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME
+    };
 
     for component in &project.components {
         let Some(asset_id) = component.geometry_asset_id else {
@@ -1387,6 +1394,12 @@ fn normalize(vector: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_viewport_budget_is_lower_than_the_gpu_display_budget() {
+        assert!(MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME < MAX_VIEWPORT_TRIANGLES_PER_FRAME);
+        assert_eq!(MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME, 50_000);
+    }
 
     #[test]
     fn gpu_pick_coordinates_map_viewport_pointer_to_fixed_target_pixels() {
