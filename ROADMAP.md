@@ -66,7 +66,8 @@ Achievements:
 - [x] Import OBJ, STL, glTF, and GLB in the default build with explicit source-unit handling where applicable and visible import errors/warnings.
 - [x] Add optional Open CASCADE STEP import for Linux builds with the `step-import` feature and native OCCT dependencies.
 - [x] Add opt-in IGES import through the native OCCT/XCAF helper, retaining IGES global-section units separately from transferred XCAF document units.
-- [ ] Add DXF, 3MF, Parasolid, URDF/SDF, and verified native source-application adapters.
+- [x] Add 3MF Core package import with model-unit conversion, reusable object geometry, build/component hierarchy, local transforms, and validated uniform base-material appearance.
+- [ ] Add DXF, Parasolid, URDF/SDF, and verified native source-application adapters.
 - [x] Preserve STEP and IGES XCAF source hierarchy where present, reusable definitions, distinct occurrence identities, names, local placements, and definition-local mesh geometry through the opt-in native helper; materialize them as parented project components with lineage mappings.
 - [x] Preserve uniform XCAF definition-level surface/generic color as per-component sRGBA display appearance through the opt-in import path and schema v6; Keep/placement-only updates preserve user appearance and geometry replacement is undoable.
 - [ ] Preserve per-face/edge colors, layer-derived appearance, SHUO instance overrides, visual-material properties/textures, and map supported source mates/constraints through separately validated adapters. Do not infer joints from geometry or labels; see [ADR-0013](docs/architecture/ADR-0013-step-assembly-structure-and-geometry-correlation.md) and the [STEP XCAF helper bridge specification](docs/specifications/STEP_XCAF_HELPER_BRIDGE.md).
