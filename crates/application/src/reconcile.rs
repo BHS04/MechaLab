@@ -2110,7 +2110,9 @@ mod tests {
             &project,
             &import,
             &assembly,
-            &decision(ReconciliationTarget::ExistingComponent(project.components[0].id)),
+            &decision(ReconciliationTarget::ExistingComponent(
+                project.components[0].id,
+            )),
         )
         .expect("unchanged geometry should be reviewed as Keep");
         assert!(matches!(
@@ -2119,8 +2121,7 @@ mod tests {
         ));
 
         let mut session = DocumentSession::new_clean(project).unwrap();
-        apply(&mut session, 0, &import, &assembly, &reviewed)
-            .expect("reviewed Keep should commit");
+        apply(&mut session, 0, &import, &assembly, &reviewed).expect("reviewed Keep should commit");
         assert_eq!(
             session.document().components[0].appearance,
             Some(user_appearance),
