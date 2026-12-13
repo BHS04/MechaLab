@@ -562,11 +562,7 @@ fn draw_internal(
     );
 }
 
-fn append_gpu_vertex(
-    output: &mut Vec<u8>,
-    position_m: [f64; 3],
-    color: Color32,
-) {
+fn append_gpu_vertex(output: &mut Vec<u8>, position_m: [f64; 3], color: Color32) {
     for coordinate in position_m {
         output.extend_from_slice(&(coordinate as f32).to_le_bytes());
     }
