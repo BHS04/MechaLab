@@ -62,7 +62,8 @@ A definition record contains:
 - geometry_record_id: optional exact reference to a local mesh record.
 - appearance_status: preserved, partially_preserved, not_supported or not_present.
 - source_label: diagnostic XCAF label path, not a stable UUID.
-- surface_color_rgba_srgb: optional uniform definition-level display color, normalized to sRGB channels; absent when no supported uniform color exists.\n- cylindrical_features: zero or more analytic cylinder-face descriptors in definition-local document units; each has an ephemeral face ID, axis origin/direction, radius, and finite axial interval.
+- surface_color_rgba_srgb: optional uniform definition-level display color, normalized to sRGB channels; absent when no supported uniform color exists.
+- cylindrical_features: zero or more analytic cylinder-face descriptors in definition-local document units; each has an ephemeral face ID, axis origin/direction, radius, and finite axial interval.
 
 A definition may represent a compound with multiple solids. It remains one definition and one geometry record unless the downstream geometry abstraction explicitly supports multiple independently addressable bodies. Never split one source definition into fake occurrences based on the number of solids.
 
