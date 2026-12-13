@@ -1549,14 +1549,11 @@ fn validate_manifest(
 
     let mut definitions = HashMap::with_capacity(manifest.definitions.len());
     for definition in &manifest.definitions {
-        if definition
-            .surface_color_rgba_srgb
-            .is_some_and(|color| {
-                color
-                    .iter()
-                    .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
-            })
-        {
+        if definition.surface_color_rgba_srgb.is_some_and(|color| {
+            color
+                .iter()
+                .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
+        }) {
             return Err(StepXcafProtocolError::InvalidField(
                 "definition surface color must be normalized sRGBA",
             ));
