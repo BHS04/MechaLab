@@ -1295,7 +1295,8 @@ mod tests {
             importer_version: "0.1.0".to_owned(),
             warnings: Vec::new(),
         }
-    }
+                cylindrical_features: Vec::new(),
+        }
 
     #[test]
     fn reviewed_import_approval_commits_project_records_and_lineage_as_one_undo_step() {
