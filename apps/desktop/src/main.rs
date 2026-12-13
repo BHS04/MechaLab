@@ -470,7 +470,7 @@ impl MechaLabApp {
                     .set_title("Import 3D Geometry")
                     .add_filter(
                         "Supported 3D models",
-                        &["step", "stp", "igs", "iges", "obj", "stl", "gltf", "glb"],
+                        &["step", "stp", "igs", "iges", "3mf", "obj", "stl", "gltf", "glb"],
                     );
                 if let Some(directory) = current_file
                     .as_ref()
@@ -509,7 +509,17 @@ impl MechaLabApp {
         let spawn_result = thread::Builder::new()
             .name("mechalab-model-import".to_owned())
             .spawn(move || {
-                let result = {
+                let extension = path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let result = if extension == "3mf" {
+                    mecha_import::import_3mf_file(&path)
+                        .map(|(import, assembly)| (import, Some(assembly)))
+                        .map_err(|error| error.to_string())
+                } else {
+                    {
                     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
                     {
                         let is_xcaf = path
@@ -559,6 +569,7 @@ impl MechaLabApp {
                         import_file(&path, options)
                             .map(|import| (import, None))
                             .map_err(|error| error.to_string())
+                    }
                     }
                 };
                 let _ = task_tx.send(ProjectTaskResult::Imported { path, result });
@@ -1170,11 +1181,14 @@ impl MechaLabApp {
                     feature = "step-xcaf-native-helper",
                     target_os = "linux"
                 )) && matches!(extension.as_str(), "step" | "stp" | "igs" | "iges");
+                let embedded_unit_format = extension == "3mf";
                 if extension == "gltf" || extension == "glb" {
                     ui.label("glTF/GLB specify meters and Y-up; MechaLab converts this to +Z-up.");
                 } else if native_xcaf {
                     ui.label("Native OCCT/XCAF reads the transferred document unit and preserves source-file unit metadata.");
                     ui.label("Current coordinate contract: right-handed +Z-up. Other source-up conventions are not converted yet.");
+                } else if embedded_unit_format {
+                    ui.label("3MF supplies its own model unit, component resources and build placements. MechaLab preserves the reusable object graph.");
                 } else {
                     ui.label("Select source units and the source up axis. MechaLab will not guess.");
                     egui::ComboBox::from_label("Length unit")
@@ -1209,6 +1223,7 @@ impl MechaLabApp {
                 ui.weak("Imported source files are preserved. The initial viewport payload is a triangle mesh; editable B-rep and parametric feature history are not yet created.");
                 ui.horizontal(|ui| {
                     let unit_ready = native_xcaf
+                        || embedded_unit_format
                         || extension == "gltf"
                         || extension == "glb"
                         || self.import_unit != LengthUnit::Unknown;
