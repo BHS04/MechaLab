@@ -164,8 +164,7 @@ pub fn find_coaxial_cylindrical_candidates(
     tolerance.validate()?;
     let mut candidates = Vec::new();
 
-    for index_a in 0..query.features.len() {
-        let feature_a = &query.features[index_a];
+    for (index_a, feature_a) in query.features.iter().enumerate() {
         for feature_b in query.features.iter().skip(index_a + 1) {
             if feature_a.component_id == feature_b.component_id {
                 continue;
@@ -448,9 +447,13 @@ fn quaternion_matrix(rotation_xyzw: [f64; 4]) -> [[f64; 3]; 3] {
 
 fn matrix_multiply(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     let mut output = [[0.0; 3]; 3];
-    for row in 0..3 {
-        for column in 0..3 {
-            output[row][column] = (0..3).map(|index| a[row][index] * b[index][column]).sum();
+    for (row_index, output_row) in output.iter_mut().enumerate() {
+        for (column_index, output_value) in output_row.iter_mut().enumerate() {
+            *output_value = a[row_index]
+                .iter()
+                .zip(b.iter().map(|row| row[column_index]))
+                .map(|(left, right)| left * right)
+                .sum();
         }
     }
     output
@@ -684,6 +687,51 @@ mod tests {
                 feature_source_id: "face:1".to_owned(),
                 reason: CylindricalFeatureQuerySkipReason::NonCircularWorldTransform,
             }]
+        );
+    }
+
+    #[test]
+    fn query_detects_elliptical_cylinder_after_nested_non_uniform_scale_and_rotation() {
+        let asset = asset_fixture();
+        let parent = Component::assembly(
+            "Anisotropic carrier",
+            Transform {
+                scale: [2.0, 1.0, 1.0],
+                ..Transform::identity()
+            },
+        );
+        let mut child = Component::imported_part(
+            "Rotated pin",
+            asset.id,
+            Transform {
+                rotation_xyzw: [
+                    0.0,
+                    0.0,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                ],
+                ..Transform::identity()
+            },
+        );
+        child.parent_component_id = Some(parent.id);
+        let mut project = ProjectDocument::new("Nested anisotropic cylinder");
+        project.components.extend([child.clone(), parent]);
+        let body = AssemblyBody::new("Pin body", child.id, true);
+        project.bodies.push(body.clone());
+        project.reference_frames.push(mecha_domain::ReferenceFrame::new(
+            "Origin",
+            body.id,
+            Transform::identity(),
+        ));
+        project.geometry_assets.push(asset);
+
+        let result = query_project_cylindrical_features(&project).unwrap();
+        assert!(result.features.is_empty());
+        assert_eq!(result.skipped.len(), 1);
+        assert_eq!(result.skipped[0].component_id, child.id);
+        assert_eq!(
+            result.skipped[0].reason,
+            CylindricalFeatureQuerySkipReason::NonCircularWorldTransform
         );
     }
 
