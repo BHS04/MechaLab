@@ -1247,18 +1247,7 @@ pub fn import_file_with_assembly(
 
     #[cfg(all(feature = "step-xcaf-native-helper", target_os = "linux"))]
     if matches!(extension.as_str(), "step" | "stp" | "igs" | "iges") {
-        let metadata = fs::metadata(path).map_err(|source| io_error(path, source))?;
-        if !metadata.is_file() {
-            return Err(ImportError::InvalidModel(
-                "CAD import source is not a regular file".to_owned(),
-            ));
-        }
-        if metadata.len() > MAX_SOURCE_BYTES {
-            return Err(ImportError::SourceTooLarge {
-                limit: MAX_SOURCE_BYTES,
-            });
-        }
-        let source_bytes = fs::read(path).map_err(|source| io_error(path, source))?;
+        let source_bytes = read_source_file_bounded(path)?;
         if source_bytes.is_empty() {
             return Err(ImportError::InvalidModel(
                 "CAD import source is empty".to_owned(),
