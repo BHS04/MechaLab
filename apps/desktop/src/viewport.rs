@@ -700,7 +700,73 @@ mod tests {
     }
 
     #[test]
-    fn component_world_positions_apply_nested_local_transforms() {
+    fn mesh_decoder_keeps_face_colors_and_respects_display_lod_budget() {
+        let mut asset = GeometryAsset {
+            id: Uuid::new_v4(),
+            name: "Colored two-face mesh".to_owned(),
+            source_file_name: "colored.obj".to_owned(),
+            source_format: mecha_domain::GeometryFormat::Obj,
+            source_sha256: "a".repeat(64),
+            source_byte_length: 1,
+            mesh_sha256: "b".repeat(64),
+            mesh_byte_length: 0,
+            vertex_count: 4,
+            index_count: 6,
+            source_unit: mecha_domain::LengthUnit::Meter,
+            source_up_axis: mecha_domain::UpAxis::Z,
+            importer: "viewport-test".to_owned(),
+            importer_version: "0.1.0".to_owned(),
+            warnings: Vec::new(),
+            face_appearances: vec![
+                mecha_domain::GeometryFaceAppearance {
+                    source_id: "face:red".to_owned(),
+                    first_index: 0,
+                    index_count: 3,
+                    base_color_srgba: [1.0, 0.0, 0.0, 1.0],
+                },
+                mecha_domain::GeometryFaceAppearance {
+                    source_id: "face:blue".to_owned(),
+                    first_index: 3,
+                    index_count: 3,
+                    base_color_srgba: [0.0, 0.0, 1.0, 1.0],
+                },
+            ],
+            cylindrical_features: Vec::new(),
+        };
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MESH_MAGIC);
+        bytes.extend_from_slice(&4_u64.to_le_bytes());
+        bytes.extend_from_slice(&6_u64.to_le_bytes());
+        for vertex in [
+            [0.0_f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ] {
+            for value in vertex {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        for index in [0_u32, 1, 2, 0, 2, 3] {
+            bytes.extend_from_slice(&index.to_le_bytes());
+        }
+        asset.mesh_byte_length = bytes.len() as u64;
+
+        let full = ViewportMesh::decode_with_budget(&asset, &bytes, 8)
+            .expect("small mesh should retain every source triangle");
+        assert_eq!(full.source_triangle_count(), 2);
+        assert_eq!(full.triangle_count(), 2);
+        assert_eq!(full.triangles[0].base_color, Color32::from_rgb(255, 0, 0));
+        assert_eq!(full.triangles[1].base_color, Color32::from_rgb(0, 0, 255));
+
+        let lod = ViewportMesh::decode_with_budget(&asset, &bytes, 1)
+            .expect("LOD sampling should remain valid");
+        assert_eq!(lod.source_triangle_count(), 2);
+        assert_eq!(lod.triangle_count(), 1);
+    }
+
+    #[test]
+    fn component_world_triangle_applies_nested_local_transforms() {
         let parent = Component::assembly(
             "Parent",
             Transform {
@@ -717,8 +783,18 @@ mod tests {
             ..Component::placeholder("Child")
         };
         let components = HashMap::from([(parent.id, &parent), (child.id, &child)]);
-        let positions = component_world_positions(&child, &components, &[[0.0, 0.0, 3.0]])
-            .expect("valid parent chain");
-        assert_eq!(positions, vec![[1.0, 2.0, 3.0]]);
+        let points = component_world_triangle(
+            &child,
+            &components,
+            [
+                [0.0, 0.0, 3.0],
+                [1.0, 0.0, 3.0],
+                [0.0, 1.0, 3.0],
+            ],
+        )
+        .expect("valid parent chain");
+        assert_eq!(points[0], [1.0, 2.0, 3.0]);
+        assert_eq!(points[1], [2.0, 2.0, 3.0]);
+        assert_eq!(points[2], [1.0, 3.0, 3.0]);
     }
 }
