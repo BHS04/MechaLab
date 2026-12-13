@@ -1079,6 +1079,19 @@ fn grid_spacing(extent: f64, rect: egui::Rect, pixels_per_unit: f32) -> (f64, i3
     (step, (world_span / step).ceil().clamp(2.0, 100.0) as i32)
 }
 
+fn append_gpu_grid_vertex(output: &mut Vec<u8>, point: [f64; 3]) {
+    for coordinate in point {
+        output.extend_from_slice(&(coordinate as f32).to_le_bytes());
+    }
+    for coordinate in [0.0_f32, 0.0, 1.0] {
+        output.extend_from_slice(&coordinate.to_le_bytes());
+    }
+    let gray = 35.0_f32 / 255.0;
+    for channel in [gray, gray, gray, 1.0] {
+        output.extend_from_slice(&channel.to_le_bytes());
+    }
+}
+
 fn gpu_grid_vertex_data(
     extent: f64,
     rect: egui::Rect,
@@ -1088,27 +1101,13 @@ fn gpu_grid_vertex_data(
     let vertex_count = ((line_count * 2 + 1) * 4) as u32;
     let mut bytes = Vec::with_capacity(vertex_count as usize * 40);
     let half = step * f64::from(line_count);
-    let gray = 35.0_f32 / 255.0;
-    let color = [gray, gray, gray, 1.0];
-
-    let mut append_vertex = |point: [f64; 3]| {
-        for coordinate in point {
-            bytes.extend_from_slice(&(coordinate as f32).to_le_bytes());
-        }
-        for coordinate in [0.0_f32, 0.0, 1.0] {
-            bytes.extend_from_slice(&coordinate.to_le_bytes());
-        }
-        for channel in color {
-            bytes.extend_from_slice(&channel.to_le_bytes());
-        }
-    };
 
     for index in -line_count..=line_count {
         let coordinate = f64::from(index) * step;
-        append_vertex([coordinate, -half, 0.0]);
-        append_vertex([coordinate, half, 0.0]);
-        append_vertex([-half, coordinate, 0.0]);
-        append_vertex([half, coordinate, 0.0]);
+        append_gpu_grid_vertex(&mut bytes, [coordinate, -half, 0.0]);
+        append_gpu_grid_vertex(&mut bytes, [coordinate, half, 0.0]);
+        append_gpu_grid_vertex(&mut bytes, [-half, coordinate, 0.0]);
+        append_gpu_grid_vertex(&mut bytes, [half, coordinate, 0.0]);
     }
 
     (bytes, vertex_count)
