@@ -743,6 +743,21 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 asset.id
             )));
         }
+        if asset.cylindrical_features.len() > 4096 {
+            return Err(ProjectError::InvalidProject(format!(
+                "asset {} exceeds the cylindrical feature limit",
+                asset.id
+            )));
+        }
+        let mut feature_ids = HashSet::with_capacity(asset.cylindrical_features.len());
+        for feature in &asset.cylindrical_features {
+            if !feature.is_valid() || !feature_ids.insert(feature.source_id.as_str()) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "asset {} has invalid or duplicate cylindrical feature {}",
+                    asset.id, feature.source_id
+                )));
+            }
+        }
     }
 
     let mut referenced_assets = HashSet::new();
