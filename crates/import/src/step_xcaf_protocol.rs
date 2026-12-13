@@ -2231,13 +2231,19 @@ mod tests {
             right_rotation
         );
 
-        let part_definition_id = assembly
+        let part_definition = assembly
             .definitions
             .iter()
             .find(|definition| definition.kind == crate::ImportedDefinitionKind::Part)
-            .expect("shared box part definition")
-            .source_id
-            .as_str();
+            .expect("shared box part definition");
+        assert_eq!(
+            part_definition.appearance,
+            Some(mecha_domain::ComponentAppearance {
+                base_color_srgba: [0.2, 0.4, 0.8, 1.0],
+            }),
+            "the native XCAF round-trip should preserve the uniform source surface color"
+        );
+        let part_definition_id = part_definition.source_id.as_str();
         let part_occurrences: Vec<_> = assembly
             .occurrences
             .iter()
