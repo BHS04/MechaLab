@@ -2269,11 +2269,9 @@ mod tests {
 
         let source_bytes = std::fs::read(&source).expect("read generated STEP fixture");
         assert!(!source_bytes.is_empty());
-        let (import, assembly) = crate::import_file_with_assembly(
-            &source,
-            crate::ImportOptions::default(),
-        )
-        .expect("assembly-aware import service should dispatch to native XCAF");
+        let (import, assembly) =
+            crate::import_file_with_assembly(&source, crate::ImportOptions::default())
+                .expect("assembly-aware import service should dispatch to native XCAF");
         let assembly = assembly.expect("native STEP import should preserve assembly structure");
 
         assert_eq!(import.source_bytes, source_bytes);
