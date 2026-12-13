@@ -1846,6 +1846,139 @@ mod tests {
             Err(ProjectError::MissingAssetObject(_))
         ));
         assert!(!path.exists());
+        assert_eq!(
+            recover_project_transactions(&path).expect("rollback interrupted first save"),
+            1
+        );
+        assert!(read_transaction_journals(&path)
+            .expect("read transaction journal directory")
+            .is_empty());
+        cleanup_project(&path);
+    }
+
+    #[test]
+    fn project_writer_lock_rejects_a_second_writer_and_releases_on_drop() {
+        let path = temp_path();
+        let first = ProjectWriteLock::acquire(&path).expect("first writer lock");
+        assert!(matches!(
+            ProjectWriteLock::acquire(&path),
+            Err(ProjectError::ProjectBusy(_))
+        ));
+        drop(first);
+        let second = ProjectWriteLock::acquire(&path).expect("lock should release on drop");
+        drop(second);
+        cleanup_project(&path);
+    }
+
+    #[test]
+    fn recovery_rolls_back_only_objects_created_by_an_uncommitted_save() {
+        let path = temp_path();
+        let project = ProjectDocument::new("Recovery rollback");
+        save_project(&path, &project).expect("create previous committed manifest");
+        let previous_manifest_sha256 =
+            manifest_sha256_if_present(&path).expect("hash previous manifest");
+
+        let orphan = AssetObject::from_bytes(b"newly published unreferenced mesh".to_vec());
+        assert!(write_object(&asset_store_path(&path), &orphan).expect("publish orphan object"));
+        let object = JournalObject {
+            sha256: orphan.sha256.clone(),
+            byte_length: orphan.bytes.len() as u64,
+        };
+        let transaction_id = Uuid::new_v4();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let journal = SaveTransactionJournal {
+            schema_version: 1,
+            transaction_id,
+            manifest_file_name: name.clone(),
+            previous_manifest_sha256,
+            target_manifest_sha256: sha256_hex(b"uncommitted future manifest"),
+            manifest_temp_file_name: format!(".{name}.{transaction_id}.tmp"),
+            protected_objects: vec![object.clone()],
+            created_objects: vec![object],
+        };
+        let journal_path = journal_path(&path, transaction_id);
+        write_journal_atomic(&journal_path, &journal).expect("persist pending journal");
+        assert!(object_path(&asset_store_path(&path), &orphan.sha256).exists());
+
+        let loaded = load_project(&path).expect("load should recover previous manifest");
+        assert_eq!(loaded, project);
+        assert!(!object_path(&asset_store_path(&path), &orphan.sha256).exists());
+        assert!(!journal_path.exists());
+        cleanup_project(&path);
+    }
+
+    #[test]
+    fn recovery_recognizes_a_committed_manifest_and_keeps_its_objects() {
+        let path = temp_path();
+        let mut project = ProjectDocument::new("Committed recovery");
+        let (asset, objects) = asset_fixture();
+        let component = Component::imported_part("Part", asset.id, Transform::identity());
+        let body = AssemblyBody::new("Part", component.id, true);
+        project.components.push(component);
+        project.geometry_assets.push(asset);
+        project.bodies.push(body.clone());
+        project.reference_frames.push(ReferenceFrame::new(
+            "Origin",
+            body.id,
+            Transform::identity(),
+        ));
+        save_project_with_assets(&path, &project, &objects).expect("save committed project");
+        let manifest_digest = manifest_sha256_if_present(&path).unwrap().unwrap();
+        let referenced = project_object_references(&project);
+        let transaction_id = Uuid::new_v4();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let journal = SaveTransactionJournal {
+            schema_version: 1,
+            transaction_id,
+            manifest_file_name: name.clone(),
+            previous_manifest_sha256: Some("a".repeat(64)),
+            target_manifest_sha256: manifest_digest,
+            manifest_temp_file_name: format!(".{name}.{transaction_id}.tmp"),
+            protected_objects: referenced.clone(),
+            created_objects: Vec::new(),
+        };
+        let journal_file = journal_path(&path, transaction_id);
+        write_journal_atomic(&journal_file, &journal).expect("persist post-commit journal");
+
+        assert_eq!(load_project(&path).unwrap(), project);
+        assert!(!journal_file.exists());
+        for object in referenced {
+            verify_object(&asset_store_path(&path), &object.sha256, object.byte_length)
+                .expect("committed source and mesh objects must remain");
+        }
+        cleanup_project(&path);
+    }
+
+    #[test]
+    fn explicit_asset_collection_removes_only_unreferenced_hash_verified_objects() {
+        let path = temp_path();
+        let mut project = ProjectDocument::new("Asset collection");
+        let (asset, objects) = asset_fixture();
+        let component = Component::imported_part("Part", asset.id, Transform::identity());
+        let body = AssemblyBody::new("Part", component.id, true);
+        project.components.push(component);
+        project.geometry_assets.push(asset.clone());
+        project.bodies.push(body.clone());
+        project.reference_frames.push(ReferenceFrame::new(
+            "Origin",
+            body.id,
+            Transform::identity(),
+        ));
+        save_project_with_assets(&path, &project, &objects).expect("save referenced assets");
+
+        let orphan = AssetObject::from_bytes(b"orphaned prior mesh".to_vec());
+        assert!(write_object(&asset_store_path(&path), &orphan).unwrap());
+        let invalid_digest = "f".repeat(64);
+        let invalid_path = object_path(&asset_store_path(&path), &invalid_digest);
+        fs::create_dir_all(invalid_path.parent().unwrap()).unwrap();
+        fs::write(&invalid_path, b"not the digest content").unwrap();
+
+        let report = collect_unreferenced_project_assets(&path).expect("collect unreachable assets");
+        assert_eq!(report.objects_removed, 1);
+        assert_eq!(report.bytes_removed, orphan.bytes.len() as u64);
+        assert!(!object_path(&asset_store_path(&path), &orphan.sha256).exists());
+        assert!(invalid_path.exists(), "mismatching content must be retained");
+        assert_eq!(load_project(&path).unwrap(), project);
         cleanup_project(&path);
     }
 
