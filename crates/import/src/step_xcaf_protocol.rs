@@ -2570,12 +2570,9 @@ mod tests {
     fn adapter_preserves_uniform_definition_surface_color_and_rejects_invalid_channels() {
         let source_bytes = b"synthetic STEP with color".to_vec();
         let digest = crate::sha256_hex(&source_bytes);
-        let bundle = decode_step_xcaf_bundle(
-            &wire(&digest),
-            &digest,
-            StepXcafProtocolLimits::default(),
-        )
-        .expect("colored manifest should decode");
+        let bundle =
+            decode_step_xcaf_bundle(&wire(&digest), &digest, StepXcafProtocolLimits::default())
+                .expect("colored manifest should decode");
 
         let (_, assembly) = import_step_xcaf_bundle(
             bundle,
@@ -2592,12 +2589,9 @@ mod tests {
             })
         );
 
-        let mut invalid_bundle = decode_step_xcaf_bundle(
-            &wire(&digest),
-            &digest,
-            StepXcafProtocolLimits::default(),
-        )
-        .expect("fixture should decode");
+        let mut invalid_bundle =
+            decode_step_xcaf_bundle(&wire(&digest), &digest, StepXcafProtocolLimits::default())
+                .expect("fixture should decode");
         invalid_bundle.manifest.definitions[1].surface_color_rgba_srgb =
             Some([0.2, f32::NAN, 0.8, 1.0]);
         assert!(matches!(
