@@ -412,8 +412,12 @@ fn draw_internal(
     {
         // A click result can arrive one frame later. Never restore a selection
         // for a component that has since been removed from the document.
-        *selected_component = picked_component
-            .filter(|component_id| project.components.iter().any(|component| component.id == *component_id));
+        *selected_component = picked_component.filter(|component_id| {
+            project
+                .components
+                .iter()
+                .any(|component| component.id == *component_id)
+        });
     }
 
     ui.horizontal(|ui| {
@@ -714,16 +718,15 @@ fn draw_internal(
 
         // GPU-capable adapters resolve the actual visible pixel asynchronously.
         // Only adapters without an integer render target use the CPU triangle picker.
-        let pick_request = if gpu.supports_gpu_picking()
-            && response.clicked_by(PointerButton::Primary)
-        {
-            let generation = gpu.begin_pick_request();
-            response
-                .interact_pointer_pos()
-                .and_then(|pointer| gpu_pick_request_from_pointer(pointer, rect, generation))
-        } else {
-            None
-        };
+        let pick_request =
+            if gpu.supports_gpu_picking() && response.clicked_by(PointerButton::Primary) {
+                let generation = gpu.begin_pick_request();
+                response
+                    .interact_pointer_pos()
+                    .and_then(|pointer| gpu_pick_request_from_pointer(pointer, rect, generation))
+            } else {
+                None
+            };
 
         if !gpu.supports_gpu_picking()
             && response.clicked_by(PointerButton::Primary)
@@ -863,12 +866,12 @@ fn gpu_pick_request_from_pointer(
     if !rect.contains(pointer) || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return None;
     }
-    let x = ((pointer.x - rect.left()) / rect.width()
-        * crate::viewport_gpu::TARGET_WIDTH as f32)
-        .floor() as u32;
-    let y = ((pointer.y - rect.top()) / rect.height()
-        * crate::viewport_gpu::TARGET_HEIGHT as f32)
-        .floor() as u32;
+    let x =
+        ((pointer.x - rect.left()) / rect.width() * crate::viewport_gpu::TARGET_WIDTH as f32)
+            .floor() as u32;
+    let y =
+        ((pointer.y - rect.top()) / rect.height() * crate::viewport_gpu::TARGET_HEIGHT as f32)
+            .floor() as u32;
     Some(GpuPickRequest {
         x: x.min(crate::viewport_gpu::TARGET_WIDTH - 1),
         y: y.min(crate::viewport_gpu::TARGET_HEIGHT - 1),
@@ -1381,10 +1384,7 @@ mod tests {
 
     #[test]
     fn gpu_pick_coordinates_map_viewport_pointer_to_fixed_target_pixels() {
-        let rect = egui::Rect::from_min_size(
-            egui::pos2(20.0, 30.0),
-            Vec2::new(320.0, 180.0),
-        );
+        let rect = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), Vec2::new(320.0, 180.0));
 
         assert_eq!(
             gpu_pick_request_from_pointer(egui::pos2(180.0, 120.0), rect, 7),
