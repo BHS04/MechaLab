@@ -31,7 +31,8 @@ Achievements:
 - [x] Add schema v6 per-component uniform sRGBA appearance, strict channel validation, and sequential v1-v5 migration.
 - [x] Add undoable lineage commands and an atomic approved-import transaction that writes source/component mappings with geometry changes.
 - [x] Persist and verify approved source snapshots in the content-addressed sidecar; include them in Save As copying.
-- [ ] Add persistent import staging journal, crash recovery, writer arbitration, and conservative sidecar garbage collection.
+- [x] Add durable manifest-last save journals, cross-process project writer locks, interrupted-save recovery, optimistic manifest fingerprint checks, and conservative sidecar garbage collection with rollback/conflict/stale-writer tests.
+- [ ] Add a separate persistent import-parser staging/progress journal and process-kill/power-loss crash-injection tests; the save journal does not claim to recover in-flight parsing.
 
 **Exit gate:** A short decision record contains results, limitations, build instructions, and measured resource use for each experiment.
 
