@@ -2955,7 +2955,7 @@ impl MechaLabApp {
             self.session.document(),
             &self.viewport_mesh_cache,
             &mut self.viewport_camera,
-            self.selected_component,
+            &mut self.selected_component,
         );
     }
 }
