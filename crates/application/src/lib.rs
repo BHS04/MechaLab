@@ -10,7 +10,7 @@ pub mod reconcile;
 
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
-    CylindricalFeatureQuery, CylindricalFeatureQuerySkipReason, GeometryQueryError,
+    CylindricalFeatureQuery, CylindricalFeatureSkipReason, GeometryQueryError,
     SkippedCylindricalFeature, find_coaxial_cylindrical_candidates,
     query_project_cylindrical_features,
 };
