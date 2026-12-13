@@ -27,10 +27,7 @@ use rfd::FileDialog;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{
-        Arc,
-        mpsc::{self, Receiver, Sender, TryRecvError},
-    },
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -133,7 +130,7 @@ struct MechaLabApp {
     four_bar_input_angle_deg: f64,
     four_bar_branch: AssemblyBranch,
     staged_asset_objects: Vec<AssetObject>,
-    viewport_mesh_cache: HashMap<Uuid, Arc<viewport::ViewportMesh>>,
+    viewport_mesh_cache: HashMap<Uuid, viewport::ViewportMesh>,
     viewport_mesh_requested: HashSet<Uuid>,
     viewport_camera: viewport::ViewportCamera,
     show_import_settings: bool,
@@ -1571,7 +1568,7 @@ impl MechaLabApp {
                                         budget,
                                     ) {
                                         Ok(mesh) => {
-                                            self.viewport_mesh_cache.insert(asset_id, Arc::new(mesh));
+                                            self.viewport_mesh_cache.insert(asset_id, mesh);
                                         }
                                         Err(error) => {
                                             self.viewport_mesh_requested.insert(asset_id);
@@ -2864,7 +2861,7 @@ impl MechaLabApp {
             {
                 match viewport::ViewportMesh::decode_with_budget(&asset, &object.bytes, budget) {
                     Ok(mesh) => {
-                        self.viewport_mesh_cache.insert(asset.id, Arc::new(mesh));
+                        self.viewport_mesh_cache.insert(asset.id, mesh);
                     }
                     Err(error) => {
                         self.viewport_mesh_requested.insert(asset.id);
