@@ -398,7 +398,10 @@ fn bvh_node_has_lod_sample(node: &TriangleBvhNode, triangle_stride: usize) -> bo
     }
     let first = node.first_triangle as usize;
     let end = first.saturating_add(node.subtree_triangle_count as usize);
-    first.div_ceil(triangle_stride).saturating_mul(triangle_stride) < end
+    first
+        .div_ceil(triangle_stride)
+        .saturating_mul(triangle_stride)
+        < end
 }
 
 fn ray_aabb_far_depth(
@@ -4285,8 +4288,7 @@ mod tests {
         let bvh = TriangleBvh::build(&triangles);
         let stride = 256;
         let unsampled_order_index = 130;
-        let unsampled_triangle_index =
-            bvh.triangle_order[unsampled_order_index] as usize;
+        let unsampled_triangle_index = bvh.triangle_order[unsampled_order_index] as usize;
         let unsampled_triangle = &triangles[unsampled_triangle_index];
         let ray_origin = [
             f64::from(unsampled_triangle.points[0][0] + 0.2),
@@ -4294,12 +4296,8 @@ mod tests {
             -1.0,
         ];
 
-        let (depth, stats) = bvh.intersect_ray_with_stats(
-            &triangles,
-            ray_origin,
-            [0.0, 0.0, 1.0],
-            stride,
-        );
+        let (depth, stats) =
+            bvh.intersect_ray_with_stats(&triangles, ray_origin, [0.0, 0.0, 1.0], stride);
 
         assert_eq!(depth, None);
         assert_eq!(stats.triangles_tested, 0);
@@ -4324,8 +4322,7 @@ mod tests {
         assert!(bvh.nodes.len() < triangles.len());
         assert!(bvh.nodes.iter().all(|node| {
             node.subtree_triangle_count > 0
-                && (node.triangle_count == 0
-                    || node.triangle_count as usize <= BVH_LEAF_TRIANGLES)
+                && (node.triangle_count == 0 || node.triangle_count as usize <= BVH_LEAF_TRIANGLES)
         }));
         assert!(bvh.nodes.len() <= triangles.len().div_ceil(BVH_LEAF_TRIANGLES) * 2);
     }
