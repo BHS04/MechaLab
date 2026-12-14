@@ -56,7 +56,7 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 
 ## Next implementation priorities
 
-1. **Viewport overlays:** add depth-aware edge/wire overlays without corrupting scene depth.
+1. **Viewport overlays:** extend the implemented depth-tested WGPU silhouette outline and CPU painter-layered outline/reference-frame overlays with configurable workplanes, construction-plane semantics, and clearer distinction between sampled display edges and authoritative CAD topology.
 2. **Reference-machine performance:** measure hardware-GPU, integrated-GPU, software/CPU-adapter, and no-WGPU CPU-preview behavior, including click-pick latency, BVH build cost, frame time, first-mesh latency, upload bytes, host/GPU memory, cache hit/eviction behavior, and frame-budget saturation on the documented low-memory Linux machine. The synthetic BVH pruning test is not a substitute for these measurements.
 3. **Numerical transform gates:** continue property-based testing of quaternion point-mapping, nested transform composition, inverses, and normal matrices before further geometry features depend on them.
 4. **Topology selection contract:** add persistent face/edge/vertex identity only when source topology or a stable derived-topology map exists; never expose sampled triangle indices as CAD topology.
@@ -69,7 +69,8 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 - Native primitive creation and editable B-rep/parametric feature history.
 - General 3D nonlinear position-constraint solver, driven-motion timeline, and velocity/acceleration analysis.
 - Physics runtime, contact/collision authoring, actuator models, and co-simulation.
-- Depth-correct picking, persistent topology selection, full viewport overlays, and measured performance baselines.
+- Persistent B-rep face/edge/vertex selection and full workplane/construction-plane overlays. WGPU display-mesh component picking is depth-correct; CPU fallback picking remains approximate and is not authoritative CAD topology.
+- Published reference-machine performance baselines. An ignored CPU release benchmark exists, but no named-machine results have been recorded; full frame presentation, first-mesh latency, process RSS, GPU memory, and hardware GPU results remain unmeasured.
 - DXF, Parasolid, URDF/SDF, and verified native proprietary CAD adapters.
 - Destructive source-CAD removal planning. Provenance detachment is non-destructive and must not be presented as deletion.
 - AI is not part of the core engineering runtime. Optional external agents may integrate through a separately reviewed MCP/API boundary.
