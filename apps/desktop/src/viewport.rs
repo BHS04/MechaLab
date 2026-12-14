@@ -1109,8 +1109,8 @@ fn draw_internal(
                 }
             }
             apply_component_pick(selected_component, best_hit);
-            last_cpu_pick_ms = pick_started
-                .map(|started_at| started_at.elapsed().as_secs_f64() * 1_000.0);
+            last_cpu_pick_ms =
+                pick_started.map(|started_at| started_at.elapsed().as_secs_f64() * 1_000.0);
         }
     }
 
@@ -1195,7 +1195,12 @@ fn draw_internal(
                         )
                     } else {
                         (
-                            mesh.bvh.intersect_ray(&mesh.triangles, local_origin, local_direction, 1),
+                            mesh.bvh.intersect_ray(
+                                &mesh.triangles,
+                                local_origin,
+                                local_direction,
+                                1,
+                            ),
                             BvhTraversalStats::default(),
                         )
                     };
@@ -1209,8 +1214,8 @@ fn draw_internal(
                 }
             }
             apply_component_pick(selected_component, best_hit);
-            last_cpu_pick_ms = pick_started
-                .map(|started_at| started_at.elapsed().as_secs_f64() * 1_000.0);
+            last_cpu_pick_ms =
+                pick_started.map(|started_at| started_at.elapsed().as_secs_f64() * 1_000.0);
         }
         for instance in &mut visible_instances {
             instance.selected = *selected_component == Some(instance.component_id);
