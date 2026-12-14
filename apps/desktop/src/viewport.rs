@@ -928,21 +928,21 @@ fn draw_internal(
                 CpuPreviewQuality::Detailed => "CPU: Detailed",
             };
             ui.menu_button(quality_label, |ui| {
-                ui.selectable_value(
-                    &mut camera.cpu_preview_quality,
-                    CpuPreviewQuality::Fast,
-                    "Fast · 10k triangles",
-                );
-                ui.selectable_value(
-                    &mut camera.cpu_preview_quality,
-                    CpuPreviewQuality::Balanced,
-                    "Balanced · 25k triangles",
-                );
-                ui.selectable_value(
-                    &mut camera.cpu_preview_quality,
-                    CpuPreviewQuality::Detailed,
-                    "Detailed · 50k triangles",
-                );
+                    ui.selectable_value(
+                        &mut camera.cpu_preview_quality,
+                        CpuPreviewQuality::Fast,
+                        "Fast · 10k triangles",
+                    );
+                    ui.selectable_value(
+                        &mut camera.cpu_preview_quality,
+                        CpuPreviewQuality::Balanced,
+                        "Balanced · 25k triangles",
+                    );
+                    ui.selectable_value(
+                        &mut camera.cpu_preview_quality,
+                        CpuPreviewQuality::Detailed,
+                        "Detailed · 50k triangles",
+                    );
             });
         }
         ui.checkbox(&mut camera.show_performance_overlay, "Perf");
@@ -1938,9 +1938,7 @@ fn component_world_point(
     Some(point)
 }
 
-fn local_component_world_transform(
-    transform: &Transform,
-) -> Option<ComponentWorldTransform> {
+fn local_component_world_transform(transform: &Transform) -> Option<ComponentWorldTransform> {
     let origin = transform_point(transform, [0.0, 0.0, 0.0]);
     let x = transform_point(transform, [1.0, 0.0, 0.0]);
     let y = transform_point(transform, [0.0, 1.0, 0.0]);
