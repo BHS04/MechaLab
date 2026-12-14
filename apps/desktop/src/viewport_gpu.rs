@@ -22,6 +22,21 @@ const VERTEX_STRIDE: u64 = 40;
 const INSTANCE_UNIFORM_BYTES: u64 = 224;
 const PICK_READBACK_BYTES_PER_ROW: u32 = 256;
 
+fn build_triangle_edge_index_bytes(vertex_count: u32) -> Option<Vec<u8>> {
+    if vertex_count == 0 || !vertex_count.is_multiple_of(3) {
+        return None;
+    }
+    let index_count = vertex_count.checked_mul(2)?;
+    let byte_capacity = usize::try_from(index_count).ok()?.checked_mul(4)?;
+    let mut bytes = Vec::with_capacity(byte_capacity);
+    for base in (0..vertex_count).step_by(3) {
+        for index in [base, base + 1, base + 1, base + 2, base + 2, base] {
+            bytes.extend_from_slice(&index.to_le_bytes());
+        }
+    }
+    Some(bytes)
+}
+
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct GpuMeshKey {
     pub mesh_sha256: String,
@@ -143,6 +158,8 @@ pub struct ViewportDrawData {
     pub grid_vertex_count: u32,
     /// Set only for a click; never causes per-frame readback.
     pub pick_request: Option<GpuPickRequest>,
+    /// Draw a depth-occluded silhouette outline from the cached display triangles.
+    pub show_mesh_edges: bool,
 }
 
 /// Custom WGPU renderer resources are stored inside eframe's egui renderer.
@@ -247,12 +264,15 @@ impl GpuViewportRenderer {
 struct CachedGpuMesh {
     vertex_buffer: wgpu::Buffer,
     vertex_count: u32,
+    edge_index_buffer: Option<wgpu::Buffer>,
+    edge_index_count: u32,
     byte_length: usize,
     last_used_frame: u64,
 }
 
 struct GpuViewportResources {
     mesh_pipeline: wgpu::RenderPipeline,
+    outline_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
     grid_vertex_buffer: wgpu::Buffer,
     grid_uniform_buffer: wgpu::Buffer,
@@ -441,6 +461,49 @@ impl GpuViewportResources {
             fragment: Some(wgpu::FragmentState {
                 module: &mesh_shader,
                 entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Silhouette lines are drawn into the color target before opaque faces.
+        // The following face pass covers hidden/internal edges without needing
+        // polygon-line GPU features or a second depth buffer.
+        let outline_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mechalab-viewport-silhouette-outline-pipeline"),
+            layout: Some(&mesh_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(vertex_layout.clone())],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_outline"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::Rgba8UnormSrgb,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -651,6 +714,7 @@ impl GpuViewportResources {
 
         Self {
             mesh_pipeline,
+            outline_pipeline,
             grid_pipeline,
             grid_vertex_buffer,
             grid_uniform_buffer,
@@ -687,6 +751,7 @@ impl GpuViewportResources {
             || upload.key.display_lod_stride == 0
             || expected != Some(upload.vertex_bytes.len())
             || upload.vertex_count == 0
+            || !upload.vertex_count.is_multiple_of(3)
             || upload.vertex_bytes.len() > MAX_GPU_MESH_CACHE_BYTES
         {
             return;
@@ -731,6 +796,8 @@ impl GpuViewportResources {
             CachedGpuMesh {
                 vertex_buffer,
                 vertex_count: upload.vertex_count,
+                edge_index_buffer: None,
+                edge_index_count: 0,
                 byte_length,
                 last_used_frame: self.frame_index,
             },
@@ -738,6 +805,61 @@ impl GpuViewportResources {
         if let Ok(mut resident) = self.resident_meshes.write() {
             resident.insert(upload.key.clone());
         }
+    }
+
+    fn ensure_edge_index_buffer(&mut self, device: &wgpu::Device, key: &GpuMeshKey) -> bool {
+        if self
+            .mesh_cache
+            .get(key)
+            .is_some_and(|mesh| mesh.edge_index_buffer.is_some())
+        {
+            return true;
+        }
+        let Some(vertex_count) = self.mesh_cache.get(key).map(|mesh| mesh.vertex_count) else {
+            return false;
+        };
+        let Some(index_bytes) = build_triangle_edge_index_bytes(vertex_count) else {
+            return false;
+        };
+        let additional_bytes = index_bytes.len();
+        if additional_bytes > MAX_GPU_MESH_CACHE_BYTES {
+            return false;
+        }
+
+        while self.mesh_cache_bytes.saturating_add(additional_bytes) > MAX_GPU_MESH_CACHE_BYTES {
+            let evict_key = self
+                .mesh_cache
+                .iter()
+                .filter(|(candidate, mesh)| {
+                    *candidate != key && mesh.last_used_frame < self.frame_index
+                })
+                .min_by_key(|(candidate, mesh)| (mesh.last_used_frame, (*candidate).clone()))
+                .map(|(candidate, _)| candidate.clone());
+            let Some(evict_key) = evict_key else {
+                return false;
+            };
+            if let Some(evicted) = self.mesh_cache.remove(&evict_key) {
+                self.mesh_cache_bytes = self.mesh_cache_bytes.saturating_sub(evicted.byte_length);
+                if let Ok(mut resident) = self.resident_meshes.write() {
+                    resident.remove(&evict_key);
+                }
+            }
+        }
+
+        let index_count = vertex_count.saturating_mul(2);
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mechalab-cached-silhouette-edge-indices"),
+            contents: &index_bytes,
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let Some(mesh) = self.mesh_cache.get_mut(key) else {
+            return false;
+        };
+        mesh.edge_index_buffer = Some(index_buffer);
+        mesh.edge_index_count = index_count;
+        mesh.byte_length = mesh.byte_length.saturating_add(additional_bytes);
+        self.mesh_cache_bytes = self.mesh_cache_bytes.saturating_add(additional_bytes);
+        true
     }
 }
 
@@ -830,6 +952,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             .instances
             .len()
             .min(MAX_GPU_VIEWPORT_INSTANCES);
+        if self.draw_data.show_mesh_edges {
+            for instance in self.draw_data.instances.iter().take(instance_count) {
+                let _ = resources.ensure_edge_index_buffer(device, &instance.key);
+            }
+        }
         let uniform_size = instance_count * resources.instance_uniform_stride as usize;
         if uniform_size > 0 {
             let mut uniform_bytes = vec![0_u8; uniform_size];
@@ -877,6 +1004,65 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             queue.write_buffer(&resources.instance_uniform_buffer, 0, &uniform_bytes);
         }
 
+        if self.draw_data.show_mesh_edges {
+            let mut outline_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mechalab-viewport-silhouette-outline-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &resources.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.085,
+                            g: 0.09,
+                            b: 0.105,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &resources.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            outline_pass.set_pipeline(&resources.outline_pipeline);
+            for (index, instance) in self
+                .draw_data
+                .instances
+                .iter()
+                .take(instance_count)
+                .enumerate()
+            {
+                let Some(mesh) = resources.mesh_cache.get(&instance.key) else {
+                    continue;
+                };
+                let Some(edge_indices) = mesh.edge_index_buffer.as_ref() else {
+                    continue;
+                };
+                if mesh.edge_index_count == 0 {
+                    continue;
+                }
+                let dynamic_offset = (index as u64 * resources.instance_uniform_stride) as u32;
+                outline_pass.set_bind_group(
+                    0,
+                    &resources.instance_uniform_bind_group,
+                    &[dynamic_offset],
+                );
+                outline_pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                outline_pass.set_index_buffer(edge_indices.slice(..), wgpu::IndexFormat::Uint32);
+                outline_pass.draw_indexed(0..mesh.edge_index_count, 0, 0..1);
+            }
+            drop(outline_pass);
+        }
+
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("mechalab-viewport-depth-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -884,12 +1070,16 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.085,
-                        g: 0.09,
-                        b: 0.105,
-                        a: 1.0,
-                    }),
+                    load: if self.draw_data.show_mesh_edges {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.085,
+                            g: 0.09,
+                            b: 0.105,
+                            a: 1.0,
+                        })
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -1157,6 +1347,24 @@ mod tests {
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
     };
+
+    #[test]
+    fn triangle_edge_index_builder_emits_closed_triangle_edges() {
+        let bytes = build_triangle_edge_index_bytes(6).expect("two triangles");
+        let indices: Vec<u32> = bytes
+            .chunks_exact(4)
+            .map(|chunk| u32::from_le_bytes(chunk.try_into().expect("u32 index")))
+            .collect();
+        assert_eq!(indices, vec![0, 1, 1, 2, 2, 0, 3, 4, 4, 5, 5, 3]);
+    }
+
+    #[test]
+    fn triangle_edge_index_builder_rejects_incomplete_triangle_lists() {
+        assert!(build_triangle_edge_index_bytes(0).is_none());
+        assert!(build_triangle_edge_index_bytes(1).is_none());
+        assert!(build_triangle_edge_index_bytes(2).is_none());
+        assert!(build_triangle_edge_index_bytes(4).is_none());
+    }
 
     #[test]
     fn cpu_software_adapter_uses_the_bounded_cpu_preview() {
