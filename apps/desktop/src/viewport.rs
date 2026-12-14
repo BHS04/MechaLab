@@ -1842,6 +1842,164 @@ mod tests {
     }
 
     #[test]
+    fn triangle_bvh_returns_the_frontmost_intersection_along_an_orthographic_ray() {
+        let triangle_at_depth = |depth: f32| ViewportTriangle {
+            points: [
+                [0.0, 0.0, depth],
+                [1.0, 0.0, depth],
+                [0.0, 1.0, depth],
+            ],
+            base_color: Color32::WHITE,
+        };
+        let triangles = [triangle_at_depth(2.0), triangle_at_depth(7.0)];
+        let bvh = TriangleBvh::build(&triangles);
+
+        let depth = bvh
+            .intersect_ray(&triangles, [0.2, 0.2, 0.0], [0.0, 0.0, 1.0], 1)
+            .expect("ray should hit both overlapping triangles");
+        assert!((depth - 7.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn triangle_bvh_rejects_aabb_misses_and_degenerate_triangle_hits() {
+        let triangles = [ViewportTriangle {
+            points: [
+                [0.0, 0.0, 2.0],
+                [1.0, 0.0, 2.0],
+                [2.0, 0.0, 2.0],
+            ],
+            base_color: Color32::WHITE,
+        }];
+        let bvh = TriangleBvh::build(&triangles);
+
+        assert_eq!(
+            bvh.intersect_ray(&triangles, [4.0, 4.0, 0.0], [0.0, 0.0, 1.0], 1),
+            None,
+        );
+        assert_eq!(
+            bvh.intersect_ray(&triangles, [0.2, 0.0, 0.0], [0.0, 0.0, 1.0], 1),
+            None,
+        );
+    }
+
+    #[test]
+    fn triangle_bvh_respects_the_cpu_display_stride() {
+        let triangle_at_depth = |depth: f32| ViewportTriangle {
+            points: [
+                [0.0, 0.0, depth],
+                [1.0, 0.0, depth],
+                [0.0, 1.0, depth],
+            ],
+            base_color: Color32::WHITE,
+        };
+        let triangles = [
+            triangle_at_depth(3.0),
+            triangle_at_depth(8.0),
+            triangle_at_depth(5.0),
+        ];
+        let bvh = TriangleBvh::build(&triangles);
+
+        // The CPU painter submits source display triangles 0 and 2 at stride 2.
+        let depth = bvh
+            .intersect_ray(&triangles, [0.2, 0.2, 0.0], [0.0, 0.0, 1.0], 2)
+            .expect("ray should hit a displayed triangle");
+        assert!((depth - 5.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn triangle_bvh_builds_a_bounded_balanced_tree_for_large_meshes() {
+        let triangles: Vec<_> = (0..4096)
+            .map(|index| {
+                let x = (index % 64) as f32;
+                let y = (index / 64) as f32;
+                ViewportTriangle {
+                    points: [
+                        [x, y, 0.0],
+                        [x + 0.8, y, 0.0],
+                        [x, y + 0.8, 0.0],
+                    ],
+                    base_color: Color32::WHITE,
+                }
+            })
+            .collect();
+        let bvh = TriangleBvh::build(&triangles);
+
+        assert_eq!(bvh.triangle_order.len(), triangles.len());
+        assert!(bvh.nodes.len() < triangles.len());
+        assert!(bvh.nodes.iter().all(|node| {
+            node.triangle_count == 0 || node.triangle_count as usize <= BVH_LEAF_TRIANGLES
+        }));
+        assert!(bvh.nodes.len() <= triangles.len().div_ceil(BVH_LEAF_TRIANGLES) * 2);
+    }
+
+    #[test]
+    fn component_local_ray_inverse_handles_nested_rotation_and_non_uniform_scale() {
+        let parent_angle = 0.37_f64;
+        let child_angle = -0.21_f64;
+        let parent = Component::assembly(
+            "Ray parent",
+            Transform {
+                position_m: [1.0, -2.0, 0.5],
+                rotation_xyzw: [
+                    0.0,
+                    0.0,
+                    parent_angle.sin(),
+                    parent_angle.cos(),
+                ],
+                scale: [2.0, 3.0, 0.75],
+            },
+        );
+        let child = Component {
+            parent_component_id: Some(parent.id),
+            transform: Transform {
+                position_m: [0.5, -0.2, 0.3],
+                rotation_xyzw: [
+                    child_angle.sin(),
+                    0.0,
+                    0.0,
+                    child_angle.cos(),
+                ],
+                scale: [0.8, 1.2, 1.5],
+            },
+            ..Component::placeholder("Ray child")
+        };
+        let components = HashMap::from([(parent.id, &parent), (child.id, &child)]);
+        let expected_origin = [0.2, 0.25, -2.0];
+        let expected_direction = [0.0, 0.0, 1.0];
+        let world_origin = component_world_point(&child, &components, expected_origin)
+            .expect("valid world-space ray origin");
+        let world_direction_point = component_world_point(
+            &child,
+            &components,
+            add(expected_origin, expected_direction),
+        )
+        .expect("valid world-space ray direction");
+        let world_direction = sub(world_direction_point, world_origin);
+        let (local_origin, local_direction) = component_world_ray_to_local(
+            &child,
+            &components,
+            world_origin,
+            world_direction,
+        )
+        .expect("invertible nested transforms");
+
+        for axis in 0..3 {
+            assert!((local_origin[axis] - expected_origin[axis]).abs() < 1.0e-9);
+            assert!((local_direction[axis] - expected_direction[axis]).abs() < 1.0e-9);
+        }
+
+        let triangles = [ViewportTriangle {
+            points: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            base_color: Color32::WHITE,
+        }];
+        let bvh = TriangleBvh::build(&triangles);
+        let depth = bvh
+            .intersect_ray(&triangles, local_origin, local_direction, 1)
+            .expect("transformed ray should intersect the local triangle");
+        assert!((depth - 2.0).abs() < 1.0e-9);
+    }
+
+    #[test]
     fn gpu_pick_coordinates_map_viewport_pointer_to_fixed_target_pixels() {
         let rect = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), Vec2::new(320.0, 180.0));
 
