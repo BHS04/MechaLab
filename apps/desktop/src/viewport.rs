@@ -2544,17 +2544,25 @@ fn camera_pick_ray(
     Some((ray_origin, ray_direction))
 }
 
-fn append_gpu_line_vertex(output: &mut Vec<u8>, point: [f64; 3], color: Color32) -> bool {
+fn append_gpu_line_vertex(
+    output: &mut Vec<u8>,
+    point: [f64; 3],
+    normal: [f64; 3],
+    color: Color32,
+) -> bool {
     let gpu_point = point.map(|coordinate| coordinate as f32);
+    let gpu_normal = normal.map(|coordinate| coordinate as f32);
     if point.iter().any(|coordinate| !coordinate.is_finite())
         || gpu_point.iter().any(|coordinate| !coordinate.is_finite())
+        || normal.iter().any(|coordinate| !coordinate.is_finite())
+        || gpu_normal.iter().any(|coordinate| !coordinate.is_finite())
     {
         return false;
     }
     for value in gpu_point {
         output.extend_from_slice(&value.to_le_bytes());
     }
-    for coordinate in [0.0_f32, 0.0, 1.0] {
+    for coordinate in gpu_normal {
         output.extend_from_slice(&coordinate.to_le_bytes());
     }
     for channel in color.to_srgba_unmultiplied() {
@@ -2572,8 +2580,8 @@ fn append_gpu_reference_frame_axes(
         crate::viewport_gpu::MAX_GPU_GRID_VERTICES.saturating_sub(*vertex_count as usize);
     let axis_count = axes.len().min(available / 2);
     for axis in axes.iter().take(axis_count) {
-        if !append_gpu_line_vertex(output, axis.start, axis.color)
-            || !append_gpu_line_vertex(output, axis.end, axis.color)
+        if !append_gpu_line_vertex(output, axis.start, [0.0, 0.0, 1.0], axis.color)
+            || !append_gpu_line_vertex(output, axis.end, [0.0, 0.0, 1.0], axis.color)
         {
             break;
         }
@@ -2675,10 +2683,10 @@ fn gpu_grid_vertex_data(
         } else {
             Color32::from_gray(35)
         };
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, -half), color);
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, half), color);
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(-half, coordinate), color);
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(half, coordinate), color);
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, -half), frame.n, color);
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, half), frame.n, color);
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(-half, coordinate), frame.n, color);
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(half, coordinate), frame.n, color);
     }
     (bytes, (bytes.len() / 40) as u32)
 }
