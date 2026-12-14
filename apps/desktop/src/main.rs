@@ -2989,9 +2989,7 @@ impl MechaLabApp {
                 }
             }
             self.viewport_mesh_requested.remove(&asset.id);
-            if let Some(stale_reservation) =
-                self.viewport_mesh_reserved_triangles.remove(&asset.id)
-            {
+            if let Some(stale_reservation) = self.viewport_mesh_reserved_triangles.remove(&asset.id) {
                 reserved_triangles = reserved_triangles.saturating_sub(stale_reservation);
             }
             if self.viewport_mesh_inflight.len() >= MAX_CONCURRENT_VIEWPORT_MESH_DECODERS {
