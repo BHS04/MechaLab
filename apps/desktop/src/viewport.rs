@@ -60,6 +60,18 @@ fn viewport_triangle_budget(gpu_available: bool, cpu_quality: CpuPreviewQuality)
     }
 }
 
+fn cpu_triangle_lod_for_budget(
+    triangle_count: usize,
+    remaining_budget: usize,
+) -> Option<(usize, usize)> {
+    if triangle_count == 0 || remaining_budget == 0 {
+        return None;
+    }
+    let stride = triangle_count.div_ceil(remaining_budget).max(1);
+    let display_triangle_count = triangle_count.div_ceil(stride).min(remaining_budget);
+    Some((stride, display_triangle_count))
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ViewportTriangle {
     points: [[f32; 3]; 3],
@@ -1387,14 +1399,11 @@ fn draw_internal(
             let Some(mesh) = mesh_cache.get(&target.asset_id) else {
                 continue;
             };
-            if remaining_cpu_budget == 0 || mesh.triangle_count() == 0 {
+            let Some((stride, display_triangle_count)) =
+                cpu_triangle_lod_for_budget(mesh.triangle_count(), remaining_cpu_budget)
+            else {
                 continue;
-            }
-            let stride = mesh.triangle_count().div_ceil(remaining_cpu_budget).max(1);
-            let display_triangle_count = mesh
-                .triangle_count()
-                .div_ceil(stride)
-                .min(remaining_cpu_budget);
+            };
 
             if cpu_pick_pointer.is_some() {
                 cpu_pick_targets.push(CpuPickTarget {
@@ -3272,6 +3281,27 @@ mod tests {
             viewport_triangle_budget(true, CpuPreviewQuality::Fast),
             crate::viewport_gpu::MAX_GPU_VIEWPORT_TRIANGLES,
         );
+    }
+
+    #[test]
+    fn cpu_lod_budget_never_exceeds_remaining_visible_triangle_budget() {
+        assert_eq!(cpu_triangle_lod_for_budget(100_000, 10_000), Some((10, 10_000)));
+        assert_eq!(cpu_triangle_lod_for_budget(23_999, 10_000), Some((3, 8_000)));
+        assert_eq!(cpu_triangle_lod_for_budget(5, 10_000), Some((1, 5)));
+        assert_eq!(cpu_triangle_lod_for_budget(1, 1), Some((1, 1)));
+        assert_eq!(cpu_triangle_lod_for_budget(0, 10), None);
+        assert_eq!(cpu_triangle_lod_for_budget(10, 0), None);
+
+        for triangle_count in [1, 2, 7, 8, 9, 99, 100, 101, 999, 10_001, 99_999] {
+            for budget in [1, 2, 3, 8, 17, 100, 1_000] {
+                let (stride, shown) =
+                    cpu_triangle_lod_for_budget(triangle_count, budget).expect("positive inputs");
+                assert!(stride > 0);
+                assert!(shown > 0);
+                assert!(shown <= budget);
+                assert_eq!(shown, triangle_count.div_ceil(stride));
+            }
+        }
     }
 
     #[test]
