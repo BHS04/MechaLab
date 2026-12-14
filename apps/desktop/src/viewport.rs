@@ -2678,15 +2678,27 @@ fn gpu_grid_vertex_data(
     }
     for index in -line_count..=line_count {
         let coordinate = f64::from(index) * step;
-        let color = if index % 5 == 0 {
+        let major_color = if index % 5 == 0 {
             Color32::from_gray(52)
         } else {
             Color32::from_gray(35)
         };
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, -half), frame.n, color);
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, half), frame.n, color);
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(-half, coordinate), frame.n, color);
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(half, coordinate), frame.n, color);
+        // The constant-u line through the origin is the positive-v axis;
+        // the constant-v line through the origin is the positive-u axis.
+        let v_axis_color = if index == 0 {
+            Color32::from_rgb(76, 145, 92)
+        } else {
+            major_color
+        };
+        let u_axis_color = if index == 0 {
+            Color32::from_rgb(166, 76, 76)
+        } else {
+            major_color
+        };
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, -half), frame.n, v_axis_color);
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, half), frame.n, v_axis_color);
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(-half, coordinate), frame.n, u_axis_color);
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(half, coordinate), frame.n, u_axis_color);
     }
     (bytes, (bytes.len() / 40) as u32)
 }
@@ -2714,18 +2726,28 @@ fn draw_grid(
     let half = step * f64::from(line_count);
     for index in -line_count..=line_count {
         let coordinate = f64::from(index) * step;
-        let line_stroke = if index % 5 == 0 {
-            Stroke::new(1.0, Color32::from_gray(52))
+        let major_color = if index % 5 == 0 {
+            Color32::from_gray(52)
         } else {
-            stroke
+            stroke.color
+        };
+        let v_axis_color = if index == 0 {
+            Color32::from_rgb(76, 145, 92)
+        } else {
+            major_color
+        };
+        let u_axis_color = if index == 0 {
+            Color32::from_rgb(166, 76, 76)
+        } else {
+            major_color
         };
         painter.line_segment(
             [grid_point(coordinate, -half), grid_point(coordinate, half)],
-            line_stroke,
+            Stroke::new(1.25, v_axis_color),
         );
         painter.line_segment(
             [grid_point(-half, coordinate), grid_point(half, coordinate)],
-            line_stroke,
+            Stroke::new(1.25, u_axis_color),
         );
     }
 }
