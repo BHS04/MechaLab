@@ -609,9 +609,7 @@ impl Default for ViewportCamera {
 
 #[derive(Clone, Copy)]
 struct ProjectedTriangle {
-    component_id: Uuid,
     points: [egui::Pos2; 3],
-    vertex_depths: [f64; 3],
     depth: f64,
     color: Color32,
 }
@@ -879,7 +877,6 @@ fn draw_internal(
             let color = shade_color(base_color, shade, *selected_component == Some(component.id));
             let center = scale(add(add(a, b), c), 1.0 / 3.0);
             let mut projected = [egui::Pos2::ZERO; 3];
-            let mut projected_depths = [0.0_f64; 3];
             for (index, point) in points.iter().enumerate() {
                 let view_point = project_camera_point(*point, basis);
                 bounds_min[0] = bounds_min[0].min(view_point[0]);
@@ -889,13 +886,10 @@ fn draw_internal(
                 bounds_depth_min = bounds_depth_min.min(view_point[2]);
                 bounds_depth_max = bounds_depth_max.max(view_point[2]);
                 projected[index] = egui::pos2(view_point[0] as f32, view_point[1] as f32);
-                projected_depths[index] = view_point[2];
             }
             if retain_cpu_triangles {
                 triangles.push(ProjectedTriangle {
-                    component_id: component.id,
                     points: projected,
-                    vertex_depths: projected_depths,
                     depth: dot(center, basis.view),
                     color,
                 });
@@ -1247,29 +1241,6 @@ fn camera_view_projection(
     ]
 }
 
-fn triangle_depth_at_point(
-    point: egui::Pos2,
-    triangle: [egui::Pos2; 3],
-    vertex_depths: [f64; 3],
-) -> Option<f64> {
-    let [a, b, c] = triangle;
-    let denominator = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
-    if !denominator.is_finite() || denominator.abs() <= f32::EPSILON {
-        return None;
-    }
-    let alpha = ((b.y - c.y) * (point.x - c.x) + (c.x - b.x) * (point.y - c.y)) / denominator;
-    let beta = ((c.y - a.y) * (point.x - c.x) + (a.x - c.x) * (point.y - c.y)) / denominator;
-    let gamma = 1.0 - alpha - beta;
-    if alpha < -1.0e-4 || beta < -1.0e-4 || gamma < -1.0e-4 {
-        return None;
-    }
-
-    let depth = f64::from(alpha) * vertex_depths[0]
-        + f64::from(beta) * vertex_depths[1]
-        + f64::from(gamma) * vertex_depths[2];
-    depth.is_finite().then_some(depth)
-}
-
 fn apply_component_pick(selected_component: &mut Option<Uuid>, best_hit: Option<(f64, Uuid)>) {
     // A click in empty viewport space clears the previous selection, matching
     // the behavior expected from a CAD viewport rather than leaving stale focus.
@@ -1290,21 +1261,6 @@ fn update_nearest_component_depth(
     if replace {
         *best_hit = Some((candidate_depth, component_id));
     }
-}
-
-fn update_nearest_component_hit(
-    best_hit: &mut Option<(f64, Uuid)>,
-    component_id: Uuid,
-    pointer: egui::Pos2,
-    screen_points: [egui::Pos2; 3],
-    vertex_depths: [f64; 3],
-) {
-    let candidate_depth = match triangle_depth_at_point(pointer, screen_points, vertex_depths) {
-        Some(depth) => depth,
-        None => return,
-    };
-
-    update_nearest_component_depth(best_hit, component_id, candidate_depth);
 }
 
 fn draw_empty_viewport(
@@ -2083,36 +2039,6 @@ mod tests {
     }
 
     #[test]
-    fn point_in_triangle_accepts_inside_and_edge_points_but_rejects_outside() {
-        let triangle = [
-            egui::pos2(0.0, 0.0),
-            egui::pos2(10.0, 0.0),
-            egui::pos2(0.0, 10.0),
-        ];
-        assert!(triangle_depth_at_point(egui::pos2(2.0, 2.0), triangle, [0.0; 3]).is_some());
-        assert!(triangle_depth_at_point(egui::pos2(5.0, 0.0), triangle, [0.0; 3]).is_some());
-        assert!(triangle_depth_at_point(egui::pos2(9.0, 9.0), triangle, [0.0; 3]).is_none());
-    }
-
-    #[test]
-    fn triangle_depth_at_point_interpolates_depth_and_accepts_edges() {
-        let triangle = [
-            egui::pos2(0.0, 0.0),
-            egui::pos2(10.0, 0.0),
-            egui::pos2(0.0, 10.0),
-        ];
-        let depths = [1.0, 3.0, 5.0];
-        let inside = triangle_depth_at_point(egui::pos2(2.0, 2.0), triangle, depths)
-            .expect("inside point should hit");
-        assert!((inside - 2.2).abs() < 1.0e-6);
-
-        let edge = triangle_depth_at_point(egui::pos2(5.0, 0.0), triangle, depths)
-            .expect("edge point should hit");
-        assert!((edge - 2.0).abs() < 1.0e-6);
-        assert!(triangle_depth_at_point(egui::pos2(9.0, 9.0), triangle, depths).is_none());
-    }
-
-    #[test]
     fn empty_viewport_click_clears_previous_component_selection() {
         let mut selected = Some(Uuid::from_u128(42));
         apply_component_pick(&mut selected, None);
@@ -2128,60 +2054,33 @@ mod tests {
     }
 
     #[test]
-    fn component_picker_uses_interpolated_surface_depth_not_triangle_centroid() {
-        let triangle = [
-            egui::pos2(0.0, 0.0),
-            egui::pos2(10.0, 0.0),
-            egui::pos2(0.0, 10.0),
+    fn triangle_bvh_uses_interpolated_surface_depth_at_the_clicked_ray() {
+        let triangles = [
+            ViewportTriangle {
+                points: [[0.0, 0.0, 10.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+                base_color: Color32::WHITE,
+            },
+            ViewportTriangle {
+                points: [[0.0, 0.0, 5.0], [10.0, 0.0, 5.0], [0.0, 10.0, 5.0]],
+                base_color: Color32::WHITE,
+            },
         ];
-        let near_vertex_component = Uuid::from_u128(1);
-        let constant_front_component = Uuid::from_u128(2);
-        let mut best_hit = None;
+        let bvh = TriangleBvh::build(&triangles);
+        let depth = bvh
+            .intersect_ray(&triangles, [0.1, 0.1, 0.0], [0.0, 0.0, 1.0], 1)
+            .expect("ray should hit both overlapping surfaces");
 
-        // This surface has a farther centroid (mean depth 3.33) but is closer
-        // at the clicked vertex (depth 10) than the flat depth-5 surface.
-        update_nearest_component_hit(
-            &mut best_hit,
-            near_vertex_component,
-            egui::pos2(0.0, 0.0),
-            triangle,
-            [10.0, 0.0, 0.0],
-        );
-        update_nearest_component_hit(
-            &mut best_hit,
-            constant_front_component,
-            egui::pos2(0.0, 0.0),
-            triangle,
-            [5.0, 5.0, 5.0],
-        );
-        assert_eq!(best_hit.map(|(_, id)| id), Some(near_vertex_component));
+        // The sloped surface has a farther centroid but is nearer at this ray.
+        assert!(depth > 9.0);
     }
 
     #[test]
-    fn component_picker_resolves_equal_depth_ties_by_later_draw_order() {
-        let triangle = [
-            egui::pos2(0.0, 0.0),
-            egui::pos2(10.0, 0.0),
-            egui::pos2(0.0, 10.0),
-        ];
+    fn cpu_bvh_component_depth_ties_follow_later_draw_order() {
         let first = Uuid::from_u128(1);
         let second = Uuid::from_u128(2);
         let mut best_hit = None;
-        update_nearest_component_hit(
-            &mut best_hit,
-            second,
-            egui::pos2(2.0, 2.0),
-            triangle,
-            [4.0, 4.0, 4.0],
-        );
-        update_nearest_component_hit(
-            &mut best_hit,
-            first,
-            egui::pos2(2.0, 2.0),
-            triangle,
-            [4.0, 4.0, 4.0],
-        );
-        // The second call represents the later submitted draw and wins ties.
+        update_nearest_component_depth(&mut best_hit, second, 4.0);
+        update_nearest_component_depth(&mut best_hit, first, 4.0);
         assert_eq!(best_hit.map(|(_, id)| id), Some(first));
     }
 
