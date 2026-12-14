@@ -78,10 +78,10 @@ enum ProjectTaskResult {
         result: Result<(ImportResult, Option<ImportedAssembly>), String>,
         import_journal: Option<(PathBuf, Uuid)>,
     },
-    GeometryLoaded {
+    GeometryDecoded {
         asset_id: Uuid,
         requested_mesh_sha256: String,
-        result: Result<(GeometryAsset, AssetObject), String>,
+        result: Result<(GeometryAsset, viewport::ViewportMesh), String>,
     },
 }
 
@@ -134,6 +134,7 @@ struct MechaLabApp {
     staged_asset_objects: Vec<AssetObject>,
     viewport_mesh_cache: HashMap<Uuid, viewport::ViewportMesh>,
     viewport_mesh_requested: HashMap<Uuid, String>,
+    viewport_mesh_reserved_triangles: HashMap<Uuid, usize>,
     viewport_camera: viewport::ViewportCamera,
     viewport_gpu: Option<viewport_gpu::GpuViewportRenderer>,
     show_import_settings: bool,
@@ -190,6 +191,7 @@ impl Default for MechaLabApp {
             staged_asset_objects: Vec::new(),
             viewport_mesh_cache: HashMap::new(),
             viewport_mesh_requested: HashMap::new(),
+            viewport_mesh_reserved_triangles: HashMap::new(),
             viewport_camera: viewport::ViewportCamera::default(),
             viewport_gpu: None,
             show_import_settings: false,
@@ -278,6 +280,7 @@ impl MechaLabApp {
                 self.staged_asset_objects.clear();
                 self.viewport_mesh_cache.clear();
                 self.viewport_mesh_requested.clear();
+                self.viewport_mesh_reserved_triangles.clear();
                 self.viewport_camera = viewport::ViewportCamera::default();
                 self.status = format!("Created new project: {}", self.session.document().name);
             }
@@ -1557,7 +1560,7 @@ impl MechaLabApp {
                         Err(error) => self.status = format!("Geometry import failed: {error}"),
                     }
                 }
-                Ok(ProjectTaskResult::GeometryLoaded {
+                Ok(ProjectTaskResult::GeometryDecoded {
                     asset_id,
                     requested_mesh_sha256,
                     result,
@@ -1566,12 +1569,15 @@ impl MechaLabApp {
                         .viewport_mesh_requested
                         .get(&asset_id)
                         .is_some_and(|digest| digest == &requested_mesh_sha256);
-                    if request_is_current {
+                    let reserved_budget = if request_is_current {
                         self.viewport_mesh_requested.remove(&asset_id);
-                    }
+                        self.viewport_mesh_reserved_triangles.remove(&asset_id).unwrap_or(0)
+                    } else {
+                        0
+                    };
 
                     match result {
-                        Ok((asset, object)) => {
+                        Ok((asset, mesh)) => {
                             let referenced_by_component = self
                                 .session
                                 .document()
@@ -1595,35 +1601,23 @@ impl MechaLabApp {
                                 let cached_triangles: usize = self
                                     .viewport_mesh_cache
                                     .values()
-                                    .map(|mesh| mesh.triangle_count())
+                                    .map(|cached| cached.triangle_count())
                                     .sum();
-                                let budget = viewport::MAX_VIEWPORT_CACHED_TRIANGLES
-                                    .saturating_sub(cached_triangles)
-                                    .min(viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET);
-                                if budget == 0 {
-                                    self.status = "Viewport preview cache is full; remaining geometry stays available in the project and is not loaded into memory.".to_owned();
+                                let other_reserved_triangles: usize = self
+                                    .viewport_mesh_reserved_triangles
+                                    .values()
+                                    .copied()
+                                    .sum();
+                                let mesh_triangles = mesh.triangle_count();
+                                let fits_reserved_cache = mesh_triangles <= reserved_budget
+                                    && cached_triangles
+                                        .saturating_add(other_reserved_triangles)
+                                        .saturating_add(mesh_triangles)
+                                        <= viewport::MAX_VIEWPORT_CACHED_TRIANGLES;
+                                if fits_reserved_cache {
+                                    self.viewport_mesh_cache.insert(asset_id, mesh);
                                 } else {
-                                    match if budget == viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET {
-                                        viewport::ViewportMesh::decode(&asset, &object.bytes)
-                                    } else {
-                                        viewport::ViewportMesh::decode_with_budget(
-                                            &asset,
-                                            &object.bytes,
-                                            budget,
-                                        )
-                                    } {
-                                        Ok(mesh) => {
-                                            self.viewport_mesh_cache.insert(asset_id, mesh);
-                                        }
-                                        Err(error) => {
-                                            self.viewport_mesh_requested
-                                                .insert(asset_id, requested_mesh_sha256.clone());
-                                            self.status = format!(
-                                                "Viewport could not decode geometry {}: {error}",
-                                                asset.name
-                                            );
-                                        }
-                                    }
+                                    self.status = "Viewport preview cache reservation changed; geometry remains available in the project but was not retained in memory.".to_owned();
                                 }
                             }
                         }
@@ -1631,7 +1625,7 @@ impl MechaLabApp {
                             if request_is_current {
                                 self.viewport_mesh_requested
                                     .insert(asset_id, requested_mesh_sha256);
-                                self.status = format!("Viewport geometry load failed: {error}");
+                                self.status = format!("Viewport geometry load/decode failed: {error}");
                             }
                         }
                     }
@@ -1654,6 +1648,7 @@ impl MechaLabApp {
                                 self.staged_asset_objects.clear();
                                 self.viewport_mesh_cache.clear();
                                 self.viewport_mesh_requested.clear();
+                                self.viewport_mesh_reserved_triangles.clear();
                                 self.viewport_camera = viewport::ViewportCamera::default();
                                 self.pending_document_action = None;
                                 self.show_unsaved_dialog = false;
