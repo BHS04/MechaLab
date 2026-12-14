@@ -59,6 +59,8 @@ fn discard_import_journal(journal: &Option<(PathBuf, Uuid)>) {
     }
 }
 
+const MAX_CONCURRENT_VIEWPORT_MESH_DECODERS: usize = 1;
+
 fn decode_viewport_mesh_asset(
     asset: GeometryAsset,
     object: Arc<AssetObject>,
@@ -2932,6 +2934,11 @@ impl MechaLabApp {
             }
             self.viewport_mesh_requested.remove(&asset.id);
             self.viewport_mesh_reserved_triangles.remove(&asset.id);
+            if self.viewport_mesh_reserved_triangles.len()
+                >= MAX_CONCURRENT_VIEWPORT_MESH_DECODERS
+            {
+                continue;
+            }
 
             let cached_triangles: usize = self
                 .viewport_mesh_cache
