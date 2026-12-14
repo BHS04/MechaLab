@@ -3589,10 +3589,8 @@ mod tests {
                 reference_local_samples.push(reference_elapsed_ms);
             }
         }
-        let (analytic_local_median, analytic_local_p95) =
-            summarize(&mut analytic_local_samples);
-        let (reference_local_median, reference_local_p95) =
-            summarize(&mut reference_local_samples);
+        let (analytic_local_median, analytic_local_p95) = summarize(&mut analytic_local_samples);
+        let (reference_local_median, reference_local_p95) = summarize(&mut reference_local_samples);
         let local_speedup = if analytic_local_median > 0.0 {
             reference_local_median / analytic_local_median
         } else {
