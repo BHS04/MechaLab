@@ -635,6 +635,12 @@ struct ComponentWorldMatrices {
     normal: [[f32; 4]; 4],
 }
 
+struct CpuPickTarget<'a> {
+    component: &'a Component,
+    mesh: &'a ViewportMesh,
+    triangle_stride: usize,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct CameraSpaceBounds {
     min: [f64; 2],
@@ -752,6 +758,7 @@ fn draw_internal(
         .collect();
 
     let mut triangles = Vec::new();
+    let mut cpu_pick_targets = Vec::new();
     let retain_cpu_triangles = gpu.is_none();
     let mut missing_meshes = 0usize;
     let mut source_triangle_count = 0usize;
@@ -845,6 +852,13 @@ fn draw_internal(
         } else {
             mesh.triangle_count().div_ceil(remaining_budget).max(1)
         };
+        if retain_cpu_triangles {
+            cpu_pick_targets.push(CpuPickTarget {
+                component,
+                mesh,
+                triangle_stride: stride,
+            });
+        }
         for triangle in mesh.triangles.iter().step_by(stride) {
             if remaining_budget == 0 {
                 break;
@@ -949,15 +963,31 @@ fn draw_internal(
             && let Some(pointer) = response.interact_pointer_pos()
         {
             let mut best_hit = None;
-            for triangle in &triangles {
-                let screen_points = triangle.points.map(project_screen);
-                update_nearest_component_hit(
-                    &mut best_hit,
-                    triangle.component_id,
-                    pointer,
-                    screen_points,
-                    triangle.vertex_depths,
-                );
+            if let Some((ray_origin, ray_direction)) =
+                camera_pick_ray(pointer, center, scale, screen_center, basis)
+            {
+                for target in &cpu_pick_targets {
+                    let Some((local_origin, local_direction)) = component_world_ray_to_local(
+                        target.component,
+                        &component_map,
+                        ray_origin,
+                        ray_direction,
+                    ) else {
+                        continue;
+                    };
+                    if let Some(depth) = target.mesh.bvh.intersect_ray(
+                        &target.mesh.triangles,
+                        local_origin,
+                        local_direction,
+                        target.triangle_stride,
+                    ) {
+                        update_nearest_component_depth(
+                            &mut best_hit,
+                            target.component.id,
+                            depth,
+                        );
+                    }
+                }
             }
             apply_component_pick(selected_component, best_hit);
         }
@@ -1013,35 +1043,39 @@ fn draw_internal(
             && let Some(pointer) = response.interact_pointer_pos()
         {
             let mut best_hit = None;
-            for instance in &visible_instances {
-                let Some(component) = component_map.get(&instance.component_id).copied() else {
-                    continue;
-                };
-                let Some(asset_id) = component.geometry_asset_id else {
-                    continue;
-                };
-                let Some(mesh) = mesh_cache.get(&asset_id) else {
-                    continue;
-                };
-
-                for triangle in &mesh.triangles {
-                    let Some(world_points) =
-                        component_world_triangle(component, &component_map, triangle.points)
-                    else {
+            if let Some((ray_origin, ray_direction)) =
+                camera_pick_ray(pointer, center, scale, screen_center, basis)
+            {
+                for instance in &visible_instances {
+                    let Some(component) = component_map.get(&instance.component_id).copied() else {
                         continue;
                     };
-                    let camera_points =
-                        world_points.map(|point| project_camera_point(point, basis));
-                    let screen_points = camera_points
-                        .map(|point| project_screen(egui::pos2(point[0] as f32, point[1] as f32)));
-                    let depths = camera_points.map(|point| point[2]);
-                    update_nearest_component_hit(
-                        &mut best_hit,
-                        instance.component_id,
-                        pointer,
-                        screen_points,
-                        depths,
-                    );
+                    let Some(asset_id) = component.geometry_asset_id else {
+                        continue;
+                    };
+                    let Some(mesh) = mesh_cache.get(&asset_id) else {
+                        continue;
+                    };
+                    let Some((local_origin, local_direction)) = component_world_ray_to_local(
+                        component,
+                        &component_map,
+                        ray_origin,
+                        ray_direction,
+                    ) else {
+                        continue;
+                    };
+                    if let Some(depth) = mesh.bvh.intersect_ray(
+                        &mesh.triangles,
+                        local_origin,
+                        local_direction,
+                        1,
+                    ) {
+                        update_nearest_component_depth(
+                            &mut best_hit,
+                            instance.component_id,
+                            depth,
+                        );
+                    }
                 }
             }
             apply_component_pick(selected_component, best_hit);
