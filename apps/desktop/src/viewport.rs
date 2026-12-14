@@ -3243,8 +3243,8 @@ mod tests {
                     })
                 })
                 .unwrap_or_else(|| "unavailable".to_owned());
-            let session = std::env::var("XDG_SESSION_TYPE")
-                .unwrap_or_else(|_| "unknown".to_owned());
+            let session =
+                std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".to_owned());
             [cpu_model, memory_mib, kernel, distribution, session]
         }
         #[cfg(not(target_os = "linux"))]
@@ -3468,8 +3468,7 @@ mod tests {
                         .expect("benchmark ray should hit its selected display triangle");
                     black_box(depth);
                 }
-                let average_ms = started.elapsed().as_secs_f64() * 1_000.0
-                    / RAYS_PER_BATCH as f64;
+                let average_ms = started.elapsed().as_secs_f64() * 1_000.0 / RAYS_PER_BATCH as f64;
                 if batch >= PICK_WARMUP_BATCHES {
                     pick_samples.push(average_ms);
                 }
