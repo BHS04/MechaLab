@@ -152,6 +152,8 @@ struct MechaLabApp {
     viewport_mesh_cache: HashMap<Uuid, viewport::ViewportMesh>,
     viewport_mesh_requested: HashMap<Uuid, String>,
     viewport_mesh_reserved_triangles: HashMap<Uuid, usize>,
+    viewport_mesh_last_used: HashMap<Uuid, u64>,
+    viewport_frame_index: u64,
     viewport_mesh_inflight: HashSet<Uuid>,
     viewport_referenced_asset_ids: HashSet<Uuid>,
     viewport_required_asset_indices: Vec<usize>,
@@ -213,6 +215,8 @@ impl Default for MechaLabApp {
             viewport_mesh_cache: HashMap::new(),
             viewport_mesh_requested: HashMap::new(),
             viewport_mesh_reserved_triangles: HashMap::new(),
+            viewport_mesh_last_used: HashMap::new(),
+            viewport_frame_index: 0,
             viewport_mesh_inflight: HashSet::new(),
             viewport_referenced_asset_ids: HashSet::new(),
             viewport_required_asset_indices: Vec::new(),
@@ -304,6 +308,7 @@ impl MechaLabApp {
                 self.selected_component = None;
                 self.staged_asset_objects.clear();
                 self.viewport_mesh_cache.clear();
+                self.viewport_mesh_last_used.clear();
                 self.viewport_mesh_requested
                     .retain(|asset_id, _| self.viewport_mesh_inflight.contains(asset_id));
                 self.viewport_mesh_reserved_triangles
@@ -1650,6 +1655,8 @@ impl MechaLabApp {
                                         <= viewport::MAX_VIEWPORT_CACHED_TRIANGLES;
                                 if fits_reserved_cache {
                                     self.viewport_mesh_cache.insert(asset_id, mesh);
+                                    self.viewport_mesh_last_used
+                                        .insert(asset_id, self.viewport_frame_index);
                                 } else {
                                     self.status = "Viewport preview cache reservation changed; geometry remains available in the project but was not retained in memory.".to_owned();
                                 }
@@ -1682,6 +1689,7 @@ impl MechaLabApp {
                                 self.current_file_sha256 = Some(manifest_sha256);
                                 self.staged_asset_objects.clear();
                                 self.viewport_mesh_cache.clear();
+                                self.viewport_mesh_last_used.clear();
                                 self.viewport_mesh_requested
                                     .retain(|asset_id, _| self.viewport_mesh_inflight.contains(asset_id));
                                 self.viewport_mesh_reserved_triangles
@@ -2905,6 +2913,8 @@ impl MechaLabApp {
         // returns; this keeps temporary decoder memory inside the global cap.
         self.viewport_mesh_reserved_triangles
             .retain(|asset_id, _| self.viewport_mesh_inflight.contains(asset_id));
+        self.viewport_mesh_last_used
+            .retain(|asset_id, _| self.viewport_referenced_asset_ids.contains(asset_id));
 
         // Collect unique document asset indices into retained scratch storage.
         // Repeated component occurrences share one decoded mesh and must not
@@ -2964,6 +2974,7 @@ impl MechaLabApp {
             }
             if let Some(stale_mesh) = self.viewport_mesh_cache.remove(&asset.id) {
                 cached_triangles = cached_triangles.saturating_sub(stale_mesh.triangle_count());
+                self.viewport_mesh_last_used.remove(&asset.id);
             }
             if let Some(requested_digest) = self.viewport_mesh_requested.get(&asset.id) {
                 if requested_digest == &asset.mesh_sha256
@@ -2983,8 +2994,38 @@ impl MechaLabApp {
                 continue;
             }
 
-            let budget =
+            let mut budget =
                 viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
+            // Make room for a full per-asset display mesh where possible. Evict
+            // the least-recently-visible cached asset, but never the asset the
+            // user has selected. If no victim remains, use the smaller budget
+            // still available under the hard global triangle cap.
+            while budget < viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET {
+                let victim_id = self
+                    .viewport_mesh_cache
+                    .keys()
+                    .copied()
+                    .filter(|asset_id| Some(*asset_id) != selected_asset_id)
+                    .min_by_key(|asset_id| {
+                        (
+                            self.viewport_mesh_last_used
+                                .get(asset_id)
+                                .copied()
+                                .unwrap_or(0),
+                            *asset_id,
+                        )
+                    });
+                let Some(victim_id) = victim_id else {
+                    break;
+                };
+                let Some(victim_mesh) = self.viewport_mesh_cache.remove(&victim_id) else {
+                    break;
+                };
+                cached_triangles =
+                    cached_triangles.saturating_sub(victim_mesh.triangle_count());
+                self.viewport_mesh_last_used.remove(&victim_id);
+                budget = viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
+            }
             if budget == 0 {
                 self.status = "Viewport preview cache is full; remaining geometry stays available in the project and is not loaded into memory.".to_owned();
                 continue;
@@ -3082,6 +3123,25 @@ impl MechaLabApp {
                 &mut self.selected_component,
                 &mut self.viewport_scratch,
             );
+        }
+
+        self.viewport_frame_index = self.viewport_frame_index.wrapping_add(1);
+        let frame_index = self.viewport_frame_index;
+        for asset_id in self.viewport_scratch.visible_asset_ids().iter().copied() {
+            self.viewport_mesh_last_used.insert(asset_id, frame_index);
+        }
+        let selected_asset_id = self
+            .selected_component
+            .and_then(|selected_id| {
+                self.session
+                    .document()
+                    .components
+                    .iter()
+                    .find(|component| component.id == selected_id)
+            })
+            .and_then(|component| component.geometry_asset_id);
+        if let Some(asset_id) = selected_asset_id {
+            self.viewport_mesh_last_used.insert(asset_id, frame_index);
         }
     }
 }
