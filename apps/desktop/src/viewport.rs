@@ -108,11 +108,11 @@ impl TriangleBvh {
                             .total_cmp(&(centroid_max[right] - centroid_min[right]))
                     })
                     .unwrap_or(0);
-                triangle_order.sort_unstable_by(|left, right| {
+                let midpoint = triangle_order.len() / 2;
+                triangle_order.select_nth_unstable_by(midpoint, |left, right| {
                     triangle_centroid(&triangles[*left as usize], axis)
                         .total_cmp(&triangle_centroid(&triangles[*right as usize], axis))
                 });
-                let midpoint = triangle_order.len() / 2;
                 let (left, right) = triangle_order.split_at_mut(midpoint);
                 node.left_child = build_node(triangles, left, first_triangle, nodes);
                 node.right_child =
@@ -754,6 +754,11 @@ fn draw_internal(
     let mut triangles = Vec::new();
     let mut cpu_pick_targets = Vec::new();
     let retain_cpu_triangles = gpu.is_none();
+    let cpu_pick_pointer = if retain_cpu_triangles && response.clicked_by(PointerButton::Primary) {
+        response.interact_pointer_pos()
+    } else {
+        None
+    };
     let mut missing_meshes = 0usize;
     let mut source_triangle_count = 0usize;
     let mut bounds_min = [f64::INFINITY; 2];
@@ -846,7 +851,7 @@ fn draw_internal(
         } else {
             mesh.triangle_count().div_ceil(remaining_budget).max(1)
         };
-        if retain_cpu_triangles {
+        if cpu_pick_pointer.is_some() {
             cpu_pick_targets.push(CpuPickTarget {
                 component,
                 mesh,
@@ -953,9 +958,7 @@ fn draw_internal(
     if retain_cpu_triangles {
         triangles.sort_by(|left, right| left.depth.total_cmp(&right.depth));
 
-        if response.clicked_by(PointerButton::Primary)
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
+        if let Some(pointer) = cpu_pick_pointer {
             let mut best_hit = None;
             if let Some((ray_origin, ray_direction)) =
                 camera_pick_ray(pointer, center, scale, screen_center, basis)
