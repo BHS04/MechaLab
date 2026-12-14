@@ -1826,7 +1826,6 @@ fn srgba_color(color: [f32; 4]) -> Color32 {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 fn component_world_point(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
