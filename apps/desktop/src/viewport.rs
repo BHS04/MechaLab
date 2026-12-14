@@ -968,10 +968,14 @@ impl ViewportScratch {
         self.component_indices.clear();
         self.asset_indices.clear();
         if Arc::strong_count(&self.cpu_outline_mesh) == 1 {
-            prepare_retained_cpu_mesh(Arc::make_mut(&mut self.cpu_outline_mesh), 0, 0);
+            let mesh = Arc::make_mut(&mut self.cpu_outline_mesh);
+            mesh.vertices.clear();
+            mesh.indices.clear();
         }
         if Arc::strong_count(&self.cpu_render_mesh) == 1 {
-            prepare_retained_cpu_mesh(Arc::make_mut(&mut self.cpu_render_mesh), 0, 0);
+            let mesh = Arc::make_mut(&mut self.cpu_render_mesh);
+            mesh.vertices.clear();
+            mesh.indices.clear();
         }
     }
 }
@@ -3655,8 +3659,8 @@ mod tests {
         });
 
         let outline_mesh = Arc::make_mut(&mut scratch.cpu_outline_mesh);
-        outline_mesh.vertices = Vec::with_capacity(48);
-        outline_mesh.indices = Vec::with_capacity(72);
+        outline_mesh.vertices = Vec::with_capacity(12_000);
+        outline_mesh.indices = Vec::with_capacity(18_000);
         outline_mesh.vertices.push(egui::epaint::Vertex {
             pos: egui::Pos2::ZERO,
             uv: egui::epaint::WHITE_UV,
@@ -3664,8 +3668,8 @@ mod tests {
         });
         outline_mesh.indices.extend_from_slice(&[0, 0, 0]);
         let render_mesh = Arc::make_mut(&mut scratch.cpu_render_mesh);
-        render_mesh.vertices = Vec::with_capacity(96);
-        render_mesh.indices = Vec::with_capacity(96);
+        render_mesh.vertices = Vec::with_capacity(16_000);
+        render_mesh.indices = Vec::with_capacity(16_000);
         render_mesh.vertices.push(egui::epaint::Vertex {
             pos: egui::Pos2::ZERO,
             uv: egui::epaint::WHITE_UV,
