@@ -52,6 +52,12 @@ struct TriangleBvh {
     triangle_order: Vec<u32>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct BvhTraversalStats {
+    nodes_visited: usize,
+    triangles_tested: usize,
+}
+
 impl TriangleBvh {
     fn build(triangles: &[ViewportTriangle]) -> Self {
         let Ok(triangle_count) = u32::try_from(triangles.len()) else {
@@ -139,6 +145,36 @@ impl TriangleBvh {
         ray_direction: [f64; 3],
         triangle_stride: usize,
     ) -> Option<f64> {
+        self.intersect_ray_impl(triangles, ray_origin, ray_direction, triangle_stride, None)
+    }
+
+    #[cfg(test)]
+    fn intersect_ray_with_stats(
+        &self,
+        triangles: &[ViewportTriangle],
+        ray_origin: [f64; 3],
+        ray_direction: [f64; 3],
+        triangle_stride: usize,
+    ) -> (Option<f64>, BvhTraversalStats) {
+        let mut stats = BvhTraversalStats::default();
+        let depth = self.intersect_ray_impl(
+            triangles,
+            ray_origin,
+            ray_direction,
+            triangle_stride,
+            Some(&mut stats),
+        );
+        (depth, stats)
+    }
+
+    fn intersect_ray_impl(
+        &self,
+        triangles: &[ViewportTriangle],
+        ray_origin: [f64; 3],
+        ray_direction: [f64; 3],
+        triangle_stride: usize,
+        mut stats: Option<&mut BvhTraversalStats>,
+    ) -> Option<f64> {
         if self.nodes.is_empty() || triangle_stride == 0 {
             return None;
         }
@@ -153,6 +189,9 @@ impl TriangleBvh {
             let Some(node) = self.nodes.get(node_index) else {
                 continue;
             };
+            if let Some(stats) = stats.as_deref_mut() {
+                stats.nodes_visited += 1;
+            }
             let Some(bounds_far_depth) =
                 ray_aabb_far_depth(ray_origin, ray_direction, node.bounds_min, node.bounds_max)
             else {
@@ -175,6 +214,9 @@ impl TriangleBvh {
                     let Some(triangle) = triangles.get(triangle_index as usize) else {
                         continue;
                     };
+                    if let Some(stats) = stats.as_deref_mut() {
+                        stats.triangles_tested += 1;
+                    }
                     if let Some(depth) =
                         ray_triangle_depth(ray_origin, ray_direction, triangle.points)
                         && best_depth.is_none_or(|best| depth > best)
@@ -1886,6 +1928,32 @@ mod tests {
             node.triangle_count == 0 || node.triangle_count as usize <= BVH_LEAF_TRIANGLES
         }));
         assert!(bvh.nodes.len() <= triangles.len().div_ceil(BVH_LEAF_TRIANGLES) * 2);
+    }
+
+    #[test]
+    fn triangle_bvh_prunes_triangle_tests_for_spatially_separated_geometry() {
+        let triangles: Vec<_> = (0..4096)
+            .map(|index| {
+                let x = (index % 64) as f32;
+                let y = (index / 64) as f32;
+                ViewportTriangle {
+                    points: [[x, y, 0.0], [x + 0.8, y, 0.0], [x, y + 0.8, 0.0]],
+                    base_color: Color32::WHITE,
+                }
+            })
+            .collect();
+        let bvh = TriangleBvh::build(&triangles);
+        let (depth, stats) = bvh.intersect_ray_with_stats(
+            &triangles,
+            [32.1, 32.1, -1.0],
+            [0.0, 0.0, 1.0],
+            1,
+        );
+
+        assert!((depth.expect("ray should hit the grid") - 1.0).abs() < 1.0e-9);
+        assert!(stats.nodes_visited < bvh.nodes.len() / 4);
+        assert!(stats.triangles_tested <= BVH_LEAF_TRIANGLES);
+        assert!(stats.triangles_tested < triangles.len() / 100);
     }
 
     #[test]
