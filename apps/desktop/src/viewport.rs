@@ -4,7 +4,10 @@ use std::{
 };
 
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
-use mecha_domain::{Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Transform};
+use mecha_domain::{
+    AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument,
+    ReferenceFrame, Transform,
+};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -27,6 +30,7 @@ pub fn viewport_mesh_decode_budget(cached_triangles: usize, reserved_triangles: 
         .min(MAX_VIEWPORT_TRIANGLES_PER_ASSET)
 }
 const MAX_VIEWPORT_TRIANGLES_PER_FRAME: usize = crate::viewport_gpu::MAX_GPU_VIEWPORT_TRIANGLES;
+const MAX_REFERENCE_FRAME_MARKERS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CpuPreviewQuality {
@@ -716,6 +720,8 @@ pub struct ViewportCamera {
     pub cpu_preview_quality: CpuPreviewQuality,
     /// Draw a hidden-line-safe outline from the current display triangles.
     pub show_mesh_edges: bool,
+    /// Show persisted body-local reference frames as project-space axis triads.
+    pub show_reference_frames: bool,
     /// Enable on-demand viewport timing and BVH traversal diagnostics.
     pub show_performance_overlay: bool,
     performance: ViewportPerformanceStats,
@@ -745,6 +751,7 @@ impl Default for ViewportCamera {
             pan: [0.0, 0.0],
             cpu_preview_quality: CpuPreviewQuality::Balanced,
             show_mesh_edges: false,
+            show_reference_frames: false,
             show_performance_overlay: false,
             performance: ViewportPerformanceStats::default(),
         };
@@ -956,6 +963,7 @@ fn draw_internal(
             });
         }
         ui.checkbox(&mut camera.show_mesh_edges, "Outline");
+        ui.checkbox(&mut camera.show_reference_frames, "Frames");
         ui.checkbox(&mut camera.show_performance_overlay, "Perf");
     });
     let available = ui.available_size().max(Vec2::splat(120.0));
@@ -1001,16 +1009,20 @@ fn draw_internal(
         .iter()
         .map(|asset| (asset.id, asset))
         .collect();
-    // Resolve shared ancestors once for every component with geometry. The
-    // resulting immutable frame cache is reused by rendering, bounds, and picking.
-    let world_transform_cache = build_component_world_transform_cache(
+    // Resolve shared ancestors once for every geometry component and every
+    // rigid body. Reference-frame overlays need transforms even for bodies
+    // whose components do not carry display geometry.
+    let mut transform_root_ids: HashSet<Uuid> =
+        project.bodies.iter().map(|body| body.component_id).collect();
+    transform_root_ids.extend(
         project
             .components
             .iter()
             .filter(|component| component.geometry_asset_id.is_some())
             .map(|component| component.id),
-        &component_map,
     );
+    let world_transform_cache =
+        build_component_world_transform_cache(transform_root_ids, &component_map);
 
     let mut triangles = Vec::new();
     let mut cpu_pick_targets = Vec::new();
@@ -1212,6 +1224,11 @@ fn draw_internal(
     let world_extent = width.max(height);
     let scale = (rect.width().min(rect.height()) * 0.84 / world_extent as f32) * camera.zoom as f32;
     let screen_center = rect.center() + Vec2::new(camera.pan[0], camera.pan[1]);
+    let reference_frame_axes = if camera.show_reference_frames {
+        build_reference_frame_axes(project, &world_transform_cache, scale)
+    } else {
+        Vec::new()
+    };
 
     let project_screen = |point: egui::Pos2| {
         egui::pos2(
@@ -1443,6 +1460,17 @@ fn draw_internal(
         // the external silhouette and open mesh boundaries visible.
         let mut outline_mesh = egui::epaint::Mesh::default();
         let mut render_mesh = egui::epaint::Mesh::default();
+        for axis in &reference_frame_axes {
+            let start_view = project_camera_point(axis.start, basis);
+            let end_view = project_camera_point(axis.end, basis);
+            append_projected_line_quad(
+                &mut outline_mesh,
+                project_screen(egui::pos2(start_view[0] as f32, start_view[1] as f32)),
+                project_screen(egui::pos2(end_view[0] as f32, end_view[1] as f32)),
+                axis.color,
+                1.6,
+            );
+        }
         for triangle in &triangles {
             let screen_points = triangle.points.map(project_screen);
             if camera.show_mesh_edges {
@@ -1468,7 +1496,7 @@ fn draw_internal(
                 .indices
                 .extend_from_slice(&[first_index, first_index + 1, first_index + 2]);
         }
-        if camera.show_mesh_edges && !outline_mesh.indices.is_empty() {
+        if !outline_mesh.indices.is_empty() {
             painter.add(egui::Shape::mesh(outline_mesh));
         }
         painter.add(egui::Shape::mesh(render_mesh));
@@ -1493,12 +1521,12 @@ fn draw_internal(
     );
     let renderer_hint = if gpu.is_some() {
         if gpu.is_some_and(GpuViewportRenderer::supports_gpu_picking) {
-            "WGPU depth test · click-only GPU pixel pick · optional hidden-line outline · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
+            "WGPU depth test · GPU pixel pick · optional outline/reference frames · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
         } else {
-            "WGPU depth test · CPU fallback component pick · optional hidden-line outline · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
+            "WGPU depth test · CPU fallback pick · optional outline/reference frames · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
         }
     } else {
-        "CPU preview · adjustable 10k–50k display-triangle budget · BVH pick · optional hidden-line outline · Drag: orbit · Right-drag: pan · Wheel: zoom"
+        "CPU preview · adjustable 10k–50k triangle budget · BVH pick · optional outline/reference frames · Drag: orbit · Right-drag: pan · Wheel: zoom"
     };
     update_viewport_performance(
         camera,
@@ -2410,6 +2438,8 @@ mod tests {
     fn viewport_defaults_to_balanced_cpu_quality_with_perf_overlay_disabled() {
         let camera = ViewportCamera::default();
         assert_eq!(camera.cpu_preview_quality, CpuPreviewQuality::Balanced);
+        assert!(!camera.show_mesh_edges);
+        assert!(!camera.show_reference_frames);
         assert!(!camera.show_performance_overlay);
     }
 
@@ -2724,6 +2754,7 @@ mod tests {
         let mut camera = ViewportCamera {
             cpu_preview_quality: CpuPreviewQuality::Fast,
             show_mesh_edges: true,
+            show_reference_frames: true,
             show_performance_overlay: true,
             ..ViewportCamera::default()
         };
@@ -2735,6 +2766,7 @@ mod tests {
 
         assert_eq!(camera.cpu_preview_quality, CpuPreviewQuality::Fast);
         assert!(camera.show_mesh_edges);
+        assert!(camera.show_reference_frames);
         assert!(camera.show_performance_overlay);
         assert_eq!(camera.zoom, 1.0);
         assert_eq!(camera.pan, [0.0, 0.0]);
