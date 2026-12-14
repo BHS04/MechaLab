@@ -2654,6 +2654,10 @@ fn build_component_world_transform_cache_into(
         if cache.contains_key(&root_id) {
             continue;
         }
+        if !components.contains_key(&root_id) {
+            cache.mark_invalid(root_id);
+            continue;
+        }
 
         path.clear();
         let mut current_id = Some(root_id);
@@ -2680,7 +2684,10 @@ fn build_component_world_transform_cache_into(
             path.push(component_id);
             current_id = component.parent_component_id;
 
-            if current_id.is_some_and(|parent_id| !components.contains_key(&parent_id)) {
+            if let Some(parent_id) = current_id
+                && !components.contains_key(&parent_id)
+            {
+                cache.mark_invalid(parent_id);
                 chain_valid = false;
                 break;
             }
@@ -2732,6 +2739,10 @@ fn build_component_world_transform_cache_from_indices_into(
         if cache.contains_key(&root_id) {
             continue;
         }
+        if !component_indices.contains_key(&root_id) {
+            cache.mark_invalid(root_id);
+            continue;
+        }
 
         path.clear();
         let mut current_id = Some(root_id);
@@ -2760,7 +2771,10 @@ fn build_component_world_transform_cache_from_indices_into(
             path.push(component_id);
             current_id = component.parent_component_id;
 
-            if current_id.is_some_and(|parent_id| !component_indices.contains_key(&parent_id)) {
+            if let Some(parent_id) = current_id
+                && !component_indices.contains_key(&parent_id)
+            {
+                cache.mark_invalid(parent_id);
                 chain_valid = false;
                 break;
             }
