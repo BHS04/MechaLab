@@ -55,10 +55,36 @@ struct TriangleBvh {
     triangle_order: Vec<u32>,
 }
 
+trait BvhTraversalObserver {
+    fn node_visited(&mut self);
+    fn triangle_tested(&mut self);
+}
+
+#[derive(Default)]
+struct NoBvhTraversalObserver;
+
+impl BvhTraversalObserver for NoBvhTraversalObserver {
+    #[inline(always)]
+    fn node_visited(&mut self) {}
+
+    #[inline(always)]
+    fn triangle_tested(&mut self) {}
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct BvhTraversalStats {
     nodes_visited: usize,
     triangles_tested: usize,
+}
+
+impl BvhTraversalObserver for BvhTraversalStats {
+    fn node_visited(&mut self) {
+        self.nodes_visited += 1;
+    }
+
+    fn triangle_tested(&mut self) {
+        self.triangles_tested += 1;
+    }
 }
 
 impl TriangleBvh {
@@ -150,7 +176,14 @@ impl TriangleBvh {
         ray_direction: [f64; 3],
         triangle_stride: usize,
     ) -> Option<f64> {
-        self.intersect_ray_impl(triangles, ray_origin, ray_direction, triangle_stride, None)
+        let mut observer = NoBvhTraversalObserver;
+        self.intersect_ray_impl(
+            triangles,
+            ray_origin,
+            ray_direction,
+            triangle_stride,
+            &mut observer,
+        )
     }
 
     fn intersect_ray_with_stats(
@@ -166,7 +199,7 @@ impl TriangleBvh {
             ray_origin,
             ray_direction,
             triangle_stride,
-            Some(&mut stats),
+            &mut stats,
         );
         (depth, stats)
     }
@@ -177,7 +210,7 @@ impl TriangleBvh {
         ray_origin: [f64; 3],
         ray_direction: [f64; 3],
         triangle_stride: usize,
-        mut stats: Option<&mut BvhTraversalStats>,
+        observer: &mut impl BvhTraversalObserver,
     ) -> Option<f64> {
         if self.nodes.is_empty() || triangle_stride == 0 {
             return None;
@@ -193,9 +226,7 @@ impl TriangleBvh {
             let Some(node) = self.nodes.get(node_index) else {
                 continue;
             };
-            if let Some(stats) = stats.as_deref_mut() {
-                stats.nodes_visited += 1;
-            }
+            observer.node_visited();
             let Some(bounds_far_depth) =
                 ray_aabb_far_depth(ray_origin, ray_direction, node.bounds_min, node.bounds_max)
             else {
@@ -218,9 +249,7 @@ impl TriangleBvh {
                     let Some(triangle) = triangles.get(triangle_index as usize) else {
                         continue;
                     };
-                    if let Some(stats) = stats.as_deref_mut() {
-                        stats.triangles_tested += 1;
-                    }
+                    observer.triangle_tested();
                     if let Some(depth) =
                         ray_triangle_depth(ray_origin, ray_direction, triangle.points)
                         && best_depth.is_none_or(|best| depth > best)
