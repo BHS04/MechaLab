@@ -857,8 +857,7 @@ struct ProjectedTriangle {
 pub struct ViewportScratch {
     projected_triangles: Vec<ProjectedTriangle>,
     cpu_render_targets: Vec<CpuRenderTarget>,
-    world_transform_cache: HashMap<Uuid, ComponentWorldTransform>,
-    transform_states: HashMap<Uuid, WorldTransformBuildState>,
+    world_transform_cache: ComponentWorldTransformCache,
     transform_path: Vec<Uuid>,
     transform_root_ids: HashSet<Uuid>,
     component_indices: HashMap<Uuid, usize>,
@@ -874,7 +873,6 @@ impl ViewportScratch {
         self.projected_triangles.clear();
         self.cpu_render_targets.clear();
         self.world_transform_cache.clear();
-        self.transform_states.clear();
         self.transform_path.clear();
         self.transform_root_ids.clear();
         self.component_indices.clear();
@@ -1182,7 +1180,6 @@ fn draw_internal(
         &project.components,
         &scratch.component_indices,
         &mut scratch.world_transform_cache,
-        &mut scratch.transform_states,
         &mut scratch.transform_path,
     );
 
@@ -2466,7 +2463,7 @@ fn compose_component_world_transform(
 
 fn build_reference_frame_axes(
     project: &ProjectDocument,
-    world_transforms: &HashMap<Uuid, ComponentWorldTransform>,
+    world_transforms: &ComponentWorldTransformCache,
     pixels_per_unit: f32,
 ) -> Vec<ReferenceFrameAxis> {
     if !pixels_per_unit.is_finite() || pixels_per_unit <= 0.0 {
@@ -2542,29 +2539,85 @@ fn build_reference_frame_axes(
     axes
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WorldTransformBuildState {
+#[derive(Clone, Copy, Debug)]
+enum WorldTransformCacheEntry {
     Visiting,
-    Resolved,
+    Resolved(ComponentWorldTransform),
     Invalid,
+}
+
+#[derive(Default)]
+struct ComponentWorldTransformCache {
+    entries: HashMap<Uuid, WorldTransformCacheEntry>,
+}
+
+impl ComponentWorldTransformCache {
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn get(&self, component_id: &Uuid) -> Option<&ComponentWorldTransform> {
+        match self.entries.get(component_id)? {
+            WorldTransformCacheEntry::Resolved(transform) => Some(transform),
+            WorldTransformCacheEntry::Visiting | WorldTransformCacheEntry::Invalid => None,
+        }
+    }
+
+    fn entry(&self, component_id: &Uuid) -> Option<WorldTransformCacheEntry> {
+        self.entries.get(component_id).copied()
+    }
+
+    fn contains_key(&self, component_id: &Uuid) -> bool {
+        self.entries.contains_key(component_id)
+    }
+
+    fn mark_visiting(&mut self, component_id: Uuid) {
+        self.entries
+            .insert(component_id, WorldTransformCacheEntry::Visiting);
+    }
+
+    fn mark_invalid(&mut self, component_id: Uuid) {
+        self.entries
+            .insert(component_id, WorldTransformCacheEntry::Invalid);
+    }
+
+    fn insert(&mut self, component_id: Uuid, transform: ComponentWorldTransform) {
+        self.entries.insert(
+            component_id,
+            WorldTransformCacheEntry::Resolved(transform),
+        );
+    }
+
+    fn len(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| matches!(entry, WorldTransformCacheEntry::Resolved(_)))
+            .count()
+    }
+
+    fn capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 #[cfg(test)]
 fn build_component_world_transform_cache_into(
     root_component_ids: impl IntoIterator<Item = Uuid>,
     components: &HashMap<Uuid, &Component>,
-    cache: &mut HashMap<Uuid, ComponentWorldTransform>,
-    states: &mut HashMap<Uuid, WorldTransformBuildState>,
+    cache: &mut ComponentWorldTransformCache,
     path: &mut Vec<Uuid>,
 ) {
     // Clearing retains allocations, so the desktop viewport can reuse the
     // hierarchy cache and traversal stack each frame.
     cache.clear();
-    states.clear();
     path.clear();
 
     for root_id in root_component_ids {
-        if states.contains_key(&root_id) {
+        if cache.contains_key(&root_id) {
             continue;
         }
 
@@ -2573,9 +2626,9 @@ fn build_component_world_transform_cache_into(
         let mut chain_valid = true;
 
         while let Some(component_id) = current_id {
-            match states.get(&component_id) {
-                Some(WorldTransformBuildState::Resolved) => break,
-                Some(WorldTransformBuildState::Visiting | WorldTransformBuildState::Invalid) => {
+            match cache.entry(&component_id) {
+                Some(WorldTransformCacheEntry::Resolved(_)) => break,
+                Some(WorldTransformCacheEntry::Visiting | WorldTransformCacheEntry::Invalid) => {
                     // A visiting node is a cycle in this chain; an invalid
                     // node means a previously resolved ancestor chain failed.
                     chain_valid = false;
@@ -2589,7 +2642,7 @@ fn build_component_world_transform_cache_into(
                 break;
             };
 
-            states.insert(component_id, WorldTransformBuildState::Visiting);
+            cache.mark_visiting(component_id);
             path.push(component_id);
             current_id = component.parent_component_id;
 
@@ -2601,12 +2654,12 @@ fn build_component_world_transform_cache_into(
 
         for component_id in path.drain(..).rev() {
             if !chain_valid {
-                states.insert(component_id, WorldTransformBuildState::Invalid);
+                cache.mark_invalid(component_id);
                 continue;
             }
 
             let Some(component) = components.get(&component_id).copied() else {
-                states.insert(component_id, WorldTransformBuildState::Invalid);
+                cache.mark_invalid(component_id);
                 chain_valid = false;
                 continue;
             };
@@ -2623,9 +2676,9 @@ fn build_component_world_transform_cache_into(
 
             if let Some(world) = world {
                 cache.insert(component_id, world);
-                states.insert(component_id, WorldTransformBuildState::Resolved);
+                cache.insert(component_id, world);
             } else {
-                states.insert(component_id, WorldTransformBuildState::Invalid);
+                cache.mark_invalid(component_id);
                 chain_valid = false;
             }
         }
@@ -2636,16 +2689,14 @@ fn build_component_world_transform_cache_from_indices_into(
     root_component_ids: impl IntoIterator<Item = Uuid>,
     components: &[Component],
     component_indices: &HashMap<Uuid, usize>,
-    cache: &mut HashMap<Uuid, ComponentWorldTransform>,
-    states: &mut HashMap<Uuid, WorldTransformBuildState>,
+    cache: &mut ComponentWorldTransformCache,
     path: &mut Vec<Uuid>,
 ) {
     cache.clear();
-    states.clear();
     path.clear();
 
     for root_id in root_component_ids {
-        if states.contains_key(&root_id) {
+        if cache.contains_key(&root_id) {
             continue;
         }
 
@@ -2654,9 +2705,9 @@ fn build_component_world_transform_cache_from_indices_into(
         let mut chain_valid = true;
 
         while let Some(component_id) = current_id {
-            match states.get(&component_id) {
-                Some(WorldTransformBuildState::Resolved) => break,
-                Some(WorldTransformBuildState::Visiting | WorldTransformBuildState::Invalid) => {
+            match cache.entry(&component_id) {
+                Some(WorldTransformCacheEntry::Resolved(_)) => break,
+                Some(WorldTransformCacheEntry::Visiting | WorldTransformCacheEntry::Invalid) => {
                     chain_valid = false;
                     break;
                 }
@@ -2672,7 +2723,7 @@ fn build_component_world_transform_cache_from_indices_into(
                 break;
             };
 
-            states.insert(component_id, WorldTransformBuildState::Visiting);
+            cache.mark_visiting(component_id);
             path.push(component_id);
             current_id = component.parent_component_id;
 
@@ -2684,17 +2735,17 @@ fn build_component_world_transform_cache_from_indices_into(
 
         for component_id in path.drain(..).rev() {
             if !chain_valid {
-                states.insert(component_id, WorldTransformBuildState::Invalid);
+                cache.mark_invalid(component_id);
                 continue;
             }
 
             let Some(component_index) = component_indices.get(&component_id).copied() else {
-                states.insert(component_id, WorldTransformBuildState::Invalid);
+                cache.mark_invalid(component_id);
                 chain_valid = false;
                 continue;
             };
             let Some(component) = components.get(component_index) else {
-                states.insert(component_id, WorldTransformBuildState::Invalid);
+                cache.mark_invalid(component_id);
                 chain_valid = false;
                 continue;
             };
@@ -2711,9 +2762,9 @@ fn build_component_world_transform_cache_from_indices_into(
 
             if let Some(world) = world {
                 cache.insert(component_id, world);
-                states.insert(component_id, WorldTransformBuildState::Resolved);
+                cache.insert(component_id, world);
             } else {
-                states.insert(component_id, WorldTransformBuildState::Invalid);
+                cache.mark_invalid(component_id);
                 chain_valid = false;
             }
         }
@@ -2724,15 +2775,13 @@ fn build_component_world_transform_cache_from_indices_into(
 fn build_component_world_transform_cache(
     root_component_ids: impl IntoIterator<Item = Uuid>,
     components: &HashMap<Uuid, &Component>,
-) -> HashMap<Uuid, ComponentWorldTransform> {
-    let mut cache = HashMap::new();
-    let mut states = HashMap::new();
+) -> ComponentWorldTransformCache {
+    let mut cache = ComponentWorldTransformCache::default();
     let mut path = Vec::new();
     build_component_world_transform_cache_into(
         root_component_ids,
         components,
         &mut cache,
-        &mut states,
         &mut path,
     );
     cache
@@ -3124,12 +3173,7 @@ mod tests {
         let component_id = Uuid::new_v4();
         let transform = local_component_world_transform(&Transform::identity())
             .expect("identity transform is valid");
-        scratch
-            .world_transform_cache
-            .insert(component_id, transform);
-        scratch
-            .transform_states
-            .insert(component_id, WorldTransformBuildState::Resolved);
+        scratch.world_transform_cache.insert(component_id, transform);
         scratch.transform_path.push(component_id);
         scratch.transform_root_ids.insert(component_id);
         scratch.component_indices.insert(component_id, 0);
@@ -3149,7 +3193,6 @@ mod tests {
         let capacities = (
             scratch.projected_triangles.capacity(),
             scratch.world_transform_cache.capacity(),
-            scratch.transform_states.capacity(),
             scratch.transform_path.capacity(),
             scratch.transform_root_ids.capacity(),
             scratch.component_indices.capacity(),
@@ -3165,7 +3208,6 @@ mod tests {
 
         assert!(scratch.projected_triangles.is_empty());
         assert!(scratch.world_transform_cache.is_empty());
-        assert!(scratch.transform_states.is_empty());
         assert!(scratch.transform_path.is_empty());
         assert!(scratch.transform_root_ids.is_empty());
         assert!(scratch.component_indices.is_empty());
@@ -3177,16 +3219,15 @@ mod tests {
         assert!(scratch.cpu_render_mesh.indices.is_empty());
         assert!(scratch.projected_triangles.capacity() >= capacities.0);
         assert!(scratch.world_transform_cache.capacity() >= capacities.1);
-        assert!(scratch.transform_states.capacity() >= capacities.2);
-        assert!(scratch.transform_path.capacity() >= capacities.3);
-        assert!(scratch.transform_root_ids.capacity() >= capacities.4);
-        assert!(scratch.component_indices.capacity() >= capacities.5);
-        assert!(scratch.asset_indices.capacity() >= capacities.6);
-        assert!(scratch.cpu_outline_mesh.vertices.capacity() >= capacities.7);
-        assert!(scratch.cpu_outline_mesh.indices.capacity() >= capacities.8);
-        assert!(scratch.cpu_render_mesh.vertices.capacity() >= capacities.9);
-        assert!(scratch.cpu_render_mesh.indices.capacity() >= capacities.10);
-        assert!(scratch.cpu_render_targets.capacity() >= capacities.11);
+        assert!(scratch.transform_path.capacity() >= capacities.2);
+        assert!(scratch.transform_root_ids.capacity() >= capacities.3);
+        assert!(scratch.component_indices.capacity() >= capacities.4);
+        assert!(scratch.asset_indices.capacity() >= capacities.5);
+        assert!(scratch.cpu_outline_mesh.vertices.capacity() >= capacities.6);
+        assert!(scratch.cpu_outline_mesh.indices.capacity() >= capacities.7);
+        assert!(scratch.cpu_render_mesh.vertices.capacity() >= capacities.8);
+        assert!(scratch.cpu_render_mesh.indices.capacity() >= capacities.9);
+        assert!(scratch.cpu_render_targets.capacity() >= capacities.10);
     }
 
     #[test]
@@ -4025,15 +4066,13 @@ mod tests {
             .enumerate()
             .map(|(index, component)| (component.id, index))
             .collect();
-        let mut cache = HashMap::new();
-        let mut states = HashMap::new();
+        let mut cache = ComponentWorldTransformCache::default();
         let mut path = Vec::new();
         build_component_world_transform_cache_from_indices_into(
             [components[1].id, components[2].id],
             &components,
             &component_indices,
             &mut cache,
-            &mut states,
             &mut path,
         );
 
