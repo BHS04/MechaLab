@@ -2239,7 +2239,7 @@ mod tests {
     }
 
     #[test]
-    fn viewport_budget_selects_cpu_quality_and_keeps_GPU_budget_independent() {
+    fn viewport_budget_selects_cpu_quality_and_keeps_gpu_budget_independent() {
         assert_eq!(viewport_triangle_budget(false, CpuPreviewQuality::Fast), 10_000);
         assert_eq!(
             viewport_triangle_budget(false, CpuPreviewQuality::Balanced),
