@@ -3188,9 +3188,11 @@ mod tests {
 
     #[test]
     fn retained_cpu_mesh_trims_excessive_high_water_allocations() {
-        let mut mesh = egui::epaint::Mesh::default();
-        mesh.vertices = Vec::with_capacity(16_384);
-        mesh.indices = Vec::with_capacity(24_576);
+        let mut mesh = egui::epaint::Mesh {
+            vertices: Vec::with_capacity(16_384),
+            indices: Vec::with_capacity(24_576),
+            ..Default::default()
+        };
         let original_vertex_capacity = mesh.vertices.capacity();
         let original_index_capacity = mesh.indices.capacity();
 
