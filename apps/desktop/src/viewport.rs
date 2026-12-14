@@ -33,11 +33,272 @@ struct ViewportTriangle {
     base_color: Color32,
 }
 
+const BVH_LEAF_TRIANGLES: usize = 8;
+const BVH_STACK_CAPACITY: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct TriangleBvhNode {
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    left_child: u32,
+    right_child: u32,
+    first_triangle: u32,
+    triangle_count: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TriangleBvh {
+    nodes: Vec<TriangleBvhNode>,
+    triangle_order: Vec<u32>,
+}
+
+impl TriangleBvh {
+    fn build(triangles: &[ViewportTriangle]) -> Self {
+        let Ok(triangle_count) = u32::try_from(triangles.len()) else {
+            return Self::default();
+        };
+        if triangle_count == 0 {
+            return Self::default();
+        }
+
+        fn triangle_centroid(triangle: &ViewportTriangle, axis: usize) -> f32 {
+            (triangle.points[0][axis]
+                + triangle.points[1][axis]
+                + triangle.points[2][axis])
+                / 3.0
+        }
+
+        fn build_node(
+            triangles: &[ViewportTriangle],
+            triangle_order: &mut [u32],
+            first_triangle: u32,
+            nodes: &mut Vec<TriangleBvhNode>,
+        ) -> u32 {
+            let node_index = nodes.len() as u32;
+            nodes.push(TriangleBvhNode::default());
+
+            let mut bounds_min = [f32::INFINITY; 3];
+            let mut bounds_max = [f32::NEG_INFINITY; 3];
+            let mut centroid_min = [f32::INFINITY; 3];
+            let mut centroid_max = [f32::NEG_INFINITY; 3];
+            for &triangle_index in triangle_order.iter() {
+                let triangle = &triangles[triangle_index as usize];
+                for point in triangle.points {
+                    for axis in 0..3 {
+                        bounds_min[axis] = bounds_min[axis].min(point[axis]);
+                        bounds_max[axis] = bounds_max[axis].max(point[axis]);
+                    }
+                }
+                for axis in 0..3 {
+                    let centroid = triangle_centroid(triangle, axis);
+                    centroid_min[axis] = centroid_min[axis].min(centroid);
+                    centroid_max[axis] = centroid_max[axis].max(centroid);
+                }
+            }
+
+            let mut node = TriangleBvhNode {
+                bounds_min,
+                bounds_max,
+                ..Default::default()
+            };
+            if triangle_order.len() <= BVH_LEAF_TRIANGLES {
+                node.first_triangle = first_triangle;
+                node.triangle_count = triangle_order.len() as u32;
+            } else {
+                let axis = (0..3)
+                    .max_by(|&left, &right| {
+                        (centroid_max[left] - centroid_min[left])
+                            .total_cmp(&(centroid_max[right] - centroid_min[right]))
+                    })
+                    .unwrap_or(0);
+                triangle_order.sort_unstable_by(|left, right| {
+                    triangle_centroid(&triangles[*left as usize], axis)
+                        .total_cmp(&triangle_centroid(&triangles[*right as usize], axis))
+                });
+                let midpoint = triangle_order.len() / 2;
+                let (left, right) = triangle_order.split_at_mut(midpoint);
+                node.left_child = build_node(triangles, left, first_triangle, nodes);
+                node.right_child =
+                    build_node(triangles, right, first_triangle + midpoint as u32, nodes);
+            }
+            nodes[node_index as usize] = node;
+            node_index
+        }
+
+        let mut triangle_order: Vec<u32> = (0..triangle_count).collect();
+        let estimated_nodes = triangle_order.len().div_ceil(BVH_LEAF_TRIANGLES) * 2;
+        let mut nodes = Vec::with_capacity(estimated_nodes);
+        build_node(triangles, &mut triangle_order, 0, &mut nodes);
+        Self {
+            nodes,
+            triangle_order,
+        }
+    }
+
+    fn intersect_ray(
+        &self,
+        triangles: &[ViewportTriangle],
+        ray_origin: [f64; 3],
+        ray_direction: [f64; 3],
+        triangle_stride: usize,
+    ) -> Option<f64> {
+        if self.nodes.is_empty() || triangle_stride == 0 {
+            return None;
+        }
+
+        let mut stack = [0_u32; BVH_STACK_CAPACITY];
+        let mut stack_len = 1usize;
+        let mut best_depth: Option<f64> = None;
+
+        while stack_len > 0 {
+            stack_len -= 1;
+            let node_index = stack[stack_len] as usize;
+            let Some(node) = self.nodes.get(node_index) else {
+                continue;
+            };
+            let Some(bounds_far_depth) = ray_aabb_far_depth(
+                ray_origin,
+                ray_direction,
+                node.bounds_min,
+                node.bounds_max,
+            ) else {
+                continue;
+            };
+            if best_depth.is_some_and(|best| bounds_far_depth <= best) {
+                continue;
+            }
+
+            if node.triangle_count > 0 {
+                let end = node.first_triangle.saturating_add(node.triangle_count);
+                for order_index in node.first_triangle..end {
+                    let Some(&triangle_index) = self.triangle_order.get(order_index as usize)
+                    else {
+                        continue;
+                    };
+                    if !(triangle_index as usize).is_multiple_of(triangle_stride) {
+                        continue;
+                    }
+                    let Some(triangle) = triangles.get(triangle_index as usize) else {
+                        continue;
+                    };
+                    if let Some(depth) =
+                        ray_triangle_depth(ray_origin, ray_direction, triangle.points)
+                        && best_depth.is_none_or(|best| depth > best)
+                    {
+                        best_depth = Some(depth);
+                    }
+                }
+                continue;
+            }
+
+            let left = node.left_child as usize;
+            let right = node.right_child as usize;
+            let left_far = self.nodes.get(left).and_then(|child| {
+                ray_aabb_far_depth(
+                    ray_origin,
+                    ray_direction,
+                    child.bounds_min,
+                    child.bounds_max,
+                )
+            });
+            let right_far = self.nodes.get(right).and_then(|child| {
+                ray_aabb_far_depth(
+                    ray_origin,
+                    ray_direction,
+                    child.bounds_min,
+                    child.bounds_max,
+                )
+            });
+
+            // Visit the child with the largest possible depth first. This
+            // tightens the best hit early and improves subsequent AABB pruning.
+            let ordered_children = match (left_far, right_far) {
+                (Some(left_depth), Some(right_depth)) if left_depth >= right_depth => {
+                    [Some(right as u32), Some(left as u32)]
+                }
+                (Some(_), Some(_)) => [Some(left as u32), Some(right as u32)],
+                (Some(_), None) => [Some(left as u32), None],
+                (None, Some(_)) => [Some(right as u32), None],
+                (None, None) => [None, None],
+            };
+            for child in ordered_children.into_iter().flatten() {
+                if stack_len < BVH_STACK_CAPACITY {
+                    stack[stack_len] = child;
+                    stack_len += 1;
+                }
+            }
+        }
+
+        best_depth
+    }
+}
+
+fn ray_aabb_far_depth(
+    ray_origin: [f64; 3],
+    ray_direction: [f64; 3],
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+) -> Option<f64> {
+    let mut near_depth = f64::NEG_INFINITY;
+    let mut far_depth = f64::INFINITY;
+    for axis in 0..3 {
+        let origin = ray_origin[axis];
+        let direction = ray_direction[axis];
+        let min = f64::from(bounds_min[axis]);
+        let max = f64::from(bounds_max[axis]);
+        if direction.abs() <= 1.0e-14 {
+            if origin < min || origin > max {
+                return None;
+            }
+            continue;
+        }
+        let first = (min - origin) / direction;
+        let second = (max - origin) / direction;
+        near_depth = near_depth.max(first.min(second));
+        far_depth = far_depth.min(first.max(second));
+        if near_depth > far_depth {
+            return None;
+        }
+    }
+    far_depth.is_finite().then_some(far_depth)
+}
+
+fn ray_triangle_depth(
+    ray_origin: [f64; 3],
+    ray_direction: [f64; 3],
+    points: [[f32; 3]; 3],
+) -> Option<f64> {
+    let a = points[0].map(f64::from);
+    let b = points[1].map(f64::from);
+    let c = points[2].map(f64::from);
+    let edge_a = sub(b, a);
+    let edge_b = sub(c, a);
+    let p = cross(ray_direction, edge_b);
+    let determinant = dot(edge_a, p);
+    if !determinant.is_finite() || determinant.abs() <= 1.0e-12 {
+        return None;
+    }
+    let inverse_determinant = 1.0 / determinant;
+    let offset = sub(ray_origin, a);
+    let u = dot(offset, p) * inverse_determinant;
+    if !(-1.0e-9..=1.0 + 1.0e-9).contains(&u) {
+        return None;
+    }
+    let q = cross(offset, edge_a);
+    let v = dot(ray_direction, q) * inverse_determinant;
+    if v < -1.0e-9 || u + v > 1.0 + 1.0e-9 {
+        return None;
+    }
+    let depth = dot(edge_b, q) * inverse_determinant;
+    depth.is_finite().then_some(depth)
+}
+
 #[derive(Clone, Debug)]
 pub struct ViewportMesh {
     pub source_sha256: String,
     face_appearance_sha256: String,
     triangles: Vec<ViewportTriangle>,
+    bvh: TriangleBvh,
     source_triangle_count: usize,
     display_lod_stride: usize,
     local_bounds_min: [f64; 3],
@@ -189,10 +450,12 @@ impl ViewportMesh {
             });
         }
 
+        let bvh = TriangleBvh::build(&triangles);
         Ok(Self {
             source_sha256: asset.mesh_sha256.clone(),
             face_appearance_sha256: face_appearance_digest(&asset.face_appearances),
             triangles,
+            bvh,
             source_triangle_count,
             display_lod_stride: sampling_stride,
             local_bounds_min,
