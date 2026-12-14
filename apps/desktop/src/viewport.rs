@@ -52,7 +52,6 @@ struct TriangleBvh {
     triangle_order: Vec<u32>,
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 struct BvhTraversalStats {
     nodes_visited: usize,
