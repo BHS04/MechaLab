@@ -866,6 +866,8 @@ pub struct ViewportCamera {
     pub show_reference_frames: bool,
     /// Active view-only workplane; None selects the global XY ground plane.
     pub active_workplane: Option<Uuid>,
+    /// Show or hide the active view-only workplane grid.
+    pub show_workplane_grid: bool,
     /// Enable on-demand viewport timing and BVH traversal diagnostics.
     pub show_performance_overlay: bool,
     performance: ViewportPerformanceStats,
@@ -897,6 +899,7 @@ impl Default for ViewportCamera {
             show_mesh_edges: false,
             show_reference_frames: false,
             active_workplane: None,
+            show_workplane_grid: true,
             show_performance_overlay: false,
             performance: ViewportPerformanceStats::default(),
         };
@@ -1318,6 +1321,7 @@ fn draw_internal(
         }
         ui.checkbox(&mut camera.show_mesh_edges, "Outline");
         ui.checkbox(&mut camera.show_reference_frames, "Frames");
+        ui.checkbox(&mut camera.show_workplane_grid, "Grid");
         let active_workplane_label = camera.active_workplane
             .and_then(|id| project.reference_frames.iter().find(|frame| frame.id == id))
             .map(|frame| frame.name.as_str())
@@ -1593,15 +1597,17 @@ fn draw_internal(
     };
 
     if gpu.is_none() {
-        draw_grid(
-            &painter,
-            rect,
-            basis,
-            center,
-            workplane,
-            scale,
-            screen_center,
-        );
+        if camera.show_workplane_grid {
+            draw_grid(
+                &painter,
+                rect,
+                basis,
+                center,
+                workplane,
+                scale,
+                screen_center,
+            );
+        }
         draw_axes(&painter, basis, center, scale, screen_center);
     }
 
@@ -1965,8 +1971,11 @@ fn draw_internal(
                 Color32::from_gray(165),
             );
         } else {
-            let (mut grid_vertex_bytes, mut grid_vertex_count) =
-                gpu_grid_vertex_data(workplane, rect, scale);
+            let (mut grid_vertex_bytes, mut grid_vertex_count) = if camera.show_workplane_grid {
+                gpu_grid_vertex_data(workplane, rect, scale)
+            } else {
+                (Vec::new(), 0)
+            };
             if camera.show_reference_frames {
                 append_gpu_reference_frame_axes(
                     &mut grid_vertex_bytes,
@@ -1974,16 +1983,19 @@ fn draw_internal(
                     &reference_frame_axes,
                 );
             }
-            let grid_plane_depth = workplane_grid_depth_range(workplane, rect, scale, basis)
-                .unwrap_or_else(|| {
+            let (grid_depth_min, grid_depth_max) = if camera.show_workplane_grid {
+                workplane_grid_depth_range(workplane, rect, scale, basis).unwrap_or_else(|| {
                     let depth = dot(workplane.origin, basis.view);
                     (depth, depth)
-                });
+                })
+            } else {
+                (bounds_depth_min, bounds_depth_max)
+            };
             let view_projection = camera_view_projection(
                 basis,
                 center,
-                bounds_depth_min.min(grid_plane_depth.0),
-                bounds_depth_max.max(grid_plane_depth.1),
+                bounds_depth_min.min(grid_depth_min),
+                bounds_depth_max.max(grid_depth_max),
                 rect,
                 screen_center,
                 scale,
