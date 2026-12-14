@@ -2513,21 +2513,6 @@ fn camera_pick_ray(
     Some((ray_origin, ray_direction))
 }
 
-fn grid_spacing(extent: f64, rect: egui::Rect, pixels_per_unit: f32) -> (f64, i32) {
-    let desired_step = (extent / 12.0).max(0.001);
-    let magnitude = 10.0_f64.powf(desired_step.log10().floor());
-    let normalized = desired_step / magnitude;
-    let step = if normalized < 2.0 {
-        magnitude
-    } else if normalized < 5.0 {
-        magnitude * 2.0
-    } else {
-        magnitude * 5.0
-    };
-    let world_span = (rect.width().max(rect.height()) / pixels_per_unit.max(0.001)) as f64;
-    (step, (world_span / step).ceil().clamp(2.0, 100.0) as i32)
-}
-
 fn append_gpu_line_vertex(output: &mut Vec<u8>, point: [f64; 3], color: Color32) -> bool {
     let gpu_point = point.map(|coordinate| coordinate as f32);
     if point.iter().any(|coordinate| !coordinate.is_finite())
@@ -2545,10 +2530,6 @@ fn append_gpu_line_vertex(output: &mut Vec<u8>, point: [f64; 3], color: Color32)
         output.extend_from_slice(&(f32::from(channel) / 255.0).to_le_bytes());
     }
     true
-}
-
-fn append_gpu_grid_vertex(output: &mut Vec<u8>, point: [f64; 3]) {
-    let _ = append_gpu_line_vertex(output, point, Color32::from_gray(35));
 }
 
 fn append_gpu_reference_frame_axes(
@@ -2596,7 +2577,8 @@ fn workplane_grid_parameters(
     }
     let half_extent = f64::from(rect.width().max(rect.height())) * 0.5
         / f64::from(pixels_per_unit);
-    let line_count = (half_extent / step).ceil().clamp(2.0, 127.0) as i32;
+    let max_line_count = (MAX_WORKPLANE_GRID_SEGMENTS.saturating_sub(2) / 4) as f64;
+    let line_count = (half_extent / step).ceil().clamp(2.0, max_line_count) as i32;
     Some((step, line_count))
 }
 
@@ -2634,10 +2616,11 @@ fn gpu_grid_vertex_data(
     let half = step * f64::from(line_count);
     for index in -line_count..=line_count {
         let coordinate = f64::from(index) * step;
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, -half), Color32::from_gray(35));
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, half), Color32::from_gray(35));
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(-half, coordinate), Color32::from_gray(35));
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(half, coordinate), Color32::from_gray(35));
+        let color = if index % 5 == 0 { Color32::from_gray(52) } else { Color32::from_gray(35) };
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, -half), color);
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, half), color);
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(-half, coordinate), color);
+        let _ = append_gpu_line_vertex(&mut bytes, frame.point(half, coordinate), color);
     }
     (bytes, (bytes.len() / 40) as u32)
 }
@@ -2665,8 +2648,13 @@ fn draw_grid(
     let half = step * f64::from(line_count);
     for index in -line_count..=line_count {
         let coordinate = f64::from(index) * step;
-        painter.line_segment([grid_point(coordinate, -half), grid_point(coordinate, half)], stroke);
-        painter.line_segment([grid_point(-half, coordinate), grid_point(half, coordinate)], stroke);
+        let line_stroke = if index % 5 == 0 {
+            Stroke::new(1.0, Color32::from_gray(52))
+        } else {
+            stroke
+        };
+        painter.line_segment([grid_point(coordinate, -half), grid_point(coordinate, half)], line_stroke);
+        painter.line_segment([grid_point(-half, coordinate), grid_point(half, coordinate)], line_stroke);
     }
 }
 
