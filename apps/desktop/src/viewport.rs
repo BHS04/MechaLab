@@ -1610,7 +1610,12 @@ fn draw_internal(
 
     if let Some(pointer) = response.hover_pos() {
         let coordinates = camera_ray_workplane_coordinates(
-            pointer, center, scale, screen_center, basis, workplane,
+            pointer,
+            center,
+            scale,
+            screen_center,
+            basis,
+            workplane,
         );
         let coordinate_text = match coordinates {
             Some([u, v]) => format!("U {:.3} mm   V {:.3} mm", u * 1_000.0, v * 1_000.0),
@@ -2582,7 +2587,10 @@ fn camera_ray_workplane_coordinates(
     let world_point = add(ray_origin, scale(ray_direction, distance));
     let relative = sub(world_point, frame.origin);
     let coordinates = [dot(relative, frame.u), dot(relative, frame.v)];
-    coordinates.iter().all(|value| value.is_finite()).then_some(coordinates)
+    coordinates
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(coordinates)
 }
 
 fn append_gpu_line_vertex(
@@ -4047,22 +4055,33 @@ mod tests {
         let screen_center = egui::pos2(100.0, 100.0);
         let pointer = egui::pos2(150.0, 75.0);
         let ground = camera_ray_workplane_coordinates(
-            pointer, [0.0, 0.0], 10.0, screen_center, basis, WorkplaneFrame::ground_xy(),
-        ).expect("ray intersects ground plane");
+            pointer,
+            [0.0, 0.0],
+            10.0,
+            screen_center,
+            basis,
+            WorkplaneFrame::ground_xy(),
+        )
+        .expect("ray intersects ground plane");
         assert!((ground[0] - 5.0).abs() < 1.0e-12);
         assert!((ground[1] - 2.5).abs() < 1.0e-12);
 
-        let tilted = normalized_workplane_frame(
-            [1.0, 2.0, 3.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0],
-        ).expect("valid tilted plane");
+        let tilted = normalized_workplane_frame([1.0, 2.0, 3.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0])
+            .expect("valid tilted plane");
         let world = tilted.point(4.0, -2.0);
         let ray_pointer = egui::pos2(
             screen_center.x + world[0] as f32 * 10.0,
             screen_center.y - world[1] as f32 * 10.0,
         );
         let coordinates = camera_ray_workplane_coordinates(
-            ray_pointer, [0.0, 0.0], 10.0, screen_center, basis, tilted,
-        ).expect("ray intersects tilted plane");
+            ray_pointer,
+            [0.0, 0.0],
+            10.0,
+            screen_center,
+            basis,
+            tilted,
+        )
+        .expect("ray intersects tilted plane");
         assert!((coordinates[0] - 4.0).abs() < 1.0e-5);
         assert!((coordinates[1] + 2.0).abs() < 1.0e-5);
     }
