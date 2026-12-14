@@ -1690,10 +1690,12 @@ impl MechaLabApp {
                                 self.staged_asset_objects.clear();
                                 self.viewport_mesh_cache.clear();
                                 self.viewport_mesh_last_used.clear();
-                                self.viewport_mesh_requested
-                                    .retain(|asset_id, _| self.viewport_mesh_inflight.contains(asset_id));
-                                self.viewport_mesh_reserved_triangles
-                                    .retain(|asset_id, _| self.viewport_mesh_inflight.contains(asset_id));
+                                self.viewport_mesh_requested.retain(|asset_id, _| {
+                                    self.viewport_mesh_inflight.contains(asset_id)
+                                });
+                                self.viewport_mesh_reserved_triangles.retain(|asset_id, _| {
+                                    self.viewport_mesh_inflight.contains(asset_id)
+                                });
                                 self.viewport_camera = viewport::ViewportCamera::default();
                                 self.pending_document_action = None;
                                 self.show_unsaved_dialog = false;
@@ -2987,7 +2989,9 @@ impl MechaLabApp {
                 }
             }
             self.viewport_mesh_requested.remove(&asset.id);
-            if let Some(stale_reservation) = self.viewport_mesh_reserved_triangles.remove(&asset.id) {
+            if let Some(stale_reservation) =
+                self.viewport_mesh_reserved_triangles.remove(&asset.id)
+            {
                 reserved_triangles = reserved_triangles.saturating_sub(stale_reservation);
             }
             if self.viewport_mesh_inflight.len() >= MAX_CONCURRENT_VIEWPORT_MESH_DECODERS {
