@@ -153,6 +153,8 @@ struct MechaLabApp {
     viewport_mesh_requested: HashMap<Uuid, String>,
     viewport_mesh_reserved_triangles: HashMap<Uuid, usize>,
     viewport_mesh_inflight: HashSet<Uuid>,
+    viewport_referenced_asset_ids: HashSet<Uuid>,
+    viewport_required_asset_indices: Vec<usize>,
     viewport_scratch: viewport::ViewportScratch,
     viewport_camera: viewport::ViewportCamera,
     viewport_gpu: Option<viewport_gpu::GpuViewportRenderer>,
@@ -212,6 +214,8 @@ impl Default for MechaLabApp {
             viewport_mesh_requested: HashMap::new(),
             viewport_mesh_reserved_triangles: HashMap::new(),
             viewport_mesh_inflight: HashSet::new(),
+            viewport_referenced_asset_ids: HashSet::new(),
+            viewport_required_asset_indices: Vec::new(),
             viewport_scratch: viewport::ViewportScratch::default(),
             viewport_camera: viewport::ViewportCamera::default(),
             viewport_gpu: None,
@@ -2880,32 +2884,34 @@ impl MechaLabApp {
 
     fn ensure_viewport_meshes(&mut self) {
         let document = self.session.document();
-        let referenced_asset_ids: HashSet<Uuid> = document
-            .components
-            .iter()
-            .filter_map(|component| component.geometry_asset_id)
-            .collect();
+        self.viewport_referenced_asset_ids.clear();
+        self.viewport_referenced_asset_ids.extend(
+            document
+                .components
+                .iter()
+                .filter_map(|component| component.geometry_asset_id),
+        );
         self.viewport_mesh_cache
-            .retain(|asset_id, _| referenced_asset_ids.contains(asset_id));
+            .retain(|asset_id, _| self.viewport_referenced_asset_ids.contains(asset_id));
         self.viewport_mesh_requested
-            .retain(|asset_id, _| referenced_asset_ids.contains(asset_id));
+            .retain(|asset_id, _| self.viewport_referenced_asset_ids.contains(asset_id));
         self.viewport_mesh_reserved_triangles
-            .retain(|asset_id, _| referenced_asset_ids.contains(asset_id));
+            .retain(|asset_id, _| self.viewport_referenced_asset_ids.contains(asset_id));
 
-        let mut required_assets: Vec<GeometryAsset> = document
-            .components
-            .iter()
-            .filter_map(|component| component.geometry_asset_id)
-            .filter_map(|asset_id| {
-                document
-                    .geometry_assets
-                    .iter()
-                    .find(|asset| asset.id == asset_id)
-                    .cloned()
-            })
-            .collect();
+        // Collect unique document asset indices into retained scratch storage.
+        // Repeated component occurrences share one decoded mesh and must not
+        // create duplicate work items or clone GeometryAsset records each frame.
+        self.viewport_required_asset_indices.clear();
+        self.viewport_required_asset_indices.extend(
+            document
+                .geometry_assets
+                .iter()
+                .enumerate()
+                .filter(|(_, asset)| self.viewport_referenced_asset_ids.contains(&asset.id))
+                .map(|(index, _)| index),
+        );
 
-        if let Some(selected_asset_id) = self
+        let selected_asset_id = self
             .selected_component
             .and_then(|selected_id| {
                 document
@@ -2913,12 +2919,21 @@ impl MechaLabApp {
                     .iter()
                     .find(|item| item.id == selected_id)
             })
-            .and_then(|component| component.geometry_asset_id)
-        {
-            required_assets.sort_by_key(|asset| asset.id != selected_asset_id);
+            .and_then(|component| component.geometry_asset_id);
+        if let Some(selected_asset_id) = selected_asset_id {
+            self.viewport_required_asset_indices
+                .sort_by_key(|&index| {
+                    document
+                        .geometry_assets
+                        .get(index)
+                        .is_none_or(|asset| asset.id != selected_asset_id)
+                });
         }
 
-        for asset in required_assets {
+        for asset_index in self.viewport_required_asset_indices.iter().copied() {
+            let Some(asset) = document.geometry_assets.get(asset_index) else {
+                continue;
+            }
             if self
                 .viewport_mesh_cache
                 .get(&asset.id)
