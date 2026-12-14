@@ -974,6 +974,7 @@ impl ComponentWorldTransform {
 struct CpuPickTarget<'a> {
     component_id: Uuid,
     world_transform: ComponentWorldTransform,
+    camera_bounds: CameraSpaceBounds,
     mesh: &'a ViewportMesh,
     triangle_stride: usize,
 }
@@ -1270,10 +1271,13 @@ fn draw_internal(
         } else {
             mesh.triangle_count().div_ceil(remaining_budget).max(1)
         };
-        if cpu_pick_pointer.is_some() {
+        if cpu_pick_pointer.is_some()
+            && let Some(camera_bounds) = component_camera_bounds(mesh, world_transform, basis)
+        {
             cpu_pick_targets.push(CpuPickTarget {
                 component_id: component.id,
                 world_transform,
+                camera_bounds,
                 mesh,
                 triangle_stride: stride,
             });
@@ -1411,6 +1415,15 @@ fn draw_internal(
                 camera_pick_ray(pointer, center, scale, screen_center, basis)
             {
                 for target in &cpu_pick_targets {
+                    if !camera_bounds_contains_pointer(
+                        target.camera_bounds,
+                        center,
+                        scale,
+                        screen_center,
+                        pointer,
+                    ) {
+                        continue;
+                    }
                     let Some((local_origin, local_direction)) = target
                         .world_transform
                         .transform_ray_to_local(ray_origin, ray_direction)
@@ -2770,6 +2783,24 @@ fn camera_bounds_intersects_viewport(
     max_x >= rect.left() && min_x <= rect.right() && max_y >= rect.top() && min_y <= rect.bottom()
 }
 
+fn camera_bounds_contains_pointer(
+    bounds: CameraSpaceBounds,
+    center: [f64; 2],
+    pixels_per_unit: f32,
+    screen_center: egui::Pos2,
+    pointer: egui::Pos2,
+) -> bool {
+    if !pixels_per_unit.is_finite() || pixels_per_unit <= 0.0 {
+        return false;
+    }
+    let min_x = screen_center.x + (bounds.min[0] - center[0]) as f32 * pixels_per_unit;
+    let max_x = screen_center.x + (bounds.max[0] - center[0]) as f32 * pixels_per_unit;
+    let min_y = screen_center.y - (bounds.max[1] - center[1]) as f32 * pixels_per_unit;
+    let max_y = screen_center.y - (bounds.min[1] - center[1]) as f32 * pixels_per_unit;
+
+    pointer.x >= min_x && pointer.x <= max_x && pointer.y >= min_y && pointer.y <= max_y
+}
+
 fn component_camera_bounds(
     mesh: &ViewportMesh,
     world_transform: ComponentWorldTransform,
@@ -4071,6 +4102,54 @@ mod tests {
             [read_f32(104), read_f32(108), read_f32(112), read_f32(116)],
             [0.0, 1.0, 0.0, 1.0],
         );
+    }
+
+    #[test]
+    fn camera_bounds_point_broadphase_accepts_inside_and_edge_clicks_only() {
+        let bounds = CameraSpaceBounds {
+            min: [-1.0, -1.0],
+            max: [1.0, 1.0],
+            depth_min: -1.0,
+            depth_max: 1.0,
+        };
+        let center = [0.0, 0.0];
+        let screen_center = egui::pos2(50.0, 50.0);
+
+        assert!(camera_bounds_contains_pointer(
+            bounds,
+            center,
+            10.0,
+            screen_center,
+            egui::pos2(50.0, 50.0),
+        ));
+        assert!(camera_bounds_contains_pointer(
+            bounds,
+            center,
+            10.0,
+            screen_center,
+            egui::pos2(60.0, 40.0),
+        ));
+        assert!(!camera_bounds_contains_pointer(
+            bounds,
+            center,
+            10.0,
+            screen_center,
+            egui::pos2(60.01, 50.0),
+        ));
+        assert!(!camera_bounds_contains_pointer(
+            bounds,
+            center,
+            10.0,
+            screen_center,
+            egui::pos2(50.0, 60.01),
+        ));
+        assert!(!camera_bounds_contains_pointer(
+            bounds,
+            center,
+            0.0,
+            screen_center,
+            egui::pos2(50.0, 50.0),
+        ));
     }
 
     #[test]
