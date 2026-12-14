@@ -2610,8 +2610,7 @@ fn workplane_grid_parameters(rect: egui::Rect, pixels_per_unit: f32) -> Option<(
     if !step.is_finite() || step <= 0.0 {
         return None;
     }
-    let half_extent =
-        f64::from(rect.width().max(rect.height())) * 0.5 / f64::from(pixels_per_unit);
+    let half_extent = f64::from(rect.width().max(rect.height())) * 0.5 / f64::from(pixels_per_unit);
     let max_line_count = (MAX_WORKPLANE_GRID_SEGMENTS.saturating_sub(2) / 4) as f64;
     let line_count = (half_extent / step).ceil().clamp(2.0, max_line_count) as i32;
     Some((step, line_count))
@@ -2657,10 +2656,16 @@ fn gpu_grid_vertex_data(
     let mut bytes = Vec::with_capacity(vertex_count as usize * 40);
     let half = step * f64::from(line_count);
     let corners = [
-        frame.point(-half, -half), frame.point(-half, half),
-        frame.point(half, -half), frame.point(half, half),
+        frame.point(-half, -half),
+        frame.point(-half, half),
+        frame.point(half, -half),
+        frame.point(half, half),
     ];
-    if corners.iter().flatten().any(|coordinate| !(*coordinate as f32).is_finite()) {
+    if corners
+        .iter()
+        .flatten()
+        .any(|coordinate| !(*coordinate as f32).is_finite())
+    {
         return (Vec::new(), 0);
     }
     for index in -line_count..=line_count {
@@ -3952,9 +3957,8 @@ mod tests {
     }
     #[test]
     fn workplane_frame_orthonormalizes_skewed_reference_axes() {
-        let frame =
-            normalized_workplane_frame([1.0, 2.0, 3.0], [2.0, 0.0, 0.0], [1.0, 3.0, 0.0])
-                .expect("valid frame");
+        let frame = normalized_workplane_frame([1.0, 2.0, 3.0], [2.0, 0.0, 0.0], [1.0, 3.0, 0.0])
+            .expect("valid frame");
         assert!((dot(frame.u, frame.u) - 1.0).abs() < 1.0e-12);
         assert!((dot(frame.v, frame.v) - 1.0).abs() < 1.0e-12);
         assert!(dot(frame.u, frame.v).abs() < 1.0e-12);
@@ -3967,20 +3971,15 @@ mod tests {
         assert!(normalized_workplane_frame([0.0; 3], [0.0; 3], [0.0, 1.0, 0.0]).is_none());
         assert!(normalized_workplane_frame([0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]).is_none());
         assert!(
-            normalized_workplane_frame(
-                [f64::NAN, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0]
-            )
-            .is_none()
+            normalized_workplane_frame([f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+                .is_none()
         );
     }
 
     #[test]
     fn workplane_grid_generation_is_bounded_and_uses_world_coordinates() {
         let frame =
-            normalized_workplane_frame([3.0, 4.0, 5.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0])
-                .unwrap();
+            normalized_workplane_frame([3.0, 4.0, 5.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]).unwrap();
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(1600.0, 900.0));
         let (bytes, vertices) = gpu_grid_vertex_data(frame, rect, 50.0);
         assert!(vertices > 0);
