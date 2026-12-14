@@ -4155,11 +4155,7 @@ mod tests {
             },
             ..Component::placeholder("Numerical leaf")
         };
-        let components = HashMap::from([
-            (root.id, &root),
-            (middle.id, &middle),
-            (leaf.id, &leaf),
-        ]);
+        let components = HashMap::from([(root.id, &root), (middle.id, &middle), (leaf.id, &leaf)]);
         let cache = build_component_world_transform_cache([leaf.id], &components);
         let world = cache
             .get(&leaf.id)
@@ -4182,8 +4178,7 @@ mod tests {
             let world_point = world
                 .transform_point(local_point)
                 .expect("finite world point");
-            let restored_point =
-                multiply_matrix_vector(inverse, sub(world_point, world.origin));
+            let restored_point = multiply_matrix_vector(inverse, sub(world_point, world.origin));
             let world_direction = world.linear.map(|row| dot(row, local_direction));
             let (restored_origin, restored_direction) = world
                 .transform_ray_to_local(world_point, world_direction)
