@@ -2614,6 +2614,78 @@ mod tests {
     }
 
     #[test]
+    fn composed_world_transform_matches_nested_point_mapping() {
+        let parent_angle = 0.43_f64;
+        let child_angle = -0.28_f64;
+        let parent = Component::assembly(
+            "Composed parent",
+            Transform {
+                position_m: [1.2, -0.7, 2.1],
+                rotation_xyzw: [0.0, 0.0, parent_angle.sin(), parent_angle.cos()],
+                scale: [2.0, 0.75, 1.4],
+            },
+        );
+        let child = Component {
+            parent_component_id: Some(parent.id),
+            transform: Transform {
+                position_m: [-0.3, 1.1, 0.6],
+                rotation_xyzw: [child_angle.sin(), 0.0, 0.0, child_angle.cos()],
+                scale: [0.8, 1.3, 1.1],
+            },
+            ..Component::placeholder("Composed child")
+        };
+        let components = HashMap::from([(parent.id, &parent), (child.id, &child)]);
+        let transform =
+            component_world_transform(&child, &components).expect("valid composed transform");
+
+        for point in [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.25, -0.75, 2.5],
+            [-3.0, 1.25, 0.1],
+        ] {
+            let expected = component_world_point(&child, &components, point)
+                .expect("valid nested point mapping");
+            let actual = transform
+                .transform_point(point)
+                .expect("valid composed point mapping");
+            for axis in 0..3 {
+                assert!((actual[axis] - expected[axis]).abs() < 1.0e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn singular_component_transform_still_maps_cpu_geometry_but_cannot_be_inverted() {
+        let component = Component {
+            transform: Transform {
+                position_m: [1.0, 2.0, 3.0],
+                scale: [1.0, 0.0, 2.0],
+                ..Transform::identity()
+            },
+            ..Component::placeholder("Singular CPU preview component")
+        };
+        let components = HashMap::from([(component.id, &component)]);
+        let transform =
+            component_world_transform(&component, &components).expect("finite singular mapping");
+        let triangle = transform
+            .transform_triangle([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+            .expect("CPU preview can display singular geometry");
+
+        assert_eq!(triangle[0], [1.0, 2.0, 3.0]);
+        assert_eq!(triangle[1], [2.0, 2.0, 3.0]);
+        assert_eq!(triangle[2], [1.0, 2.0, 3.0]);
+        assert!(transform.inverse.is_none());
+        assert!(transform.to_gpu_matrices().is_none());
+        assert!(
+            transform
+                .transform_ray_to_local([1.0, 2.0, 3.0], [0.0, 0.0, 1.0])
+                .is_none()
+        );
+    }
+
+    #[test]
     fn component_world_matrices_accept_small_non_singular_uniform_scale() {
         let component = Component {
             transform: Transform {
