@@ -689,11 +689,21 @@ pub enum CameraPreset {
 
 const PERFORMANCE_SAMPLE_CAPACITY: usize = 120;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct RollingTimings {
     values_ms: [f64; PERFORMANCE_SAMPLE_CAPACITY],
     len: usize,
     next: usize,
+}
+
+impl Default for RollingTimings {
+    fn default() -> Self {
+        Self {
+            values_ms: [0.0; PERFORMANCE_SAMPLE_CAPACITY],
+            len: 0,
+            next: 0,
+        }
+    }
 }
 
 impl RollingTimings {
