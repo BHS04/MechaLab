@@ -710,6 +710,7 @@ impl Default for ViewportCamera {
 struct ProjectedTriangle {
     points: [egui::Pos2; 3],
     depth: f64,
+    draw_order: u32,
     color: Color32,
 }
 
@@ -1074,6 +1075,7 @@ fn draw_internal(
                 triangles.push(ProjectedTriangle {
                     points: projected,
                     depth: dot(center, basis.view),
+                    draw_order: triangles.len() as u32,
                     color,
                 });
             }
@@ -1143,7 +1145,7 @@ fn draw_internal(
     }
 
     if retain_cpu_triangles {
-        triangles.sort_by(|left, right| left.depth.total_cmp(&right.depth));
+        sort_projected_triangles(&mut triangles);
 
         if let Some(pointer) = cpu_pick_pointer {
             let pick_started = camera.show_performance_overlay.then(Instant::now);
@@ -1579,6 +1581,16 @@ fn apply_component_pick(selected_component: &mut Option<Uuid>, best_hit: Option<
     // A click in empty viewport space clears the previous selection, matching
     // the behavior expected from a CAD viewport rather than leaving stale focus.
     *selected_component = best_hit.map(|(_, component_id)| component_id);
+}
+
+fn sort_projected_triangles(triangles: &mut [ProjectedTriangle]) {
+    // Preserve stable painter order explicitly while using the in-place
+    // unstable sort to avoid a temporary merge buffer on CPU-only machines.
+    triangles.sort_unstable_by(|left, right| {
+        left.depth
+            .total_cmp(&right.depth)
+            .then_with(|| left.draw_order.cmp(&right.draw_order))
+    });
 }
 
 fn update_nearest_component_depth(
@@ -2101,6 +2113,46 @@ mod tests {
     #[test]
     fn viewport_performance_overlay_is_disabled_by_default() {
         assert!(!ViewportCamera::default().show_performance_overlay);
+    }
+
+    #[test]
+    fn cpu_painter_sort_preserves_submission_order_for_equal_depth() {
+        let mut triangles = [
+            ProjectedTriangle {
+                points: [egui::Pos2::ZERO; 3],
+                depth: 2.0,
+                draw_order: 0,
+                color: Color32::RED,
+            },
+            ProjectedTriangle {
+                points: [egui::Pos2::ZERO; 3],
+                depth: 1.0,
+                draw_order: 1,
+                color: Color32::GREEN,
+            },
+            ProjectedTriangle {
+                points: [egui::Pos2::ZERO; 3],
+                depth: 2.0,
+                draw_order: 2,
+                color: Color32::BLUE,
+            },
+            ProjectedTriangle {
+                points: [egui::Pos2::ZERO; 3],
+                depth: 2.0,
+                draw_order: 1,
+                color: Color32::WHITE,
+            },
+        ];
+
+        sort_projected_triangles(&mut triangles);
+
+        assert_eq!(
+            triangles
+                .iter()
+                .map(|triangle| (triangle.depth, triangle.draw_order))
+                .collect::<Vec<_>>(),
+            vec![(1.0, 1), (2.0, 0), (2.0, 1), (2.0, 2)],
+        );
     }
 
     #[test]
