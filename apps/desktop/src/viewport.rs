@@ -955,6 +955,15 @@ impl ViewportScratch {
         .fold(0usize, usize::saturating_add)
     }
 
+    fn trim_empty_cpu_paint_meshes(&mut self) {
+        if Arc::strong_count(&self.cpu_outline_mesh) == 1 {
+            prepare_retained_cpu_mesh(Arc::make_mut(&mut self.cpu_outline_mesh), 0, 0);
+        }
+        if Arc::strong_count(&self.cpu_render_mesh) == 1 {
+            prepare_retained_cpu_mesh(Arc::make_mut(&mut self.cpu_render_mesh), 0, 0);
+        }
+    }
+
     fn clear_for_frame(&mut self) {
         // clear() retains the allocations so large CPU preview frames do not
         // repeatedly allocate the same projected-triangle and hierarchy buffers.
@@ -1400,6 +1409,7 @@ fn draw_internal(
         *selected_component = None;
     }
     if !has_geometry || !bounds_min[0].is_finite() || !bounds_max[0].is_finite() {
+        scratch.trim_empty_cpu_paint_meshes();
         if response.clicked_by(PointerButton::Primary)
             && let Some(renderer) = gpu
             && renderer.supports_gpu_picking()
@@ -1576,6 +1586,7 @@ fn draw_internal(
     }
 
     if retain_cpu_triangles && triangles.is_empty() {
+        scratch.trim_empty_cpu_paint_meshes();
         if let Some(_pointer) = cpu_pick_pointer {
             let pick_started = camera.show_performance_overlay.then(Instant::now);
             apply_component_pick(selected_component, None);
@@ -3645,6 +3656,28 @@ mod tests {
         assert!(mesh.indices.capacity() >= 48);
         assert!(mesh.vertices.is_empty());
         assert!(mesh.indices.is_empty());
+    }
+
+    #[test]
+    fn empty_viewport_explicitly_trims_large_retained_cpu_paint_meshes() {
+        let mut scratch = ViewportScratch::default();
+        let outline_mesh = Arc::make_mut(&mut scratch.cpu_outline_mesh);
+        outline_mesh.vertices = Vec::with_capacity(12_000);
+        outline_mesh.indices = Vec::with_capacity(18_000);
+        let render_mesh = Arc::make_mut(&mut scratch.cpu_render_mesh);
+        render_mesh.vertices = Vec::with_capacity(16_000);
+        render_mesh.indices = Vec::with_capacity(16_000);
+
+        scratch.trim_empty_cpu_paint_meshes();
+
+        assert!(scratch.cpu_outline_mesh.vertices.capacity() < 12_000);
+        assert!(scratch.cpu_outline_mesh.indices.capacity() < 18_000);
+        assert!(scratch.cpu_render_mesh.vertices.capacity() < 16_000);
+        assert!(scratch.cpu_render_mesh.indices.capacity() < 16_000);
+        assert!(scratch.cpu_outline_mesh.vertices.is_empty());
+        assert!(scratch.cpu_outline_mesh.indices.is_empty());
+        assert!(scratch.cpu_render_mesh.vertices.is_empty());
+        assert!(scratch.cpu_render_mesh.indices.is_empty());
     }
 
     #[test]
