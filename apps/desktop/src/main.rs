@@ -3025,10 +3025,10 @@ impl MechaLabApp {
                 let Some(victim_mesh) = self.viewport_mesh_cache.remove(&victim_id) else {
                     break;
                 };
-                cached_triangles =
-                    cached_triangles.saturating_sub(victim_mesh.triangle_count());
+                cached_triangles = cached_triangles.saturating_sub(victim_mesh.triangle_count());
                 self.viewport_mesh_last_used.remove(&victim_id);
-                budget = viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
+                budget =
+                    viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
             }
             if budget == 0 {
                 self.status = "Viewport preview cache is full; remaining geometry stays available in the project and is not loaded into memory.".to_owned();
