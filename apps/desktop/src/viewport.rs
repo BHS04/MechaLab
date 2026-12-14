@@ -2633,6 +2633,28 @@ mod tests {
     }
 
     #[test]
+    fn camera_preset_resets_pose_without_overwriting_cpu_preferences() {
+        let mut camera = ViewportCamera {
+            yaw: 2.0,
+            pitch: 0.8,
+            zoom: 4.0,
+            pan: [120.0, -40.0],
+            cpu_preview_quality: CpuPreviewQuality::Detailed,
+            show_performance_overlay: true,
+            ..ViewportCamera::default()
+        };
+
+        camera.set_preset(CameraPreset::Isometric);
+
+        assert_eq!(camera.yaw, 0.78);
+        assert_eq!(camera.pitch, 0.48);
+        assert_eq!(camera.zoom, 1.0);
+        assert_eq!(camera.pan, [0.0, 0.0]);
+        assert_eq!(camera.cpu_preview_quality, CpuPreviewQuality::Detailed);
+        assert!(camera.show_performance_overlay);
+    }
+
+    #[test]
     fn camera_presets_reset_pan_and_zoom_and_point_top_camera_down_z() {
         let mut camera = ViewportCamera {
             yaw: 2.0,
