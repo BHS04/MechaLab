@@ -3187,6 +3187,24 @@ mod tests {
     }
 
     #[test]
+    fn retained_cpu_mesh_trims_excessive_high_water_allocations() {
+        let mut mesh = egui::epaint::Mesh::default();
+        mesh.vertices = Vec::with_capacity(16_384);
+        mesh.indices = Vec::with_capacity(24_576);
+        let original_vertex_capacity = mesh.vertices.capacity();
+        let original_index_capacity = mesh.indices.capacity();
+
+        prepare_retained_cpu_mesh(&mut mesh, 32, 48);
+
+        assert!(mesh.vertices.capacity() < original_vertex_capacity);
+        assert!(mesh.indices.capacity() < original_index_capacity);
+        assert!(mesh.vertices.capacity() >= 32);
+        assert!(mesh.indices.capacity() >= 48);
+        assert!(mesh.vertices.is_empty());
+        assert!(mesh.indices.is_empty());
+    }
+
+    #[test]
     fn viewport_scratch_clears_frame_data_without_releasing_cpu_buffers() {
         let mut scratch = ViewportScratch::default();
         scratch.projected_triangles.reserve(64);
@@ -3198,8 +3216,8 @@ mod tests {
         });
 
         let outline_mesh = Arc::make_mut(&mut scratch.cpu_outline_mesh);
-        outline_mesh.vertices.reserve(48);
-        outline_mesh.indices.reserve(72);
+        outline_mesh.vertices = Vec::with_capacity(48);
+        outline_mesh.indices = Vec::with_capacity(72);
         outline_mesh.vertices.push(egui::epaint::Vertex {
             pos: egui::Pos2::ZERO,
             uv: egui::epaint::WHITE_UV,
@@ -3207,8 +3225,8 @@ mod tests {
         });
         outline_mesh.indices.extend_from_slice(&[0, 0, 0]);
         let render_mesh = Arc::make_mut(&mut scratch.cpu_render_mesh);
-        render_mesh.vertices.reserve(96);
-        render_mesh.indices.reserve(96);
+        render_mesh.vertices = Vec::with_capacity(96);
+        render_mesh.indices = Vec::with_capacity(96);
         render_mesh.vertices.push(egui::epaint::Vertex {
             pos: egui::Pos2::ZERO,
             uv: egui::epaint::WHITE_UV,
