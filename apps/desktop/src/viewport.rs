@@ -414,6 +414,28 @@ pub struct ViewportMesh {
 }
 
 impl ViewportMesh {
+    /// Returns the allocated heap payload owned by the mesh and its BVH.
+    /// This excludes HashMap buckets, allocator metadata, and GPU resources.
+    fn estimated_heap_payload_bytes(&self) -> usize {
+        self.triangles
+            .capacity()
+            .saturating_mul(std::mem::size_of::<ViewportTriangle>())
+            .saturating_add(
+                self.bvh
+                    .nodes
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<TriangleBvhNode>()),
+            )
+            .saturating_add(
+                self.bvh
+                    .triangle_order
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            )
+            .saturating_add(self.source_sha256.capacity())
+            .saturating_add(self.face_appearance_sha256.capacity())
+    }
+
     #[cfg(test)]
     pub fn decode(asset: &GeometryAsset, bytes: &[u8]) -> Result<Self, String> {
         Self::decode_with_budget(asset, bytes, MAX_VIEWPORT_TRIANGLES_PER_ASSET)
@@ -739,6 +761,7 @@ struct ViewportPerformanceStats {
     source_triangles: usize,
     display_triangles: usize,
     cached_bvh_build_ms: f64,
+    cached_mesh_payload_bytes: usize,
     last_cpu_pick_ms: Option<f64>,
     cpu_pick_timings: RollingTimings,
     last_gpu_pick_ms: Option<f64>,
@@ -752,6 +775,7 @@ struct ViewportFrameMetrics {
     source_triangles: usize,
     display_triangles: usize,
     cached_bvh_build_ms: f64,
+    cached_mesh_payload_bytes: usize,
     last_cpu_pick_ms: Option<f64>,
     bvh_stats: BvhTraversalStats,
 }
@@ -1261,6 +1285,14 @@ fn draw_internal(
                 } else {
                     0.0
                 },
+                cached_mesh_payload_bytes: if camera.show_performance_overlay {
+                    mesh_cache
+                        .values()
+                        .map(ViewportMesh::estimated_heap_payload_bytes)
+                        .fold(0usize, usize::saturating_add)
+                } else {
+                    0
+                },
                 last_cpu_pick_ms,
                 bvh_stats: last_bvh_stats,
             },
@@ -1606,6 +1638,14 @@ fn draw_internal(
             } else {
                 0.0
             },
+            cached_mesh_payload_bytes: if camera.show_performance_overlay {
+                mesh_cache
+                    .values()
+                    .map(ViewportMesh::estimated_heap_payload_bytes)
+                    .fold(0usize, usize::saturating_add)
+            } else {
+                0
+            },
             last_cpu_pick_ms,
             bvh_stats: last_bvh_stats,
         },
@@ -1638,6 +1678,7 @@ fn update_viewport_performance(
     camera.performance.source_triangles = metrics.source_triangles;
     camera.performance.display_triangles = metrics.display_triangles;
     camera.performance.cached_bvh_build_ms = metrics.cached_bvh_build_ms;
+    camera.performance.cached_mesh_payload_bytes = metrics.cached_mesh_payload_bytes;
     if let Some(pick_ms) = metrics.last_cpu_pick_ms {
         camera.performance.last_cpu_pick_ms = Some(pick_ms);
         camera.performance.cpu_pick_timings.push(pick_ms);
@@ -1697,7 +1738,7 @@ fn draw_viewport_performance_overlay(
     };
 
     let label = format!(
-        "{renderer_label}\nViewport CPU: {:.2}/{:.2} ms · p95\nTriangles: {} source / {} display\nBVH build cached: {:.2} ms\n{pick_label}",
+        "{renderer_label}\nViewport CPU: {:.2}/{:.2} ms · p95\nTriangles: {} source / {} display\nMesh/BVH payload: {:.1} MiB\nBVH build cached: {:.2} ms\n{pick_label}",
         camera.performance.frame_time_ms,
         camera
             .performance
@@ -1706,11 +1747,12 @@ fn draw_viewport_performance_overlay(
             .unwrap_or(camera.performance.frame_time_ms),
         camera.performance.source_triangles,
         camera.performance.display_triangles,
+        camera.performance.cached_mesh_payload_bytes as f64 / (1024.0 * 1024.0),
         camera.performance.cached_bvh_build_ms,
     );
     let panel = egui::Rect::from_min_size(
         rect.left_top() + Vec2::new(10.0, 10.0),
-        Vec2::new(400.0, 92.0),
+        Vec2::new(420.0, 106.0),
     );
     painter.rect_filled(
         panel,
@@ -2643,6 +2685,44 @@ mod tests {
             timings.percentile_ms(100),
             Some(PERFORMANCE_SAMPLE_CAPACITY as f64)
         );
+    }
+
+    #[test]
+    fn viewport_mesh_heap_payload_counts_allocated_mesh_and_bvh_buffers() {
+        let mesh = ViewportMesh {
+            source_sha256: String::with_capacity(80),
+            face_appearance_sha256: String::with_capacity(48),
+            triangles: Vec::with_capacity(7),
+            bvh: TriangleBvh {
+                nodes: Vec::with_capacity(3),
+                triangle_order: Vec::with_capacity(7),
+                build_time_ms: 0.0,
+            },
+            source_triangle_count: 7,
+            display_lod_stride: 1,
+            local_bounds_min: [0.0; 3],
+            local_bounds_max: [1.0; 3],
+        };
+        let expected = mesh
+            .triangles
+            .capacity()
+            .saturating_mul(std::mem::size_of::<ViewportTriangle>())
+            .saturating_add(
+                mesh.bvh
+                    .nodes
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<TriangleBvhNode>()),
+            )
+            .saturating_add(
+                mesh.bvh
+                    .triangle_order
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            )
+            .saturating_add(mesh.source_sha256.capacity())
+            .saturating_add(mesh.face_appearance_sha256.capacity());
+
+        assert_eq!(mesh.estimated_heap_payload_bytes(), expected);
     }
 
     #[test]
