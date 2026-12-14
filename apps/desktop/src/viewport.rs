@@ -411,6 +411,7 @@ pub struct ViewportMesh {
 }
 
 impl ViewportMesh {
+    #[cfg(test)]
     pub fn decode(asset: &GeometryAsset, bytes: &[u8]) -> Result<Self, String> {
         Self::decode_with_budget(asset, bytes, MAX_VIEWPORT_TRIANGLES_PER_ASSET)
     }
