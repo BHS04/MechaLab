@@ -2529,14 +2529,13 @@ fn grid_spacing(extent: f64, rect: egui::Rect, pixels_per_unit: f32) -> (f64, i3
 }
 
 fn append_gpu_line_vertex(output: &mut Vec<u8>, point: [f64; 3], color: Color32) -> bool {
-    if point.iter().any(|coordinate| !coordinate.is_finite()) {
+    let gpu_point = point.map(|coordinate| coordinate as f32);
+    if point.iter().any(|coordinate| !coordinate.is_finite())
+        || gpu_point.iter().any(|coordinate| !coordinate.is_finite())
+    {
         return false;
     }
-    for coordinate in point {
-        let value = coordinate as f32;
-        if !value.is_finite() {
-            return false;
-        }
+    for value in gpu_point {
         output.extend_from_slice(&value.to_le_bytes());
     }
     for coordinate in [0.0_f32, 0.0, 1.0] {
