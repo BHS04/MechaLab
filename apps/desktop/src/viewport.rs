@@ -3285,8 +3285,14 @@ mod tests {
 
     #[test]
     fn cpu_lod_budget_never_exceeds_remaining_visible_triangle_budget() {
-        assert_eq!(cpu_triangle_lod_for_budget(100_000, 10_000), Some((10, 10_000)));
-        assert_eq!(cpu_triangle_lod_for_budget(23_999, 10_000), Some((3, 8_000)));
+        assert_eq!(
+            cpu_triangle_lod_for_budget(100_000, 10_000),
+            Some((10, 10_000))
+        );
+        assert_eq!(
+            cpu_triangle_lod_for_budget(23_999, 10_000),
+            Some((3, 8_000))
+        );
         assert_eq!(cpu_triangle_lod_for_budget(5, 10_000), Some((1, 5)));
         assert_eq!(cpu_triangle_lod_for_budget(1, 1), Some((1, 1)));
         assert_eq!(cpu_triangle_lod_for_budget(0, 10), None);
