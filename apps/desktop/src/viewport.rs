@@ -4217,11 +4217,7 @@ mod tests {
                     let x = quadrant_x * 100.0 + local_x as f32;
                     let y = quadrant_y * 100.0 + local_y as f32;
                     triangles.push(ViewportTriangle {
-                        points: [
-                            [x, y, 0.0],
-                            [x + 0.5, y, 0.0],
-                            [x, y + 0.5, 0.0],
-                        ],
+                        points: [[x, y, 0.0], [x + 0.5, y, 0.0], [x, y + 0.5, 0.0]],
                         base_color: Color32::WHITE,
                     });
                 }
