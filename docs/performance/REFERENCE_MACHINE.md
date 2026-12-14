@@ -35,7 +35,7 @@ For the CPU viewport microbenchmark, run:
 cargo test --release -p mechalab-desktop --bin mechalab cpu_preview_reference_benchmark -- --ignored --nocapture
 ```
 
-The test prints CPU model, RAM, distribution, kernel, session type (where available), logical thread count, build mode, estimated mesh/BVH payload, and warmed median/P95 timings for BVH construction, CPU geometry-build/sort/egui-mesh preparation, and BVH picking. It is a microbenchmark of the CPU viewport stages, not an end-to-end UI frame or a full-process memory baseline. Record the GPU/driver and full application RSS separately.
+The test prints CPU model, RAM, distribution, kernel, session type (where available), logical thread count, build mode, estimated mesh/BVH payload, and warmed median/P95 timings for BVH construction, CPU geometry-build/sort/egui-mesh preparation, and BVH picking at each CPU quality. It also compares shared-transform cache construction with independent hierarchy walks for eight shared ancestors and 256 leaf occurrences. The measured windows use 21 samples after warm-up. It is a microbenchmark of CPU viewport stages, not an end-to-end UI frame or a full-process memory baseline. Record the GPU/driver and full application RSS separately.
 
 1. Use a clean release or debug build and record which one.
 2. Record OS, CPU, RAM, GPU, driver, and display server.
