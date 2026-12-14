@@ -2963,8 +2963,7 @@ impl MechaLabApp {
                 continue;
             }
             if let Some(stale_mesh) = self.viewport_mesh_cache.remove(&asset.id) {
-                cached_triangles =
-                    cached_triangles.saturating_sub(stale_mesh.triangle_count());
+                cached_triangles = cached_triangles.saturating_sub(stale_mesh.triangle_count());
             }
             if let Some(requested_digest) = self.viewport_mesh_requested.get(&asset.id) {
                 if requested_digest == &asset.mesh_sha256
@@ -2977,9 +2976,7 @@ impl MechaLabApp {
                 }
             }
             self.viewport_mesh_requested.remove(&asset.id);
-            if let Some(stale_reservation) =
-                self.viewport_mesh_reserved_triangles.remove(&asset.id)
-            {
+            if let Some(stale_reservation) = self.viewport_mesh_reserved_triangles.remove(&asset.id) {
                 reserved_triangles = reserved_triangles.saturating_sub(stale_reservation);
             }
             if self.viewport_mesh_inflight.len() >= MAX_CONCURRENT_VIEWPORT_MESH_DECODERS {
