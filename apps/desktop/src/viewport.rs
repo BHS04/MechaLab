@@ -788,6 +788,13 @@ struct ComponentWorldTransform {
     inverse: Option<[[f64; 3]; 3]>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ReferenceFrameAxis {
+    start: [f64; 3],
+    end: [f64; 3],
+    color: Color32,
+}
+
 impl ComponentWorldTransform {
     fn transform_point(self, point: [f64; 3]) -> Option<[f64; 3]> {
         let transformed = add(self.origin, self.linear.map(|row| dot(row, point)));
@@ -1425,8 +1432,15 @@ fn draw_internal(
                 Color32::from_gray(165),
             );
         } else {
-            let (grid_vertex_bytes, grid_vertex_count) =
+            let (mut grid_vertex_bytes, mut grid_vertex_count) =
                 gpu_grid_vertex_data(world_extent, rect, scale);
+            if camera.show_reference_frames {
+                append_gpu_reference_frame_axes(
+                    &mut grid_vertex_bytes,
+                    &mut grid_vertex_count,
+                    &reference_frame_axes,
+                );
+            }
             let grid_plane_depth = dot([0.0, 0.0, 0.0], basis.view);
             let view_projection = camera_view_projection(
                 basis,
@@ -1895,7 +1909,52 @@ fn grid_spacing(extent: f64, rect: egui::Rect, pixels_per_unit: f32) -> (f64, i3
     (step, (world_span / step).ceil().clamp(2.0, 100.0) as i32)
 }
 
+fn append_gpu_line_vertex(
+    output: &mut Vec<u8>,
+    point: [f64; 3],
+    color: Color32,
+) -> bool {
+    if point.iter().any(|coordinate| !coordinate.is_finite()) {
+        return false;
+    }
+    for coordinate in point {
+        let value = coordinate as f32;
+        if !value.is_finite() {
+            return false;
+        }
+        output.extend_from_slice(&value.to_le_bytes());
+    }
+    for coordinate in [0.0_f32, 0.0, 1.0] {
+        output.extend_from_slice(&coordinate.to_le_bytes());
+    }
+    for channel in color.to_srgba_unmultiplied() {
+        output.extend_from_slice(&(f32::from(channel) / 255.0).to_le_bytes());
+    }
+    true
+}
+
 fn append_gpu_grid_vertex(output: &mut Vec<u8>, point: [f64; 3]) {
+    let _ = append_gpu_line_vertex(output, point, Color32::from_gray(35));
+}
+
+fn append_gpu_reference_frame_axes(
+    output: &mut Vec<u8>,
+    vertex_count: &mut u32,
+    axes: &[ReferenceFrameAxis],
+) {
+    let available = crate::viewport_gpu::MAX_GPU_GRID_VERTICES.saturating_sub(*vertex_count as usize);
+    let axis_count = axes.len().min(available / 2);
+    for axis in axes.iter().take(axis_count) {
+        if !append_gpu_line_vertex(output, axis.start, axis.color)
+            || !append_gpu_line_vertex(output, axis.end, axis.color)
+        {
+            break;
+        }
+        *vertex_count += 2;
+    }
+}
+
+
     for coordinate in point {
         output.extend_from_slice(&(coordinate as f32).to_le_bytes());
     }
@@ -2089,6 +2148,77 @@ fn compose_component_world_transform(
         linear,
         inverse: inverse_3x3(linear),
     })
+}
+
+fn build_reference_frame_axes(
+    project: &ProjectDocument,
+    world_transforms: &HashMap<Uuid, ComponentWorldTransform>,
+    pixels_per_unit: f32,
+) -> Vec<ReferenceFrameAxis> {
+    if !pixels_per_unit.is_finite() || pixels_per_unit <= 0.0 {
+        return Vec::new();
+    }
+
+    let body_component_ids: HashMap<Uuid, Uuid> = project
+        .bodies
+        .iter()
+        .map(|body: &AssemblyBody| (body.id, body.component_id))
+        .collect();
+    let axis_length = (36.0 / f64::from(pixels_per_unit)).clamp(0.02, 1_000.0);
+    let axis_colors = [
+        Color32::from_rgb(220, 80, 75),
+        Color32::from_rgb(85, 185, 110),
+        Color32::from_rgb(90, 145, 220),
+    ];
+    let mut axes = Vec::with_capacity(
+        project
+            .reference_frames
+            .len()
+            .min(MAX_REFERENCE_FRAME_MARKERS)
+            .saturating_mul(3),
+    );
+
+    for frame in project
+        .reference_frames
+        .iter()
+        .take(MAX_REFERENCE_FRAME_MARKERS)
+    {
+        let Some(component_id) = body_component_ids.get(&frame.body_id).copied() else {
+            continue;
+        };
+        let Some(body_world) = world_transforms.get(&component_id).copied() else {
+            continue;
+        };
+        let Some(frame_local) = local_component_world_transform(&frame.transform) else {
+            continue;
+        };
+        let Some(frame_world) = compose_component_world_transform(body_world, frame_local) else {
+            continue;
+        };
+
+        for (axis_index, color) in axis_colors.into_iter().enumerate() {
+            let direction = [
+                frame_world.linear[0][axis_index],
+                frame_world.linear[1][axis_index],
+                frame_world.linear[2][axis_index],
+            ];
+            let magnitude = dot(direction, direction).sqrt();
+            if !magnitude.is_finite() || magnitude <= f64::MIN_POSITIVE {
+                continue;
+            }
+            let end = add(frame_world.origin, scale(direction, axis_length / magnitude));
+            if end.iter().any(|value| !value.is_finite()) {
+                continue;
+            }
+            axes.push(ReferenceFrameAxis {
+                start: frame_world.origin,
+                end,
+                color,
+            });
+        }
+    }
+
+    axes
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3285,6 +3415,104 @@ mod tests {
         };
         let components = HashMap::from([(component.id, &component)]);
         assert!(component_world_matrices(&component, &components).is_none());
+    }
+
+    #[test]
+    fn reference_frame_axes_compose_component_and_body_local_frame_transforms() {
+        let angle = std::f64::consts::FRAC_PI_4;
+        let component = Component::assembly(
+            "Frame owner",
+            Transform {
+                position_m: [1.0, 2.0, 3.0],
+                rotation_xyzw: [0.0, 0.0, angle.sin(), angle.cos()],
+                ..Transform::identity()
+            },
+        );
+        let body = AssemblyBody::new("Rotor", component.id, true);
+        let frame = ReferenceFrame::new(
+            "Tool center",
+            body.id,
+            Transform {
+                position_m: [1.0, 0.0, 0.0],
+                ..Transform::identity()
+            },
+        );
+        let mut project = ProjectDocument::new("Frame overlay test");
+        project.components.push(component.clone());
+        project.bodies.push(body);
+        project.reference_frames.push(frame);
+
+        let components = HashMap::from([(component.id, &component)]);
+        let cache = build_component_world_transform_cache([component.id], &components);
+        let axes = build_reference_frame_axes(&project, &cache, 120.0);
+
+        assert_eq!(axes.len(), 3);
+        let origin = [1.0, 3.0, 3.0];
+        let expected_ends = [
+            [1.0, 3.3, 3.0],
+            [0.7, 3.0, 3.0],
+            [1.0, 3.0, 3.3],
+        ];
+        let expected_colors = [
+            Color32::from_rgb(220, 80, 75),
+            Color32::from_rgb(85, 185, 110),
+            Color32::from_rgb(90, 145, 220),
+        ];
+        for (index, axis) in axes.iter().enumerate() {
+            for coordinate in 0..3 {
+                assert!((axis.start[coordinate] - origin[coordinate]).abs() < 1.0e-9);
+                assert!(
+                    (axis.end[coordinate] - expected_ends[index][coordinate]).abs() < 1.0e-9
+                );
+            }
+            assert_eq!(axis.color, expected_colors[index]);
+        }
+    }
+
+    #[test]
+    fn reference_frame_axes_skip_missing_bodies_and_invalid_screen_scales() {
+        let frame = ReferenceFrame::new(
+            "Orphan frame",
+            Uuid::from_u128(0xDEAD_BEEF),
+            Transform::identity(),
+        );
+        let mut project = ProjectDocument::new("Orphan frame test");
+        project.reference_frames.push(frame);
+        let cache = HashMap::new();
+
+        assert!(build_reference_frame_axes(&project, &cache, 100.0).is_empty());
+        assert!(build_reference_frame_axes(&project, &cache, 0.0).is_empty());
+        assert!(build_reference_frame_axes(&project, &cache, f32::NAN).is_empty());
+    }
+
+    #[test]
+    fn gpu_reference_frame_axis_vertices_are_colored_bounded_line_pairs() {
+        let axes = [
+            ReferenceFrameAxis {
+                start: [1.0, 2.0, 3.0],
+                end: [2.0, 2.0, 3.0],
+                color: Color32::RED,
+            },
+            ReferenceFrameAxis {
+                start: [1.0, 2.0, 3.0],
+                end: [1.0, 3.0, 3.0],
+                color: Color32::GREEN,
+            },
+        ];
+        let mut bytes = Vec::new();
+        let mut vertex_count = 0;
+        append_gpu_reference_frame_axes(&mut bytes, &mut vertex_count, &axes);
+
+        assert_eq!(vertex_count, 4);
+        assert_eq!(bytes.len(), 4 * 40);
+        let read_f32 = |offset: usize| {
+            f32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("four-byte float"))
+        };
+        assert_eq!([read_f32(0), read_f32(4), read_f32(8)], [1.0, 2.0, 3.0]);
+        assert_eq!([read_f32(40), read_f32(44), read_f32(48)], [2.0, 2.0, 3.0]);
+        assert_eq!(read_f32(24), 1.0);
+        assert_eq!(read_f32(64), 0.0);
+        assert_eq!(read_f32(68), 1.0);
     }
 
     #[test]
