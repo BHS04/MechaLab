@@ -3268,7 +3268,7 @@ mod tests {
         const GRID_TILES: usize = 25_000;
         const TRIANGLE_COUNT: usize = GRID_TILES * 2;
         const BUILD_WARMUP_RUNS: usize = 2;
-        const BUILD_SAMPLES: usize = 15;
+        const BUILD_SAMPLES: usize = 21;
         const FRAME_WARMUP_SAMPLES: usize = 2;
         const FRAME_SAMPLES: usize = 21;
         const PICK_WARMUP_BATCHES: usize = 2;
