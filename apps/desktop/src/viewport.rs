@@ -1294,6 +1294,7 @@ fn draw_internal(
         });
     }
 
+    let mut focus_workplane_requested = false;
     ui.horizontal(|ui| {
         ui.label("View:");
         if ui.small_button("Isometric").clicked() {
@@ -1356,6 +1357,9 @@ fn draw_internal(
                     );
                 }
             });
+        if ui.small_button("Focus plane").clicked() {
+            focus_workplane_requested = true;
+        }
         ui.checkbox(&mut camera.show_performance_overlay, "Perf");
     });
     let available = ui.available_size().max(Vec2::splat(120.0));
@@ -1597,7 +1601,7 @@ fn draw_internal(
     let height = (bounds_max[1] - bounds_min[1]).max(0.01);
     let world_extent = width.max(height);
     let scale = (rect.width().min(rect.height()) * 0.84 / world_extent as f32) * camera.zoom as f32;
-    let screen_center = rect.center() + Vec2::new(camera.pan[0], camera.pan[1]);
+    let mut screen_center = rect.center() + Vec2::new(camera.pan[0], camera.pan[1]);
     let reference_frame_axes = if camera.show_reference_frames {
         build_reference_frame_axes(project, &scratch.world_transform_cache, scale)
     } else {
@@ -1607,6 +1611,10 @@ fn draw_internal(
         .active_workplane
         .and_then(|id| reference_frame_workplane(project, &scratch.world_transform_cache, id))
         .unwrap_or_else(WorkplaneFrame::ground_xy);
+    if focus_workplane_requested {
+        camera.pan = camera_pan_to_center_world_point(workplane.origin, center, scale, basis);
+        screen_center = rect.center() + Vec2::new(camera.pan[0], camera.pan[1]);
+    }
 
     if let Some(pointer) = response.hover_pos() {
         let coordinates = camera_ray_workplane_coordinates(
@@ -2564,6 +2572,23 @@ fn camera_pick_ray(
         return None;
     }
     Some((ray_origin, ray_direction))
+}
+
+fn camera_pan_to_center_world_point(
+    point: [f64; 3],
+    center: [f64; 2],
+    pixels_per_unit: f32,
+    basis: CameraBasis,
+) -> [f32; 2] {
+    if !pixels_per_unit.is_finite() || pixels_per_unit <= 0.0 {
+        return [0.0, 0.0];
+    }
+    let projected = project_camera_point(point, basis);
+    let scale = f64::from(pixels_per_unit);
+    [
+        ((center[0] - projected[0]) * scale) as f32,
+        ((projected[1] - center[1]) * scale) as f32,
+    ]
 }
 
 fn camera_ray_workplane_coordinates(
@@ -4885,6 +4910,21 @@ mod tests {
             .intersect_ray(&triangles, local_origin, local_direction, 1)
             .expect("transformed ray should intersect the local triangle");
         assert!((depth - 2.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn focusing_workplane_origin_centers_its_projected_position() {
+        let basis = camera_basis(&ViewportCamera::default());
+        let center = [2.0, -3.0];
+        let origin = [7.0, 4.0, 1.5];
+        let pan = camera_pan_to_center_world_point(origin, center, 20.0, basis);
+        let projected = project_camera_point(origin, basis);
+        let screen = [
+            center[0] + f64::from(pan[0]) / 20.0 + projected[0] - center[0],
+            center[1] + f64::from(pan[1]) / 20.0 - projected[1] + center[1],
+        ];
+        assert!(screen[0].abs() < 1.0e-5);
+        assert!((screen[1] - 0.0).abs() < 1.0e-5);
     }
 
     #[test]
