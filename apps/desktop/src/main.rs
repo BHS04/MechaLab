@@ -153,6 +153,7 @@ struct MechaLabApp {
     viewport_mesh_requested: HashMap<Uuid, String>,
     viewport_mesh_reserved_triangles: HashMap<Uuid, usize>,
     viewport_mesh_inflight: HashSet<Uuid>,
+    viewport_scratch: viewport::ViewportScratch,
     viewport_camera: viewport::ViewportCamera,
     viewport_gpu: Option<viewport_gpu::GpuViewportRenderer>,
     show_import_settings: bool,
@@ -211,6 +212,7 @@ impl Default for MechaLabApp {
             viewport_mesh_requested: HashMap::new(),
             viewport_mesh_reserved_triangles: HashMap::new(),
             viewport_mesh_inflight: HashSet::new(),
+            viewport_scratch: viewport::ViewportScratch::default(),
             viewport_camera: viewport::ViewportCamera::default(),
             viewport_gpu: None,
             show_import_settings: false,
@@ -3031,21 +3033,23 @@ impl MechaLabApp {
     fn draw_viewport(&mut self, ui: &mut egui::Ui) {
         self.ensure_viewport_meshes();
         if let Some(gpu) = &self.viewport_gpu {
-            viewport::draw_gpu(
+            viewport::draw_gpu_with_scratch(
                 ui,
                 self.session.document(),
                 &self.viewport_mesh_cache,
                 &mut self.viewport_camera,
                 &mut self.selected_component,
                 gpu,
+                &mut self.viewport_scratch,
             );
         } else {
-            viewport::draw(
+            viewport::draw_with_scratch(
                 ui,
                 self.session.document(),
                 &self.viewport_mesh_cache,
                 &mut self.viewport_camera,
                 &mut self.selected_component,
+                &mut self.viewport_scratch,
             );
         }
     }
