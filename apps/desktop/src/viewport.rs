@@ -1430,9 +1430,9 @@ fn draw_internal(
                 let color =
                     shade_color(base_color, shade, *selected_component == Some(component.id));
                 let triangle_center = [
-                    (a[0] + b[0] + c[0]) / 3.0,
-                    (a[1] + b[1] + c[1]) / 3.0,
-                    (a[2] + b[2] + c[2]) / 3.0,
+                    a[0] / 3.0 + b[0] / 3.0 + c[0] / 3.0,
+                    a[1] / 3.0 + b[1] / 3.0 + c[1] / 3.0,
+                    a[2] / 3.0 + b[2] / 3.0 + c[2] / 3.0,
                 ];
                 let projected = points.map(|point| {
                     let view_point = project_camera_point(point, basis);
@@ -2586,6 +2586,7 @@ impl ComponentWorldTransformCache {
             .insert(component_id, WorldTransformCacheEntry::Resolved(transform));
     }
 
+    #[cfg(test)]
     fn len(&self) -> usize {
         self.entries
             .values()
@@ -2593,10 +2594,12 @@ impl ComponentWorldTransformCache {
             .count()
     }
 
+    #[cfg(test)]
     fn capacity(&self) -> usize {
         self.entries.capacity()
     }
 
+    #[cfg(test)]
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
