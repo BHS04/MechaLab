@@ -3669,9 +3669,12 @@ mod tests {
         };
         assert_eq!([read_f32(0), read_f32(4), read_f32(8)], [1.0, 2.0, 3.0]);
         assert_eq!([read_f32(40), read_f32(44), read_f32(48)], [2.0, 2.0, 3.0]);
-        assert_eq!(read_f32(24), 1.0);
-        assert_eq!(read_f32(64), 0.0);
-        assert_eq!(read_f32(68), 1.0);
+        // The red axis endpoint is vertex 1; the green axis starts at vertex 2.
+        assert_eq!([read_f32(64), read_f32(68), read_f32(72), read_f32(76)], [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            [read_f32(104), read_f32(108), read_f32(112), read_f32(116)],
+            [0.0, 1.0, 0.0, 1.0],
+        );
     }
 
     #[test]
