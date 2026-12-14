@@ -24,6 +24,22 @@ pub const MAX_VIEWPORT_TRIANGLES_PER_ASSET: usize = 100_000;
 pub const MAX_VIEWPORT_CACHED_TRIANGLES: usize = 1_000_000;
 pub const MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME: usize = 50_000;
 
+pub(crate) fn least_recently_visible_asset(
+    candidates: impl IntoIterator<Item = Uuid>,
+    last_used_frame: &HashMap<Uuid, u64>,
+    protected_asset_id: Option<Uuid>,
+) -> Option<Uuid> {
+    candidates
+        .into_iter()
+        .filter(|asset_id| Some(*asset_id) != protected_asset_id)
+        .min_by_key(|asset_id| {
+            (
+                last_used_frame.get(asset_id).copied().unwrap_or(0),
+                *asset_id,
+            )
+        })
+}
+
 pub fn viewport_mesh_decode_budget(cached_triangles: usize, reserved_triangles: usize) -> usize {
     MAX_VIEWPORT_CACHED_TRIANGLES
         .saturating_sub(cached_triangles.saturating_add(reserved_triangles))
@@ -3442,6 +3458,40 @@ mod tests {
         assert_eq!(remaining_budget, 0);
         assert_eq!(cpu_triangle_budget_share(0, 1), None);
         assert_eq!(cpu_triangle_budget_share(1, 0), None);
+    }
+
+    #[test]
+    fn mesh_lru_evicts_least_recently_visible_asset_and_protects_selection() {
+        let cold = Uuid::from_u128(1);
+        let old = Uuid::from_u128(2);
+        let recent = Uuid::from_u128(3);
+        let selected = Uuid::from_u128(4);
+        let last_used = HashMap::from([(old, 10_u64), (recent, 80), (selected, 20)]);
+
+        assert_eq!(
+            least_recently_visible_asset([old, recent, cold, selected], &last_used, Some(selected)),
+            Some(cold),
+        );
+        assert_eq!(
+            least_recently_visible_asset([old, recent, selected], &last_used, Some(selected)),
+            Some(old),
+        );
+        assert_eq!(
+            least_recently_visible_asset([selected], &last_used, Some(selected)),
+            None,
+        );
+    }
+
+    #[test]
+    fn mesh_lru_breaks_equal_visibility_ties_by_asset_id() {
+        let higher_id = Uuid::from_u128(20);
+        let lower_id = Uuid::from_u128(10);
+        let last_used = HashMap::from([(higher_id, 12_u64), (lower_id, 12_u64)]);
+
+        assert_eq!(
+            least_recently_visible_asset([higher_id, lower_id], &last_used, None),
+            Some(lower_id),
+        );
     }
 
     #[test]
