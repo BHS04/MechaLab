@@ -1255,14 +1255,12 @@ fn draw_internal(
                     let Some(mesh) = mesh_cache.get(&asset_id) else {
                         continue;
                     };
-                    let Some((local_origin, local_direction)) =
-                        component_world_ray_to_local(
-                            component,
-                            &component_map,
-                            ray_origin,
-                            ray_direction,
-                        )
-                    else {
+                    let Some((local_origin, local_direction)) = component_world_ray_to_local(
+                        component,
+                        &component_map,
+                        ray_origin,
+                        ray_direction,
+                    ) else {
                         continue;
                     };
                     let (depth, stats) = if camera.show_performance_overlay {
