@@ -631,6 +631,7 @@ struct ViewportPerformanceStats {
     source_triangles: usize,
     display_triangles: usize,
     last_cpu_pick_ms: Option<f64>,
+    last_gpu_pick_ms: Option<f64>,
     last_bvh_nodes_visited: usize,
     last_bvh_triangles_tested: usize,
 }
@@ -989,7 +990,17 @@ fn draw_internal(
         {
             renderer.begin_pick_request();
         }
+        update_viewport_performance(
+            camera,
+            frame_started,
+            source_triangle_count,
+            0,
+            last_cpu_pick_ms,
+            last_bvh_stats,
+            gpu,
+        );
         draw_empty_viewport(&painter, rect, project.components.len(), missing_meshes);
+        draw_viewport_performance_overlay(&painter, rect, camera, gpu);
         return;
     }
 
@@ -1261,12 +1272,123 @@ fn draw_internal(
     } else {
         "CPU preview · 50k display-triangle/frame cap · approximate component pick · Drag: orbit · Right-drag: pan · Wheel: zoom"
     };
+    update_viewport_performance(
+        camera,
+        frame_started,
+        source_triangle_count,
+        if gpu.is_some() {
+            gpu_triangle_count
+        } else {
+            triangles.len()
+        },
+        last_cpu_pick_ms,
+        last_bvh_stats,
+        gpu,
+    );
+    draw_viewport_performance_overlay(&painter, rect, camera, gpu);
+
     painter.text(
         rect.left_bottom() + Vec2::new(12.0, -10.0),
         Align2::LEFT_BOTTOM,
         renderer_hint,
         FontId::proportional(11.0),
         Color32::from_gray(145),
+    );
+}
+
+fn update_viewport_performance(
+    camera: &mut ViewportCamera,
+    frame_started: Option<Instant>,
+    source_triangles: usize,
+    display_triangles: usize,
+    last_cpu_pick_ms: Option<f64>,
+    bvh_stats: BvhTraversalStats,
+    gpu: Option<&GpuViewportRenderer>,
+) {
+    if !camera.show_performance_overlay {
+        return;
+    }
+    if let Some(frame_started) = frame_started {
+        camera.performance.frame_time_ms = frame_started.elapsed().as_secs_f64() * 1_000.0;
+    }
+    camera.performance.source_triangles = source_triangles;
+    camera.performance.display_triangles = display_triangles;
+    if let Some(pick_ms) = last_cpu_pick_ms {
+        camera.performance.last_cpu_pick_ms = Some(pick_ms);
+        camera.performance.last_bvh_nodes_visited = bvh_stats.nodes_visited;
+        camera.performance.last_bvh_triangles_tested = bvh_stats.triangles_tested;
+    }
+    if let Some(pick_ms) = gpu.and_then(GpuViewportRenderer::last_pick_latency_ms) {
+        camera.performance.last_gpu_pick_ms = Some(pick_ms);
+    }
+}
+
+fn draw_viewport_performance_overlay(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    camera: &ViewportCamera,
+    gpu: Option<&GpuViewportRenderer>,
+) {
+    if !camera.show_performance_overlay {
+        return;
+    }
+
+    let renderer_label = match gpu {
+        Some(renderer) => format!(
+            "WGPU {:?} · {}",
+            renderer.adapter_device_type(),
+            renderer.adapter_name()
+        ),
+        None => "CPU preview (software/no WGPU)".to_owned(),
+    };
+    let pick_label = if let Some(renderer) = gpu {
+        if renderer.supports_gpu_picking() {
+            match camera.performance.last_gpu_pick_ms {
+                Some(ms) => format!("GPU ID pick: {ms:.2} ms"),
+                None => "GPU ID pick: waiting for click".to_owned(),
+            }
+        } else {
+            match camera.performance.last_cpu_pick_ms {
+                Some(ms) => format!(
+                    "CPU BVH pick: {ms:.2} ms · {} nodes / {} triangles",
+                    camera.performance.last_bvh_nodes_visited,
+                    camera.performance.last_bvh_triangles_tested
+                ),
+                None => "CPU BVH pick: waiting for click".to_owned(),
+            }
+        }
+    } else {
+        match camera.performance.last_cpu_pick_ms {
+            Some(ms) => format!(
+                "CPU BVH pick: {ms:.2} ms · {} nodes / {} triangles",
+                camera.performance.last_bvh_nodes_visited,
+                camera.performance.last_bvh_triangles_tested
+            ),
+            None => "CPU BVH pick: waiting for click".to_owned(),
+        }
+    };
+
+    let label = format!(
+        "{renderer_label}\nFrame: {:.2} ms\nTriangles: {} source / {} display\n{pick_label}",
+        camera.performance.frame_time_ms,
+        camera.performance.source_triangles,
+        camera.performance.display_triangles,
+    );
+    let panel = egui::Rect::from_min_size(
+        rect.left_top() + Vec2::new(10.0, 10.0),
+        Vec2::new(340.0, 78.0),
+    );
+    painter.rect_filled(
+        panel,
+        egui::CornerRadius::same(4),
+        Color32::from_black_alpha(205),
+    );
+    painter.text(
+        panel.left_top() + Vec2::new(8.0, 6.0),
+        Align2::LEFT_TOP,
+        label,
+        FontId::monospace(11.0),
+        Color32::from_gray(225),
     );
 }
 
@@ -2117,6 +2239,7 @@ mod tests {
             pitch: 0.8,
             zoom: 4.0,
             pan: [120.0, -40.0],
+            ..ViewportCamera::default()
         };
         camera.set_preset(CameraPreset::Top);
         assert_eq!(camera.yaw, 0.0);
