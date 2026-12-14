@@ -866,7 +866,7 @@ pub struct ViewportScratch {
     cpu_render_targets: Vec<CpuRenderTarget>,
     world_transform_cache: ComponentWorldTransformCache,
     transform_path: Vec<Uuid>,
-    transform_root_ids: HashSet<Uuid>,
+    transform_root_ids: Vec<Uuid>,
     component_indices: HashMap<Uuid, usize>,
     asset_indices: HashMap<Uuid, usize>,
     cpu_outline_mesh: Arc<egui::epaint::Mesh>,
@@ -3209,7 +3209,7 @@ mod tests {
             .world_transform_cache
             .insert(component_id, transform);
         scratch.transform_path.push(component_id);
-        scratch.transform_root_ids.insert(component_id);
+        scratch.transform_root_ids.push(component_id);
         scratch.component_indices.insert(component_id, 0);
         scratch.asset_indices.insert(component_id, 0);
         scratch.cpu_render_targets.push(CpuRenderTarget {
