@@ -1836,11 +1836,7 @@ mod tests {
     #[test]
     fn triangle_bvh_rejects_aabb_misses_and_degenerate_triangle_hits() {
         let triangles = [ViewportTriangle {
-            points: [
-                [0.0, 0.0, 2.0],
-                [1.0, 0.0, 2.0],
-                [2.0, 0.0, 2.0],
-            ],
+            points: [[0.0, 0.0, 2.0], [1.0, 0.0, 2.0], [2.0, 0.0, 2.0]],
             base_color: Color32::WHITE,
         }];
         let bvh = TriangleBvh::build(&triangles);
