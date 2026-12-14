@@ -2374,13 +2374,18 @@ enum WorldTransformBuildState {
     Invalid,
 }
 
-fn build_component_world_transform_cache(
+fn build_component_world_transform_cache_into(
     root_component_ids: impl IntoIterator<Item = Uuid>,
     components: &HashMap<Uuid, &Component>,
-) -> HashMap<Uuid, ComponentWorldTransform> {
-    let mut cache = HashMap::with_capacity(components.len());
-    let mut states = HashMap::with_capacity(components.len());
-    let mut path = Vec::with_capacity(16);
+    cache: &mut HashMap<Uuid, ComponentWorldTransform>,
+    states: &mut HashMap<Uuid, WorldTransformBuildState>,
+    path: &mut Vec<Uuid>,
+) {
+    // Clearing retains allocations, so the desktop viewport can reuse the
+    // hierarchy cache and traversal stack each frame.
+    cache.clear();
+    states.clear();
+    path.clear();
 
     for root_id in root_component_ids {
         if states.contains_key(&root_id) {
@@ -2449,7 +2454,23 @@ fn build_component_world_transform_cache(
             }
         }
     }
+}
 
+#[cfg(test)]
+fn build_component_world_transform_cache(
+    root_component_ids: impl IntoIterator<Item = Uuid>,
+    components: &HashMap<Uuid, &Component>,
+) -> HashMap<Uuid, ComponentWorldTransform> {
+    let mut cache = HashMap::new();
+    let mut states = HashMap::new();
+    let mut path = Vec::new();
+    build_component_world_transform_cache_into(
+        root_component_ids,
+        components,
+        &mut cache,
+        &mut states,
+        &mut path,
+    );
     cache
 }
 
