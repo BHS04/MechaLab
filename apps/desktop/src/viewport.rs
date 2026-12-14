@@ -38,14 +38,6 @@ impl CpuPreviewQuality {
             Self::Detailed => MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME,
         }
     }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Fast => "Fast",
-            Self::Balanced => "Balanced",
-            Self::Detailed => "Detailed",
-        }
-    }
 }
 
 fn viewport_triangle_budget(gpu_available: bool, cpu_quality: CpuPreviewQuality) -> usize {
@@ -930,9 +922,12 @@ fn draw_internal(
             camera.set_preset(CameraPreset::Right);
         }
         if gpu.is_none() {
-            ui.menu_button(
-                format!("CPU: {}", camera.cpu_preview_quality.label()),
-                |ui| {
+            let quality_label = match camera.cpu_preview_quality {
+                CpuPreviewQuality::Fast => "CPU: Fast",
+                CpuPreviewQuality::Balanced => "CPU: Balanced",
+                CpuPreviewQuality::Detailed => "CPU: Detailed",
+            };
+            ui.menu_button(quality_label, |ui| {
                     ui.selectable_value(
                         &mut camera.cpu_preview_quality,
                         CpuPreviewQuality::Fast,
