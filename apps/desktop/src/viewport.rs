@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::Instant,
 };
 
@@ -847,6 +848,8 @@ pub struct ViewportScratch {
     transform_states: HashMap<Uuid, WorldTransformBuildState>,
     transform_path: Vec<Uuid>,
     transform_root_ids: HashSet<Uuid>,
+    cpu_outline_mesh: Arc<egui::epaint::Mesh>,
+    cpu_render_mesh: Arc<egui::epaint::Mesh>,
 }
 
 impl ViewportScratch {
@@ -1632,32 +1635,51 @@ fn draw_internal(
         // CPU outline quads are batched and submitted before face fills. Opaque
         // faces cover hidden/back edges and shared triangulation seams, leaving
         // the external silhouette and open mesh boundaries visible.
-        let mut outline_mesh = egui::epaint::Mesh::default();
-        let mut render_mesh = egui::epaint::Mesh::default();
-        for axis in &reference_frame_axes {
-            let start_view = project_camera_point(axis.start, basis);
-            let end_view = project_camera_point(axis.end, basis);
-            append_projected_line_quad(
-                &mut outline_mesh,
-                project_screen(egui::pos2(start_view[0] as f32, start_view[1] as f32)),
-                project_screen(egui::pos2(end_view[0] as f32, end_view[1] as f32)),
-                axis.color,
-                1.6,
+        let render_mesh = Arc::make_mut(&mut scratch.cpu_render_mesh);
+        prepare_retained_cpu_mesh(render_mesh, triangles.len());
+
+        let needs_outline = camera.show_mesh_edges || !reference_frame_axes.is_empty();
+        if needs_outline {
+            let outline_line_count = reference_frame_axes.len().saturating_add(
+                if camera.show_mesh_edges {
+                    triangles.len().saturating_mul(3)
+                } else {
+                    0
+                },
             );
-        }
-        for triangle in &triangles {
-            let screen_points = triangle.points.map(project_screen);
+            let outline_mesh = Arc::make_mut(&mut scratch.cpu_outline_mesh);
+            prepare_retained_cpu_mesh(outline_mesh, outline_line_count.saturating_mul(2));
+
+            for axis in &reference_frame_axes {
+                let start_view = project_camera_point(axis.start, basis);
+                let end_view = project_camera_point(axis.end, basis);
+                append_projected_line_quad(
+                    outline_mesh,
+                    project_screen(egui::pos2(start_view[0] as f32, start_view[1] as f32)),
+                    project_screen(egui::pos2(end_view[0] as f32, end_view[1] as f32)),
+                    axis.color,
+                    1.6,
+                );
+            }
+
             if camera.show_mesh_edges {
-                for (start, end) in [(0, 1), (1, 2), (2, 0)] {
-                    append_projected_line_quad(
-                        &mut outline_mesh,
-                        screen_points[start],
-                        screen_points[end],
-                        Color32::from_rgba_unmultiplied(12, 17, 24, 220),
-                        1.15,
-                    );
+                for triangle in &triangles {
+                    let screen_points = triangle.points.map(project_screen);
+                    for (start, end) in [(0, 1), (1, 2), (2, 0)] {
+                        append_projected_line_quad(
+                            outline_mesh,
+                            screen_points[start],
+                            screen_points[end],
+                            Color32::from_rgba_unmultiplied(12, 17, 24, 220),
+                            1.15,
+                        );
+                    }
                 }
             }
+        }
+
+        for triangle in &triangles {
+            let screen_points = triangle.points.map(project_screen);
             let first_index = render_mesh.vertices.len() as u32;
             for point in screen_points {
                 render_mesh.vertices.push(egui::epaint::Vertex {
@@ -1670,10 +1692,11 @@ fn draw_internal(
                 .indices
                 .extend_from_slice(&[first_index, first_index + 1, first_index + 2]);
         }
-        if !outline_mesh.indices.is_empty() {
-            painter.add(egui::Shape::mesh(outline_mesh));
+
+        if needs_outline && !scratch.cpu_outline_mesh.indices.is_empty() {
+            painter.add(egui::Shape::mesh(Arc::clone(&scratch.cpu_outline_mesh)));
         }
-        painter.add(egui::Shape::mesh(render_mesh));
+        painter.add(egui::Shape::mesh(Arc::clone(&scratch.cpu_render_mesh)));
     }
 
     painter.text(
@@ -1919,6 +1942,26 @@ fn apply_component_pick(selected_component: &mut Option<Uuid>, best_hit: Option<
     // A click in empty viewport space clears the previous selection, matching
     // the behavior expected from a CAD viewport rather than leaving stale focus.
     *selected_component = best_hit.map(|(_, component_id)| component_id);
+}
+
+fn prepare_retained_cpu_mesh(
+    mesh: &mut egui::epaint::Mesh,
+    expected_triangle_count: usize,
+) {
+    mesh.clear();
+    let expected_vertices = expected_triangle_count.saturating_mul(3);
+    let expected_indices = expected_vertices;
+    // Drop excessive high-water allocations after switching from Detailed to
+    // Fast quality or disabling a large outline pass.
+    let vertex_capacity_limit = expected_vertices.saturating_mul(2).saturating_add(4096);
+    let index_capacity_limit = expected_indices.saturating_mul(2).saturating_add(4096);
+    if mesh.vertices.capacity() > vertex_capacity_limit {
+        mesh.vertices.shrink_to(expected_vertices);
+    }
+    if mesh.indices.capacity() > index_capacity_limit {
+        mesh.indices.shrink_to(expected_indices);
+    }
+    mesh.reserve_triangles(expected_triangle_count);
 }
 
 fn append_projected_line_quad(
