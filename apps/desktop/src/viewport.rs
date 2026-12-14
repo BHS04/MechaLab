@@ -2623,6 +2623,11 @@ fn workplane_grid_depth_range(
     pixels_per_unit: f32,
     basis: CameraBasis,
 ) -> Option<(f64, f64)> {
+    if frame.n.iter().any(|coordinate| !coordinate.is_finite())
+        || (dot(frame.n, frame.n) - 1.0).abs() > 1.0e-6
+    {
+        return None;
+    }
     let (step, count) = workplane_grid_parameters(rect, pixels_per_unit)?;
     let half = step * f64::from(count);
     let corners = [
