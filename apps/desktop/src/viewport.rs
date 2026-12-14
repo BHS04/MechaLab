@@ -3318,6 +3318,7 @@ mod tests {
             },
             triangle_stride: 1,
         });
+        scratch.visible_asset_ids.push(component_id);
 
         let capacities = (
             scratch.projected_triangles.capacity(),
@@ -3332,6 +3333,7 @@ mod tests {
             scratch.cpu_render_mesh.indices.capacity(),
             scratch.cpu_render_targets.capacity(),
             scratch.cpu_pick_targets.capacity(),
+            scratch.visible_asset_ids.capacity(),
         );
 
         scratch.clear_for_frame();
@@ -3344,6 +3346,7 @@ mod tests {
         assert!(scratch.asset_indices.is_empty());
         assert!(scratch.cpu_render_targets.is_empty());
         assert!(scratch.cpu_pick_targets.is_empty());
+        assert!(scratch.visible_asset_ids.is_empty());
         assert!(scratch.cpu_outline_mesh.vertices.is_empty());
         assert!(scratch.cpu_outline_mesh.indices.is_empty());
         assert!(scratch.cpu_render_mesh.vertices.is_empty());
@@ -3360,6 +3363,7 @@ mod tests {
         assert!(scratch.cpu_render_mesh.indices.capacity() >= capacities.9);
         assert!(scratch.cpu_render_targets.capacity() >= capacities.10);
         assert!(scratch.cpu_pick_targets.capacity() >= capacities.11);
+        assert!(scratch.visible_asset_ids.capacity() >= capacities.12);
     }
 
     #[test]
