@@ -2922,7 +2922,7 @@ impl MechaLabApp {
             .and_then(|component| component.geometry_asset_id);
         if let Some(selected_asset_id) = selected_asset_id {
             self.viewport_required_asset_indices
-                .sort_by_key(|&index| {
+                .sort_unstable_by_key(|&index| {
                     document
                         .geometry_assets
                         .get(index)
