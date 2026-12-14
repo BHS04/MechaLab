@@ -222,6 +222,7 @@ impl TriangleBvh {
                 triangle_order.select_nth_unstable_by(midpoint, |left, right| {
                     triangle_centroid(&triangles[*left as usize], axis)
                         .total_cmp(&triangle_centroid(&triangles[*right as usize], axis))
+                        .then_with(|| left.cmp(right))
                 });
                 let (left, right) = triangle_order.split_at_mut(midpoint);
                 node.left_child = build_node(triangles, left, first_triangle, nodes);
@@ -317,7 +318,9 @@ impl TriangleBvh {
                     else {
                         continue;
                     };
-                    if !(triangle_index as usize).is_multiple_of(triangle_stride) {
+                    // LOD is sampled in the BVH's spatially grouped order,
+                    // which is the same sequence used by the CPU painter.
+                    if !(order_index as usize).is_multiple_of(triangle_stride) {
                         continue;
                     }
                     let Some(triangle) = triangles.get(triangle_index as usize) else {
@@ -1547,7 +1550,10 @@ fn draw_internal(
             }
 
             let mut rendered_triangle_count = 0usize;
-            for triangle in mesh.triangles.iter().step_by(stride) {
+            for &triangle_index in mesh.bvh.triangle_order.iter().step_by(stride) {
+                let Some(triangle) = mesh.triangles.get(triangle_index as usize) else {
+                    continue;
+                };
                 let Some(points) = target.world_transform.transform_triangle(triangle.points)
                 else {
                     continue;
@@ -3514,7 +3520,11 @@ mod tests {
             for sample in 0..(FRAME_WARMUP_SAMPLES + FRAME_SAMPLES) {
                 projected.clear();
                 let started = Instant::now();
-                for triangle in mesh.triangles.iter().step_by(stride) {
+                for &triangle_index in mesh.bvh.triangle_order.iter().step_by(stride) {
+                    let triangle = mesh
+                        .triangles
+                        .get(triangle_index as usize)
+                        .expect("BVH order references a decoded display triangle");
                     let Some(points) = identity.transform_triangle(triangle.points) else {
                         panic!("identity transform should preserve finite benchmark geometry");
                     };
@@ -3573,7 +3583,13 @@ mod tests {
             for batch in 0..(PICK_WARMUP_BATCHES + PICK_BATCHES) {
                 let started = Instant::now();
                 for ray_index in 0..RAYS_PER_BATCH {
-                    let triangle_index = (ray_index % selectable_triangles) * stride;
+                    let order_index = (ray_index % selectable_triangles) * stride;
+                    let triangle_index = *mesh
+                        .bvh
+                        .triangle_order
+                        .get(order_index)
+                        .expect("sample order should reference a display triangle")
+                        as usize;
                     let tile_index = triangle_index / 2;
                     let local_point = if triangle_index.is_multiple_of(2) {
                         [0.75, 0.25]
@@ -4172,11 +4188,60 @@ mod tests {
         ];
         let bvh = TriangleBvh::build(&triangles);
 
-        // The CPU painter submits source display triangles 0 and 2 at stride 2.
+        // The CPU painter and picker both sample every second entry in
+        // the exact same spatial BVH order.
+        let sampled_indices: Vec<_> = bvh
+            .triangle_order
+            .iter()
+            .step_by(2)
+            .map(|index| *index as usize)
+            .collect();
+        let expected_depth = sampled_indices
+            .iter()
+            .map(|index| f64::from(triangles[*index].points[0][2]))
+            .max_by(f64::total_cmp)
+            .expect("at least one sampled triangle");
+
         let depth = bvh
             .intersect_ray(&triangles, [0.2, 0.2, 0.0], [0.0, 0.0, 1.0], 2)
             .expect("ray should hit a displayed triangle");
-        assert!((depth - 5.0).abs() < 1.0e-9);
+        assert!((depth - expected_depth).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn cpu_lod_spatial_bvh_sampling_preserves_distributed_quadrants() {
+        let mut triangles = Vec::with_capacity(256);
+        for (quadrant_x, quadrant_y) in [(0.0_f32, 0.0_f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            for local_y in 0..8 {
+                for local_x in 0..8 {
+                    let x = quadrant_x * 100.0 + local_x as f32;
+                    let y = quadrant_y * 100.0 + local_y as f32;
+                    triangles.push(ViewportTriangle {
+                        points: [
+                            [x, y, 0.0],
+                            [x + 0.5, y, 0.0],
+                            [x, y + 0.5, 0.0],
+                        ],
+                        base_color: Color32::WHITE,
+                    });
+                }
+            }
+        }
+
+        let bvh = TriangleBvh::build(&triangles);
+        let stride = 16;
+        let mut quadrant_counts = [0usize; 4];
+        for &triangle_index in bvh.triangle_order.iter().step_by(stride) {
+            let triangle = &triangles[triangle_index as usize];
+            let x = triangle.points[0][0];
+            let y = triangle.points[0][1];
+            let quadrant = usize::from(x >= 100.0) + usize::from(y >= 100.0) * 2;
+            quadrant_counts[quadrant] += 1;
+        }
+
+        assert_eq!(quadrant_counts.iter().sum::<usize>(), 16);
+        assert!(quadrant_counts.iter().all(|count| *count > 0));
+        assert!(quadrant_counts.iter().all(|count| *count == 4));
     }
 
     #[test]
