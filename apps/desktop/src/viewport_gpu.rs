@@ -153,7 +153,7 @@ pub struct ViewportDrawData {
     pub instances: Vec<GpuMeshInstance>,
     /// Column-major view-projection matrix.
     pub view_projection: [[f32; 4]; 4],
-    /// Definition-independent XY ground grid as position/normal/sRGBA line vertices.
+    /// Definition-independent active workplane grid and reference axes as position/normal/sRGBA line vertices.
     pub grid_vertex_bytes: Vec<u8>,
     pub grid_vertex_count: u32,
     /// Set only for a click; never causes per-frame readback.
@@ -429,7 +429,7 @@ impl GpuViewportResources {
             multiview_mask: None,
             cache: None,
         });
-        // The ground grid uses the same camera/mesh shader and the scene's depth
+        // The active workplane uses the same camera/mesh shader and the scene's depth
         // attachment, but it never writes depth. Foreground geometry therefore
         // occludes grid lines instead of being painted over by an egui overlay.
         let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -516,19 +516,19 @@ impl GpuViewportResources {
         });
 
         let grid_vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("mechalab-viewport-ground-grid-vertices"),
+            label: Some("mechalab-viewport-workplane-line-vertices"),
             size: (MAX_GPU_GRID_VERTICES * VERTEX_STRIDE as usize) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let grid_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("mechalab-viewport-ground-grid-uniforms"),
+            label: Some("mechalab-viewport-workplane-line-uniforms"),
             size: INSTANCE_UNIFORM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let grid_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("mechalab-viewport-ground-grid-uniform-bind-group"),
+            label: Some("mechalab-viewport-workplane-line-uniform-bind-group"),
             layout: &mesh_uniform_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -1152,7 +1152,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 );
 
                 let mut grid_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("mechalab-viewport-depth-aware-ground-grid-pass"),
+                    label: Some("mechalab-viewport-depth-aware-workplane-pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &resources.color_view,
                         depth_slice: None,
