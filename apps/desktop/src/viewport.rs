@@ -2887,6 +2887,25 @@ mod tests {
             color: Color32::WHITE,
         });
 
+        let outline_mesh = Arc::make_mut(&mut scratch.cpu_outline_mesh);
+        outline_mesh.vertices.reserve(48);
+        outline_mesh.indices.reserve(72);
+        outline_mesh.vertices.push(egui::epaint::Vertex {
+            pos: egui::Pos2::ZERO,
+            uv: egui::epaint::WHITE_UV,
+            color: Color32::WHITE,
+        });
+        outline_mesh.indices.extend_from_slice(&[0, 0, 0]);
+        let render_mesh = Arc::make_mut(&mut scratch.cpu_render_mesh);
+        render_mesh.vertices.reserve(96);
+        render_mesh.indices.reserve(96);
+        render_mesh.vertices.push(egui::epaint::Vertex {
+            pos: egui::Pos2::ZERO,
+            uv: egui::epaint::WHITE_UV,
+            color: Color32::WHITE,
+        });
+        render_mesh.indices.extend_from_slice(&[0, 0, 0]);
+
         let component_id = Uuid::new_v4();
         let transform = local_component_world_transform(&Transform::identity())
             .expect("identity transform is valid");
@@ -2903,6 +2922,10 @@ mod tests {
             scratch.transform_states.capacity(),
             scratch.transform_path.capacity(),
             scratch.transform_root_ids.capacity(),
+            scratch.cpu_outline_mesh.vertices.capacity(),
+            scratch.cpu_outline_mesh.indices.capacity(),
+            scratch.cpu_render_mesh.vertices.capacity(),
+            scratch.cpu_render_mesh.indices.capacity(),
         );
 
         scratch.clear_for_frame();
@@ -2912,11 +2935,19 @@ mod tests {
         assert!(scratch.transform_states.is_empty());
         assert!(scratch.transform_path.is_empty());
         assert!(scratch.transform_root_ids.is_empty());
+        assert!(scratch.cpu_outline_mesh.vertices.is_empty());
+        assert!(scratch.cpu_outline_mesh.indices.is_empty());
+        assert!(scratch.cpu_render_mesh.vertices.is_empty());
+        assert!(scratch.cpu_render_mesh.indices.is_empty());
         assert!(scratch.projected_triangles.capacity() >= capacities.0);
         assert!(scratch.world_transform_cache.capacity() >= capacities.1);
         assert!(scratch.transform_states.capacity() >= capacities.2);
         assert!(scratch.transform_path.capacity() >= capacities.3);
         assert!(scratch.transform_root_ids.capacity() >= capacities.4);
+        assert!(scratch.cpu_outline_mesh.vertices.capacity() >= capacities.5);
+        assert!(scratch.cpu_outline_mesh.indices.capacity() >= capacities.6);
+        assert!(scratch.cpu_render_mesh.vertices.capacity() >= capacities.7);
+        assert!(scratch.cpu_render_mesh.indices.capacity() >= capacities.8);
     }
 
     #[test]
