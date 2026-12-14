@@ -20,6 +20,12 @@ const MAX_VIEWPORT_INDICES: usize = 60_000_000;
 pub const MAX_VIEWPORT_TRIANGLES_PER_ASSET: usize = 100_000;
 pub const MAX_VIEWPORT_CACHED_TRIANGLES: usize = 1_000_000;
 pub const MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME: usize = 50_000;
+
+pub fn viewport_mesh_decode_budget(cached_triangles: usize, reserved_triangles: usize) -> usize {
+    MAX_VIEWPORT_CACHED_TRIANGLES
+        .saturating_sub(cached_triangles.saturating_add(reserved_triangles))
+        .min(MAX_VIEWPORT_TRIANGLES_PER_ASSET)
+}
 const MAX_VIEWPORT_TRIANGLES_PER_FRAME: usize = crate::viewport_gpu::MAX_GPU_VIEWPORT_TRIANGLES;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -2378,6 +2384,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(1.0, 1), (2.0, 0), (2.0, 1), (2.0, 2)],
         );
+    }
+
+    #[test]
+    fn viewport_mesh_decode_budget_accounts_for_in_flight_reservations() {
+        assert_eq!(viewport_mesh_decode_budget(0, 0), MAX_VIEWPORT_TRIANGLES_PER_ASSET);
+        assert_eq!(viewport_mesh_decode_budget(400_000, 200_000), 100_000);
+        assert_eq!(viewport_mesh_decode_budget(400_000, 550_000), 50_000);
+        assert_eq!(viewport_mesh_decode_budget(800_000, 200_000), 0);
+        assert_eq!(viewport_mesh_decode_budget(usize::MAX, 0), 0);
     }
 
     #[test]
