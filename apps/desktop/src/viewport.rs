@@ -4200,6 +4200,73 @@ mod tests {
     }
 
     #[test]
+    fn screen_pick_broadphase_contains_nested_transformed_mesh_bounds() {
+        let parent_angle = 0.37_f64;
+        let child_angle = -0.51_f64;
+        let parent = Component::assembly(
+            "Bounds parent",
+            Transform {
+                position_m: [1.0, -2.0, 0.5],
+                rotation_xyzw: [0.0, 0.0, parent_angle.sin(), parent_angle.cos()],
+                scale: [2.0, 0.75, 1.4],
+            },
+        );
+        let child = Component {
+            parent_component_id: Some(parent.id),
+            transform: Transform {
+                position_m: [-0.4, 0.8, 1.2],
+                rotation_xyzw: [child_angle.sin(), 0.0, 0.0, child_angle.cos()],
+                scale: [0.6, 1.3, 0.9],
+            },
+            ..Component::placeholder("Bounds child")
+        };
+        let components = HashMap::from([(parent.id, &parent), (child.id, &child)]);
+        let world_transform =
+            component_world_transform(&child, &components).expect("valid nested transform");
+        let mesh = ViewportMesh {
+            source_sha256: "a".repeat(64),
+            face_appearance_sha256: "b".repeat(64),
+            triangles: Vec::new(),
+            bvh: TriangleBvh::default(),
+            source_triangle_count: 0,
+            display_lod_stride: 1,
+            local_bounds_min: [-1.0, -0.5, -0.25],
+            local_bounds_max: [1.0, 0.5, 0.75],
+        };
+        let basis = camera_basis(&ViewportCamera::default());
+        let bounds = component_camera_bounds(&mesh, world_transform, basis)
+            .expect("finite transformed mesh bounds");
+        let center = [0.25, -0.5];
+        let pixels_per_unit = 73.0;
+        let screen_center = egui::pos2(260.0, 180.0);
+
+        for x in [mesh.local_bounds_min[0], 0.0, mesh.local_bounds_max[0]] {
+            for y in [mesh.local_bounds_min[1], 0.0, mesh.local_bounds_max[1]] {
+                for z in [mesh.local_bounds_min[2], 0.0, mesh.local_bounds_max[2]] {
+                    let world = world_transform
+                        .transform_point([x, y, z])
+                        .expect("finite transformed sample");
+                    let view = project_camera_point(world, basis);
+                    let pointer = egui::pos2(
+                        screen_center.x + (view[0] - center[0]) as f32 * pixels_per_unit,
+                        screen_center.y - (view[1] - center[1]) as f32 * pixels_per_unit,
+                    );
+                    assert!(
+                        camera_bounds_contains_pointer(
+                            bounds,
+                            center,
+                            pixels_per_unit,
+                            screen_center,
+                            pointer,
+                        ),
+                        "projected local point [{x}, {y}, {z}] should remain inside its world AABB",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn component_camera_bounds_transforms_cached_local_aabb_corners() {
         let parent = Component::assembly(
             "Scaled parent",
