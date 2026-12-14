@@ -2930,6 +2930,19 @@ impl MechaLabApp {
                 });
         }
 
+        // Calculate cache occupancy once. Update these totals as new decode
+        // reservations are scheduled instead of rescanning every mesh per asset.
+        let mut cached_triangles: usize = self
+            .viewport_mesh_cache
+            .values()
+            .map(|mesh| mesh.triangle_count())
+            .fold(0usize, usize::saturating_add);
+        let mut reserved_triangles: usize = self
+            .viewport_mesh_reserved_triangles
+            .values()
+            .copied()
+            .fold(0usize, usize::saturating_add);
+
         for asset_index in self.viewport_required_asset_indices.iter().copied() {
             let Some(asset) = document.geometry_assets.get(asset_index) else {
                 continue;
@@ -2941,36 +2954,30 @@ impl MechaLabApp {
             {
                 continue;
             }
-            if self
-                .viewport_mesh_cache
-                .get(&asset.id)
-                .is_some_and(|mesh| mesh.source_sha256 != asset.mesh_sha256)
-            {
-                self.viewport_mesh_cache.remove(&asset.id);
+            if let Some(stale_mesh) = self.viewport_mesh_cache.remove(&asset.id) {
+                cached_triangles =
+                    cached_triangles.saturating_sub(stale_mesh.triangle_count());
             }
-            if self
-                .viewport_mesh_requested
-                .get(&asset.id)
-                .is_some_and(|digest| digest == &asset.mesh_sha256)
-            {
-                continue;
+            if let Some(requested_digest) = self.viewport_mesh_requested.get(&asset.id) {
+                if requested_digest == &asset.mesh_sha256
+                    || self.viewport_mesh_inflight.contains(&asset.id)
+                {
+                    // Keep an older in-flight digest and its reservation until
+                    // that worker returns; never launch overlapping decoders
+                    // for the same logical asset ID.
+                    continue;
+                }
             }
             self.viewport_mesh_requested.remove(&asset.id);
-            self.viewport_mesh_reserved_triangles.remove(&asset.id);
+            if let Some(stale_reservation) =
+                self.viewport_mesh_reserved_triangles.remove(&asset.id)
+            {
+                reserved_triangles = reserved_triangles.saturating_sub(stale_reservation);
+            }
             if self.viewport_mesh_inflight.len() >= MAX_CONCURRENT_VIEWPORT_MESH_DECODERS {
                 continue;
             }
 
-            let cached_triangles: usize = self
-                .viewport_mesh_cache
-                .values()
-                .map(|mesh| mesh.triangle_count())
-                .sum();
-            let reserved_triangles: usize = self
-                .viewport_mesh_reserved_triangles
-                .values()
-                .copied()
-                .sum();
             let budget =
                 viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
             if budget == 0 {
@@ -2991,6 +2998,7 @@ impl MechaLabApp {
                     .insert(asset_id, requested_mesh_sha256.clone());
                 self.viewport_mesh_reserved_triangles
                     .insert(asset_id, budget);
+                reserved_triangles = reserved_triangles.saturating_add(budget);
                 self.viewport_mesh_inflight.insert(asset_id);
                 let task_tx = self.task_tx.clone();
                 let spawn_result = thread::Builder::new()
@@ -3006,6 +3014,7 @@ impl MechaLabApp {
                 if let Err(error) = spawn_result {
                     self.viewport_mesh_requested.remove(&asset_id);
                     self.viewport_mesh_reserved_triangles.remove(&asset_id);
+                    reserved_triangles = reserved_triangles.saturating_sub(budget);
                     self.viewport_mesh_inflight.remove(&asset_id);
                     self.status = format!("Could not start viewport mesh decoder: {error}");
                 }
@@ -3021,6 +3030,7 @@ impl MechaLabApp {
                 .insert(asset_id, requested_mesh_sha256.clone());
             self.viewport_mesh_reserved_triangles
                 .insert(asset_id, budget);
+            reserved_triangles = reserved_triangles.saturating_add(budget);
             self.viewport_mesh_inflight.insert(asset_id);
             let task_tx = self.task_tx.clone();
             let spawn_result = thread::Builder::new()
@@ -3040,6 +3050,7 @@ impl MechaLabApp {
             if let Err(error) = spawn_result {
                 self.viewport_mesh_requested.remove(&asset_id);
                 self.viewport_mesh_reserved_triangles.remove(&asset_id);
+                reserved_triangles = reserved_triangles.saturating_sub(budget);
                 self.viewport_mesh_inflight.remove(&asset_id);
                 self.status = format!("Could not start viewport mesh loader: {error}");
             }
