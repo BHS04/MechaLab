@@ -2388,7 +2388,10 @@ mod tests {
 
     #[test]
     fn viewport_mesh_decode_budget_accounts_for_in_flight_reservations() {
-        assert_eq!(viewport_mesh_decode_budget(0, 0), MAX_VIEWPORT_TRIANGLES_PER_ASSET);
+        assert_eq!(
+            viewport_mesh_decode_budget(0, 0),
+            MAX_VIEWPORT_TRIANGLES_PER_ASSET
+        );
         assert_eq!(viewport_mesh_decode_budget(400_000, 200_000), 100_000);
         assert_eq!(viewport_mesh_decode_budget(400_000, 550_000), 50_000);
         assert_eq!(viewport_mesh_decode_budget(800_000, 200_000), 0);
