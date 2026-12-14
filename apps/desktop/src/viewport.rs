@@ -2582,10 +2582,8 @@ impl ComponentWorldTransformCache {
     }
 
     fn insert(&mut self, component_id: Uuid, transform: ComponentWorldTransform) {
-        self.entries.insert(
-            component_id,
-            WorldTransformCacheEntry::Resolved(transform),
-        );
+        self.entries
+            .insert(component_id, WorldTransformCacheEntry::Resolved(transform));
     }
 
     fn len(&self) -> usize {
@@ -3173,7 +3171,9 @@ mod tests {
         let component_id = Uuid::new_v4();
         let transform = local_component_world_transform(&Transform::identity())
             .expect("identity transform is valid");
-        scratch.world_transform_cache.insert(component_id, transform);
+        scratch
+            .world_transform_cache
+            .insert(component_id, transform);
         scratch.transform_path.push(component_id);
         scratch.transform_root_ids.insert(component_id);
         scratch.component_indices.insert(component_id, 0);
