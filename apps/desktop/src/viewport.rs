@@ -5,8 +5,7 @@ use std::{
 
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
 use mecha_domain::{
-    AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument,
-    ReferenceFrame, Transform,
+    AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Transform,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -2177,12 +2176,13 @@ fn build_reference_frame_axes(
             .min(MAX_REFERENCE_FRAME_MARKERS)
             .saturating_mul(3),
     );
+    let mut marker_count = 0usize;
 
-    for frame in project
-        .reference_frames
-        .iter()
-        .take(MAX_REFERENCE_FRAME_MARKERS)
-    {
+    for frame in &project.reference_frames {
+        if marker_count >= MAX_REFERENCE_FRAME_MARKERS {
+            break;
+        }
+        let previous_axis_count = axes.len();
         let Some(component_id) = body_component_ids.get(&frame.body_id).copied() else {
             continue;
         };
@@ -2215,6 +2215,9 @@ fn build_reference_frame_axes(
                 end,
                 color,
             });
+        }
+        if axes.len() > previous_axis_count {
+            marker_count += 1;
         }
     }
 
@@ -2543,6 +2546,8 @@ fn normalize(vector: [f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests {
+    use mecha_domain::ReferenceFrame;
+
     use super::*;
 
     #[test]
