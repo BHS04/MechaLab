@@ -40,6 +40,12 @@ pub(crate) fn least_recently_visible_asset(
         })
 }
 
+pub fn viewport_mesh_target_triangle_budget(source_index_count: u64) -> usize {
+    usize::try_from(source_index_count / 3)
+        .unwrap_or(MAX_VIEWPORT_TRIANGLES_PER_ASSET)
+        .min(MAX_VIEWPORT_TRIANGLES_PER_ASSET)
+}
+
 pub fn viewport_mesh_decode_budget(cached_triangles: usize, reserved_triangles: usize) -> usize {
     MAX_VIEWPORT_CACHED_TRIANGLES
         .saturating_sub(cached_triangles.saturating_add(reserved_triangles))
@@ -3479,6 +3485,13 @@ mod tests {
         assert_eq!(remaining_budget, 0);
         assert_eq!(cpu_triangle_budget_share(0, 1), None);
         assert_eq!(cpu_triangle_budget_share(1, 0), None);
+    }
+
+    #[test]
+    fn viewport_mesh_target_budget_uses_source_triangle_count_and_per_asset_cap() {
+        assert_eq!(viewport_mesh_target_triangle_budget(3), 1);
+        assert_eq!(viewport_mesh_target_triangle_budget(300_000), 100_000);
+        assert_eq!(viewport_mesh_target_triangle_budget(3_000_000), 100_000);
     }
 
     #[test]
