@@ -3220,9 +3220,7 @@ mod tests {
         );
         println!(
             "BVH build ({} runs): median={:.3} ms p95={:.3} ms",
-            BUILD_SAMPLES,
-            build_median_ms,
-            build_p95_ms,
+            BUILD_SAMPLES, build_median_ms, build_p95_ms,
         );
 
         let camera = ViewportCamera::default();
@@ -3324,18 +3322,12 @@ mod tests {
                     ];
                     let depth = mesh
                         .bvh
-                        .intersect_ray(
-                            &mesh.triangles,
-                            ray_origin,
-                            [0.0, 0.0, 1.0],
-                            stride,
-                        )
+                        .intersect_ray(&mesh.triangles, ray_origin, [0.0, 0.0, 1.0], stride)
                         .expect("benchmark ray should hit its selected display triangle");
                     black_box(depth);
                 }
-                pick_samples.push(
-                    started.elapsed().as_secs_f64() * 1_000.0 / RAYS_PER_BATCH as f64,
-                );
+                pick_samples
+                    .push(started.elapsed().as_secs_f64() * 1_000.0 / RAYS_PER_BATCH as f64);
             }
             let (pick_median_ms, pick_p95_ms) = summarize(&mut pick_samples);
             println!(
