@@ -1587,7 +1587,9 @@ impl MechaLabApp {
                         .is_some_and(|digest| digest == &requested_mesh_sha256);
                     let reserved_budget = if request_is_current {
                         self.viewport_mesh_requested.remove(&asset_id);
-                        self.viewport_mesh_reserved_triangles.remove(&asset_id).unwrap_or(0)
+                        self.viewport_mesh_reserved_triangles
+                            .remove(&asset_id)
+                            .unwrap_or(0)
                     } else {
                         0
                     };
@@ -1641,7 +1643,8 @@ impl MechaLabApp {
                             if request_is_current {
                                 self.viewport_mesh_requested
                                     .insert(asset_id, requested_mesh_sha256);
-                                self.status = format!("Viewport geometry load/decode failed: {error}");
+                                self.status =
+                                    format!("Viewport geometry load/decode failed: {error}");
                             }
                         }
                     }
@@ -2958,13 +2961,13 @@ impl MechaLabApp {
                 let asset_for_worker = asset.clone();
                 self.viewport_mesh_requested
                     .insert(asset_id, requested_mesh_sha256.clone());
-                self.viewport_mesh_reserved_triangles.insert(asset_id, budget);
+                self.viewport_mesh_reserved_triangles
+                    .insert(asset_id, budget);
                 let task_tx = self.task_tx.clone();
                 let spawn_result = thread::Builder::new()
                     .name("mechalab-viewport-staged-mesh-decode".to_owned())
                     .spawn(move || {
-                        let result =
-                            decode_viewport_mesh_asset(asset_for_worker, object, budget);
+                        let result = decode_viewport_mesh_asset(asset_for_worker, object, budget);
                         let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
                             asset_id,
                             requested_mesh_sha256,
@@ -2974,8 +2977,7 @@ impl MechaLabApp {
                 if let Err(error) = spawn_result {
                     self.viewport_mesh_requested.remove(&asset_id);
                     self.viewport_mesh_reserved_triangles.remove(&asset_id);
-                    self.status =
-                        format!("Could not start viewport mesh decoder: {error}");
+                    self.status = format!("Could not start viewport mesh decoder: {error}");
                 }
                 continue;
             }
@@ -2987,7 +2989,8 @@ impl MechaLabApp {
             let requested_mesh_sha256 = asset.mesh_sha256.clone();
             self.viewport_mesh_requested
                 .insert(asset_id, requested_mesh_sha256.clone());
-            self.viewport_mesh_reserved_triangles.insert(asset_id, budget);
+            self.viewport_mesh_reserved_triangles
+                .insert(asset_id, budget);
             let task_tx = self.task_tx.clone();
             let spawn_result = thread::Builder::new()
                 .name("mechalab-viewport-mesh-load-decode".to_owned())
