@@ -2624,6 +2624,25 @@ fn workplane_grid_parameters(rect: egui::Rect, pixels_per_unit: f32) -> Option<(
     Some((step, line_count))
 }
 
+fn workplane_grid_line_colors(index: i32) -> (Color32, Color32) {
+    let major_color = if index % 5 == 0 {
+        Color32::from_gray(52)
+    } else {
+        Color32::from_gray(35)
+    };
+    let v_axis_color = if index == 0 {
+        Color32::from_rgb(76, 145, 92)
+    } else {
+        major_color
+    };
+    let u_axis_color = if index == 0 {
+        Color32::from_rgb(166, 76, 76)
+    } else {
+        major_color
+    };
+    (v_axis_color, u_axis_color)
+}
+
 fn workplane_grid_depth_range(
     frame: WorkplaneFrame,
     rect: egui::Rect,
@@ -2678,23 +2697,9 @@ fn gpu_grid_vertex_data(
     }
     for index in -line_count..=line_count {
         let coordinate = f64::from(index) * step;
-        let major_color = if index % 5 == 0 {
-            Color32::from_gray(52)
-        } else {
-            Color32::from_gray(35)
-        };
         // The constant-u line through the origin is the positive-v axis;
         // the constant-v line through the origin is the positive-u axis.
-        let v_axis_color = if index == 0 {
-            Color32::from_rgb(76, 145, 92)
-        } else {
-            major_color
-        };
-        let u_axis_color = if index == 0 {
-            Color32::from_rgb(166, 76, 76)
-        } else {
-            major_color
-        };
+        let (v_axis_color, u_axis_color) = workplane_grid_line_colors(index);
         let _ = append_gpu_line_vertex(
             &mut bytes,
             frame.point(coordinate, -half),
@@ -2746,21 +2751,7 @@ fn draw_grid(
     let half = step * f64::from(line_count);
     for index in -line_count..=line_count {
         let coordinate = f64::from(index) * step;
-        let major_color = if index % 5 == 0 {
-            Color32::from_gray(52)
-        } else {
-            stroke.color
-        };
-        let v_axis_color = if index == 0 {
-            Color32::from_rgb(76, 145, 92)
-        } else {
-            major_color
-        };
-        let u_axis_color = if index == 0 {
-            Color32::from_rgb(166, 76, 76)
-        } else {
-            major_color
-        };
+        let (v_axis_color, u_axis_color) = workplane_grid_line_colors(index);
         painter.line_segment(
             [grid_point(coordinate, -half), grid_point(coordinate, half)],
             Stroke::new(1.25, v_axis_color),
@@ -4040,6 +4031,21 @@ mod tests {
         assert!((read(8) - 5.0).abs() < 1.0e-6);
         assert!(read(0).is_finite() && read(4).is_finite());
         assert!((read(0) - 3.0).abs() > 1.0e-3 || (read(4) - 4.0).abs() > 1.0e-3);
+    }
+
+    #[test]
+    fn workplane_grid_colors_distinguish_origin_axes_and_major_intervals() {
+        let (v_axis, u_axis) = workplane_grid_line_colors(0);
+        assert_eq!(v_axis, Color32::from_rgb(76, 145, 92));
+        assert_eq!(u_axis, Color32::from_rgb(166, 76, 76));
+
+        let (minor_v, minor_u) = workplane_grid_line_colors(1);
+        assert_eq!(minor_v, Color32::from_gray(35));
+        assert_eq!(minor_u, Color32::from_gray(35));
+
+        let (major_v, major_u) = workplane_grid_line_colors(5);
+        assert_eq!(major_v, Color32::from_gray(52));
+        assert_eq!(major_u, Color32::from_gray(52));
     }
 
     #[test]
