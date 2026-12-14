@@ -69,7 +69,9 @@ impl TriangleBvh {
         }
 
         fn triangle_centroid(triangle: &ViewportTriangle, axis: usize) -> f32 {
-            (triangle.points[0][axis] + triangle.points[1][axis] + triangle.points[2][axis]) / 3.0
+            triangle.points[0][axis] / 3.0
+                + triangle.points[1][axis] / 3.0
+                + triangle.points[2][axis] / 3.0
         }
 
         fn build_node(
@@ -362,6 +364,7 @@ impl ViewportMesh {
         if triangle_budget == 0 {
             return Err("viewport triangle budget is zero".to_owned());
         }
+        let triangle_budget = triangle_budget.min(MAX_VIEWPORT_TRIANGLES_PER_ASSET);
         if bytes.len() as u64 != asset.mesh_byte_length {
             return Err(format!(
                 "mesh {} has {} bytes; manifest expects {}",
