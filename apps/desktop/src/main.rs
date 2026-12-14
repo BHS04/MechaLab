@@ -59,6 +59,18 @@ fn discard_import_journal(journal: &Option<(PathBuf, Uuid)>) {
     }
 }
 
+fn decode_viewport_mesh_asset(
+    asset: GeometryAsset,
+    object: AssetObject,
+    triangle_budget: usize,
+) -> Result<(GeometryAsset, viewport::ViewportMesh), String> {
+    if object.sha256 != asset.mesh_sha256 {
+        return Err("viewport mesh object digest does not match its manifest asset".to_owned());
+    }
+    let mesh = viewport::ViewportMesh::decode_with_budget(&asset, &object.bytes, triangle_budget)?;
+    Ok((asset, mesh))
+}
+
 enum ProjectTaskResult {
     OpenPathSelected(Option<PathBuf>),
     SavePathSelected(Result<Option<(PathBuf, ManifestExpectation)>, String>),
@@ -2860,6 +2872,8 @@ impl MechaLabApp {
             .retain(|asset_id, _| referenced_asset_ids.contains(asset_id));
         self.viewport_mesh_requested
             .retain(|asset_id, _| referenced_asset_ids.contains(asset_id));
+        self.viewport_mesh_reserved_triangles
+            .retain(|asset_id, _| referenced_asset_ids.contains(asset_id));
 
         let mut required_assets: Vec<GeometryAsset> = document
             .components
@@ -2910,15 +2924,20 @@ impl MechaLabApp {
                 continue;
             }
             self.viewport_mesh_requested.remove(&asset.id);
+            self.viewport_mesh_reserved_triangles.remove(&asset.id);
 
             let cached_triangles: usize = self
                 .viewport_mesh_cache
                 .values()
                 .map(|mesh| mesh.triangle_count())
                 .sum();
-            let budget = viewport::MAX_VIEWPORT_CACHED_TRIANGLES
-                .saturating_sub(cached_triangles)
-                .min(viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET);
+            let reserved_triangles: usize = self
+                .viewport_mesh_reserved_triangles
+                .values()
+                .copied()
+                .sum();
+            let budget =
+                viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
             if budget == 0 {
                 self.status = "Viewport preview cache is full; remaining geometry stays available in the project and is not loaded into memory.".to_owned();
                 continue;
@@ -2928,22 +2947,31 @@ impl MechaLabApp {
                 .staged_asset_objects
                 .iter()
                 .find(|object| object.sha256 == asset.mesh_sha256)
+                .cloned()
             {
-                let decoded = if budget == viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET {
-                    viewport::ViewportMesh::decode(&asset, &object.bytes)
-                } else {
-                    viewport::ViewportMesh::decode_with_budget(&asset, &object.bytes, budget)
-                };
-                match decoded {
-                    Ok(mesh) => {
-                        self.viewport_mesh_cache.insert(asset.id, mesh);
-                    }
-                    Err(error) => {
-                        self.viewport_mesh_requested
-                            .insert(asset.id, asset.mesh_sha256.clone());
-                        self.status =
-                            format!("Viewport could not decode geometry {}: {error}", asset.name);
-                    }
+                let asset_id = asset.id;
+                let requested_mesh_sha256 = asset.mesh_sha256.clone();
+                let asset_for_worker = asset.clone();
+                self.viewport_mesh_requested
+                    .insert(asset_id, requested_mesh_sha256.clone());
+                self.viewport_mesh_reserved_triangles.insert(asset_id, budget);
+                let task_tx = self.task_tx.clone();
+                let spawn_result = thread::Builder::new()
+                    .name("mechalab-viewport-staged-mesh-decode".to_owned())
+                    .spawn(move || {
+                        let result =
+                            decode_viewport_mesh_asset(asset_for_worker, object, budget);
+                        let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
+                            asset_id,
+                            requested_mesh_sha256,
+                            result,
+                        });
+                    });
+                if let Err(error) = spawn_result {
+                    self.viewport_mesh_requested.remove(&asset_id);
+                    self.viewport_mesh_reserved_triangles.remove(&asset_id);
+                    self.status =
+                        format!("Could not start viewport mesh decoder: {error}");
                 }
                 continue;
             }
@@ -2955,13 +2983,17 @@ impl MechaLabApp {
             let requested_mesh_sha256 = asset.mesh_sha256.clone();
             self.viewport_mesh_requested
                 .insert(asset_id, requested_mesh_sha256.clone());
+            self.viewport_mesh_reserved_triangles.insert(asset_id, budget);
             let task_tx = self.task_tx.clone();
             let spawn_result = thread::Builder::new()
-                .name("mechalab-viewport-mesh-load".to_owned())
+                .name("mechalab-viewport-mesh-load-decode".to_owned())
                 .spawn(move || {
                     let result = mecha_project::load_project_geometry_mesh(&path, asset_id)
-                        .map_err(|error| error.to_string());
-                    let _ = task_tx.send(ProjectTaskResult::GeometryLoaded {
+                        .map_err(|error| error.to_string())
+                        .and_then(|(asset, object)| {
+                            decode_viewport_mesh_asset(asset, object, budget)
+                        });
+                    let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
                         asset_id,
                         requested_mesh_sha256,
                         result,
@@ -2969,6 +3001,7 @@ impl MechaLabApp {
                 });
             if let Err(error) = spawn_result {
                 self.viewport_mesh_requested.remove(&asset_id);
+                self.viewport_mesh_reserved_triangles.remove(&asset_id);
                 self.status = format!("Could not start viewport mesh loader: {error}");
             }
         }
