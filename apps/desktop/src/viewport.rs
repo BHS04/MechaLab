@@ -1974,7 +1974,7 @@ fn draw_internal(
                     &reference_frame_axes,
                 );
             }
-            let grid_plane_depth = workplane_grid_depth_range(workplane, rect, scale)
+            let grid_plane_depth = workplane_grid_depth_range(workplane, rect, scale, basis)
                 .unwrap_or_else(|| {
                     let depth = dot(workplane.origin, basis.view);
                     (depth, depth)
@@ -2605,6 +2605,7 @@ fn workplane_grid_depth_range(
     frame: WorkplaneFrame,
     rect: egui::Rect,
     pixels_per_unit: f32,
+    basis: CameraBasis,
 ) -> Option<(f64, f64)> {
     let (step, count) = workplane_grid_parameters(rect, pixels_per_unit)?;
     let half = step * f64::from(count);
@@ -2615,7 +2616,7 @@ fn workplane_grid_depth_range(
     if corners.iter().flatten().any(|x| !x.is_finite()) {
         return None;
     }
-    let depths = corners.map(|point| dot(point, camera_basis(&ViewportCamera::default()).view));
+    let depths = corners.map(|point| dot(point, basis.view));
     let min = depths.into_iter().fold(f64::INFINITY, f64::min);
     let max = depths.into_iter().fold(f64::NEG_INFINITY, f64::max);
     (min.is_finite() && max.is_finite()).then_some((min, max))
@@ -3939,8 +3940,9 @@ mod tests {
         assert!(vertices as usize <= MAX_WORKPLANE_GRID_SEGMENTS * 2);
         assert_eq!(bytes.len(), vertices as usize * 40);
         let read = |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-        assert!((read(0) - 3.0).abs() < 1.0e-6);
-        assert!(read(1 * 4).is_finite() && read(2 * 4).is_finite());
+        assert!((read(8) - 5.0).abs() < 1.0e-6);
+        assert!(read(0).is_finite() && read(4).is_finite());
+        assert!((read(0) - 3.0).abs() > 1.0e-3 || (read(4) - 4.0).abs() > 1.0e-3);
     }
 
     #[test]
