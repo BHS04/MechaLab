@@ -28,7 +28,7 @@ use rfd::FileDialog;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    sync::{Arc, mpsc::{self, Receiver, Sender, TryRecvError}},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -61,7 +61,7 @@ fn discard_import_journal(journal: &Option<(PathBuf, Uuid)>) {
 
 fn decode_viewport_mesh_asset(
     asset: GeometryAsset,
-    object: AssetObject,
+    object: Arc<AssetObject>,
     triangle_budget: usize,
 ) -> Result<(GeometryAsset, viewport::ViewportMesh), String> {
     if object.sha256 != asset.mesh_sha256 {
@@ -143,7 +143,7 @@ struct MechaLabApp {
     four_bar_lengths_mm: [f64; 4],
     four_bar_input_angle_deg: f64,
     four_bar_branch: AssemblyBranch,
-    staged_asset_objects: Vec<AssetObject>,
+    staged_asset_objects: Vec<Arc<AssetObject>>,
     viewport_mesh_cache: HashMap<Uuid, viewport::ViewportMesh>,
     viewport_mesh_requested: HashMap<Uuid, String>,
     viewport_mesh_reserved_triangles: HashMap<Uuid, usize>,
@@ -505,7 +505,11 @@ impl MechaLabApp {
         let display_path = path.display().to_string();
         let snapshot = self.session.snapshot();
         let project_snapshot = snapshot.document().clone();
-        let staged_asset_objects = self.staged_asset_objects.clone();
+        let staged_asset_objects: Vec<AssetObject> = self
+            .staged_asset_objects
+            .iter()
+            .map(|object| object.as_ref().clone())
+            .collect();
         let source_project_path = self.current_file.clone();
         let task_tx = self.task_tx.clone();
 
@@ -916,7 +920,7 @@ impl MechaLabApp {
                     None,
                 );
                 self.staged_asset_objects
-                    .extend(applied.staged_asset_objects);
+                    .extend(applied.staged_asset_objects.into_iter().map(Arc::new));
                 self.selected_component = applied
                     .added_component_ids
                     .first()
@@ -2991,7 +2995,7 @@ impl MechaLabApp {
                     let result = mecha_project::load_project_geometry_mesh(&path, asset_id)
                         .map_err(|error| error.to_string())
                         .and_then(|(asset, object)| {
-                            decode_viewport_mesh_asset(asset, object, budget)
+                            decode_viewport_mesh_asset(asset, Arc::new(object), budget)
                         });
                     let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
                         asset_id,
