@@ -22,11 +22,39 @@ pub const MAX_VIEWPORT_CACHED_TRIANGLES: usize = 1_000_000;
 pub const MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME: usize = 50_000;
 const MAX_VIEWPORT_TRIANGLES_PER_FRAME: usize = crate::viewport_gpu::MAX_GPU_VIEWPORT_TRIANGLES;
 
-fn viewport_triangle_budget(gpu_available: bool) -> usize {
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CpuPreviewQuality {
+    Fast,
+    #[default]
+    Balanced,
+    Detailed,
+}
+
+impl CpuPreviewQuality {
+    const fn triangle_budget(self) -> usize {
+        match self {
+            Self::Fast => 10_000,
+            Self::Balanced => 25_000,
+            Self::Detailed => MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Fast => "Fast",
+            Self::Balanced => "Balanced",
+            Self::Detailed => "Detailed",
+        }
+    }
+}
+
+fn viewport_triangle_budget(gpu_available: bool, cpu_quality: CpuPreviewQuality) -> usize {
     if gpu_available {
         MAX_VIEWPORT_TRIANGLES_PER_FRAME
     } else {
-        MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME
+        cpu_quality
+            .triangle_budget()
+            .min(MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME)
     }
 }
 
@@ -685,6 +713,8 @@ pub struct ViewportCamera {
     pub pitch: f64,
     pub zoom: f64,
     pub pan: [f32; 2],
+    /// Select display fidelity for machines using the CPU preview.
+    pub cpu_preview_quality: CpuPreviewQuality,
     /// Enable on-demand viewport timing and BVH traversal diagnostics.
     pub show_performance_overlay: bool,
     performance: ViewportPerformanceStats,
@@ -712,6 +742,7 @@ impl Default for ViewportCamera {
             pitch: 0.48,
             zoom: 1.0,
             pan: [0.0, 0.0],
+            cpu_preview_quality: CpuPreviewQuality::Balanced,
             show_performance_overlay: false,
             performance: ViewportPerformanceStats::default(),
         };
@@ -898,6 +929,28 @@ fn draw_internal(
         if ui.small_button("Right").clicked() {
             camera.set_preset(CameraPreset::Right);
         }
+        if gpu.is_none() {
+            ui.menu_button(
+                format!("CPU: {}", camera.cpu_preview_quality.label()),
+                |ui| {
+                    ui.selectable_value(
+                        &mut camera.cpu_preview_quality,
+                        CpuPreviewQuality::Fast,
+                        "Fast · 10k triangles",
+                    );
+                    ui.selectable_value(
+                        &mut camera.cpu_preview_quality,
+                        CpuPreviewQuality::Balanced,
+                        "Balanced · 25k triangles",
+                    );
+                    ui.selectable_value(
+                        &mut camera.cpu_preview_quality,
+                        CpuPreviewQuality::Detailed,
+                        "Detailed · 50k triangles",
+                    );
+                },
+            );
+        }
         ui.checkbox(&mut camera.show_performance_overlay, "Perf");
     });
     let available = ui.available_size().max(Vec2::splat(120.0));
@@ -967,7 +1020,8 @@ fn draw_internal(
     let mut gpu_triangle_count = 0usize;
     // CPU-only rendering uses a stricter frame budget so low-power machines
     // retain responsive navigation. Source geometry remains intact in assets.
-    let mut remaining_budget = viewport_triangle_budget(gpu.is_some());
+    let mut remaining_budget =
+        viewport_triangle_budget(gpu.is_some(), camera.cpu_preview_quality);
 
     for component in &project.components {
         let Some(asset_id) = component.geometry_asset_id else {
@@ -2183,10 +2237,18 @@ mod tests {
     }
 
     #[test]
-    fn viewport_budget_selects_a_bounded_cpu_preview_and_larger_gpu_path() {
-        assert_eq!(viewport_triangle_budget(false), 50_000);
+    fn viewport_budget_selects_cpu_quality_and_keeps_GPU_budget_independent() {
+        assert_eq!(viewport_triangle_budget(false, CpuPreviewQuality::Fast), 10_000);
         assert_eq!(
-            viewport_triangle_budget(true),
+            viewport_triangle_budget(false, CpuPreviewQuality::Balanced),
+            25_000,
+        );
+        assert_eq!(
+            viewport_triangle_budget(false, CpuPreviewQuality::Detailed),
+            MAX_CPU_VIEWPORT_TRIANGLES_PER_FRAME,
+        );
+        assert_eq!(
+            viewport_triangle_budget(true, CpuPreviewQuality::Fast),
             crate::viewport_gpu::MAX_GPU_VIEWPORT_TRIANGLES,
         );
     }
