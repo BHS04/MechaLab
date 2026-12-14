@@ -1234,7 +1234,8 @@ fn draw_internal(
         }
 
         source_triangle_count = source_triangle_count.saturating_add(mesh.source_triangle_count());
-        let Some(world_transform) = scratch.world_transform_cache.get(&component.id).copied() else {
+        let Some(world_transform) = scratch.world_transform_cache.get(&component.id).copied()
+        else {
             continue;
         };
 
@@ -1539,8 +1540,10 @@ fn draw_internal(
                     let Some(mesh) = mesh_cache.get(&asset_id) else {
                         continue;
                     };
-                    let Some(world_transform) =
-                        scratch.world_transform_cache.get(&instance.component_id).copied()
+                    let Some(world_transform) = scratch
+                        .world_transform_cache
+                        .get(&instance.component_id)
+                        .copied()
                     else {
                         continue;
                     };
@@ -1646,13 +1649,14 @@ fn draw_internal(
 
         let needs_outline = camera.show_mesh_edges || !reference_frame_axes.is_empty();
         if needs_outline {
-            let outline_line_count = reference_frame_axes.len().saturating_add(
-                if camera.show_mesh_edges {
-                    triangles.len().saturating_mul(3)
-                } else {
-                    0
-                },
-            );
+            let outline_line_count =
+                reference_frame_axes
+                    .len()
+                    .saturating_add(if camera.show_mesh_edges {
+                        triangles.len().saturating_mul(3)
+                    } else {
+                        0
+                    });
             let outline_mesh = Arc::make_mut(&mut scratch.cpu_outline_mesh);
             prepare_retained_cpu_mesh(outline_mesh, outline_line_count.saturating_mul(2));
 
@@ -1952,10 +1956,7 @@ fn apply_component_pick(selected_component: &mut Option<Uuid>, best_hit: Option<
     *selected_component = best_hit.map(|(_, component_id)| component_id);
 }
 
-fn prepare_retained_cpu_mesh(
-    mesh: &mut egui::epaint::Mesh,
-    expected_triangle_count: usize,
-) {
+fn prepare_retained_cpu_mesh(mesh: &mut egui::epaint::Mesh, expected_triangle_count: usize) {
     mesh.clear();
     let expected_vertices = expected_triangle_count.saturating_mul(3);
     let expected_indices = expected_vertices;
@@ -2909,7 +2910,9 @@ mod tests {
         let component_id = Uuid::new_v4();
         let transform = local_component_world_transform(&Transform::identity())
             .expect("identity transform is valid");
-        scratch.world_transform_cache.insert(component_id, transform);
+        scratch
+            .world_transform_cache
+            .insert(component_id, transform);
         scratch
             .transform_states
             .insert(component_id, WorldTransformBuildState::Resolved);
