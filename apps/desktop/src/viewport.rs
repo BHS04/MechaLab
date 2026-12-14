@@ -2674,7 +2674,6 @@ fn build_component_world_transform_cache_into(
 
             if let Some(world) = world {
                 cache.insert(component_id, world);
-                cache.insert(component_id, world);
             } else {
                 cache.mark_invalid(component_id);
                 chain_valid = false;
@@ -2759,7 +2758,6 @@ fn build_component_world_transform_cache_from_indices_into(
             };
 
             if let Some(world) = world {
-                cache.insert(component_id, world);
                 cache.insert(component_id, world);
             } else {
                 cache.mark_invalid(component_id);
