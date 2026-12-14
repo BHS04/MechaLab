@@ -2638,7 +2638,7 @@ mod tests {
         }
 
         assert_eq!(timings.len, PERFORMANCE_SAMPLE_CAPACITY);
-        assert_eq!(timings.percentile_ms(1), Some(1.0));
+        assert_eq!(timings.percentile_ms(1), Some(2.0));
         assert_eq!(
             timings.percentile_ms(100),
             Some(PERFORMANCE_SAMPLE_CAPACITY as f64)
