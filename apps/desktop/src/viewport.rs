@@ -4705,6 +4705,98 @@ mod tests {
     }
 
     #[test]
+    fn frame_transform_cache_matches_reference_for_deep_mixed_axis_assembly() {
+        let mut components = Vec::with_capacity(16);
+        let mut parent_component_id = None;
+        let axis = [1.0_f64, 0.37, 0.21];
+        let axis_length = dot(axis, axis).sqrt();
+        let axis = scale(axis, 1.0 / axis_length);
+
+        for index in 0..16 {
+            let angle = 0.11 + index as f64 * 0.13;
+            let half_sine = (angle * 0.5).sin();
+            let component = Component {
+                parent_component_id,
+                transform: Transform {
+                    position_m: [
+                        index as f64 * 0.025,
+                        -(index as f64) * 0.017,
+                        index as f64 * 0.011,
+                    ],
+                    rotation_xyzw: [
+                        axis[0] * half_sine,
+                        axis[1] * half_sine,
+                        axis[2] * half_sine,
+                        (angle * 0.5).cos(),
+                    ],
+                    scale: [
+                        0.8 + index as f64 * 0.02,
+                        1.05 - index as f64 * 0.005,
+                        0.9 + index as f64 * 0.01,
+                    ],
+                },
+                ..Component::placeholder("Deep assembly node")
+            };
+            parent_component_id = Some(component.id);
+            components.push(component);
+        }
+
+        let component_map: HashMap<_, _> = components
+            .iter()
+            .map(|component| (component.id, component))
+            .collect();
+        let leaf_id = components.last().expect("deep assembly has a leaf").id;
+        let cache = build_component_world_transform_cache([leaf_id], &component_map);
+
+        assert_eq!(cache.len(), components.len());
+        for component in &components {
+            let expected = component_world_transform(component, &component_map)
+                .expect("reference transform should be valid");
+            let actual = cache
+                .get(&component.id)
+                .copied()
+                .expect("deep-chain transform should be cached");
+
+            for axis in 0..3 {
+                assert!((actual.origin[axis] - expected.origin[axis]).abs() < 1.0e-9);
+                for column in 0..3 {
+                    assert!(
+                        (actual.linear[axis][column] - expected.linear[axis][column]).abs()
+                            < 1.0e-9
+                    );
+                }
+            }
+
+            for point in [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.25, -0.75, 2.5],
+                [-3.0, 1.25, 0.1],
+            ] {
+                let expected_point = component_world_point(component, &component_map, point)
+                    .expect("reference point should map");
+                let actual_point = actual
+                    .transform_point(point)
+                    .expect("cached point should map");
+                for axis in 0..3 {
+                    assert!((actual_point[axis] - expected_point[axis]).abs() < 1.0e-9);
+                }
+            }
+
+            let inverse = actual.inverse.expect("non-singular transform inverse");
+            for row in 0..3 {
+                for column in 0..3 {
+                    let product = (0..3)
+                        .map(|inner| actual.linear[row][inner] * inverse[inner][column])
+                        .sum::<f64>();
+                    let expected = if row == column { 1.0 } else { 0.0 };
+                    assert!((product - expected).abs() < 1.0e-9);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn frame_transform_cache_rejects_cycles_and_missing_parents() {
         let mut cycle_a = Component::placeholder("Cycle A");
         let mut cycle_b = Component::placeholder("Cycle B");
