@@ -240,7 +240,7 @@ fn ray_aabb_far_depth(
         let direction = ray_direction[axis];
         let min = f64::from(bounds_min[axis]);
         let max = f64::from(bounds_max[axis]);
-        if direction.abs() <= 1.0e-14 {
+        if direction == 0.0 {
             if origin < min || origin > max {
                 return None;
             }
@@ -269,7 +269,14 @@ fn ray_triangle_depth(
     let edge_b = sub(c, a);
     let p = cross(ray_direction, edge_b);
     let determinant = dot(edge_a, p);
-    if !determinant.is_finite() || determinant.abs() <= 1.0e-12 {
+    let determinant_scale = dot(edge_a, edge_a).sqrt()
+        * dot(edge_b, edge_b).sqrt()
+        * dot(ray_direction, ray_direction).sqrt();
+    if !determinant.is_finite()
+        || !determinant_scale.is_finite()
+        || determinant_scale <= f64::MIN_POSITIVE
+        || determinant.abs() <= determinant_scale * 1.0e-12
+    {
         return None;
     }
     let inverse_determinant = 1.0 / determinant;
@@ -1500,7 +1507,18 @@ fn inverse_3x3(matrix: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     let determinant = matrix[0][0] * (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1])
         - matrix[0][1] * (matrix[1][0] * matrix[2][2] - matrix[1][2] * matrix[2][0])
         + matrix[0][2] * (matrix[1][0] * matrix[2][1] - matrix[1][1] * matrix[2][0]);
-    if !determinant.is_finite() || determinant.abs() <= 1.0e-12 {
+    let column_lengths = std::array::from_fn::<_, 3, _>(|column| {
+        (0..3)
+            .map(|row| matrix[row][column] * matrix[row][column])
+            .sum::<f64>()
+            .sqrt()
+    });
+    let determinant_scale = column_lengths[0] * column_lengths[1] * column_lengths[2];
+    if !determinant.is_finite()
+        || !determinant_scale.is_finite()
+        || determinant_scale <= f64::MIN_POSITIVE
+        || determinant.abs() <= determinant_scale * 1.0e-12
+    {
         return None;
     }
     let inverse = [
@@ -1794,6 +1812,25 @@ mod tests {
             .intersect_ray(&triangles, [0.2, 0.2, 0.0], [0.0, 0.0, 1.0], 1)
             .expect("ray should hit both overlapping triangles");
         assert!((depth - 7.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn triangle_bvh_handles_micro_scale_geometry() {
+        let triangles = [ViewportTriangle {
+            points: [[0.0, 0.0, 0.0], [1.0e-9, 0.0, 0.0], [0.0, 1.0e-9, 0.0]],
+            base_color: Color32::WHITE,
+        }];
+        let bvh = TriangleBvh::build(&triangles);
+        let depth = bvh
+            .intersect_ray(
+                &triangles,
+                [0.2e-9, 0.2e-9, -1.0e-9],
+                [0.0, 0.0, 1.0],
+                1,
+            )
+            .expect("micro-scale ray should intersect");
+
+        assert!((depth - 1.0e-9).abs() < 1.0e-15);
     }
 
     #[test]
@@ -2258,6 +2295,23 @@ mod tests {
         assert!((normal[1][1] - (1.0 / 3.0)).abs() < 1.0e-6);
         assert!((normal[2][2] - 0.25).abs() < 1.0e-6);
         assert_eq!(normal[3], [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn component_world_matrices_accept_small_non_singular_uniform_scale() {
+        let component = Component {
+            transform: Transform {
+                scale: [1.0e-5, 2.0e-5, 3.0e-5],
+                ..Transform::identity()
+            },
+            ..Component::placeholder("Small precision component")
+        };
+        let components = HashMap::from([(component.id, &component)]);
+        let matrices = component_world_matrices(&component, &components)
+            .expect("small but non-singular transform should be invertible");
+
+        assert!((f64::from(matrices.model[0][0]) - 1.0e-5).abs() < 1.0e-11);
+        assert!((f64::from(matrices.normal[0][0]) - 1.0e5).abs() < 1.0e-1);
     }
 
     #[test]
