@@ -149,6 +149,7 @@ struct MechaLabApp {
     viewport_mesh_cache: HashMap<Uuid, viewport::ViewportMesh>,
     viewport_mesh_requested: HashMap<Uuid, String>,
     viewport_mesh_reserved_triangles: HashMap<Uuid, usize>,
+    viewport_mesh_inflight: HashSet<Uuid>,
     viewport_camera: viewport::ViewportCamera,
     viewport_gpu: Option<viewport_gpu::GpuViewportRenderer>,
     show_import_settings: bool,
@@ -206,6 +207,7 @@ impl Default for MechaLabApp {
             viewport_mesh_cache: HashMap::new(),
             viewport_mesh_requested: HashMap::new(),
             viewport_mesh_reserved_triangles: HashMap::new(),
+            viewport_mesh_inflight: HashSet::new(),
             viewport_camera: viewport::ViewportCamera::default(),
             viewport_gpu: None,
             show_import_settings: false,
@@ -1583,6 +1585,7 @@ impl MechaLabApp {
                     requested_mesh_sha256,
                     result,
                 }) => {
+                    self.viewport_mesh_inflight.remove(&asset_id);
                     let request_is_current = self
                         .viewport_mesh_requested
                         .get(&asset_id)
@@ -2934,9 +2937,7 @@ impl MechaLabApp {
             }
             self.viewport_mesh_requested.remove(&asset.id);
             self.viewport_mesh_reserved_triangles.remove(&asset.id);
-            if self.viewport_mesh_reserved_triangles.len()
-                >= MAX_CONCURRENT_VIEWPORT_MESH_DECODERS
-            {
+            if self.viewport_mesh_inflight.len() >= MAX_CONCURRENT_VIEWPORT_MESH_DECODERS {
                 continue;
             }
 
@@ -2970,6 +2971,7 @@ impl MechaLabApp {
                     .insert(asset_id, requested_mesh_sha256.clone());
                 self.viewport_mesh_reserved_triangles
                     .insert(asset_id, budget);
+                self.viewport_mesh_inflight.insert(asset_id);
                 let task_tx = self.task_tx.clone();
                 let spawn_result = thread::Builder::new()
                     .name("mechalab-viewport-staged-mesh-decode".to_owned())
@@ -2984,6 +2986,7 @@ impl MechaLabApp {
                 if let Err(error) = spawn_result {
                     self.viewport_mesh_requested.remove(&asset_id);
                     self.viewport_mesh_reserved_triangles.remove(&asset_id);
+                    self.viewport_mesh_inflight.remove(&asset_id);
                     self.status = format!("Could not start viewport mesh decoder: {error}");
                 }
                 continue;
@@ -2998,6 +3001,7 @@ impl MechaLabApp {
                 .insert(asset_id, requested_mesh_sha256.clone());
             self.viewport_mesh_reserved_triangles
                 .insert(asset_id, budget);
+            self.viewport_mesh_inflight.insert(asset_id);
             let task_tx = self.task_tx.clone();
             let spawn_result = thread::Builder::new()
                 .name("mechalab-viewport-mesh-load-decode".to_owned())
@@ -3016,6 +3020,7 @@ impl MechaLabApp {
             if let Err(error) = spawn_result {
                 self.viewport_mesh_requested.remove(&asset_id);
                 self.viewport_mesh_reserved_triangles.remove(&asset_id);
+                self.viewport_mesh_inflight.remove(&asset_id);
                 self.status = format!("Could not start viewport mesh loader: {error}");
             }
         }
