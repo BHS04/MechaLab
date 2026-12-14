@@ -1327,6 +1327,31 @@ fn project_camera_point(point: [f64; 3], basis: CameraBasis) -> [f64; 3] {
     ]
 }
 
+fn camera_pick_ray(
+    pointer: egui::Pos2,
+    center: [f64; 2],
+    pixels_per_unit: f32,
+    screen_center: egui::Pos2,
+    basis: CameraBasis,
+) -> Option<([f64; 3], [f64; 3])> {
+    if !pixels_per_unit.is_finite() || pixels_per_unit <= 0.0 {
+        return None;
+    }
+    let inverse_scale = 1.0 / f64::from(pixels_per_unit);
+    let camera_x = center[0] + f64::from(pointer.x - screen_center.x) * inverse_scale;
+    let camera_y = center[1] - f64::from(pointer.y - screen_center.y) * inverse_scale;
+    let ray_origin = add(scale(basis.right, camera_x), scale(basis.up, camera_y));
+    let ray_direction = basis.view;
+    if ray_origin
+        .iter()
+        .chain(ray_direction.iter())
+        .any(|value| !value.is_finite())
+    {
+        return None;
+    }
+    Some((ray_origin, ray_direction))
+}
+
 fn grid_spacing(extent: f64, rect: egui::Rect, pixels_per_unit: f32) -> (f64, i32) {
     let desired_step = (extent / 12.0).max(0.001);
     let magnitude = 10.0_f64.powf(desired_step.log10().floor());
@@ -1485,6 +1510,73 @@ fn component_world_point(
     Some(point)
 }
 
+fn inverse_3x3(matrix: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let determinant = matrix[0][0]
+        * (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1])
+        - matrix[0][1]
+            * (matrix[1][0] * matrix[2][2] - matrix[1][2] * matrix[2][0])
+        + matrix[0][2]
+            * (matrix[1][0] * matrix[2][1] - matrix[1][1] * matrix[2][0]);
+    if !determinant.is_finite() || determinant.abs() <= 1.0e-12 {
+        return None;
+    }
+    let inverse = [
+        [
+            (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1]) / determinant,
+            (matrix[0][2] * matrix[2][1] - matrix[0][1] * matrix[2][2]) / determinant,
+            (matrix[0][1] * matrix[1][2] - matrix[0][2] * matrix[1][1]) / determinant,
+        ],
+        [
+            (matrix[1][2] * matrix[2][0] - matrix[1][0] * matrix[2][2]) / determinant,
+            (matrix[0][0] * matrix[2][2] - matrix[0][2] * matrix[2][0]) / determinant,
+            (matrix[0][2] * matrix[1][0] - matrix[0][0] * matrix[1][2]) / determinant,
+        ],
+        [
+            (matrix[1][0] * matrix[2][1] - matrix[1][1] * matrix[2][0]) / determinant,
+            (matrix[0][1] * matrix[2][0] - matrix[0][0] * matrix[2][1]) / determinant,
+            (matrix[0][0] * matrix[1][1] - matrix[0][1] * matrix[1][0]) / determinant,
+        ],
+    ];
+    inverse
+        .iter()
+        .flatten()
+        .all(|value| value.is_finite())
+        .then_some(inverse)
+}
+
+fn multiply_matrix_vector(matrix: [[f64; 3]; 3], vector: [f64; 3]) -> [f64; 3] {
+    matrix.map(|row| dot(row, vector))
+}
+
+fn component_world_ray_to_local(
+    component: &Component,
+    components: &HashMap<Uuid, &Component>,
+    ray_origin: [f64; 3],
+    ray_direction: [f64; 3],
+) -> Option<([f64; 3], [f64; 3])> {
+    let origin = component_world_point(component, components, [0.0, 0.0, 0.0])?;
+    let x = component_world_point(component, components, [1.0, 0.0, 0.0])?;
+    let y = component_world_point(component, components, [0.0, 1.0, 0.0])?;
+    let z = component_world_point(component, components, [0.0, 0.0, 1.0])?;
+    let basis = [sub(x, origin), sub(y, origin), sub(z, origin)];
+    let linear = [
+        [basis[0][0], basis[1][0], basis[2][0]],
+        [basis[0][1], basis[1][1], basis[2][1]],
+        [basis[0][2], basis[1][2], basis[2][2]],
+    ];
+    let inverse = inverse_3x3(linear)?;
+    let local_origin = multiply_matrix_vector(inverse, sub(ray_origin, origin));
+    let local_direction = multiply_matrix_vector(inverse, ray_direction);
+    if local_origin
+        .iter()
+        .chain(local_direction.iter())
+        .any(|value| !value.is_finite())
+    {
+        return None;
+    }
+    Some((local_origin, local_direction))
+}
+
 fn component_world_matrices(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
@@ -1502,33 +1594,7 @@ fn component_world_matrices(
         [basis[0][1], basis[1][1], basis[2][1]],
         [basis[0][2], basis[1][2], basis[2][2]],
     ];
-    let determinant = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    if !determinant.is_finite() || determinant.abs() <= 1.0e-12 {
-        return None;
-    }
-
-    let inverse = [
-        [
-            (a[1][1] * a[2][2] - a[1][2] * a[2][1]) / determinant,
-            (a[0][2] * a[2][1] - a[0][1] * a[2][2]) / determinant,
-            (a[0][1] * a[1][2] - a[0][2] * a[1][1]) / determinant,
-        ],
-        [
-            (a[1][2] * a[2][0] - a[1][0] * a[2][2]) / determinant,
-            (a[0][0] * a[2][2] - a[0][2] * a[2][0]) / determinant,
-            (a[0][2] * a[1][0] - a[0][0] * a[1][2]) / determinant,
-        ],
-        [
-            (a[1][0] * a[2][1] - a[1][1] * a[2][0]) / determinant,
-            (a[0][1] * a[2][0] - a[0][0] * a[2][1]) / determinant,
-            (a[0][0] * a[1][1] - a[0][1] * a[1][0]) / determinant,
-        ],
-    ];
-    if inverse.iter().flatten().any(|value| !value.is_finite()) {
-        return None;
-    }
+    let inverse = inverse_3x3(a)?;
 
     let model = [
         [basis[0][0], basis[0][1], basis[0][2], 0.0],
