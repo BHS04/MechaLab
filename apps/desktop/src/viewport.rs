@@ -981,7 +981,14 @@ pub fn draw(
     selected_component: &mut Option<Uuid>,
 ) {
     let mut scratch = ViewportScratch::default();
-    draw_with_scratch(ui, project, mesh_cache, camera, selected_component, &mut scratch);
+    draw_with_scratch(
+        ui,
+        project,
+        mesh_cache,
+        camera,
+        selected_component,
+        &mut scratch,
+    );
 }
 
 pub fn draw_with_scratch(
@@ -992,7 +999,15 @@ pub fn draw_with_scratch(
     selected_component: &mut Option<Uuid>,
     scratch: &mut ViewportScratch,
 ) {
-    draw_internal(ui, project, mesh_cache, camera, selected_component, None, scratch);
+    draw_internal(
+        ui,
+        project,
+        mesh_cache,
+        camera,
+        selected_component,
+        None,
+        scratch,
+    );
 }
 
 pub fn draw_gpu(
@@ -1150,7 +1165,9 @@ fn draw_internal(
     // Resolve shared ancestors once for every geometry component and every
     // rigid body. Reference-frame overlays need transforms even for bodies
     // whose components do not carry display geometry.
-    scratch.transform_root_ids.extend(project.bodies.iter().map(|body| body.component_id));
+    scratch
+        .transform_root_ids
+        .extend(project.bodies.iter().map(|body| body.component_id));
     scratch.transform_root_ids.extend(
         project
             .components
