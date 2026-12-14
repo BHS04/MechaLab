@@ -714,6 +714,8 @@ pub struct ViewportCamera {
     pub pan: [f32; 2],
     /// Select display fidelity for machines using the CPU preview.
     pub cpu_preview_quality: CpuPreviewQuality,
+    /// Draw a hidden-line-safe outline from the current display triangles.
+    pub show_mesh_edges: bool,
     /// Enable on-demand viewport timing and BVH traversal diagnostics.
     pub show_performance_overlay: bool,
     performance: ViewportPerformanceStats,
@@ -742,6 +744,7 @@ impl Default for ViewportCamera {
             zoom: 1.0,
             pan: [0.0, 0.0],
             cpu_preview_quality: CpuPreviewQuality::Balanced,
+            show_mesh_edges: false,
             show_performance_overlay: false,
             performance: ViewportPerformanceStats::default(),
         };
@@ -952,6 +955,7 @@ fn draw_internal(
                 );
             });
         }
+        ui.checkbox(&mut camera.show_mesh_edges, "Outline");
         ui.checkbox(&mut camera.show_performance_overlay, "Perf");
     });
     let available = ui.available_size().max(Vec2::splat(120.0));
@@ -1426,6 +1430,7 @@ fn draw_internal(
                     grid_vertex_bytes,
                     grid_vertex_count,
                     pick_request,
+                    show_mesh_edges: camera.show_mesh_edges,
                 },
             );
         }
@@ -1433,12 +1438,28 @@ fn draw_internal(
         // scene visibility are handled by the depth-tested GPU pass.
         draw_axes(&painter, basis, center, scale, screen_center);
     } else {
+        // CPU outline quads are batched and submitted before face fills. Opaque
+        // faces cover hidden/back edges and shared triangulation seams, leaving
+        // the external silhouette and open mesh boundaries visible.
+        let mut outline_mesh = egui::epaint::Mesh::default();
         let mut render_mesh = egui::epaint::Mesh::default();
         for triangle in &triangles {
+            let screen_points = triangle.points.map(project_screen);
+            if camera.show_mesh_edges {
+                for (start, end) in [(0, 1), (1, 2), (2, 0)] {
+                    append_projected_line_quad(
+                        &mut outline_mesh,
+                        screen_points[start],
+                        screen_points[end],
+                        Color32::from_rgba_unmultiplied(12, 17, 24, 220),
+                        1.15,
+                    );
+                }
+            }
             let first_index = render_mesh.vertices.len() as u32;
-            for point in triangle.points {
+            for point in screen_points {
                 render_mesh.vertices.push(egui::epaint::Vertex {
-                    pos: project_screen(point),
+                    pos: point,
                     uv: egui::epaint::WHITE_UV,
                     color: triangle.color,
                 });
@@ -1446,6 +1467,9 @@ fn draw_internal(
             render_mesh
                 .indices
                 .extend_from_slice(&[first_index, first_index + 1, first_index + 2]);
+        }
+        if camera.show_mesh_edges && !outline_mesh.indices.is_empty() {
+            painter.add(egui::Shape::mesh(outline_mesh));
         }
         painter.add(egui::Shape::mesh(render_mesh));
     }
@@ -1469,12 +1493,12 @@ fn draw_internal(
     );
     let renderer_hint = if gpu.is_some() {
         if gpu.is_some_and(GpuViewportRenderer::supports_gpu_picking) {
-            "WGPU depth test · click-only asynchronous GPU pixel pick · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
+            "WGPU depth test · click-only GPU pixel pick · optional hidden-line outline · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
         } else {
-            "WGPU depth test · CPU fallback component pick · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
+            "WGPU depth test · CPU fallback component pick · optional hidden-line outline · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
         }
     } else {
-        "CPU preview · 50k display-triangle/frame cap · BVH component pick · Drag: orbit · Right-drag: pan · Wheel: zoom"
+        "CPU preview · adjustable 10k–50k display-triangle budget · BVH pick · optional hidden-line outline · Drag: orbit · Right-drag: pan · Wheel: zoom"
     };
     update_viewport_performance(
         camera,
@@ -1673,6 +1697,48 @@ fn apply_component_pick(selected_component: &mut Option<Uuid>, best_hit: Option<
     // A click in empty viewport space clears the previous selection, matching
     // the behavior expected from a CAD viewport rather than leaving stale focus.
     *selected_component = best_hit.map(|(_, component_id)| component_id);
+}
+
+fn append_projected_line_quad(
+    mesh: &mut egui::epaint::Mesh,
+    start: egui::Pos2,
+    end: egui::Pos2,
+    color: Color32,
+    width: f32,
+) -> bool {
+    let direction = end - start;
+    let length = direction.length();
+    if !length.is_finite() || length <= 1.0e-4 || !width.is_finite() || width <= 0.0 {
+        return false;
+    }
+    let Some(first_index) = u32::try_from(mesh.vertices.len()).ok() else {
+        return false;
+    };
+    if first_index > u32::MAX - 4 {
+        return false;
+    }
+    let perpendicular = egui::vec2(-direction.y, direction.x) * (width * 0.5 / length);
+    for position in [
+        start + perpendicular,
+        start - perpendicular,
+        end + perpendicular,
+        end - perpendicular,
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: position,
+            uv: egui::epaint::WHITE_UV,
+            color,
+        });
+    }
+    mesh.indices.extend_from_slice(&[
+        first_index,
+        first_index + 1,
+        first_index + 2,
+        first_index + 2,
+        first_index + 1,
+        first_index + 3,
+    ]);
+    true
 }
 
 fn sort_projected_triangles(triangles: &mut [ProjectedTriangle]) {
@@ -2348,6 +2414,29 @@ mod tests {
     }
 
     #[test]
+    fn cpu_outline_line_quad_batches_six_indices_and_rejects_degenerate_segments() {
+        let mut mesh = egui::epaint::Mesh::default();
+        assert!(append_projected_line_quad(
+            &mut mesh,
+            egui::pos2(1.0, 2.0),
+            egui::pos2(11.0, 2.0),
+            Color32::BLACK,
+            1.0,
+        ));
+        assert_eq!(mesh.vertices.len(), 4);
+        assert_eq!(mesh.indices, vec![0, 1, 2, 2, 1, 3]);
+        assert!(!append_projected_line_quad(
+            &mut mesh,
+            egui::pos2(4.0, 4.0),
+            egui::pos2(4.0, 4.0),
+            Color32::BLACK,
+            1.0,
+        ));
+        assert_eq!(mesh.vertices.len(), 4);
+        assert_eq!(mesh.indices.len(), 6);
+    }
+
+    #[test]
     fn cpu_painter_sort_preserves_submission_order_for_equal_depth() {
         let mut triangles = [
             ProjectedTriangle {
@@ -2644,6 +2733,7 @@ mod tests {
         camera.set_preset(CameraPreset::Isometric);
 
         assert_eq!(camera.cpu_preview_quality, CpuPreviewQuality::Fast);
+        assert!(!camera.show_mesh_edges);
         assert!(camera.show_performance_overlay);
         assert_eq!(camera.zoom, 1.0);
         assert_eq!(camera.pan, [0.0, 0.0]);
