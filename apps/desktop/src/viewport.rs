@@ -2723,6 +2723,7 @@ mod tests {
     fn camera_preset_reset_preserves_cpu_quality_and_performance_overlay() {
         let mut camera = ViewportCamera {
             cpu_preview_quality: CpuPreviewQuality::Fast,
+            show_mesh_edges: true,
             show_performance_overlay: true,
             ..ViewportCamera::default()
         };
@@ -2733,7 +2734,7 @@ mod tests {
         camera.set_preset(CameraPreset::Isometric);
 
         assert_eq!(camera.cpu_preview_quality, CpuPreviewQuality::Fast);
-        assert!(!camera.show_mesh_edges);
+        assert!(camera.show_mesh_edges);
         assert!(camera.show_performance_overlay);
         assert_eq!(camera.zoom, 1.0);
         assert_eq!(camera.pan, [0.0, 0.0]);
