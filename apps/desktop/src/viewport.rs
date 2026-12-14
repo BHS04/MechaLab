@@ -669,6 +669,16 @@ struct ViewportPerformanceStats {
     last_bvh_triangles_tested: usize,
 }
 
+#[derive(Clone, Copy, Default)]
+struct ViewportFrameMetrics {
+    frame_started: Option<Instant>,
+    source_triangles: usize,
+    display_triangles: usize,
+    cached_bvh_build_ms: f64,
+    last_cpu_pick_ms: Option<f64>,
+    bvh_stats: BvhTraversalStats,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ViewportCamera {
     pub yaw: f64,
@@ -1106,16 +1116,18 @@ fn draw_internal(
         }
         update_viewport_performance(
             camera,
-            frame_started,
-            source_triangle_count,
-            0,
-            if camera.show_performance_overlay {
-                mesh_cache.values().map(|mesh| mesh.bvh.build_time_ms).sum()
-            } else {
-                0.0
+            ViewportFrameMetrics {
+                frame_started,
+                source_triangles: source_triangle_count,
+                display_triangles: 0,
+                cached_bvh_build_ms: if camera.show_performance_overlay {
+                    mesh_cache.values().map(|mesh| mesh.bvh.build_time_ms).sum()
+                } else {
+                    0.0
+                },
+                last_cpu_pick_ms,
+                bvh_stats: last_bvh_stats,
             },
-            last_cpu_pick_ms,
-            last_bvh_stats,
             gpu,
         );
         draw_empty_viewport(&painter, rect, project.components.len(), missing_meshes);
@@ -1400,20 +1412,22 @@ fn draw_internal(
     };
     update_viewport_performance(
         camera,
-        frame_started,
-        source_triangle_count,
-        if gpu.is_some() {
-            gpu_triangle_count
-        } else {
-            triangles.len()
+        ViewportFrameMetrics {
+            frame_started,
+            source_triangles: source_triangle_count,
+            display_triangles: if gpu.is_some() {
+                gpu_triangle_count
+            } else {
+                triangles.len()
+            },
+            cached_bvh_build_ms: if camera.show_performance_overlay {
+                mesh_cache.values().map(|mesh| mesh.bvh.build_time_ms).sum()
+            } else {
+                0.0
+            },
+            last_cpu_pick_ms,
+            bvh_stats: last_bvh_stats,
         },
-        if camera.show_performance_overlay {
-            mesh_cache.values().map(|mesh| mesh.bvh.build_time_ms).sum()
-        } else {
-            0.0
-        },
-        last_cpu_pick_ms,
-        last_bvh_stats,
         gpu,
     );
     draw_viewport_performance_overlay(&painter, rect, camera, gpu);
@@ -1429,27 +1443,22 @@ fn draw_internal(
 
 fn update_viewport_performance(
     camera: &mut ViewportCamera,
-    frame_started: Option<Instant>,
-    source_triangles: usize,
-    display_triangles: usize,
-    cached_bvh_build_ms: f64,
-    last_cpu_pick_ms: Option<f64>,
-    bvh_stats: BvhTraversalStats,
+    metrics: ViewportFrameMetrics,
     gpu: Option<&GpuViewportRenderer>,
 ) {
     if !camera.show_performance_overlay {
         return;
     }
-    if let Some(frame_started) = frame_started {
+    if let Some(frame_started) = metrics.frame_started {
         camera.performance.frame_time_ms = frame_started.elapsed().as_secs_f64() * 1_000.0;
     }
-    camera.performance.source_triangles = source_triangles;
-    camera.performance.display_triangles = display_triangles;
-    camera.performance.cached_bvh_build_ms = cached_bvh_build_ms;
-    if let Some(pick_ms) = last_cpu_pick_ms {
+    camera.performance.source_triangles = metrics.source_triangles;
+    camera.performance.display_triangles = metrics.display_triangles;
+    camera.performance.cached_bvh_build_ms = metrics.cached_bvh_build_ms;
+    if let Some(pick_ms) = metrics.last_cpu_pick_ms {
         camera.performance.last_cpu_pick_ms = Some(pick_ms);
-        camera.performance.last_bvh_nodes_visited = bvh_stats.nodes_visited;
-        camera.performance.last_bvh_triangles_tested = bvh_stats.triangles_tested;
+        camera.performance.last_bvh_nodes_visited = metrics.bvh_stats.nodes_visited;
+        camera.performance.last_bvh_triangles_tested = metrics.bvh_stats.triangles_tested;
     }
     if let Some(pick_ms) = gpu.and_then(GpuViewportRenderer::last_pick_latency_ms) {
         camera.performance.last_gpu_pick_ms = Some(pick_ms);
