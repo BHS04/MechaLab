@@ -687,13 +687,50 @@ pub enum CameraPreset {
     Right,
 }
 
+const PERFORMANCE_SAMPLE_CAPACITY: usize = 120;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct RollingTimings {
+    values_ms: [f64; PERFORMANCE_SAMPLE_CAPACITY],
+    len: usize,
+    next: usize,
+}
+
+impl RollingTimings {
+    fn push(&mut self, sample_ms: f64) {
+        if !sample_ms.is_finite() || sample_ms < 0.0 {
+            return;
+        }
+        self.values_ms[self.next] = sample_ms;
+        self.next = (self.next + 1) % PERFORMANCE_SAMPLE_CAPACITY;
+        self.len = (self.len + 1).min(PERFORMANCE_SAMPLE_CAPACITY);
+    }
+
+    fn percentile_ms(&self, percentile: usize) -> Option<f64> {
+        if self.len == 0 {
+            return None;
+        }
+        let mut ordered = self.values_ms;
+        ordered[..self.len].sort_unstable_by(f64::total_cmp);
+        let percentile = percentile.clamp(1, 100);
+        let index = (self.len * percentile).div_ceil(100).saturating_sub(1);
+        Some(ordered[index.min(self.len - 1)])
+    }
+
+    fn p95_ms(&self) -> Option<f64> {
+        self.percentile_ms(95)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct ViewportPerformanceStats {
     frame_time_ms: f64,
+    frame_timings: RollingTimings,
     source_triangles: usize,
     display_triangles: usize,
     cached_bvh_build_ms: f64,
     last_cpu_pick_ms: Option<f64>,
+    cpu_pick_timings: RollingTimings,
     last_gpu_pick_ms: Option<f64>,
     last_bvh_nodes_visited: usize,
     last_bvh_triangles_tested: usize,
@@ -1584,13 +1621,16 @@ fn update_viewport_performance(
         return;
     }
     if let Some(frame_started) = metrics.frame_started {
-        camera.performance.frame_time_ms = frame_started.elapsed().as_secs_f64() * 1_000.0;
+        let frame_time_ms = frame_started.elapsed().as_secs_f64() * 1_000.0;
+        camera.performance.frame_time_ms = frame_time_ms;
+        camera.performance.frame_timings.push(frame_time_ms);
     }
     camera.performance.source_triangles = metrics.source_triangles;
     camera.performance.display_triangles = metrics.display_triangles;
     camera.performance.cached_bvh_build_ms = metrics.cached_bvh_build_ms;
     if let Some(pick_ms) = metrics.last_cpu_pick_ms {
         camera.performance.last_cpu_pick_ms = Some(pick_ms);
+        camera.performance.cpu_pick_timings.push(pick_ms);
         camera.performance.last_bvh_nodes_visited = metrics.bvh_stats.nodes_visited;
         camera.performance.last_bvh_triangles_tested = metrics.bvh_stats.triangles_tested;
     }
@@ -1626,7 +1666,8 @@ fn draw_viewport_performance_overlay(
         } else {
             match camera.performance.last_cpu_pick_ms {
                 Some(ms) => format!(
-                    "CPU BVH pick: {ms:.2} ms · {} nodes / {} triangles",
+                    "CPU BVH: {ms:.2}/{:.2} ms · {}n/{}t",
+                    camera.performance.cpu_pick_timings.p95_ms().unwrap_or(ms),
                     camera.performance.last_bvh_nodes_visited,
                     camera.performance.last_bvh_triangles_tested
                 ),
@@ -1636,7 +1677,8 @@ fn draw_viewport_performance_overlay(
     } else {
         match camera.performance.last_cpu_pick_ms {
             Some(ms) => format!(
-                "CPU BVH pick: {ms:.2} ms · {} nodes / {} triangles",
+                "CPU BVH: {ms:.2}/{:.2} ms · {}n/{}t",
+                camera.performance.cpu_pick_timings.p95_ms().unwrap_or(ms),
                 camera.performance.last_bvh_nodes_visited,
                 camera.performance.last_bvh_triangles_tested
             ),
@@ -1645,15 +1687,16 @@ fn draw_viewport_performance_overlay(
     };
 
     let label = format!(
-        "{renderer_label}\nViewport CPU: {:.2} ms\nTriangles: {} source / {} display\nBVH build cached: {:.2} ms\n{pick_label}",
+        "{renderer_label}\nViewport CPU: {:.2}/{:.2} ms · p95\nTriangles: {} source / {} display\nBVH build cached: {:.2} ms\n{pick_label}",
         camera.performance.frame_time_ms,
+        camera.performance.frame_timings.p95_ms().unwrap_or(camera.performance.frame_time_ms),
         camera.performance.source_triangles,
         camera.performance.display_triangles,
         camera.performance.cached_bvh_build_ms,
     );
     let panel = egui::Rect::from_min_size(
         rect.left_top() + Vec2::new(10.0, 10.0),
-        Vec2::new(340.0, 92.0),
+        Vec2::new(400.0, 92.0),
     );
     painter.rect_filled(
         panel,
@@ -2557,6 +2600,35 @@ mod tests {
         assert_eq!(read_f32(20), 1.0);
         assert!((read_f32(24) - 35.0 / 255.0).abs() < 1.0e-7);
         assert_eq!(read_f32(36), 1.0);
+    }
+
+    #[test]
+    fn rolling_timings_reports_p95_and_ignores_invalid_samples() {
+        let mut timings = RollingTimings::default();
+        for sample in [1.0, 2.0, 3.0, 4.0, 100.0, f64::NAN, f64::INFINITY, -1.0] {
+            timings.push(sample);
+        }
+
+        assert_eq!(timings.len, 5);
+        assert_eq!(timings.percentile_ms(50), Some(3.0));
+        assert_eq!(timings.p95_ms(), Some(100.0));
+        assert_eq!(timings.percentile_ms(0), Some(1.0));
+        assert_eq!(timings.percentile_ms(150), Some(100.0));
+    }
+
+    #[test]
+    fn rolling_timings_discards_samples_older_than_its_fixed_capacity() {
+        let mut timings = RollingTimings::default();
+        for sample in 0..=PERFORMANCE_SAMPLE_CAPACITY {
+            timings.push(sample as f64);
+        }
+
+        assert_eq!(timings.len, PERFORMANCE_SAMPLE_CAPACITY);
+        assert_eq!(timings.percentile_ms(1), Some(1.0));
+        assert_eq!(
+            timings.percentile_ms(100),
+            Some(PERFORMANCE_SAMPLE_CAPACITY as f64)
+        );
     }
 
     #[test]
