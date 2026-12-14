@@ -4117,6 +4117,116 @@ mod tests {
     }
 
     #[test]
+    fn nested_non_uniform_world_transform_round_trips_points_rays_and_normals() {
+        let quaternion = |axis: [f64; 3], angle: f64| {
+            let magnitude = dot(axis, axis).sqrt();
+            let half_angle = angle * 0.5;
+            let sine = half_angle.sin() / magnitude;
+            [
+                axis[0] * sine,
+                axis[1] * sine,
+                axis[2] * sine,
+                half_angle.cos(),
+            ]
+        };
+        let root = Component::assembly(
+            "Numerical root",
+            Transform {
+                position_m: [12.5, -3.25, 8.0],
+                rotation_xyzw: quaternion([1.0, 2.0, -0.5], 0.73),
+                scale: [2.4, 0.65, 1.7],
+            },
+        );
+        let middle = Component {
+            parent_component_id: Some(root.id),
+            transform: Transform {
+                position_m: [-1.5, 0.75, 2.25],
+                rotation_xyzw: quaternion([-0.3, 1.0, 0.7], -0.51),
+                scale: [0.8, 1.9, 1.25],
+            },
+            ..Component::placeholder("Numerical middle")
+        };
+        let leaf = Component {
+            parent_component_id: Some(middle.id),
+            transform: Transform {
+                position_m: [0.4, -1.2, 0.6],
+                rotation_xyzw: quaternion([0.5, -0.2, 1.0], 1.13),
+                scale: [1.1, 0.9, 1.6],
+            },
+            ..Component::placeholder("Numerical leaf")
+        };
+        let components = HashMap::from([
+            (root.id, &root),
+            (middle.id, &middle),
+            (leaf.id, &leaf),
+        ]);
+        let cache = build_component_world_transform_cache([leaf.id], &components);
+        let world = cache
+            .get(&leaf.id)
+            .copied()
+            .expect("nested world transform should be invertible");
+        let inverse = world.inverse.expect("non-singular world inverse");
+
+        for sample in 0..128 {
+            let value = sample as f64;
+            let local_point = [
+                (value * 0.37).sin() * 3.0,
+                (value * 0.19).cos() * 2.0,
+                (value * 0.11).sin() * 4.0,
+            ];
+            let local_direction = [
+                (value * 0.23 + 0.4).cos(),
+                (value * 0.17 - 0.2).sin(),
+                (value * 0.31 + 0.7).cos(),
+            ];
+            let world_point = world
+                .transform_point(local_point)
+                .expect("finite world point");
+            let restored_point =
+                multiply_matrix_vector(inverse, sub(world_point, world.origin));
+            let world_direction = world.linear.map(|row| dot(row, local_direction));
+            let (restored_origin, restored_direction) = world
+                .transform_ray_to_local(world_point, world_direction)
+                .expect("world ray should map back to local space");
+
+            for axis in 0..3 {
+                assert!(
+                    (restored_point[axis] - local_point[axis]).abs() < 1.0e-9,
+                    "point mismatch at sample {sample}, axis {axis}",
+                );
+                assert!(
+                    (restored_origin[axis] - local_point[axis]).abs() < 1.0e-9,
+                    "ray origin mismatch at sample {sample}, axis {axis}",
+                );
+                assert!(
+                    (restored_direction[axis] - local_direction[axis]).abs() < 1.0e-9,
+                    "ray direction mismatch at sample {sample}, axis {axis}",
+                );
+            }
+        }
+
+        let tangent_a = [1.25, -0.4, 0.75];
+        let tangent_b = [-0.3, 1.1, 0.55];
+        let local_normal = cross(tangent_a, tangent_b);
+        let world_tangent_a = world.linear.map(|row| dot(row, tangent_a));
+        let world_tangent_b = world.linear.map(|row| dot(row, tangent_b));
+        let world_normal = [
+            inverse[0][0] * local_normal[0]
+                + inverse[1][0] * local_normal[1]
+                + inverse[2][0] * local_normal[2],
+            inverse[0][1] * local_normal[0]
+                + inverse[1][1] * local_normal[1]
+                + inverse[2][1] * local_normal[2],
+            inverse[0][2] * local_normal[0]
+                + inverse[1][2] * local_normal[1]
+                + inverse[2][2] * local_normal[2],
+        ];
+
+        assert!(dot(world_tangent_a, world_normal).abs() < 1.0e-9);
+        assert!(dot(world_tangent_b, world_normal).abs() < 1.0e-9);
+    }
+
+    #[test]
     fn singular_component_transform_still_maps_cpu_geometry_but_cannot_be_inverted() {
         let component = Component {
             transform: Transform {
