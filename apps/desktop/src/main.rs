@@ -3002,7 +3002,9 @@ impl MechaLabApp {
             // the least-recently-visible cached asset, but never the asset the
             // user has selected. If no victim remains, use the smaller budget
             // still available under the hard global triangle cap.
-            while budget < viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET {
+            let target_asset_budget =
+                viewport::viewport_mesh_target_triangle_budget(asset.index_count);
+            while budget < target_asset_budget {
                 let victim_id = viewport::least_recently_visible_asset(
                     self.viewport_mesh_cache.keys().copied(),
                     &self.viewport_mesh_last_used,
