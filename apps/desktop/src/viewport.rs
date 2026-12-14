@@ -848,6 +848,8 @@ pub struct ViewportScratch {
     transform_states: HashMap<Uuid, WorldTransformBuildState>,
     transform_path: Vec<Uuid>,
     transform_root_ids: HashSet<Uuid>,
+    component_indices: HashMap<Uuid, usize>,
+    asset_indices: HashMap<Uuid, usize>,
     cpu_outline_mesh: Arc<egui::epaint::Mesh>,
     cpu_render_mesh: Arc<egui::epaint::Mesh>,
 }
@@ -861,6 +863,8 @@ impl ViewportScratch {
         self.transform_states.clear();
         self.transform_path.clear();
         self.transform_root_ids.clear();
+        self.component_indices.clear();
+        self.asset_indices.clear();
         if Arc::strong_count(&self.cpu_outline_mesh) == 1 {
             prepare_retained_cpu_mesh(Arc::make_mut(&mut self.cpu_outline_mesh), 0, 0);
         }
@@ -1123,16 +1127,12 @@ fn draw_internal(
     }
 
     let basis = camera_basis(camera);
-    let component_map: HashMap<Uuid, &Component> = project
-        .components
-        .iter()
-        .map(|component| (component.id, component))
-        .collect();
-    let assets: HashMap<Uuid, &GeometryAsset> = project
-        .geometry_assets
-        .iter()
-        .map(|asset| (asset.id, asset))
-        .collect();
+    scratch
+        .component_indices
+        .extend(project.components.iter().enumerate().map(|(index, component)| (component.id, index)));
+    scratch
+        .asset_indices
+        .extend(project.geometry_assets.iter().enumerate().map(|(index, asset)| (asset.id, index)));
     // Resolve shared ancestors once for every geometry component and every
     // rigid body. Reference-frame overlays need transforms even for bodies
     // whose components do not carry display geometry.
@@ -1146,9 +1146,10 @@ fn draw_internal(
             .filter(|component| component.geometry_asset_id.is_some())
             .map(|component| component.id),
     );
-    build_component_world_transform_cache_into(
+    build_component_world_transform_cache_from_indices_into(
         scratch.transform_root_ids.iter().copied(),
-        &component_map,
+        &project.components,
+        &scratch.component_indices,
         &mut scratch.world_transform_cache,
         &mut scratch.transform_states,
         &mut scratch.transform_path,
@@ -1183,7 +1184,10 @@ fn draw_internal(
         let Some(asset_id) = component.geometry_asset_id else {
             continue;
         };
-        let Some(asset) = assets.get(&asset_id) else {
+        let Some(asset_index) = scratch.asset_indices.get(&asset_id).copied() else {
+            continue;
+        };
+        let Some(asset) = project.geometry_assets.get(asset_index) else {
             continue;
         };
         let Some(mesh) = mesh_cache.get(&asset_id) else {
@@ -1493,7 +1497,10 @@ fn draw_internal(
                 camera_pick_ray(pointer, center, scale, screen_center, basis)
             {
                 for instance in &visible_instances {
-                    let Some(component) = component_map.get(&instance.component_id).copied() else {
+                    let Some(component_index) = scratch.component_indices.get(&instance.component_id).copied() else {
+                        continue;
+                    };
+                    let Some(component) = project.components.get(component_index) else {
                         continue;
                     };
                     let Some(asset_id) = component.geometry_asset_id else {
@@ -2508,6 +2515,94 @@ fn build_component_world_transform_cache_into(
 }
 
 #[cfg(test)]
+fn build_component_world_transform_cache_from_indices_into(
+    root_component_ids: impl IntoIterator<Item = Uuid>,
+    components: &[Component],
+    component_indices: &HashMap<Uuid, usize>,
+    cache: &mut HashMap<Uuid, ComponentWorldTransform>,
+    states: &mut HashMap<Uuid, WorldTransformBuildState>,
+    path: &mut Vec<Uuid>,
+) {
+    cache.clear();
+    states.clear();
+    path.clear();
+
+    for root_id in root_component_ids {
+        if states.contains_key(&root_id) {
+            continue;
+        }
+
+        path.clear();
+        let mut current_id = Some(root_id);
+        let mut chain_valid = true;
+
+        while let Some(component_id) = current_id {
+            match states.get(&component_id) {
+                Some(WorldTransformBuildState::Resolved) => break,
+                Some(WorldTransformBuildState::Visiting | WorldTransformBuildState::Invalid) => {
+                    chain_valid = false;
+                    break;
+                }
+                None => {}
+            }
+
+            let Some(component_index) = component_indices.get(&component_id).copied() else {
+                chain_valid = false;
+                break;
+            };
+            let Some(component) = components.get(component_index) else {
+                chain_valid = false;
+                break;
+            };
+
+            states.insert(component_id, WorldTransformBuildState::Visiting);
+            path.push(component_id);
+            current_id = component.parent_component_id;
+
+            if current_id.is_some_and(|parent_id| !component_indices.contains_key(&parent_id)) {
+                chain_valid = false;
+                break;
+            }
+        }
+
+        for component_id in path.drain(..).rev() {
+            if !chain_valid {
+                states.insert(component_id, WorldTransformBuildState::Invalid);
+                continue;
+            }
+
+            let Some(component_index) = component_indices.get(&component_id).copied() else {
+                states.insert(component_id, WorldTransformBuildState::Invalid);
+                chain_valid = false;
+                continue;
+            };
+            let Some(component) = components.get(component_index) else {
+                states.insert(component_id, WorldTransformBuildState::Invalid);
+                chain_valid = false;
+                continue;
+            };
+
+            let local = local_component_world_transform(&component.transform);
+            let world = match (component.parent_component_id, local) {
+                (None, Some(local)) => Some(local),
+                (Some(parent_id), Some(local)) => cache
+                    .get(&parent_id)
+                    .copied()
+                    .and_then(|parent| compose_component_world_transform(parent, local)),
+                _ => None,
+            };
+
+            if let Some(world) = world {
+                cache.insert(component_id, world);
+                states.insert(component_id, WorldTransformBuildState::Resolved);
+            } else {
+                states.insert(component_id, WorldTransformBuildState::Invalid);
+                chain_valid = false;
+            }
+        }
+    }
+}
+
 fn build_component_world_transform_cache(
     root_component_ids: impl IntoIterator<Item = Uuid>,
     components: &HashMap<Uuid, &Component>,
