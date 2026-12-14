@@ -1449,7 +1449,13 @@ fn draw_internal(
     }
 
     if retain_cpu_triangles && triangles.is_empty() {
-        if response.clicked_by(PointerButton::Primary) {
+        if let Some(_pointer) = cpu_pick_pointer {
+            let pick_started = camera.show_performance_overlay.then(Instant::now);
+            apply_component_pick(selected_component, None);
+            last_bvh_stats = BvhTraversalStats::default();
+            last_cpu_pick_ms =
+                pick_started.map(|started_at| started_at.elapsed().as_secs_f64() * 1_000.0);
+        } else if response.clicked_by(PointerButton::Primary) {
             *selected_component = None;
         }
         painter.text(
