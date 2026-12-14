@@ -1608,6 +1608,23 @@ fn draw_internal(
         .and_then(|id| reference_frame_workplane(project, &scratch.world_transform_cache, id))
         .unwrap_or_else(WorkplaneFrame::ground_xy);
 
+    if let Some(pointer) = response.hover_pos() {
+        let coordinates = camera_ray_workplane_coordinates(
+            pointer, center, scale, screen_center, basis, workplane,
+        );
+        let coordinate_text = match coordinates {
+            Some([u, v]) => format!("U {u:.3} mm   V {v:.3} mm"),
+            None => "Workplane: parallel view".to_owned(),
+        };
+        painter.text(
+            rect.left_bottom() + Vec2::new(12.0, -12.0),
+            Align2::LEFT_BOTTOM,
+            coordinate_text,
+            FontId::monospace(12.0),
+            Color32::from_gray(190),
+        );
+    }
+
     let project_screen = |point: egui::Pos2| {
         egui::pos2(
             screen_center.x + (point.x - center[0] as f32) * scale,
@@ -2542,6 +2559,30 @@ fn camera_pick_ray(
         return None;
     }
     Some((ray_origin, ray_direction))
+}
+
+fn camera_ray_workplane_coordinates(
+    pointer: egui::Pos2,
+    center: [f64; 2],
+    pixels_per_unit: f32,
+    screen_center: egui::Pos2,
+    basis: CameraBasis,
+    frame: WorkplaneFrame,
+) -> Option<[f64; 2]> {
+    let (ray_origin, ray_direction) =
+        camera_pick_ray(pointer, center, pixels_per_unit, screen_center, basis)?;
+    let denominator = dot(ray_direction, frame.n);
+    if !denominator.is_finite() || denominator.abs() <= 1.0e-10 {
+        return None;
+    }
+    let distance = dot(sub(frame.origin, ray_origin), frame.n) / denominator;
+    if !distance.is_finite() {
+        return None;
+    }
+    let world_point = add(ray_origin, scale(ray_direction, distance));
+    let relative = sub(world_point, frame.origin);
+    let coordinates = [dot(relative, frame.u), dot(relative, frame.v)];
+    coordinates.iter().all(|value| value.is_finite()).then_some(coordinates)
 }
 
 fn append_gpu_line_vertex(
@@ -3995,6 +4036,36 @@ mod tests {
         assert!((read_f32(24) - 35.0 / 255.0).abs() < 1.0e-7);
         assert_eq!(read_f32(36), 1.0);
     }
+    #[test]
+    fn cursor_ray_projects_to_ground_and_tilted_workplanes() {
+        let basis = CameraBasis {
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            view: [0.0, 0.0, 1.0],
+        };
+        let screen_center = egui::pos2(100.0, 100.0);
+        let pointer = egui::pos2(150.0, 75.0);
+        let ground = camera_ray_workplane_coordinates(
+            pointer, [0.0, 0.0], 10.0, screen_center, basis, WorkplaneFrame::ground_xy(),
+        ).expect("ray intersects ground plane");
+        assert!((ground[0] - 5.0).abs() < 1.0e-12);
+        assert!((ground[1] - 2.5).abs() < 1.0e-12);
+
+        let tilted = normalized_workplane_frame(
+            [1.0, 2.0, 3.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0],
+        ).expect("valid tilted plane");
+        let world = tilted.point(4.0, -2.0);
+        let ray_pointer = egui::pos2(
+            screen_center.x + world[0] as f32 * 10.0,
+            screen_center.y - world[1] as f32 * 10.0,
+        );
+        let coordinates = camera_ray_workplane_coordinates(
+            ray_pointer, [0.0, 0.0], 10.0, screen_center, basis, tilted,
+        ).expect("ray intersects tilted plane");
+        assert!((coordinates[0] - 4.0).abs() < 1.0e-5);
+        assert!((coordinates[1] + 2.0).abs() < 1.0e-5);
+    }
+
     #[test]
     fn workplane_frame_orthonormalizes_skewed_reference_axes() {
         let frame = normalized_workplane_frame([1.0, 2.0, 3.0], [2.0, 0.0, 0.0], [1.0, 3.0, 0.0])
