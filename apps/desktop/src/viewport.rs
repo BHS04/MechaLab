@@ -995,7 +995,6 @@ struct CpuRenderTarget {
     asset_id: Uuid,
     world_transform: ComponentWorldTransform,
     camera_bounds: CameraSpaceBounds,
-    triangle_stride: usize,
 }
 
 pub fn draw_with_scratch(
@@ -1195,10 +1194,6 @@ fn draw_internal(
     let mut gpu_instance_bounds = Vec::new();
     let mut gpu_instance_triangle_counts = Vec::new();
     let mut gpu_triangle_count = 0usize;
-    // CPU-only rendering uses a stricter frame budget so low-power machines
-    // retain responsive navigation. Source geometry remains intact in assets.
-    let mut remaining_budget = viewport_triangle_budget(gpu.is_some(), camera.cpu_preview_quality);
-
     for (component_index, component) in project.components.iter().enumerate() {
         let Some(asset_id) = component.geometry_asset_id else {
             continue;
@@ -1272,18 +1267,15 @@ fn draw_internal(
             }
         }
 
-        if remaining_budget == 0 || mesh.triangle_count() == 0 {
+        if mesh.triangle_count() == 0 {
             continue;
         }
 
-        let stride = mesh.triangle_count().div_ceil(remaining_budget).max(1);
-        let display_triangle_count = mesh.triangle_count().div_ceil(stride).min(remaining_budget);
         scratch.cpu_render_targets.push(CpuRenderTarget {
             component_index,
             asset_id,
             world_transform,
             camera_bounds,
-            triangle_stride: stride,
         });
         for axis in 0..2 {
             bounds_min[axis] = bounds_min[axis].min(camera_bounds.min[axis]);
@@ -1291,7 +1283,6 @@ fn draw_internal(
         }
         bounds_depth_min = bounds_depth_min.min(camera_bounds.depth_min);
         bounds_depth_max = bounds_depth_max.max(camera_bounds.depth_max);
-        remaining_budget = remaining_budget.saturating_sub(display_triangle_count);
     }
 
     let has_geometry = if retain_cpu_triangles {
@@ -1377,6 +1368,10 @@ fn draw_internal(
 
     let mut cpu_pick_targets = Vec::new();
     if retain_cpu_triangles {
+        // Allocate the CPU triangle budget only after screen-space culling so
+        // off-screen components cannot consume work needed by visible geometry.
+        let mut remaining_cpu_budget =
+            viewport_triangle_budget(false, camera.cpu_preview_quality);
         for target in &scratch.cpu_render_targets {
             if !camera_bounds_intersects_viewport(
                 target.camera_bounds,
@@ -1393,6 +1388,17 @@ fn draw_internal(
             let Some(mesh) = mesh_cache.get(&target.asset_id) else {
                 continue;
             };
+            if remaining_cpu_budget == 0 || mesh.triangle_count() == 0 {
+                continue;
+            }
+            let stride = mesh
+                .triangle_count()
+                .div_ceil(remaining_cpu_budget)
+                .max(1);
+            let display_triangle_count = mesh
+                .triangle_count()
+                .div_ceil(stride)
+                .min(remaining_cpu_budget);
 
             if cpu_pick_pointer.is_some() {
                 cpu_pick_targets.push(CpuPickTarget {
@@ -1400,11 +1406,11 @@ fn draw_internal(
                     world_transform: target.world_transform,
                     camera_bounds: target.camera_bounds,
                     mesh,
-                    triangle_stride: target.triangle_stride,
+                    triangle_stride: stride,
                 });
             }
 
-            for triangle in mesh.triangles.iter().step_by(target.triangle_stride) {
+            for triangle in mesh.triangles.iter().step_by(stride) {
                 let Some(points) = target.world_transform.transform_triangle(triangle.points)
                 else {
                     continue;
@@ -1433,6 +1439,7 @@ fn draw_internal(
                     color,
                 });
             }
+            remaining_cpu_budget = remaining_cpu_budget.saturating_sub(display_triangle_count);
         }
     }
 
