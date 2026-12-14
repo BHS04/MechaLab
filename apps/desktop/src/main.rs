@@ -2978,15 +2978,14 @@ impl MechaLabApp {
                 cached_triangles = cached_triangles.saturating_sub(stale_mesh.triangle_count());
                 self.viewport_mesh_last_used.remove(&asset.id);
             }
-            if let Some(requested_digest) = self.viewport_mesh_requested.get(&asset.id) {
-                if requested_digest == &asset.mesh_sha256
-                    || self.viewport_mesh_inflight.contains(&asset.id)
-                {
-                    // Keep an older in-flight digest and its reservation until
-                    // that worker returns; never launch overlapping decoders
-                    // for the same logical asset ID.
-                    continue;
-                }
+            if let Some(requested_digest) = self.viewport_mesh_requested.get(&asset.id)
+                && (requested_digest == &asset.mesh_sha256
+                    || self.viewport_mesh_inflight.contains(&asset.id))
+            {
+                // Keep an older in-flight digest and its reservation until
+                // that worker returns; never launch overlapping decoders
+                // for the same logical asset ID.
+                continue;
             }
             self.viewport_mesh_requested.remove(&asset.id);
             if let Some(stale_reservation) = self.viewport_mesh_reserved_triangles.remove(&asset.id)
