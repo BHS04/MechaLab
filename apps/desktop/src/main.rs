@@ -2933,7 +2933,7 @@ impl MechaLabApp {
         for asset_index in self.viewport_required_asset_indices.iter().copied() {
             let Some(asset) = document.geometry_assets.get(asset_index) else {
                 continue;
-            }
+            };
             if self
                 .viewport_mesh_cache
                 .get(&asset.id)
