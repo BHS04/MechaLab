@@ -862,10 +862,10 @@ impl ViewportScratch {
         self.transform_path.clear();
         self.transform_root_ids.clear();
         if Arc::strong_count(&self.cpu_outline_mesh) == 1 {
-            prepare_retained_cpu_mesh(Arc::make_mut(&mut self.cpu_outline_mesh), 0);
+            prepare_retained_cpu_mesh(Arc::make_mut(&mut self.cpu_outline_mesh), 0, 0);
         }
         if Arc::strong_count(&self.cpu_render_mesh) == 1 {
-            prepare_retained_cpu_mesh(Arc::make_mut(&mut self.cpu_render_mesh), 0);
+            prepare_retained_cpu_mesh(Arc::make_mut(&mut self.cpu_render_mesh), 0, 0);
         }
     }
 }
@@ -1607,7 +1607,11 @@ fn draw_internal(
         // faces cover hidden/back edges and shared triangulation seams, leaving
         // the external silhouette and open mesh boundaries visible.
         let render_mesh = Arc::make_mut(&mut scratch.cpu_render_mesh);
-        prepare_retained_cpu_mesh(render_mesh, triangles.len());
+        prepare_retained_cpu_mesh(
+            render_mesh,
+            triangles.len().saturating_mul(3),
+            triangles.len().saturating_mul(3),
+        );
 
         let needs_outline = camera.show_mesh_edges || !reference_frame_axes.is_empty();
         if needs_outline {
@@ -1620,7 +1624,11 @@ fn draw_internal(
                         0
                     });
             let outline_mesh = Arc::make_mut(&mut scratch.cpu_outline_mesh);
-            prepare_retained_cpu_mesh(outline_mesh, outline_line_count.saturating_mul(2));
+            prepare_retained_cpu_mesh(
+                outline_mesh,
+                outline_line_count.saturating_mul(4),
+                outline_line_count.saturating_mul(6),
+            );
 
             for axis in &reference_frame_axes {
                 let start_view = project_camera_point(axis.start, basis);
@@ -1649,7 +1657,7 @@ fn draw_internal(
                 }
             }
         } else {
-            prepare_retained_cpu_mesh(Arc::make_mut(&mut scratch.cpu_outline_mesh), 0);
+            prepare_retained_cpu_mesh(Arc::make_mut(&mut scratch.cpu_outline_mesh), 0, 0);
         }
 
         for triangle in triangles.iter() {
@@ -1918,12 +1926,15 @@ fn apply_component_pick(selected_component: &mut Option<Uuid>, best_hit: Option<
     *selected_component = best_hit.map(|(_, component_id)| component_id);
 }
 
-fn prepare_retained_cpu_mesh(mesh: &mut egui::epaint::Mesh, expected_triangle_count: usize) {
+fn prepare_retained_cpu_mesh(
+    mesh: &mut egui::epaint::Mesh,
+    expected_vertices: usize,
+    expected_indices: usize,
+) {
     mesh.clear();
-    let expected_vertices = expected_triangle_count.saturating_mul(3);
-    let expected_indices = expected_vertices;
     // Drop excessive high-water allocations after switching from Detailed to
-    // Fast quality or disabling a large outline pass.
+    // Fast quality or disabling a large outline pass. Quads use four vertices
+    // and six indices, so those capacities are estimated independently.
     let vertex_capacity_limit = expected_vertices.saturating_mul(2).saturating_add(4096);
     let index_capacity_limit = expected_indices.saturating_mul(2).saturating_add(4096);
     if mesh.vertices.capacity() > vertex_capacity_limit {
@@ -1933,7 +1944,7 @@ fn prepare_retained_cpu_mesh(mesh: &mut egui::epaint::Mesh, expected_triangle_co
         mesh.indices.shrink_to(expected_indices);
     }
     mesh.reserve_vertices(expected_vertices);
-    mesh.reserve_triangles(expected_triangle_count);
+    mesh.indices.reserve(expected_indices);
 }
 
 fn append_projected_line_quad(
@@ -2838,6 +2849,15 @@ mod tests {
             .saturating_add(mesh.face_appearance_sha256.capacity());
 
         assert_eq!(mesh.estimated_heap_payload_bytes(), expected);
+    }
+
+    #[test]
+    fn retained_cpu_mesh_reserves_vertex_and_index_capacities_independently() {
+        let mut mesh = egui::epaint::Mesh::default();
+        prepare_retained_cpu_mesh(&mut mesh, 40, 60);
+
+        assert!(mesh.vertices.capacity() >= 40);
+        assert!(mesh.indices.capacity() >= 60);
     }
 
     #[test]
