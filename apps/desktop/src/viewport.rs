@@ -1034,7 +1034,6 @@ struct ComponentWorldMatrices {
 struct ComponentWorldTransform {
     origin: [f64; 3],
     linear: [[f64; 3]; 3],
-    inverse: Option<[[f64; 3]; 3]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1045,6 +1044,10 @@ struct ReferenceFrameAxis {
 }
 
 impl ComponentWorldTransform {
+    fn inverse_matrix(self) -> Option<[[f64; 3]; 3]> {
+        inverse_3x3(self.linear)
+    }
+
     fn transform_point(self, point: [f64; 3]) -> Option<[f64; 3]> {
         let transformed = add(self.origin, self.linear.map(|row| dot(row, point)));
         transformed
@@ -1066,7 +1069,7 @@ impl ComponentWorldTransform {
         ray_origin: [f64; 3],
         ray_direction: [f64; 3],
     ) -> Option<([f64; 3], [f64; 3])> {
-        let inverse = self.inverse?;
+        let inverse = self.inverse_matrix()?;
         let local_origin = multiply_matrix_vector(inverse, sub(ray_origin, self.origin));
         let local_direction = multiply_matrix_vector(inverse, ray_direction);
         if local_origin
@@ -1080,7 +1083,7 @@ impl ComponentWorldTransform {
     }
 
     fn to_gpu_matrices(self) -> Option<ComponentWorldMatrices> {
-        let inverse = self.inverse?;
+        let inverse = self.inverse_matrix()?;
         let linear = self.linear;
         let model = [
             [linear[0][0], linear[1][0], linear[2][0], 0.0],
@@ -2652,11 +2655,7 @@ fn local_component_world_transform(transform: &Transform) -> Option<ComponentWor
     {
         return None;
     }
-    Some(ComponentWorldTransform {
-        origin,
-        linear,
-        inverse: inverse_3x3(linear),
-    })
+    Some(ComponentWorldTransform { origin, linear })
 }
 
 #[cfg(test)]
@@ -2680,11 +2679,7 @@ fn reference_local_component_world_transform(
     {
         return None;
     }
-    Some(ComponentWorldTransform {
-        origin,
-        linear,
-        inverse: inverse_3x3(linear),
-    })
+    Some(ComponentWorldTransform { origin, linear })
 }
 
 fn compose_component_world_transform(
@@ -2707,11 +2702,7 @@ fn compose_component_world_transform(
     {
         return None;
     }
-    Some(ComponentWorldTransform {
-        origin,
-        linear,
-        inverse: inverse_3x3(linear),
-    })
+    Some(ComponentWorldTransform { origin, linear })
 }
 
 fn build_reference_frame_axes(
@@ -3103,11 +3094,7 @@ fn component_world_transform(
     {
         return None;
     }
-    Some(ComponentWorldTransform {
-        origin,
-        linear,
-        inverse: inverse_3x3(linear),
-    })
+    Some(ComponentWorldTransform { origin, linear })
 }
 
 fn inverse_3x3(matrix: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
@@ -3626,7 +3613,6 @@ mod tests {
         let identity = ComponentWorldTransform {
             origin: [0.0; 3],
             linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            inverse: Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
         };
 
         for quality in [
@@ -5159,7 +5145,9 @@ mod tests {
                 }
             }
 
-            let inverse = actual.inverse.expect("non-singular transform inverse");
+            let inverse = actual
+            .inverse_matrix()
+            .expect("non-singular transform inverse");
             let inverse_columns: [[f64; 3]; 3] =
                 std::array::from_fn(|column| std::array::from_fn(|row| inverse[row][column]));
             for (row_index, linear_row) in actual.linear.iter().enumerate() {
@@ -5238,7 +5226,7 @@ mod tests {
             .get(&leaf.id)
             .copied()
             .expect("nested world transform should be invertible");
-        let inverse = world.inverse.expect("non-singular world inverse");
+        let inverse = world.inverse_matrix().expect("non-singular world inverse");
 
         for sample in 0..128 {
             let value = sample as f64;
@@ -5318,7 +5306,7 @@ mod tests {
         assert_eq!(triangle[0], [1.0, 2.0, 3.0]);
         assert_eq!(triangle[1], [2.0, 2.0, 3.0]);
         assert_eq!(triangle[2], [1.0, 2.0, 3.0]);
-        assert!(transform.inverse.is_none());
+        assert!(transform.inverse_matrix().is_none());
         assert!(transform.to_gpu_matrices().is_none());
         assert!(
             transform
