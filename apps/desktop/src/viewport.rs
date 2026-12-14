@@ -1279,6 +1279,22 @@ fn apply_component_pick(selected_component: &mut Option<Uuid>, best_hit: Option<
     *selected_component = best_hit.map(|(_, component_id)| component_id);
 }
 
+fn update_nearest_component_depth(
+    best_hit: &mut Option<(f64, Uuid)>,
+    component_id: Uuid,
+    candidate_depth: f64,
+) {
+    if !candidate_depth.is_finite() {
+        return;
+    }
+    // Greater camera-space depth is closer to the eye in this projection.
+    // Equal-depth surfaces follow WGPU's LessEqual later-draw-wins rule.
+    let replace = best_hit.is_none_or(|(depth, _)| candidate_depth >= depth - 1.0e-9);
+    if replace {
+        *best_hit = Some((candidate_depth, component_id));
+    }
+}
+
 fn update_nearest_component_hit(
     best_hit: &mut Option<(f64, Uuid)>,
     component_id: Uuid,
@@ -1291,14 +1307,7 @@ fn update_nearest_component_hit(
         None => return,
     };
 
-    // The WGPU projection maps larger camera-space view depth to smaller
-    // hardware depth values, so the greatest interpolated view depth is frontmost.
-    // At equal depth, LessEqual lets the later submitted draw win; traversal
-    // follows that same instance/triangle order.
-    let replace = best_hit.is_none_or(|(depth, _)| candidate_depth >= depth - 1.0e-9);
-    if replace {
-        *best_hit = Some((candidate_depth, component_id));
-    }
+    update_nearest_component_depth(best_hit, component_id, candidate_depth);
 }
 
 fn draw_empty_viewport(
