@@ -63,6 +63,16 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     );
 }
 @fragment
+fn fs_outline(input: VertexOutput) -> @location(0) vec4<f32> {
+    // The outline pass runs before opaque faces. Face fills hide internal and
+    // rear edges; only projected silhouette/open boundaries remain visible.
+    if uniforms.flags.y > 0.5 {
+        return vec4<f32>(0.95, 0.46, 0.12, 0.92);
+    }
+    return vec4<f32>(0.025, 0.035, 0.05, 0.88);
+}
+
+@fragment
 fn fs_pick() -> @location(0) u32 {
     // Zero is reserved for the cleared background. The CPU maps IDs 1..N
     // back to stable component UUIDs for this specific draw submission.
