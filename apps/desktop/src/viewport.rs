@@ -1432,7 +1432,11 @@ fn draw_internal(
                     .unwrap_or(triangle.base_color);
                 let color =
                     shade_color(base_color, shade, *selected_component == Some(component.id));
-                let triangle_center = scale(add(add(a, b), c), 1.0 / 3.0);
+                let triangle_center = [
+                    (a[0] + b[0] + c[0]) / 3.0,
+                    (a[1] + b[1] + c[1]) / 3.0,
+                    (a[2] + b[2] + c[2]) / 3.0,
+                ];
                 let projected = points.map(|point| {
                     let view_point = project_camera_point(point, basis);
                     egui::pos2(view_point[0] as f32, view_point[1] as f32)
