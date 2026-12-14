@@ -3019,7 +3019,7 @@ mod tests {
             parent_component_id: Some(parent.id),
             transform: Transform {
                 position_m: [1.5, -0.25, 0.75],
-                ..Component::placeholder("Right occurrence").transform
+                ..Transform::identity()
             },
             ..Component::placeholder("Right occurrence")
         };
