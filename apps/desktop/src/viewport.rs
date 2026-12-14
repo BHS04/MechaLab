@@ -118,6 +118,7 @@ struct TriangleBvhNode {
     right_child: u32,
     first_triangle: u32,
     triangle_count: u32,
+    subtree_triangle_count: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -206,6 +207,8 @@ impl TriangleBvh {
             let mut node = TriangleBvhNode {
                 bounds_min,
                 bounds_max,
+                first_triangle,
+                subtree_triangle_count: triangle_order.len() as u32,
                 ..Default::default()
             };
             if triangle_order.len() <= BVH_LEAF_TRIANGLES {
@@ -301,6 +304,9 @@ impl TriangleBvh {
             let Some(node) = self.nodes.get(node_index) else {
                 continue;
             };
+            if !bvh_node_has_lod_sample(node, triangle_stride) {
+                continue;
+            }
             observer.node_visited();
             let Some(bounds_far_depth) =
                 ray_aabb_far_depth(ray_origin, ray_direction, node.bounds_min, node.bounds_max)
@@ -340,20 +346,24 @@ impl TriangleBvh {
             let left = node.left_child as usize;
             let right = node.right_child as usize;
             let left_far = self.nodes.get(left).and_then(|child| {
-                ray_aabb_far_depth(
-                    ray_origin,
-                    ray_direction,
-                    child.bounds_min,
-                    child.bounds_max,
-                )
+                bvh_node_has_lod_sample(child, triangle_stride).then(|| {
+                    ray_aabb_far_depth(
+                        ray_origin,
+                        ray_direction,
+                        child.bounds_min,
+                        child.bounds_max,
+                    )
+                })?
             });
             let right_far = self.nodes.get(right).and_then(|child| {
-                ray_aabb_far_depth(
-                    ray_origin,
-                    ray_direction,
-                    child.bounds_min,
-                    child.bounds_max,
-                )
+                bvh_node_has_lod_sample(child, triangle_stride).then(|| {
+                    ray_aabb_far_depth(
+                        ray_origin,
+                        ray_direction,
+                        child.bounds_min,
+                        child.bounds_max,
+                    )
+                })?
             });
 
             // Visit the child with the largest possible depth first. This
@@ -377,6 +387,18 @@ impl TriangleBvh {
 
         best_depth
     }
+}
+
+fn bvh_node_has_lod_sample(node: &TriangleBvhNode, triangle_stride: usize) -> bool {
+    if triangle_stride <= 1 {
+        return node.subtree_triangle_count > 0;
+    }
+    if node.subtree_triangle_count == 0 {
+        return false;
+    }
+    let first = node.first_triangle as usize;
+    let end = first.saturating_add(node.subtree_triangle_count as usize);
+    first.div_ceil(triangle_stride).saturating_mul(triangle_stride) < end
 }
 
 fn ray_aabb_far_depth(
@@ -4249,6 +4271,42 @@ mod tests {
     }
 
     #[test]
+    fn triangle_bvh_skips_subtrees_without_coarse_lod_samples() {
+        let triangles: Vec<_> = (0..4096)
+            .map(|index| {
+                let x = (index % 64) as f32;
+                let y = (index / 64) as f32;
+                ViewportTriangle {
+                    points: [[x, y, 0.0], [x + 0.8, y, 0.0], [x, y + 0.8, 0.0]],
+                    base_color: Color32::WHITE,
+                }
+            })
+            .collect();
+        let bvh = TriangleBvh::build(&triangles);
+        let stride = 256;
+        let unsampled_order_index = 130;
+        let unsampled_triangle_index =
+            bvh.triangle_order[unsampled_order_index] as usize;
+        let unsampled_triangle = &triangles[unsampled_triangle_index];
+        let ray_origin = [
+            f64::from(unsampled_triangle.points[0][0] + 0.2),
+            f64::from(unsampled_triangle.points[0][1] + 0.2),
+            -1.0,
+        ];
+
+        let (depth, stats) = bvh.intersect_ray_with_stats(
+            &triangles,
+            ray_origin,
+            [0.0, 0.0, 1.0],
+            stride,
+        );
+
+        assert_eq!(depth, None);
+        assert_eq!(stats.triangles_tested, 0);
+        assert!(stats.nodes_visited < bvh.nodes.len() / 32);
+    }
+
+    #[test]
     fn triangle_bvh_builds_a_bounded_balanced_tree_for_large_meshes() {
         let triangles: Vec<_> = (0..4096)
             .map(|index| {
@@ -4265,7 +4323,9 @@ mod tests {
         assert_eq!(bvh.triangle_order.len(), triangles.len());
         assert!(bvh.nodes.len() < triangles.len());
         assert!(bvh.nodes.iter().all(|node| {
-            node.triangle_count == 0 || node.triangle_count as usize <= BVH_LEAF_TRIANGLES
+            node.subtree_triangle_count > 0
+                && (node.triangle_count == 0
+                    || node.triangle_count as usize <= BVH_LEAF_TRIANGLES)
         }));
         assert!(bvh.nodes.len() <= triangles.len().div_ceil(BVH_LEAF_TRIANGLES) * 2);
     }
