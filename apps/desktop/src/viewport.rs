@@ -3208,6 +3208,57 @@ mod tests {
 
     use super::*;
 
+    fn reference_machine_metadata() -> [String; 5] {
+        #[cfg(target_os = "linux")]
+        {
+            let cpu_model = std::fs::read_to_string("/proc/cpuinfo")
+                .ok()
+                .and_then(|contents| {
+                    contents.lines().find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        matches!(key.trim(), "model name" | "Hardware")
+                            .then(|| value.trim().to_owned())
+                    })
+                })
+                .unwrap_or_else(|| "unavailable".to_owned());
+            let memory_mib = std::fs::read_to_string("/proc/meminfo")
+                .ok()
+                .and_then(|contents| {
+                    contents.lines().find_map(|line| {
+                        let value = line.strip_prefix("MemTotal:")?.split_whitespace().next()?;
+                        value.parse::<u64>().ok().map(|kib| kib / 1024)
+                    })
+                })
+                .map(|mib| format!("{mib} MiB"))
+                .unwrap_or_else(|| "unavailable".to_owned());
+            let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+                .map(|value| value.trim().to_owned())
+                .unwrap_or_else(|_| "unavailable".to_owned());
+            let distribution = std::fs::read_to_string("/etc/os-release")
+                .ok()
+                .and_then(|contents| {
+                    contents.lines().find_map(|line| {
+                        let value = line.strip_prefix("PRETTY_NAME=")?;
+                        Some(value.trim_matches('"').to_owned())
+                    })
+                })
+                .unwrap_or_else(|| "unavailable".to_owned());
+            let session = std::env::var("XDG_SESSION_TYPE")
+                .unwrap_or_else(|_| "unknown".to_owned());
+            [cpu_model, memory_mib, kernel, distribution, session]
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            [
+                "unavailable".to_owned(),
+                "unavailable".to_owned(),
+                "unavailable".to_owned(),
+                "unavailable".to_owned(),
+                std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".to_owned()),
+            ]
+        }
+    }
+
     #[test]
     #[ignore = "manual CPU reference-machine benchmark; run in release mode with --nocapture"]
     fn cpu_preview_reference_benchmark() {
@@ -3216,9 +3267,12 @@ mod tests {
         const GRID_WIDTH: usize = 250;
         const GRID_TILES: usize = 25_000;
         const TRIANGLE_COUNT: usize = GRID_TILES * 2;
-        const BUILD_SAMPLES: usize = 5;
-        const FRAME_SAMPLES: usize = 7;
-        const PICK_BATCHES: usize = 7;
+        const BUILD_WARMUP_RUNS: usize = 2;
+        const BUILD_SAMPLES: usize = 15;
+        const FRAME_WARMUP_SAMPLES: usize = 2;
+        const FRAME_SAMPLES: usize = 21;
+        const PICK_WARMUP_BATCHES: usize = 2;
+        const PICK_BATCHES: usize = 21;
         const RAYS_PER_BATCH: usize = 250;
 
         fn summarize(samples: &mut [f64]) -> (f64, f64) {
@@ -3254,11 +3308,14 @@ mod tests {
         assert_eq!(triangles.len(), TRIANGLE_COUNT);
 
         let mut build_samples = Vec::with_capacity(BUILD_SAMPLES);
-        for _ in 0..BUILD_SAMPLES {
+        for run in 0..(BUILD_WARMUP_RUNS + BUILD_SAMPLES) {
             let started = Instant::now();
             let candidate = TriangleBvh::build(&triangles);
-            build_samples.push(started.elapsed().as_secs_f64() * 1_000.0);
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
             black_box(candidate);
+            if run >= BUILD_WARMUP_RUNS {
+                build_samples.push(elapsed_ms);
+            }
         }
         let (build_median_ms, build_p95_ms) = summarize(&mut build_samples);
         let bvh = TriangleBvh::build(&triangles);
@@ -3274,12 +3331,26 @@ mod tests {
         };
         let payload_mib = mesh.estimated_heap_payload_bytes() as f64 / (1024.0 * 1024.0);
 
+        let [cpu_model, memory, kernel, distribution, session] = reference_machine_metadata();
         println!(
             "CPU viewport benchmark | OS={} arch={} logical_threads={} debug_build={}",
             std::env::consts::OS,
             std::env::consts::ARCH,
             std::thread::available_parallelism().map_or(1, usize::from),
             cfg!(debug_assertions),
+        );
+        println!(
+            "Host | CPU={cpu_model} | RAM={memory} | distro={distribution} | kernel={kernel} | session={session}",
+        );
+        println!(
+            "Sampling | warmups: build={} frame={} pick={} | measured: build={} frame={} pick-batches={} rays/batch={}",
+            BUILD_WARMUP_RUNS,
+            FRAME_WARMUP_SAMPLES,
+            PICK_WARMUP_BATCHES,
+            BUILD_SAMPLES,
+            FRAME_SAMPLES,
+            PICK_BATCHES,
+            RAYS_PER_BATCH,
         );
         println!(
             "Synthetic source: {} triangles | retained mesh + BVH payload: {:.2} MiB",
@@ -3317,7 +3388,7 @@ mod tests {
             );
             let mut frame_samples = Vec::with_capacity(FRAME_SAMPLES);
 
-            for _ in 0..FRAME_SAMPLES {
+            for sample in 0..(FRAME_WARMUP_SAMPLES + FRAME_SAMPLES) {
                 projected.clear();
                 let started = Instant::now();
                 for triangle in mesh.triangles.iter().step_by(stride) {
@@ -3366,14 +3437,17 @@ mod tests {
                         first_index + 2,
                     ]);
                 }
-                frame_samples.push(started.elapsed().as_secs_f64() * 1_000.0);
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
                 black_box((projected.len(), render_mesh.indices.len()));
+                if sample >= FRAME_WARMUP_SAMPLES {
+                    frame_samples.push(elapsed_ms);
+                }
             }
             let (frame_median_ms, frame_p95_ms) = summarize(&mut frame_samples);
 
             let selectable_triangles = mesh.triangle_count().div_ceil(stride);
             let mut pick_samples = Vec::with_capacity(PICK_BATCHES);
-            for _ in 0..PICK_BATCHES {
+            for batch in 0..(PICK_WARMUP_BATCHES + PICK_BATCHES) {
                 let started = Instant::now();
                 for ray_index in 0..RAYS_PER_BATCH {
                     let triangle_index = (ray_index % selectable_triangles) * stride;
@@ -3394,8 +3468,11 @@ mod tests {
                         .expect("benchmark ray should hit its selected display triangle");
                     black_box(depth);
                 }
-                pick_samples
-                    .push(started.elapsed().as_secs_f64() * 1_000.0 / RAYS_PER_BATCH as f64);
+                let average_ms = started.elapsed().as_secs_f64() * 1_000.0
+                    / RAYS_PER_BATCH as f64;
+                if batch >= PICK_WARMUP_BATCHES {
+                    pick_samples.push(average_ms);
+                }
             }
             let (pick_median_ms, pick_p95_ms) = summarize(&mut pick_samples);
             println!(
