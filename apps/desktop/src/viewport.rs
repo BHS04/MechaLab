@@ -972,11 +972,7 @@ fn draw_internal(
                         local_direction,
                         target.triangle_stride,
                     ) {
-                        update_nearest_component_depth(
-                            &mut best_hit,
-                            target.component.id,
-                            depth,
-                        );
+                        update_nearest_component_depth(&mut best_hit, target.component.id, depth);
                     }
                 }
             }
@@ -1055,17 +1051,11 @@ fn draw_internal(
                     ) else {
                         continue;
                     };
-                    if let Some(depth) = mesh.bvh.intersect_ray(
-                        &mesh.triangles,
-                        local_origin,
-                        local_direction,
-                        1,
-                    ) {
-                        update_nearest_component_depth(
-                            &mut best_hit,
-                            instance.component_id,
-                            depth,
-                        );
+                    if let Some(depth) =
+                        mesh.bvh
+                            .intersect_ray(&mesh.triangles, local_origin, local_direction, 1)
+                    {
+                        update_nearest_component_depth(&mut best_hit, instance.component_id, depth);
                     }
                 }
             }
@@ -1794,11 +1784,7 @@ mod tests {
     #[test]
     fn triangle_bvh_returns_the_frontmost_intersection_along_an_orthographic_ray() {
         let triangle_at_depth = |depth: f32| ViewportTriangle {
-            points: [
-                [0.0, 0.0, depth],
-                [1.0, 0.0, depth],
-                [0.0, 1.0, depth],
-            ],
+            points: [[0.0, 0.0, depth], [1.0, 0.0, depth], [0.0, 1.0, depth]],
             base_color: Color32::WHITE,
         };
         let triangles = [triangle_at_depth(2.0), triangle_at_depth(7.0)];
@@ -1835,11 +1821,7 @@ mod tests {
     #[test]
     fn triangle_bvh_respects_the_cpu_display_stride() {
         let triangle_at_depth = |depth: f32| ViewportTriangle {
-            points: [
-                [0.0, 0.0, depth],
-                [1.0, 0.0, depth],
-                [0.0, 1.0, depth],
-            ],
+            points: [[0.0, 0.0, depth], [1.0, 0.0, depth], [0.0, 1.0, depth]],
             base_color: Color32::WHITE,
         };
         let triangles = [
@@ -1863,11 +1845,7 @@ mod tests {
                 let x = (index % 64) as f32;
                 let y = (index / 64) as f32;
                 ViewportTriangle {
-                    points: [
-                        [x, y, 0.0],
-                        [x + 0.8, y, 0.0],
-                        [x, y + 0.8, 0.0],
-                    ],
+                    points: [[x, y, 0.0], [x + 0.8, y, 0.0], [x, y + 0.8, 0.0]],
                     base_color: Color32::WHITE,
                 }
             })
@@ -1890,12 +1868,7 @@ mod tests {
             "Ray parent",
             Transform {
                 position_m: [1.0, -2.0, 0.5],
-                rotation_xyzw: [
-                    0.0,
-                    0.0,
-                    parent_angle.sin(),
-                    parent_angle.cos(),
-                ],
+                rotation_xyzw: [0.0, 0.0, parent_angle.sin(), parent_angle.cos()],
                 scale: [2.0, 3.0, 0.75],
             },
         );
@@ -1903,12 +1876,7 @@ mod tests {
             parent_component_id: Some(parent.id),
             transform: Transform {
                 position_m: [0.5, -0.2, 0.3],
-                rotation_xyzw: [
-                    child_angle.sin(),
-                    0.0,
-                    0.0,
-                    child_angle.cos(),
-                ],
+                rotation_xyzw: [child_angle.sin(), 0.0, 0.0, child_angle.cos()],
                 scale: [0.8, 1.2, 1.5],
             },
             ..Component::placeholder("Ray child")
@@ -1925,13 +1893,9 @@ mod tests {
         )
         .expect("valid world-space ray direction");
         let world_direction = sub(world_direction_point, world_origin);
-        let (local_origin, local_direction) = component_world_ray_to_local(
-            &child,
-            &components,
-            world_origin,
-            world_direction,
-        )
-        .expect("invertible nested transforms");
+        let (local_origin, local_direction) =
+            component_world_ray_to_local(&child, &components, world_origin, world_direction)
+                .expect("invertible nested transforms");
 
         for axis in 0..3 {
             assert!((local_origin[axis] - expected_origin[axis]).abs() < 1.0e-9);
