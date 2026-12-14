@@ -2011,6 +2011,34 @@ mod tests {
     }
 
     #[test]
+    fn camera_pick_ray_inverts_the_cpu_viewport_orthographic_projection() {
+        let camera = ViewportCamera::default();
+        let basis = camera_basis(&camera);
+        let center = [1.25, -0.75];
+        let pixels_per_unit = 82.0;
+        let screen_center = egui::pos2(240.0, 135.0);
+        let pointer = egui::pos2(307.5, 91.0);
+        let (ray_origin, ray_direction) = camera_pick_ray(
+            pointer,
+            center,
+            pixels_per_unit,
+            screen_center,
+            basis,
+        )
+        .expect("valid orthographic click ray");
+        let world_point = add(ray_origin, scale(ray_direction, 12.5));
+        let projected = project_camera_point(world_point, basis);
+        let screen_x =
+            screen_center.x + (projected[0] - center[0]) as f32 * pixels_per_unit;
+        let screen_y =
+            screen_center.y - (projected[1] - center[1]) as f32 * pixels_per_unit;
+
+        assert!((screen_x - pointer.x).abs() < 1.0e-4);
+        assert!((screen_y - pointer.y).abs() < 1.0e-4);
+        assert!((projected[2] - 12.5).abs() < 1.0e-9);
+    }
+
+    #[test]
     fn gpu_pick_coordinates_map_viewport_pointer_to_fixed_target_pixels() {
         let rect = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), Vec2::new(320.0, 180.0));
 
