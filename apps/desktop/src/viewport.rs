@@ -3190,7 +3190,7 @@ mod tests {
             let started = Instant::now();
             let candidate = TriangleBvh::build(&triangles);
             build_samples.push(started.elapsed().as_secs_f64() * 1_000.0);
-            black_box(candidate.nodes.len());
+            black_box(candidate);
         }
         let (build_median_ms, build_p95_ms) = summarize(&mut build_samples);
         let bvh = TriangleBvh::build(&triangles);
@@ -3244,11 +3244,15 @@ mod tests {
                     .expect("non-zero CPU preview budget");
             let mut projected = Vec::with_capacity(expected_display_count);
             let mut render_mesh = egui::epaint::Mesh::default();
+            prepare_retained_cpu_mesh(
+                &mut render_mesh,
+                expected_display_count.saturating_mul(3),
+                expected_display_count.saturating_mul(3),
+            );
             let mut frame_samples = Vec::with_capacity(FRAME_SAMPLES);
 
             for _ in 0..FRAME_SAMPLES {
                 projected.clear();
-                render_mesh.clear();
                 let started = Instant::now();
                 for triangle in mesh.triangles.iter().step_by(stride) {
                     let Some(points) = identity.transform_triangle(triangle.points) else {
