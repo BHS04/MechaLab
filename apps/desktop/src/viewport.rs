@@ -3141,6 +3141,214 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "manual CPU reference-machine benchmark; run in release mode with --nocapture"]
+    fn cpu_preview_reference_benchmark() {
+        use std::hint::black_box;
+
+        const GRID_WIDTH: usize = 250;
+        const GRID_TILES: usize = 25_000;
+        const TRIANGLE_COUNT: usize = GRID_TILES * 2;
+        const BUILD_SAMPLES: usize = 5;
+        const FRAME_SAMPLES: usize = 7;
+        const PICK_BATCHES: usize = 7;
+        const RAYS_PER_BATCH: usize = 250;
+
+        fn summarize(samples: &mut [f64]) -> (f64, f64) {
+            samples.sort_by(f64::total_cmp);
+            let median = samples[samples.len() / 2];
+            let p95_index = samples
+                .len()
+                .saturating_mul(95)
+                .div_ceil(100)
+                .saturating_sub(1)
+                .min(samples.len() - 1);
+            (median, samples[p95_index])
+        }
+
+        let mut triangles = Vec::with_capacity(TRIANGLE_COUNT);
+        for tile_index in 0..GRID_TILES {
+            let x = (tile_index % GRID_WIDTH) as f32;
+            let y = (tile_index / GRID_WIDTH) as f32;
+            let color = if tile_index.is_multiple_of(2) {
+                Color32::from_rgb(180, 195, 215)
+            } else {
+                Color32::from_rgb(205, 185, 165)
+            };
+            triangles.push(ViewportTriangle {
+                points: [[x, y, 0.0], [x + 1.0, y, 0.0], [x + 1.0, y + 1.0, 0.0]],
+                base_color: color,
+            });
+            triangles.push(ViewportTriangle {
+                points: [[x, y, 0.0], [x + 1.0, y + 1.0, 0.0], [x, y + 1.0, 0.0]],
+                base_color: color,
+            });
+        }
+        assert_eq!(triangles.len(), TRIANGLE_COUNT);
+
+        let mut build_samples = Vec::with_capacity(BUILD_SAMPLES);
+        for _ in 0..BUILD_SAMPLES {
+            let started = Instant::now();
+            let candidate = TriangleBvh::build(&triangles);
+            build_samples.push(started.elapsed().as_secs_f64() * 1_000.0);
+            black_box(candidate.nodes.len());
+        }
+        let (build_median_ms, build_p95_ms) = summarize(&mut build_samples);
+        let bvh = TriangleBvh::build(&triangles);
+        let mesh = ViewportMesh {
+            source_sha256: String::new(),
+            face_appearance_sha256: String::new(),
+            triangles,
+            bvh,
+            source_triangle_count: TRIANGLE_COUNT,
+            display_lod_stride: 1,
+            local_bounds_min: [0.0, 0.0, 0.0],
+            local_bounds_max: [GRID_WIDTH as f64, (GRID_TILES / GRID_WIDTH) as f64, 0.0],
+        };
+        let payload_mib = mesh.estimated_heap_payload_bytes() as f64 / (1024.0 * 1024.0);
+
+        println!(
+            "CPU viewport benchmark | OS={} arch={} logical_threads={} debug_build={}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            std::thread::available_parallelism().map_or(1, usize::from),
+            cfg!(debug_assertions),
+        );
+        println!(
+            "Synthetic source: {} triangles | retained mesh + BVH payload: {:.2} MiB",
+            mesh.triangle_count(),
+            payload_mib,
+        );
+        println!(
+            "BVH build ({} runs): median={:.3} ms p95={:.3} ms",
+            BUILD_SAMPLES,
+            build_median_ms,
+            build_p95_ms,
+        );
+
+        let camera = ViewportCamera::default();
+        let basis = camera_basis(&camera);
+        let identity = ComponentWorldTransform {
+            origin: [0.0; 3],
+            linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            inverse: Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        };
+
+        for quality in [
+            CpuPreviewQuality::Fast,
+            CpuPreviewQuality::Balanced,
+            CpuPreviewQuality::Detailed,
+        ] {
+            let budget = quality.triangle_budget();
+            let (stride, expected_display_count) =
+                cpu_triangle_lod_for_budget(mesh.triangle_count(), budget)
+                    .expect("non-zero CPU preview budget");
+            let mut projected = Vec::with_capacity(expected_display_count);
+            let mut render_mesh = egui::epaint::Mesh::default();
+            let mut frame_samples = Vec::with_capacity(FRAME_SAMPLES);
+
+            for _ in 0..FRAME_SAMPLES {
+                projected.clear();
+                render_mesh.clear();
+                let started = Instant::now();
+                for triangle in mesh.triangles.iter().step_by(stride) {
+                    let Some(points) = identity.transform_triangle(triangle.points) else {
+                        panic!("identity transform should preserve finite benchmark geometry");
+                    };
+                    let a = points[0];
+                    let b = points[1];
+                    let c = points[2];
+                    let normal = normalize(cross(sub(b, a), sub(c, a)));
+                    let diffuse = dot(normal, [0.35, -0.45, 0.82]).abs().clamp(0.0, 1.0);
+                    let color = shade_color(triangle.base_color, 0.34 + diffuse * 0.66, false);
+                    let center = [
+                        a[0] / 3.0 + b[0] / 3.0 + c[0] / 3.0,
+                        a[1] / 3.0 + b[1] / 3.0 + c[1] / 3.0,
+                        a[2] / 3.0 + b[2] / 3.0 + c[2] / 3.0,
+                    ];
+                    projected.push(ProjectedTriangle {
+                        points: points.map(|point| {
+                            let view = project_camera_point(point, basis);
+                            egui::pos2(view[0] as f32, view[1] as f32)
+                        }),
+                        depth: dot(center, basis.view),
+                        draw_order: projected.len() as u32,
+                        color,
+                    });
+                }
+                sort_projected_triangles(projected.as_mut_slice());
+                prepare_retained_cpu_mesh(
+                    &mut render_mesh,
+                    projected.len().saturating_mul(3),
+                    projected.len().saturating_mul(3),
+                );
+                for triangle in &projected {
+                    let first_index = render_mesh.vertices.len() as u32;
+                    for point in triangle.points {
+                        render_mesh.vertices.push(egui::epaint::Vertex {
+                            pos: point,
+                            uv: egui::epaint::WHITE_UV,
+                            color: triangle.color,
+                        });
+                    }
+                    render_mesh.indices.extend_from_slice(&[
+                        first_index,
+                        first_index + 1,
+                        first_index + 2,
+                    ]);
+                }
+                frame_samples.push(started.elapsed().as_secs_f64() * 1_000.0);
+                black_box((projected.len(), render_mesh.indices.len()));
+            }
+            let (frame_median_ms, frame_p95_ms) = summarize(&mut frame_samples);
+
+            let selectable_triangles = mesh.triangle_count().div_ceil(stride);
+            let mut pick_samples = Vec::with_capacity(PICK_BATCHES);
+            for _ in 0..PICK_BATCHES {
+                let started = Instant::now();
+                for ray_index in 0..RAYS_PER_BATCH {
+                    let triangle_index = (ray_index % selectable_triangles) * stride;
+                    let tile_index = triangle_index / 2;
+                    let local_point = if triangle_index.is_multiple_of(2) {
+                        [0.75, 0.25]
+                    } else {
+                        [0.25, 0.75]
+                    };
+                    let ray_origin = [
+                        (tile_index % GRID_WIDTH) as f64 + local_point[0],
+                        (tile_index / GRID_WIDTH) as f64 + local_point[1],
+                        -1.0,
+                    ];
+                    let depth = mesh
+                        .bvh
+                        .intersect_ray(
+                            &mesh.triangles,
+                            ray_origin,
+                            [0.0, 0.0, 1.0],
+                            stride,
+                        )
+                        .expect("benchmark ray should hit its selected display triangle");
+                    black_box(depth);
+                }
+                pick_samples.push(
+                    started.elapsed().as_secs_f64() * 1_000.0 / RAYS_PER_BATCH as f64,
+                );
+            }
+            let (pick_median_ms, pick_p95_ms) = summarize(&mut pick_samples);
+            println!(
+                "{quality:?}: {}/{} display triangles (stride {}), CPU frame build median={:.3} ms p95={:.3} ms, BVH click median={:.4} ms p95={:.4} ms (batch-average over {} rays)",
+                expected_display_count,
+                mesh.triangle_count(),
+                stride,
+                frame_median_ms,
+                frame_p95_ms,
+                pick_median_ms,
+                pick_p95_ms,
+                RAYS_PER_BATCH,
+            );
+        }
+    }
+
+    #[test]
     fn gpu_grid_vertices_are_bounded_and_lie_on_the_xy_ground_plane() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(1600.0, 900.0));
         let (bytes, vertex_count) = gpu_grid_vertex_data(10.0, rect, 50.0);
