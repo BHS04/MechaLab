@@ -2606,16 +2606,45 @@ fn component_world_point(
 }
 
 fn local_component_world_transform(transform: &Transform) -> Option<ComponentWorldTransform> {
-    let origin = transform_point(transform, [0.0, 0.0, 0.0]);
-    let x = transform_point(transform, [1.0, 0.0, 0.0]);
-    let y = transform_point(transform, [0.0, 1.0, 0.0]);
-    let z = transform_point(transform, [0.0, 0.0, 1.0]);
-    let basis = [sub(x, origin), sub(y, origin), sub(z, origin)];
-    let linear = [
-        [basis[0][0], basis[1][0], basis[2][0]],
-        [basis[0][1], basis[1][1], basis[2][1]],
-        [basis[0][2], basis[1][2], basis[2][2]],
+    // This is algebraically identical to transforming the origin and three
+    // unit basis points, but avoids four quaternion point transforms per node.
+    let [x, y, z, w] = transform.rotation_xyzw;
+    let [scale_x, scale_y, scale_z] = transform.scale;
+    let rotation = [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - z * w),
+            2.0 * (x * z + y * w),
+        ],
+        [
+            2.0 * (x * y + z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - x * w),
+        ],
+        [
+            2.0 * (x * z - y * w),
+            2.0 * (y * z + x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
     ];
+    let linear = [
+        [
+            rotation[0][0] * scale_x,
+            rotation[0][1] * scale_y,
+            rotation[0][2] * scale_z,
+        ],
+        [
+            rotation[1][0] * scale_x,
+            rotation[1][1] * scale_y,
+            rotation[1][2] * scale_z,
+        ],
+        [
+            rotation[2][0] * scale_x,
+            rotation[2][1] * scale_y,
+            rotation[2][2] * scale_z,
+        ],
+    ];
+    let origin = transform.position_m;
     if origin
         .iter()
         .chain(linear.iter().flatten())
@@ -3202,6 +3231,7 @@ fn component_world_triangle(
     component_world_transform(component, components)?.transform_triangle(points)
 }
 
+#[cfg(test)]
 fn transform_point(transform: &Transform, point: [f64; 3]) -> [f64; 3] {
     let scaled = [
         point[0] * transform.scale[0],
@@ -5220,6 +5250,78 @@ mod tests {
                 .transform_ray_to_local([1.0, 2.0, 3.0], [0.0, 0.0, 1.0])
                 .is_none()
         );
+    }
+
+    #[test]
+    fn analytic_local_transform_matches_quaternion_point_mapping_for_deterministic_samples() {
+        let mut state = 0xD1B5_4A32_D192_ED03_u64;
+        let mut next_value = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / ((1_u64 << 53) as f64)
+        };
+
+        for sample in 0..512 {
+            let mut axis = [
+                next_value() * 2.0 - 1.0,
+                next_value() * 2.0 - 1.0,
+                next_value() * 2.0 - 1.0,
+            ];
+            let axis_length = dot(axis, axis).sqrt();
+            if axis_length < 1.0e-6 {
+                axis = [1.0, 0.0, 0.0];
+            } else {
+                axis = scale(axis, 1.0 / axis_length);
+            }
+            let angle = (next_value() * 2.0 - 1.0) * std::f64::consts::PI;
+            let half_angle = angle * 0.5;
+            let sine = half_angle.sin();
+            let transform = Transform {
+                position_m: [
+                    next_value() * 200.0 - 100.0,
+                    next_value() * 200.0 - 100.0,
+                    next_value() * 200.0 - 100.0,
+                ],
+                rotation_xyzw: [
+                    axis[0] * sine,
+                    axis[1] * sine,
+                    axis[2] * sine,
+                    half_angle.cos(),
+                ],
+                scale: [
+                    0.05 + next_value() * 8.0,
+                    0.05 + next_value() * 8.0,
+                    0.05 + next_value() * 8.0,
+                ],
+            };
+            let analytic =
+                local_component_world_transform(&transform).expect("finite analytic transform");
+            for point in [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [
+                    next_value() * 20.0 - 10.0,
+                    next_value() * 20.0 - 10.0,
+                    next_value() * 20.0 - 10.0,
+                ],
+            ] {
+                let expected = transform_point(&transform, point);
+                let actual = analytic
+                    .transform_point(point)
+                    .expect("finite analytic point");
+                for axis in 0..3 {
+                    assert!(
+                        (actual[axis] - expected[axis]).abs() < 2.0e-12,
+                        "sample {sample}, axis {axis}: {} != {}",
+                        actual[axis],
+                        expected[axis],
+                    );
+                }
+            }
+        }
     }
 
     #[test]
