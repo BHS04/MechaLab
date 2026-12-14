@@ -1099,8 +1099,10 @@ fn draw_internal(
                             BvhTraversalStats::default(),
                         )
                     };
-                    last_bvh_stats.nodes_visited += stats.nodes_visited;
-                    last_bvh_stats.triangles_tested += stats.triangles_tested;
+                    if camera.show_performance_overlay {
+                        last_bvh_stats.nodes_visited += stats.nodes_visited;
+                        last_bvh_stats.triangles_tested += stats.triangles_tested;
+                    }
                     if let Some(depth) = depth {
                         update_nearest_component_depth(&mut best_hit, target.component.id, depth);
                     }
@@ -1197,8 +1199,10 @@ fn draw_internal(
                             BvhTraversalStats::default(),
                         )
                     };
-                    last_bvh_stats.nodes_visited += stats.nodes_visited;
-                    last_bvh_stats.triangles_tested += stats.triangles_tested;
+                    if camera.show_performance_overlay {
+                        last_bvh_stats.nodes_visited += stats.nodes_visited;
+                        last_bvh_stats.triangles_tested += stats.triangles_tested;
+                    }
                     if let Some(depth) = depth {
                         update_nearest_component_depth(&mut best_hit, instance.component_id, depth);
                     }
@@ -1299,7 +1303,7 @@ fn draw_internal(
             "WGPU depth test · CPU fallback component pick · no B-rep topology pick · Drag: orbit · Right-drag: pan · Wheel: zoom · Double-click: reset"
         }
     } else {
-        "CPU preview · 50k display-triangle/frame cap · approximate component pick · Drag: orbit · Right-drag: pan · Wheel: zoom"
+        "CPU preview · 50k display-triangle/frame cap · BVH component pick · Drag: orbit · Right-drag: pan · Wheel: zoom"
     };
     update_viewport_performance(
         camera,
@@ -1398,7 +1402,7 @@ fn draw_viewport_performance_overlay(
     };
 
     let label = format!(
-        "{renderer_label}\nFrame: {:.2} ms\nTriangles: {} source / {} display\n{pick_label}",
+        "{renderer_label}\nViewport CPU: {:.2} ms\nTriangles: {} source / {} display\n{pick_label}",
         camera.performance.frame_time_ms,
         camera.performance.source_triangles,
         camera.performance.display_triangles,
@@ -2039,6 +2043,11 @@ mod tests {
         assert_eq!(read_f32(20), 1.0);
         assert!((read_f32(24) - 35.0 / 255.0).abs() < 1.0e-7);
         assert_eq!(read_f32(36), 1.0);
+    }
+
+    #[test]
+    fn viewport_performance_overlay_is_disabled_by_default() {
+        assert!(!ViewportCamera::default().show_performance_overlay);
     }
 
     #[test]
