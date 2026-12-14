@@ -1370,8 +1370,7 @@ fn draw_internal(
     if retain_cpu_triangles {
         // Allocate the CPU triangle budget only after screen-space culling so
         // off-screen components cannot consume work needed by visible geometry.
-        let mut remaining_cpu_budget =
-            viewport_triangle_budget(false, camera.cpu_preview_quality);
+        let mut remaining_cpu_budget = viewport_triangle_budget(false, camera.cpu_preview_quality);
         for target in &scratch.cpu_render_targets {
             if !camera_bounds_intersects_viewport(
                 target.camera_bounds,
@@ -1391,10 +1390,7 @@ fn draw_internal(
             if remaining_cpu_budget == 0 || mesh.triangle_count() == 0 {
                 continue;
             }
-            let stride = mesh
-                .triangle_count()
-                .div_ceil(remaining_cpu_budget)
-                .max(1);
+            let stride = mesh.triangle_count().div_ceil(remaining_cpu_budget).max(1);
             let display_triangle_count = mesh
                 .triangle_count()
                 .div_ceil(stride)
