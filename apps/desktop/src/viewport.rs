@@ -1127,12 +1127,20 @@ fn draw_internal(
     }
 
     let basis = camera_basis(camera);
-    scratch
-        .component_indices
-        .extend(project.components.iter().enumerate().map(|(index, component)| (component.id, index)));
-    scratch
-        .asset_indices
-        .extend(project.geometry_assets.iter().enumerate().map(|(index, asset)| (asset.id, index)));
+    scratch.component_indices.extend(
+        project
+            .components
+            .iter()
+            .enumerate()
+            .map(|(index, component)| (component.id, index)),
+    );
+    scratch.asset_indices.extend(
+        project
+            .geometry_assets
+            .iter()
+            .enumerate()
+            .map(|(index, asset)| (asset.id, index)),
+    );
     // Resolve shared ancestors once for every geometry component and every
     // rigid body. Reference-frame overlays need transforms even for bodies
     // whose components do not carry display geometry.
@@ -1497,7 +1505,11 @@ fn draw_internal(
                 camera_pick_ray(pointer, center, scale, screen_center, basis)
             {
                 for instance in &visible_instances {
-                    let Some(component_index) = scratch.component_indices.get(&instance.component_id).copied() else {
+                    let Some(component_index) = scratch
+                        .component_indices
+                        .get(&instance.component_id)
+                        .copied()
+                    else {
                         continue;
                     };
                     let Some(component) = project.components.get(component_index) else {
@@ -3864,10 +3876,7 @@ mod tests {
         for component in &components {
             let expected = component_world_transform(
                 component,
-                &components
-                    .iter()
-                    .map(|entry| (entry.id, entry))
-                    .collect(),
+                &components.iter().map(|entry| (entry.id, entry)).collect(),
             )
             .expect("reference component transform");
             let actual = cache
@@ -3878,8 +3887,7 @@ mod tests {
                 assert!((actual.origin[row] - expected.origin[row]).abs() < 1.0e-10);
                 for column in 0..3 {
                     assert!(
-                        (actual.linear[row][column] - expected.linear[row][column]).abs()
-                            < 1.0e-10
+                        (actual.linear[row][column] - expected.linear[row][column]).abs() < 1.0e-10
                     );
                 }
             }
