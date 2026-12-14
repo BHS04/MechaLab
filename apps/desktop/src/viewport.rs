@@ -982,7 +982,7 @@ fn draw_internal(
         }
     }
     if response.double_clicked() {
-        *camera = ViewportCamera::default();
+        camera.set_preset(CameraPreset::Isometric);
     }
 
     let basis = camera_basis(camera);
@@ -2466,6 +2466,27 @@ mod tests {
             gpu_pick_request_from_pointer(egui::pos2(19.0, 30.0), rect, 9),
             None,
         );
+    }
+
+    #[test]
+    fn camera_preset_reset_preserves_cpu_quality_and_performance_overlay() {
+        let mut camera = ViewportCamera {
+            cpu_preview_quality: CpuPreviewQuality::Fast,
+            show_performance_overlay: true,
+            ..ViewportCamera::default()
+        };
+        camera.yaw = 2.0;
+        camera.zoom = 4.0;
+        camera.pan = [120.0, -40.0];
+
+        camera.set_preset(CameraPreset::Isometric);
+
+        assert_eq!(camera.cpu_preview_quality, CpuPreviewQuality::Fast);
+        assert!(camera.show_performance_overlay);
+        assert_eq!(camera.zoom, 1.0);
+        assert_eq!(camera.pan, [0.0, 0.0]);
+        assert_eq!(camera.yaw, 0.78);
+        assert_eq!(camera.pitch, 0.48);
     }
 
     #[test]
