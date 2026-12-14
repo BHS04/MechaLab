@@ -3989,6 +3989,14 @@ mod tests {
     }
 
     #[test]
+    fn workplane_grid_spacing_uses_the_one_two_five_ladder() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(800.0, 600.0));
+        assert_eq!(workplane_grid_parameters(rect, 50.0).unwrap().0, 0.5);
+        assert_eq!(workplane_grid_parameters(rect, 100.0).unwrap().0, 0.2);
+        assert_eq!(workplane_grid_parameters(rect, 10.0).unwrap().0, 2.0);
+    }
+
+    #[test]
     fn workplane_grid_parameters_reject_invalid_viewport_scale() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(800.0, 600.0));
         assert!(workplane_grid_parameters(rect, 0.0).is_none());
