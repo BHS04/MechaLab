@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
 use mecha_domain::{Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Transform};
@@ -150,7 +153,6 @@ impl TriangleBvh {
         self.intersect_ray_impl(triangles, ray_origin, ray_direction, triangle_stride, None)
     }
 
-    #[cfg(test)]
     fn intersect_ray_with_stats(
         &self,
         triangles: &[ViewportTriangle],
@@ -623,12 +625,25 @@ pub enum CameraPreset {
     Right,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ViewportPerformanceStats {
+    frame_time_ms: f64,
+    source_triangles: usize,
+    display_triangles: usize,
+    last_cpu_pick_ms: Option<f64>,
+    last_bvh_nodes_visited: usize,
+    last_bvh_triangles_tested: usize,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ViewportCamera {
     pub yaw: f64,
     pub pitch: f64,
     pub zoom: f64,
     pub pan: [f32; 2],
+    /// Enable on-demand viewport timing and BVH traversal diagnostics.
+    pub show_performance_overlay: bool,
+    performance: ViewportPerformanceStats,
 }
 
 impl ViewportCamera {
@@ -653,6 +668,8 @@ impl Default for ViewportCamera {
             pitch: 0.48,
             zoom: 1.0,
             pan: [0.0, 0.0],
+            show_performance_overlay: false,
+            performance: ViewportPerformanceStats::default(),
         };
         camera.set_preset(CameraPreset::Isometric);
         camera
@@ -729,6 +746,8 @@ fn draw_internal(
     selected_component: &mut Option<Uuid>,
     gpu: Option<&GpuViewportRenderer>,
 ) {
+    let frame_started = camera.show_performance_overlay.then(Instant::now);
+
     if let Some(renderer) = gpu
         && let Some(picked_component) = renderer.take_pick_result()
     {
@@ -756,6 +775,7 @@ fn draw_internal(
         if ui.small_button("Right").clicked() {
             camera.set_preset(CameraPreset::Right);
         }
+        ui.checkbox(&mut camera.show_performance_overlay, "Perf");
     });
     let available = ui.available_size().max(Vec2::splat(120.0));
     let target_aspect =
@@ -811,6 +831,8 @@ fn draw_internal(
     };
     let mut missing_meshes = 0usize;
     let mut source_triangle_count = 0usize;
+    let mut last_cpu_pick_ms = None;
+    let mut last_bvh_stats = BvhTraversalStats::default();
     let mut bounds_min = [f64::INFINITY; 2];
     let mut bounds_max = [f64::NEG_INFINITY; 2];
     let mut bounds_depth_min = f64::INFINITY;
@@ -1005,6 +1027,7 @@ fn draw_internal(
         triangles.sort_by(|left, right| left.depth.total_cmp(&right.depth));
 
         if let Some(pointer) = cpu_pick_pointer {
+            let pick_started = camera.show_performance_overlay.then(Instant::now);
             let mut best_hit = None;
             if let Some((ray_origin, ray_direction)) =
                 camera_pick_ray(pointer, center, scale, screen_center, basis)
@@ -1018,17 +1041,34 @@ fn draw_internal(
                     ) else {
                         continue;
                     };
-                    if let Some(depth) = target.mesh.bvh.intersect_ray(
-                        &target.mesh.triangles,
-                        local_origin,
-                        local_direction,
-                        target.triangle_stride,
-                    ) {
+                    let (depth, stats) = if camera.show_performance_overlay {
+                        target.mesh.bvh.intersect_ray_with_stats(
+                            &target.mesh.triangles,
+                            local_origin,
+                            local_direction,
+                            target.triangle_stride,
+                        )
+                    } else {
+                        (
+                            target.mesh.bvh.intersect_ray(
+                                &target.mesh.triangles,
+                                local_origin,
+                                local_direction,
+                                target.triangle_stride,
+                            ),
+                            BvhTraversalStats::default(),
+                        )
+                    };
+                    last_bvh_stats.nodes_visited += stats.nodes_visited;
+                    last_bvh_stats.triangles_tested += stats.triangles_tested;
+                    if let Some(depth) = depth {
                         update_nearest_component_depth(&mut best_hit, target.component.id, depth);
                     }
                 }
             }
             apply_component_pick(selected_component, best_hit);
+            last_cpu_pick_ms = pick_started
+                .map(|started_at| started_at.elapsed().as_secs_f64() * 1_000.0);
         }
     }
 
@@ -1081,6 +1121,7 @@ fn draw_internal(
             && response.clicked_by(PointerButton::Primary)
             && let Some(pointer) = response.interact_pointer_pos()
         {
+            let pick_started = camera.show_performance_overlay.then(Instant::now);
             let mut best_hit = None;
             if let Some((ray_origin, ray_direction)) =
                 camera_pick_ray(pointer, center, scale, screen_center, basis)
@@ -1103,15 +1144,29 @@ fn draw_internal(
                     ) else {
                         continue;
                     };
-                    if let Some(depth) =
-                        mesh.bvh
-                            .intersect_ray(&mesh.triangles, local_origin, local_direction, 1)
-                    {
+                    let (depth, stats) = if camera.show_performance_overlay {
+                        mesh.bvh.intersect_ray_with_stats(
+                            &mesh.triangles,
+                            local_origin,
+                            local_direction,
+                            1,
+                        )
+                    } else {
+                        (
+                            mesh.bvh.intersect_ray(&mesh.triangles, local_origin, local_direction, 1),
+                            BvhTraversalStats::default(),
+                        )
+                    };
+                    last_bvh_stats.nodes_visited += stats.nodes_visited;
+                    last_bvh_stats.triangles_tested += stats.triangles_tested;
+                    if let Some(depth) = depth {
                         update_nearest_component_depth(&mut best_hit, instance.component_id, depth);
                     }
                 }
             }
             apply_component_pick(selected_component, best_hit);
+            last_cpu_pick_ms = pick_started
+                .map(|started_at| started_at.elapsed().as_secs_f64() * 1_000.0);
         }
         for instance in &mut visible_instances {
             instance.selected = *selected_component == Some(instance.component_id);
