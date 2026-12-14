@@ -1200,7 +1200,7 @@ fn draw_internal(
         }
 
         source_triangle_count = source_triangle_count.saturating_add(mesh.source_triangle_count());
-        let Some(world_transform) = world_transform_cache.get(&component.id).copied() else {
+        let Some(world_transform) = scratch.world_transform_cache.get(&component.id).copied() else {
             continue;
         };
 
@@ -1367,7 +1367,7 @@ fn draw_internal(
     let scale = (rect.width().min(rect.height()) * 0.84 / world_extent as f32) * camera.zoom as f32;
     let screen_center = rect.center() + Vec2::new(camera.pan[0], camera.pan[1]);
     let reference_frame_axes = if camera.show_reference_frames {
-        build_reference_frame_axes(project, &world_transform_cache, scale)
+        build_reference_frame_axes(project, &scratch.world_transform_cache, scale)
     } else {
         Vec::new()
     };
@@ -1506,7 +1506,7 @@ fn draw_internal(
                         continue;
                     };
                     let Some(world_transform) =
-                        world_transform_cache.get(&instance.component_id).copied()
+                        scratch.world_transform_cache.get(&instance.component_id).copied()
                     else {
                         continue;
                     };
