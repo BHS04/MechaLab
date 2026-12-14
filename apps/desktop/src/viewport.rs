@@ -982,24 +982,6 @@ struct CameraSpaceBounds {
     depth_max: f64,
 }
 
-pub fn draw(
-    ui: &mut egui::Ui,
-    project: &ProjectDocument,
-    mesh_cache: &HashMap<Uuid, ViewportMesh>,
-    camera: &mut ViewportCamera,
-    selected_component: &mut Option<Uuid>,
-) {
-    let mut scratch = ViewportScratch::default();
-    draw_with_scratch(
-        ui,
-        project,
-        mesh_cache,
-        camera,
-        selected_component,
-        &mut scratch,
-    );
-}
-
 pub fn draw_with_scratch(
     ui: &mut egui::Ui,
     project: &ProjectDocument,
@@ -1016,26 +998,6 @@ pub fn draw_with_scratch(
         selected_component,
         None,
         scratch,
-    );
-}
-
-pub fn draw_gpu(
-    ui: &mut egui::Ui,
-    project: &ProjectDocument,
-    mesh_cache: &HashMap<Uuid, ViewportMesh>,
-    camera: &mut ViewportCamera,
-    selected_component: &mut Option<Uuid>,
-    gpu: &GpuViewportRenderer,
-) {
-    let mut scratch = ViewportScratch::default();
-    draw_gpu_with_scratch(
-        ui,
-        project,
-        mesh_cache,
-        camera,
-        selected_component,
-        gpu,
-        &mut scratch,
     );
 }
 
