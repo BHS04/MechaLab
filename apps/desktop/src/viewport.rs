@@ -4784,12 +4784,16 @@ mod tests {
             }
 
             let inverse = actual.inverse.expect("non-singular transform inverse");
-            for row in 0..3 {
-                for column in 0..3 {
-                    let product = (0..3)
-                        .map(|inner| actual.linear[row][inner] * inverse[inner][column])
+            let inverse_columns: [[f64; 3]; 3] =
+                std::array::from_fn(|column| std::array::from_fn(|row| inverse[row][column]));
+            for (row_index, linear_row) in actual.linear.iter().enumerate() {
+                for (column_index, inverse_column) in inverse_columns.iter().enumerate() {
+                    let product = linear_row
+                        .iter()
+                        .zip(inverse_column)
+                        .map(|(left, right)| left * right)
                         .sum::<f64>();
-                    let expected = if row == column { 1.0 } else { 0.0 };
+                    let expected = if row_index == column_index { 1.0 } else { 0.0 };
                     assert!((product - expected).abs() < 1.0e-9);
                 }
             }
