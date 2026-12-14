@@ -868,6 +868,10 @@ pub struct ViewportCamera {
     pub active_workplane: Option<Uuid>,
     /// Show or hide the active view-only workplane grid.
     pub show_workplane_grid: bool,
+    /// Enable physical-coordinate snapping for future placement/edit tools.
+    pub snap_enabled: bool,
+    /// Physical snap interval in millimetres; independent of viewport zoom.
+    pub snap_interval_mm: f64,
     /// Enable on-demand viewport timing and BVH traversal diagnostics.
     pub show_performance_overlay: bool,
     performance: ViewportPerformanceStats,
@@ -900,6 +904,8 @@ impl Default for ViewportCamera {
             show_reference_frames: false,
             active_workplane: None,
             show_workplane_grid: true,
+            snap_enabled: false,
+            snap_interval_mm: 10.0,
             show_performance_overlay: false,
             performance: ViewportPerformanceStats::default(),
         };
@@ -1360,6 +1366,13 @@ fn draw_internal(
         if ui.small_button("Focus plane").clicked() {
             focus_workplane_requested = true;
         }
+        ui.checkbox(&mut camera.snap_enabled, "Snap");
+        ui.add(
+            egui::DragValue::new(&mut camera.snap_interval_mm)
+                .speed(0.1)
+                .range(0.001..=1_000_000.0)
+                .suffix(" mm"),
+        );
         ui.checkbox(&mut camera.show_performance_overlay, "Perf");
     });
     let available = ui.available_size().max(Vec2::splat(120.0));
@@ -1626,6 +1639,20 @@ fn draw_internal(
             workplane,
         );
         let coordinate_text = match coordinates {
+            Some([u, v]) if camera.snap_enabled => {
+                let interval_m = camera.snap_interval_mm / 1_000.0;
+                snap_workplane_coordinates([u, v], interval_m)
+                    .map(|[snap_u, snap_v]| {
+                        format!(
+                            "U {:.3} mm   V {:.3} mm   Snap U {:.3} mm   V {:.3} mm",
+                            u * 1_000.0,
+                            v * 1_000.0,
+                            snap_u * 1_000.0,
+                            snap_v * 1_000.0
+                        )
+                    })
+                    .unwrap_or_else(|| "Snap interval invalid".to_owned())
+            }
             Some([u, v]) => format!("U {:.3} mm   V {:.3} mm", u * 1_000.0, v * 1_000.0),
             None => "Workplane: parallel view".to_owned(),
         };
@@ -2572,6 +2599,20 @@ fn camera_pick_ray(
         return None;
     }
     Some((ray_origin, ray_direction))
+}
+
+fn snap_workplane_coordinates(
+    coordinates_m: [f64; 2],
+    interval_m: f64,
+) -> Option<[f64; 2]> {
+    if !interval_m.is_finite()
+        || interval_m <= 0.0
+        || coordinates_m.iter().any(|value| !value.is_finite())
+    {
+        return None;
+    }
+    let snapped = coordinates_m.map(|value| (value / interval_m).round() * interval_m);
+    snapped.iter().all(|value| value.is_finite()).then_some(snapped)
 }
 
 fn camera_pan_to_center_world_point(
@@ -4910,6 +4951,17 @@ mod tests {
             .intersect_ray(&triangles, local_origin, local_direction, 1)
             .expect("transformed ray should intersect the local triangle");
         assert!((depth - 2.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn physical_workplane_snapping_is_zoom_independent_and_handles_negative_values() {
+        let interval_m = 0.01;
+        let snapped = snap_workplane_coordinates([0.014, -0.016], interval_m)
+            .expect("valid physical snap interval");
+        assert!((snapped[0] - 0.01).abs() < 1.0e-12);
+        assert!((snapped[1] + 0.02).abs() < 1.0e-12);
+        assert!(snap_workplane_coordinates([1.0, 2.0], 0.0).is_none());
+        assert!(snap_workplane_coordinates([f64::NAN, 2.0], interval_m).is_none());
     }
 
     #[test]
