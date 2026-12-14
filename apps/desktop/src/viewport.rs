@@ -1375,6 +1375,7 @@ fn draw_internal(
         draw_axes(&painter, basis, center, scale, screen_center);
     }
 
+    let mut cpu_pick_targets = Vec::new();
     if retain_cpu_triangles {
         for target in &scratch.cpu_render_targets {
             if !camera_bounds_intersects_viewport(
