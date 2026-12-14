@@ -1926,6 +1926,7 @@ fn component_world_ray_to_local(
         .transform_ray_to_local(ray_origin, ray_direction)
 }
 
+#[cfg(test)]
 fn component_world_matrices(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
@@ -1990,6 +1991,7 @@ fn component_camera_bounds(
     })
 }
 
+#[cfg(test)]
 fn component_world_triangle(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
