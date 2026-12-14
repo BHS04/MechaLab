@@ -2444,6 +2444,7 @@ enum WorldTransformBuildState {
     Invalid,
 }
 
+#[cfg(test)]
 fn build_component_world_transform_cache_into(
     root_component_ids: impl IntoIterator<Item = Uuid>,
     components: &HashMap<Uuid, &Component>,
@@ -2526,7 +2527,6 @@ fn build_component_world_transform_cache_into(
     }
 }
 
-#[cfg(test)]
 fn build_component_world_transform_cache_from_indices_into(
     root_component_ids: impl IntoIterator<Item = Uuid>,
     components: &[Component],
@@ -2615,6 +2615,7 @@ fn build_component_world_transform_cache_from_indices_into(
     }
 }
 
+#[cfg(test)]
 fn build_component_world_transform_cache(
     root_component_ids: impl IntoIterator<Item = Uuid>,
     components: &HashMap<Uuid, &Component>,
