@@ -726,8 +726,86 @@ struct ComponentWorldMatrices {
     normal: [[f32; 4]; 4],
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ComponentWorldTransform {
+    origin: [f64; 3],
+    linear: [[f64; 3]; 3],
+    inverse: Option<[[f64; 3]; 3]>,
+}
+
+impl ComponentWorldTransform {
+    fn transform_point(self, point: [f64; 3]) -> Option<[f64; 3]> {
+        let transformed = add(
+            self.origin,
+            self.linear.map(|row| dot(row, point)),
+        );
+        transformed.iter().all(|value| value.is_finite()).then_some(transformed)
+    }
+
+    fn transform_triangle(self, points: [[f32; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+        let mut world = [[0.0; 3]; 3];
+        for (index, point) in points.iter().enumerate() {
+            world[index] = self.transform_point(point.map(f64::from))?;
+        }
+        Some(world)
+    }
+
+    fn transform_ray_to_local(
+        self,
+        ray_origin: [f64; 3],
+        ray_direction: [f64; 3],
+    ) -> Option<([f64; 3], [f64; 3])> {
+        let inverse = self.inverse?;
+        let local_origin = multiply_matrix_vector(inverse, sub(ray_origin, self.origin));
+        let local_direction = multiply_matrix_vector(inverse, ray_direction);
+        if local_origin
+            .iter()
+            .chain(local_direction.iter())
+            .any(|value| !value.is_finite())
+        {
+            return None;
+        }
+        Some((local_origin, local_direction))
+    }
+
+    fn to_gpu_matrices(self) -> Option<ComponentWorldMatrices> {
+        let inverse = self.inverse?;
+        let linear = self.linear;
+        let model = [
+            [linear[0][0], linear[1][0], linear[2][0], 0.0],
+            [linear[0][1], linear[1][1], linear[2][1], 0.0],
+            [linear[0][2], linear[1][2], linear[2][2], 0.0],
+            [self.origin[0], self.origin[1], self.origin[2], 1.0],
+        ];
+        let normal = [
+            [inverse[0][0], inverse[0][1], inverse[0][2], 0.0],
+            [inverse[1][0], inverse[1][1], inverse[1][2], 0.0],
+            [inverse[2][0], inverse[2][1], inverse[2][2], 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let to_f32 = |matrix: [[f64; 4]; 4]| -> Option<[[f32; 4]; 4]> {
+            let mut result = [[0.0_f32; 4]; 4];
+            for column in 0..4 {
+                for row in 0..4 {
+                    let value = matrix[column][row] as f32;
+                    if !value.is_finite() {
+                        return None;
+                    }
+                    result[column][row] = value;
+                }
+            }
+            Some(result)
+        };
+        Some(ComponentWorldMatrices {
+            model: to_f32(model)?,
+            normal: to_f32(normal)?,
+        })
+    }
+}
+
 struct CpuPickTarget<'a> {
-    component: &'a Component,
+    component_id: Uuid,
+    world_transform: ComponentWorldTransform,
     mesh: &'a ViewportMesh,
     triangle_stride: usize,
 }
@@ -893,6 +971,9 @@ fn draw_internal(
         }
 
         source_triangle_count = source_triangle_count.saturating_add(mesh.source_triangle_count());
+        let Some(world_transform) = component_world_transform(component, &component_map) else {
+            continue;
+        };
 
         if gpu.is_some() {
             if mesh.triangle_count() == 0
@@ -900,13 +981,11 @@ fn draw_internal(
             {
                 continue;
             }
-            let Some(world_matrices) = component_world_matrices(component, &component_map) else {
+            let Some(world_matrices) = world_transform.to_gpu_matrices() else {
                 continue;
             };
 
-            let Some(camera_bounds) =
-                component_camera_bounds(mesh, component, &component_map, basis)
-            else {
+            let Some(camera_bounds) = component_camera_bounds(mesh, world_transform, basis) else {
                 continue;
             };
 
@@ -955,7 +1034,8 @@ fn draw_internal(
         };
         if cpu_pick_pointer.is_some() {
             cpu_pick_targets.push(CpuPickTarget {
-                component,
+                component_id: component.id,
+                world_transform,
                 mesh,
                 triangle_stride: stride,
             });
@@ -964,8 +1044,7 @@ fn draw_internal(
             if remaining_budget == 0 {
                 break;
             }
-            let Some(points) = component_world_triangle(component, &component_map, triangle.points)
-            else {
+            let Some(points) = world_transform.transform_triangle(triangle.points) else {
                 continue;
             };
             let a = points[0];
@@ -1073,12 +1152,9 @@ fn draw_internal(
                 camera_pick_ray(pointer, center, scale, screen_center, basis)
             {
                 for target in &cpu_pick_targets {
-                    let Some((local_origin, local_direction)) = component_world_ray_to_local(
-                        target.component,
-                        &component_map,
-                        ray_origin,
-                        ray_direction,
-                    ) else {
+                    let Some((local_origin, local_direction)) =
+                        target.world_transform.transform_ray_to_local(ray_origin, ray_direction)
+                    else {
                         continue;
                     };
                     let (depth, stats) = if camera.show_performance_overlay {
@@ -1104,7 +1180,7 @@ fn draw_internal(
                         last_bvh_stats.triangles_tested += stats.triangles_tested;
                     }
                     if let Some(depth) = depth {
-                        update_nearest_component_depth(&mut best_hit, target.component.id, depth);
+                        update_nearest_component_depth(&mut best_hit, target.component_id, depth);
                     }
                 }
             }
