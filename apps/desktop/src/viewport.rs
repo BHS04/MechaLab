@@ -3383,6 +3383,7 @@ mod tests {
         const HIERARCHY_SAMPLES: usize = 21;
         let mut hierarchy = Vec::with_capacity(HIERARCHY_DEPTH + HIERARCHY_LEAVES);
         let mut parent_component_id = None;
+        let hierarchy_axis = normalize([0.2, 0.8, 0.3]);
         for index in 0..HIERARCHY_DEPTH {
             let angle = index as f64 * 0.09 + 0.03;
             let half_sine = (angle * 0.5).sin();
@@ -3395,9 +3396,9 @@ mod tests {
                         index as f64 * 0.012,
                     ],
                     rotation_xyzw: [
-                        0.2 * half_sine,
-                        0.8 * half_sine,
-                        0.3 * half_sine,
+                        hierarchy_axis[0] * half_sine,
+                        hierarchy_axis[1] * half_sine,
+                        hierarchy_axis[2] * half_sine,
                         (angle * 0.5).cos(),
                     ],
                     scale: [
@@ -3417,17 +3418,8 @@ mod tests {
             let component = Component {
                 parent_component_id: Some(shared_parent_id),
                 transform: Transform {
-                    position_m: [
-                        (index % 32) as f64 * 0.04,
-                        (index / 32) as f64 * 0.04,
-                        0.0,
-                    ],
-                    rotation_xyzw: [
-                        0.0,
-                        0.0,
-                        (angle * 0.5).sin(),
-                        (angle * 0.5).cos(),
-                    ],
+                    position_m: [(index % 32) as f64 * 0.04, (index / 32) as f64 * 0.04, 0.0],
+                    rotation_xyzw: [0.0, 0.0, (angle * 0.5).sin(), (angle * 0.5).cos()],
                     scale: [1.0, 1.0, 1.0],
                 },
                 ..Component::placeholder("Benchmark geometry occurrence")
