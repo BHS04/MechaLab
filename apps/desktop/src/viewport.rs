@@ -1916,6 +1916,42 @@ fn append_gpu_line_vertex(
     if point.iter().any(|coordinate| !coordinate.is_finite()) {
         return false;
     }
+    for coordinate in point {
+        let value = coordinate as f32;
+        if !value.is_finite() {
+            return false;
+        }
+        output.extend_from_slice(&value.to_le_bytes());
+    }
+    for coordinate in [0.0_f32, 0.0, 1.0] {
+        output.extend_from_slice(&coordinate.to_le_bytes());
+    }
+    for channel in color.to_srgba_unmultiplied() {
+        output.extend_from_slice(&(f32::from(channel) / 255.0).to_le_bytes());
+    }
+    true
+}
+
+fn append_gpu_grid_vertex(output: &mut Vec<u8>, point: [f64; 3]) {
+    let _ = append_gpu_line_vertex(output, point, Color32::from_gray(35));
+}
+
+fn append_gpu_reference_frame_axes(
+    output: &mut Vec<u8>,
+    vertex_count: &mut u32,
+    axes: &[ReferenceFrameAxis],
+) {
+    let available = crate::viewport_gpu::MAX_GPU_GRID_VERTICES.saturating_sub(*vertex_count as usize);
+    let axis_count = axes.len().min(available / 2);
+    for axis in axes.iter().take(axis_count) {
+        if !append_gpu_line_vertex(output, axis.start, axis.color)
+            || !append_gpu_line_vertex(output, axis.end, axis.color)
+        {
+            break;
+        }
+        *vertex_count += 2;
+    }
+}
 
 fn gpu_grid_vertex_data(extent: f64, rect: egui::Rect, pixels_per_unit: f32) -> (Vec<u8>, u32) {
     let (step, line_count) = grid_spacing(extent, rect, pixels_per_unit);
