@@ -3377,6 +3377,122 @@ mod tests {
             BUILD_SAMPLES, build_median_ms, build_p95_ms,
         );
 
+        const HIERARCHY_DEPTH: usize = 8;
+        const HIERARCHY_LEAVES: usize = 256;
+        const HIERARCHY_WARMUP_SAMPLES: usize = 2;
+        const HIERARCHY_SAMPLES: usize = 21;
+        let mut hierarchy = Vec::with_capacity(HIERARCHY_DEPTH + HIERARCHY_LEAVES);
+        let mut parent_component_id = None;
+        for index in 0..HIERARCHY_DEPTH {
+            let angle = index as f64 * 0.09 + 0.03;
+            let half_sine = (angle * 0.5).sin();
+            let component = Component {
+                parent_component_id,
+                transform: Transform {
+                    position_m: [
+                        index as f64 * 0.035,
+                        -(index as f64) * 0.018,
+                        index as f64 * 0.012,
+                    ],
+                    rotation_xyzw: [
+                        0.2 * half_sine,
+                        0.8 * half_sine,
+                        0.3 * half_sine,
+                        (angle * 0.5).cos(),
+                    ],
+                    scale: [
+                        1.0 + index as f64 * 0.01,
+                        0.95 + index as f64 * 0.007,
+                        1.05 - index as f64 * 0.004,
+                    ],
+                },
+                ..Component::placeholder("Benchmark shared ancestor")
+            };
+            parent_component_id = Some(component.id);
+            hierarchy.push(component);
+        }
+        let shared_parent_id = parent_component_id.expect("benchmark hierarchy has ancestors");
+        for index in 0..HIERARCHY_LEAVES {
+            let angle = index as f64 * 0.002;
+            let component = Component {
+                parent_component_id: Some(shared_parent_id),
+                transform: Transform {
+                    position_m: [
+                        (index % 32) as f64 * 0.04,
+                        (index / 32) as f64 * 0.04,
+                        0.0,
+                    ],
+                    rotation_xyzw: [
+                        0.0,
+                        0.0,
+                        (angle * 0.5).sin(),
+                        (angle * 0.5).cos(),
+                    ],
+                    scale: [1.0, 1.0, 1.0],
+                },
+                ..Component::placeholder("Benchmark geometry occurrence")
+            };
+            hierarchy.push(component);
+        }
+
+        let hierarchy_map: HashMap<_, _> = hierarchy
+            .iter()
+            .map(|component| (component.id, component))
+            .collect();
+        let hierarchy_indices: HashMap<_, _> = hierarchy
+            .iter()
+            .enumerate()
+            .map(|(index, component)| (component.id, index))
+            .collect();
+        let hierarchy_roots: Vec<_> = hierarchy[HIERARCHY_DEPTH..]
+            .iter()
+            .map(|component| component.id)
+            .collect();
+        let mut transform_cache = ComponentWorldTransformCache::default();
+        let mut transform_path = Vec::with_capacity(HIERARCHY_DEPTH + 1);
+        let mut cache_samples = Vec::with_capacity(HIERARCHY_SAMPLES);
+        for sample in 0..(HIERARCHY_WARMUP_SAMPLES + HIERARCHY_SAMPLES) {
+            let started = Instant::now();
+            build_component_world_transform_cache_from_indices_into(
+                hierarchy_roots.iter().copied(),
+                &hierarchy,
+                &hierarchy_indices,
+                &mut transform_cache,
+                &mut transform_path,
+            );
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+            black_box(transform_cache.len());
+            if sample >= HIERARCHY_WARMUP_SAMPLES {
+                cache_samples.push(elapsed_ms);
+            }
+        }
+        let (cache_median_ms, cache_p95_ms) = summarize(&mut cache_samples);
+
+        let mut reference_samples = Vec::with_capacity(HIERARCHY_SAMPLES);
+        for sample in 0..(HIERARCHY_WARMUP_SAMPLES + HIERARCHY_SAMPLES) {
+            let started = Instant::now();
+            for component in &hierarchy[HIERARCHY_DEPTH..] {
+                black_box(
+                    component_world_transform(component, &hierarchy_map)
+                        .expect("benchmark reference transform should be valid"),
+                );
+            }
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+            if sample >= HIERARCHY_WARMUP_SAMPLES {
+                reference_samples.push(elapsed_ms);
+            }
+        }
+        let (reference_median_ms, reference_p95_ms) = summarize(&mut reference_samples);
+        println!(
+            "Shared-transform hierarchy: depth={} leaves={} | cached median={:.3} ms p95={:.3} ms | independent reference median={:.3} ms p95={:.3} ms",
+            HIERARCHY_DEPTH,
+            HIERARCHY_LEAVES,
+            cache_median_ms,
+            cache_p95_ms,
+            reference_median_ms,
+            reference_p95_ms,
+        );
+
         let camera = ViewportCamera::default();
         let basis = camera_basis(&camera);
         let identity = ComponentWorldTransform {
