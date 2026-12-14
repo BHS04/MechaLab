@@ -2659,6 +2659,34 @@ fn local_component_world_transform(transform: &Transform) -> Option<ComponentWor
     })
 }
 
+#[cfg(test)]
+fn reference_local_component_world_transform(
+    transform: &Transform,
+) -> Option<ComponentWorldTransform> {
+    let origin = transform_point(transform, [0.0, 0.0, 0.0]);
+    let x = transform_point(transform, [1.0, 0.0, 0.0]);
+    let y = transform_point(transform, [0.0, 1.0, 0.0]);
+    let z = transform_point(transform, [0.0, 0.0, 1.0]);
+    let basis = [sub(x, origin), sub(y, origin), sub(z, origin)];
+    let linear = [
+        [basis[0][0], basis[1][0], basis[2][0]],
+        [basis[0][1], basis[1][1], basis[2][1]],
+        [basis[0][2], basis[1][2], basis[2][2]],
+    ];
+    if origin
+        .iter()
+        .chain(linear.iter().flatten())
+        .any(|value| !value.is_finite())
+    {
+        return None;
+    }
+    Some(ComponentWorldTransform {
+        origin,
+        linear,
+        inverse: inverse_3x3(linear),
+    })
+}
+
 fn compose_component_world_transform(
     parent: ComponentWorldTransform,
     local: ComponentWorldTransform,
@@ -3544,6 +3572,53 @@ mod tests {
             cache_p95_ms,
             reference_median_ms,
             reference_p95_ms,
+        );
+
+        const LOCAL_TRANSFORM_WARMUP_SAMPLES: usize = 2;
+        const LOCAL_TRANSFORM_SAMPLES: usize = 21;
+        let mut analytic_local_samples = Vec::with_capacity(LOCAL_TRANSFORM_SAMPLES);
+        let mut reference_local_samples = Vec::with_capacity(LOCAL_TRANSFORM_SAMPLES);
+        for sample in 0..(LOCAL_TRANSFORM_WARMUP_SAMPLES + LOCAL_TRANSFORM_SAMPLES) {
+            let started = Instant::now();
+            for component in &hierarchy {
+                black_box(
+                    local_component_world_transform(&component.transform)
+                        .expect("analytic local transform should be valid"),
+                );
+            }
+            let analytic_elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+
+            let started = Instant::now();
+            for component in &hierarchy {
+                black_box(
+                    reference_local_component_world_transform(&component.transform)
+                        .expect("reference local transform should be valid"),
+                );
+            }
+            let reference_elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+
+            if sample >= LOCAL_TRANSFORM_WARMUP_SAMPLES {
+                analytic_local_samples.push(analytic_elapsed_ms);
+                reference_local_samples.push(reference_elapsed_ms);
+            }
+        }
+        let (analytic_local_median, analytic_local_p95) =
+            summarize(&mut analytic_local_samples);
+        let (reference_local_median, reference_local_p95) =
+            summarize(&mut reference_local_samples);
+        let local_speedup = if analytic_local_median > 0.0 {
+            reference_local_median / analytic_local_median
+        } else {
+            0.0
+        };
+        println!(
+            "Local affine construction: analytic median={:.3} ms p95={:.3} ms | four-point reference median={:.3} ms p95={:.3} ms | median speedup={:.2}x ({} components)",
+            analytic_local_median,
+            analytic_local_p95,
+            reference_local_median,
+            reference_local_p95,
+            local_speedup,
+            hierarchy.len(),
         );
 
         let camera = ViewportCamera::default();
