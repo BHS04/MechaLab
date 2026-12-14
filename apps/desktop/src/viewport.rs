@@ -2695,10 +2695,30 @@ fn gpu_grid_vertex_data(
         } else {
             major_color
         };
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, -half), frame.n, v_axis_color);
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, half), frame.n, v_axis_color);
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(-half, coordinate), frame.n, u_axis_color);
-        let _ = append_gpu_line_vertex(&mut bytes, frame.point(half, coordinate), frame.n, u_axis_color);
+        let _ = append_gpu_line_vertex(
+            &mut bytes,
+            frame.point(coordinate, -half),
+            frame.n,
+            v_axis_color,
+        );
+        let _ = append_gpu_line_vertex(
+            &mut bytes,
+            frame.point(coordinate, half),
+            frame.n,
+            v_axis_color,
+        );
+        let _ = append_gpu_line_vertex(
+            &mut bytes,
+            frame.point(-half, coordinate),
+            frame.n,
+            u_axis_color,
+        );
+        let _ = append_gpu_line_vertex(
+            &mut bytes,
+            frame.point(half, coordinate),
+            frame.n,
+            u_axis_color,
+        );
     }
     (bytes, (bytes.len() / 40) as u32)
 }
