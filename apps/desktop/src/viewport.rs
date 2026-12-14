@@ -2085,7 +2085,10 @@ fn prepare_retained_cpu_mesh(
     expected_vertices: usize,
     expected_indices: usize,
 ) {
-    mesh.clear();
+    // egui::Mesh::clear() replaces its vertex Vec with a fresh allocation,
+    // so clear the two buffers directly to preserve their high-water capacity.
+    mesh.vertices.clear();
+    mesh.indices.clear();
     // Drop excessive high-water allocations after switching from Detailed to
     // Fast quality or disabling a large outline pass. Quads use four vertices
     // and six indices, so those capacities are estimated independently.
