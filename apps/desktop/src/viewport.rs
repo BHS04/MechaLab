@@ -3125,7 +3125,6 @@ mod tests {
                 depth_min: -1.0,
                 depth_max: 1.0,
             },
-            triangle_stride: 1,
         });
 
         let capacities = (
