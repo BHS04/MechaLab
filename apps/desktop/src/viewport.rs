@@ -2192,8 +2192,10 @@ mod tests {
     }
 
     #[test]
-    fn viewport_performance_overlay_is_disabled_by_default() {
-        assert!(!ViewportCamera::default().show_performance_overlay);
+    fn viewport_defaults_to_balanced_cpu_quality_with_perf_overlay_disabled() {
+        let camera = ViewportCamera::default();
+        assert_eq!(camera.cpu_preview_quality, CpuPreviewQuality::Balanced);
+        assert!(!camera.show_performance_overlay);
     }
 
     #[test]
