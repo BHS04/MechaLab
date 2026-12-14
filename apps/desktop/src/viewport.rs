@@ -1689,7 +1689,11 @@ fn draw_viewport_performance_overlay(
     let label = format!(
         "{renderer_label}\nViewport CPU: {:.2}/{:.2} ms · p95\nTriangles: {} source / {} display\nBVH build cached: {:.2} ms\n{pick_label}",
         camera.performance.frame_time_ms,
-        camera.performance.frame_timings.p95_ms().unwrap_or(camera.performance.frame_time_ms),
+        camera
+            .performance
+            .frame_timings
+            .p95_ms()
+            .unwrap_or(camera.performance.frame_time_ms),
         camera.performance.source_triangles,
         camera.performance.display_triangles,
         camera.performance.cached_bvh_build_ms,
