@@ -3,7 +3,7 @@
 **Branch:** `work/desktop-foundation`  
 **Priority:** P0 — foundational  
 **Current branch:** `work/desktop-foundation`  
-**Status:** A substantial desktop/CAD foundation is implemented on this branch. This is not yet a release-ready parametric CAD system. Component-level depth-correct viewport selection is implemented for capable WGPU adapters, with bounded CPU fallback; remaining gates include overlays, reference-machine measurements, end-to-end desktop lifecycle validation, and additional transaction/recovery hardening.
+**Status:** A substantial desktop/CAD foundation is implemented on this branch. This is not yet a release-ready parametric CAD system. Component-level depth-correct selection is implemented through WGPU integer-ID picking or a cached BVH CPU picker; remaining gates include reference-machine measurements, deeper viewport overlays, end-to-end desktop lifecycle validation, and additional transaction/recovery hardening.
 
 ## Mission and boundaries
 
@@ -37,15 +37,18 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 - Bounded CPU mesh inspection and WGPU depth-buffered rendering with shared definition-local GPU buffers, nested transforms, face appearance, per-instance overrides, selection highlighting, deterministic LOD, projected-AABB culling, and bounded LRU caching.
 - WGPU component picking uses an optional `R32Uint` ID pass against the scene depth buffer. The ID pass is dispatched only on click and scissored to the clicked pixel; a single pixel is copied into a 256-byte-aligned readback buffer and mapped asynchronously after the copy frame is submitted. There is no per-frame readback or synchronous device wait.
 - Per-draw integer IDs map back to stable component UUIDs for the exact submitted instance list. Rapid clicks retain the latest queued request, stale generations cannot overwrite newer intent, empty-space clicks clear selection, and delayed results for deleted components are ignored.
-- CPU screen-space component picking remains the fallback when integer ID rendering is unavailable. Software WGPU adapters reported as `DeviceType::Cpu` skip the custom depth/ID renderer and use the bounded CPU preview; integrated GPUs retain the WGPU path.
-- The non-WGPU/software-adapter preview is capped at 50,000 display triangles per frame, while the WGPU scene budget remains 250,000. These are display limits only; imported/source geometry is retained.
+- CPU component picking and WGPU adapters without integer-target support use a binary BVH built once when each bounded display mesh is decoded. It uses median splits, eight-triangle leaves, and a fixed 64-entry traversal stack; clicks cast an orthographic camera ray through per-instance inverse transforms into shared definition-local mesh space.
+- CPU picking observes the same per-component display-LOD stride as the current frame, and its target list is built only on click. Reused mesh definitions share one BVH while each placed occurrence supplies its own transform.
+- The BVH is bounded to at most 100,000 display triangles per decoded asset. The non-WGPU/software-adapter preview is capped at 50,000 display triangles per frame, while the WGPU scene budget remains 250,000. These are display limits only; imported/source geometry is retained.
+- Synthetic regression tests cover frontmost depth, overlapping surfaces, LOD filtering, large-tree pruning, nested rotations/non-uniform scales, micro-scale geometry, and camera-ray round trips. The 4,096-triangle grid test checks that a click evaluates no more than one eight-triangle leaf; this is an algorithmic unit test, not a hardware benchmark.
+- Software WGPU adapters reported as `DeviceType::Cpu` skip the custom depth/ID renderer and use the bounded CPU preview; integrated GPUs retain the WGPU path.
 - Selection is component/display-mesh level only; sampled display triangles are not persistent B-rep face/edge/vertex topology.
 
 ## Next implementation priorities
 
-1. **Viewport overlays:** restore the grid in WGPU mode and add depth-aware edge/wire overlays without corrupting scene depth.
-2. **Reference-machine performance:** measure hardware-GPU, software/CPU-adapter, and no-WGPU CPU-preview behavior, including click-pick latency, frame time, first-mesh latency, upload bytes, host/GPU memory, cache hit/eviction behavior, and frame-budget saturation on the documented low-memory Linux machine. Verify the 50k CPU preview budget under realistic imported assemblies.
-3. **Numerical transform gates:** add explicit quaternion point-mapping, nested transform composition, inverse, and normal-matrix property tests before further geometry features depend on them.
+1. **Viewport overlays:** add depth-aware edge/wire overlays without corrupting scene depth.
+2. **Reference-machine performance:** measure hardware-GPU, integrated-GPU, software/CPU-adapter, and no-WGPU CPU-preview behavior, including click-pick latency, BVH build cost, frame time, first-mesh latency, upload bytes, host/GPU memory, cache hit/eviction behavior, and frame-budget saturation on the documented low-memory Linux machine. The synthetic BVH pruning test is not a substitute for these measurements.
+3. **Numerical transform gates:** continue property-based testing of quaternion point-mapping, nested transform composition, inverses, and normal matrices before further geometry features depend on them.
 4. **Topology selection contract:** add persistent face/edge/vertex identity only when source topology or a stable derived-topology map exists; never expose sampled triangle indices as CAD topology.
 5. **Lifecycle and crash tests:** add create/save/close/reopen integration coverage, persistent import-parser staging/progress journal, process-kill/power-loss crash injection, and progress/cancellation for large imports.
 6. **CAD fidelity:** validate more externally authored STEP/IGES samples and supported OCCT versions; extend appearance/constraint adapters only with explicit source-format evidence.
