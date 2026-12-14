@@ -1254,12 +1254,14 @@ fn draw_internal(
                     let Some(mesh) = mesh_cache.get(&asset_id) else {
                         continue;
                     };
-                    let Some((local_origin, local_direction)) = component_world_ray_to_local(
-                        component,
-                        &component_map,
-                        ray_origin,
-                        ray_direction,
-                    ) else {
+                    let Some((local_origin, local_direction)) =
+                        component_world_ray_to_local(
+                            component,
+                            &component_map,
+                            ray_origin,
+                            ray_direction,
+                        )
+                    else {
                         continue;
                     };
                     let (depth, stats) = if camera.show_performance_overlay {
@@ -1839,6 +1841,34 @@ fn component_world_point(
     Some(point)
 }
 
+fn component_world_transform(
+    component: &Component,
+    components: &HashMap<Uuid, &Component>,
+) -> Option<ComponentWorldTransform> {
+    let origin = component_world_point(component, components, [0.0, 0.0, 0.0])?;
+    let x = component_world_point(component, components, [1.0, 0.0, 0.0])?;
+    let y = component_world_point(component, components, [0.0, 1.0, 0.0])?;
+    let z = component_world_point(component, components, [0.0, 0.0, 1.0])?;
+    let basis = [sub(x, origin), sub(y, origin), sub(z, origin)];
+    let linear = [
+        [basis[0][0], basis[1][0], basis[2][0]],
+        [basis[0][1], basis[1][1], basis[2][1]],
+        [basis[0][2], basis[1][2], basis[2][2]],
+    ];
+    if origin
+        .iter()
+        .chain(linear.iter().flatten())
+        .any(|value| !value.is_finite())
+    {
+        return None;
+    }
+    Some(ComponentWorldTransform {
+        origin,
+        linear,
+        inverse: inverse_3x3(linear),
+    })
+}
+
 fn inverse_3x3(matrix: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     let determinant = matrix[0][0] * (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1])
         - matrix[0][1] * (matrix[1][0] * matrix[2][2] - matrix[1][2] * matrix[2][0])
@@ -1891,77 +1921,15 @@ fn component_world_ray_to_local(
     ray_origin: [f64; 3],
     ray_direction: [f64; 3],
 ) -> Option<([f64; 3], [f64; 3])> {
-    let origin = component_world_point(component, components, [0.0, 0.0, 0.0])?;
-    let x = component_world_point(component, components, [1.0, 0.0, 0.0])?;
-    let y = component_world_point(component, components, [0.0, 1.0, 0.0])?;
-    let z = component_world_point(component, components, [0.0, 0.0, 1.0])?;
-    let basis = [sub(x, origin), sub(y, origin), sub(z, origin)];
-    let linear = [
-        [basis[0][0], basis[1][0], basis[2][0]],
-        [basis[0][1], basis[1][1], basis[2][1]],
-        [basis[0][2], basis[1][2], basis[2][2]],
-    ];
-    let inverse = inverse_3x3(linear)?;
-    let local_origin = multiply_matrix_vector(inverse, sub(ray_origin, origin));
-    let local_direction = multiply_matrix_vector(inverse, ray_direction);
-    if local_origin
-        .iter()
-        .chain(local_direction.iter())
-        .any(|value| !value.is_finite())
-    {
-        return None;
-    }
-    Some((local_origin, local_direction))
+    component_world_transform(component, components)?
+        .transform_ray_to_local(ray_origin, ray_direction)
 }
 
 fn component_world_matrices(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
 ) -> Option<ComponentWorldMatrices> {
-    let origin = component_world_point(component, components, [0.0, 0.0, 0.0])?;
-    let x = component_world_point(component, components, [1.0, 0.0, 0.0])?;
-    let y = component_world_point(component, components, [0.0, 1.0, 0.0])?;
-    let z = component_world_point(component, components, [0.0, 0.0, 1.0])?;
-    let basis = [sub(x, origin), sub(y, origin), sub(z, origin)];
-
-    // The mathematical linear transform is assembled row-major here; the
-    // returned GPU matrices are column-major.
-    let a = [
-        [basis[0][0], basis[1][0], basis[2][0]],
-        [basis[0][1], basis[1][1], basis[2][1]],
-        [basis[0][2], basis[1][2], basis[2][2]],
-    ];
-    let inverse = inverse_3x3(a)?;
-
-    let model = [
-        [basis[0][0], basis[0][1], basis[0][2], 0.0],
-        [basis[1][0], basis[1][1], basis[1][2], 0.0],
-        [basis[2][0], basis[2][1], basis[2][2], 0.0],
-        [origin[0], origin[1], origin[2], 1.0],
-    ];
-    let normal = [
-        [inverse[0][0], inverse[0][1], inverse[0][2], 0.0],
-        [inverse[1][0], inverse[1][1], inverse[1][2], 0.0],
-        [inverse[2][0], inverse[2][1], inverse[2][2], 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ];
-    let to_f32 = |matrix: [[f64; 4]; 4]| -> Option<[[f32; 4]; 4]> {
-        let mut result = [[0.0_f32; 4]; 4];
-        for column in 0..4 {
-            for row in 0..4 {
-                let value = matrix[column][row] as f32;
-                if !value.is_finite() {
-                    return None;
-                }
-                result[column][row] = value;
-            }
-        }
-        Some(result)
-    };
-    Some(ComponentWorldMatrices {
-        model: to_f32(model)?,
-        normal: to_f32(normal)?,
-    })
+    component_world_transform(component, components)?.to_gpu_matrices()
 }
 
 fn camera_bounds_intersects_viewport(
@@ -1981,8 +1949,7 @@ fn camera_bounds_intersects_viewport(
 
 fn component_camera_bounds(
     mesh: &ViewportMesh,
-    component: &Component,
-    components: &HashMap<Uuid, &Component>,
+    world_transform: ComponentWorldTransform,
     basis: CameraBasis,
 ) -> Option<CameraSpaceBounds> {
     if mesh
@@ -2002,7 +1969,7 @@ fn component_camera_bounds(
     for x in [mesh.local_bounds_min[0], mesh.local_bounds_max[0]] {
         for y in [mesh.local_bounds_min[1], mesh.local_bounds_max[1]] {
             for z in [mesh.local_bounds_min[2], mesh.local_bounds_max[2]] {
-                let world = component_world_point(component, components, [x, y, z])?;
+                let world = world_transform.transform_point([x, y, z])?;
                 let view = project_camera_point(world, basis);
                 bounds_min[0] = bounds_min[0].min(view[0]);
                 bounds_min[1] = bounds_min[1].min(view[1]);
@@ -2027,34 +1994,7 @@ fn component_world_triangle(
     components: &HashMap<Uuid, &Component>,
     points: [[f32; 3]; 3],
 ) -> Option<[[f64; 3]; 3]> {
-    let mut world = [[0.0; 3]; 3];
-    for (index, position) in points.iter().enumerate() {
-        let mut point = [
-            f64::from(position[0]),
-            f64::from(position[1]),
-            f64::from(position[2]),
-        ];
-        let mut current = Some(component);
-        let mut visited = 0usize;
-        while let Some(item) = current {
-            point = transform_point(&item.transform, point);
-            visited += 1;
-            if visited > components.len() {
-                return None;
-            }
-            current = item
-                .parent_component_id
-                .and_then(|parent_id| components.get(&parent_id).copied());
-            if item.parent_component_id.is_some() && current.is_none() {
-                return None;
-            }
-        }
-        if point.iter().any(|value| !value.is_finite()) {
-            return None;
-        }
-        world[index] = point;
-    }
-    Some(world)
+    component_world_transform(component, components)?.transform_triangle(points)
 }
 
 fn transform_point(transform: &Transform, point: [f64; 3]) -> [f64; 3] {
@@ -2780,7 +2720,9 @@ mod tests {
             local_bounds_max: [1.0, 1.0, 1.0],
         };
         let basis = camera_basis(&ViewportCamera::default());
-        let bounds = component_camera_bounds(&mesh, &child, &components, basis)
+        let world_transform =
+            component_world_transform(&child, &components).expect("valid world transform");
+        let bounds = component_camera_bounds(&mesh, world_transform, basis)
             .expect("valid transformed local bounds");
 
         assert!(bounds.min[0].is_finite() && bounds.min[1].is_finite());
