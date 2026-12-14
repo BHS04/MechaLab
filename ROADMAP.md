@@ -14,7 +14,7 @@ Work is organized as independently reviewable workstreams. A milestone is comple
 
 Achievements:
 - [ ] Record the minimum reference machine: CPU, RAM, GPU, OS, graphics driver, and storage.
-- [ ] Build a minimal egui/eframe + wgpu viewport and record memory/frame-time baselines.
+- [x] Build the egui/eframe + wgpu viewport foundation with bounded CPU preview; reference-machine memory/frame-time baselines remain open.
 - [ ] Import and tessellate representative STEP geometry with Truck; document missing/unsupported cases.
 - [x] Define and test the optional Rust-side XCAF helper protocol, import adapter, immutable source staging, and bounded process-group supervisor using synthetic/fake-process fixtures.
 - [x] Implement and build the opt-in Open CASCADE/XCAF helper; CI compiles it and round-trips an OCCT-generated STEP assembly with UTF-8 names, a shared part definition, a reusable subassembly instantiated twice, seven distinct occurrence records, nested local placements, a 90-degree rotation, and unit conversion.
@@ -69,13 +69,13 @@ Achievements:
 - [x] Add optional Open CASCADE STEP import for Linux builds with the `step-import` feature and native OCCT dependencies.
 - [x] Add opt-in IGES import through the native OCCT/XCAF helper, retaining IGES global-section units separately from transferred XCAF document units.
 - [x] Add 3MF Core package import with model-unit conversion, reusable object geometry, build/component hierarchy, local transforms, and validated uniform base-material appearance.
-- [x] Add a bounded mesh-inspection viewport with nested SI transforms, per-face appearance ranges, standard camera controls, lazy verified sidecar loading, display LOD/cache/frame budgets, and an approximate CPU fallback picker. Sampled display triangles are not authoritative CAD topology.
-- [x] Add a depth-buffered WGPU mesh pass with offscreen color/depth targets, view-projection uniforms, egui compositing, and a bounded CPU fallback. GPU picking uses a depth-tested integer component-ID target with asynchronous one-pixel readback; the CPU fallback picker remains approximate.
+- [x] Add a bounded mesh-inspection viewport with nested SI transforms, per-face appearance ranges, standard camera controls, lazy verified sidecar loading, display LOD/cache/frame budgets, and BVH CPU component picking. Sampled display triangles are not authoritative CAD topology.
+- [x] Add a depth-buffered WGPU mesh pass with offscreen color/depth targets, view-projection uniforms, egui compositing, and a bounded CPU fallback. GPU picking uses a depth-tested integer component-ID target with asynchronous one-pixel readback; the CPU fallback uses a BVH over bounded display triangles.
 - [x] Add shared definition-local GPU mesh buffers with a deterministic 256 MiB LRU cache keyed by source mesh SHA-256, canonical face-appearance digest, and display-LOD stride. Apply nested model/normal transforms, component appearance overrides, and selection highlighting per instance. Normal WGPU frames fit the scene from source-wide local AABBs rather than transforming every triangle on the CPU.
 - [x] Cull off-screen GPU instances using conservative projected local-AABB bounds in the orthographic viewport; defer mesh uploads until an instance is visible and apply the 250,000-triangle frame budget to visible instances.
 - [x] Add depth-correct WGPU component picking with an `R32Uint` ID pass, shared scene depth, asynchronous one-pixel readback, generation-based stale-result rejection, latest-click queuing, and CPU fallback when unsupported.
 - [x] Restore the XY ground grid in WGPU rendering with a bounded `LineList` pass that loads scene color/depth, tests `LessEqual` against the scene depth, and never writes depth; keep the CPU grid fallback.
-- [ ] Define persistent B-rep topology selection, add depth-aware wire/edge overlays and configurable workplane grids, complete clip-volume handling where required, and measure frame/memory baselines; see [viewport rendering specification](docs/specifications/VIEWPORT_RENDERING.md).
+- [ ] Define persistent B-rep topology selection, add configurable workplane grids, complete clip-volume handling where required, and measure frame/memory baselines on reference CPU/integrated-GPU machines; depth-aware display-mesh outlines and body reference-frame overlays are implemented but are not persistent B-rep topology. See [viewport rendering specification](docs/specifications/VIEWPORT_RENDERING.md).
 - [ ] Add DXF, Parasolid, URDF/SDF, and verified native source-application adapters.
 - [x] Preserve STEP and IGES XCAF source hierarchy where present, reusable definitions, distinct occurrence identities, names, local placements, and definition-local mesh geometry through the opt-in native helper; materialize them as parented project components with lineage mappings.
 - [x] Preserve uniform XCAF definition-level surface/generic color as per-component sRGBA display appearance through the opt-in import path and schema v6; Keep/placement-only updates preserve user appearance and geometry replacement is undoable.
