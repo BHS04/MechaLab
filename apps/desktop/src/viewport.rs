@@ -844,6 +844,7 @@ struct ProjectedTriangle {
 #[derive(Default)]
 pub struct ViewportScratch {
     projected_triangles: Vec<ProjectedTriangle>,
+    cpu_render_targets: Vec<CpuRenderTarget>,
     world_transform_cache: HashMap<Uuid, ComponentWorldTransform>,
     transform_states: HashMap<Uuid, WorldTransformBuildState>,
     transform_path: Vec<Uuid>,
@@ -859,6 +860,7 @@ impl ViewportScratch {
         // clear() retains the allocations so large CPU preview frames do not
         // repeatedly allocate the same projected-triangle and hierarchy buffers.
         self.projected_triangles.clear();
+        self.cpu_render_targets.clear();
         self.world_transform_cache.clear();
         self.transform_states.clear();
         self.transform_path.clear();
@@ -985,6 +987,15 @@ struct CameraSpaceBounds {
     max: [f64; 2],
     depth_min: f64,
     depth_max: f64,
+}
+
+#[derive(Clone, Copy)]
+struct CpuRenderTarget {
+    component_index: usize,
+    asset_id: Uuid,
+    world_transform: ComponentWorldTransform,
+    camera_bounds: CameraSpaceBounds,
+    triangle_stride: usize,
 }
 
 pub fn draw_with_scratch(
@@ -1165,7 +1176,6 @@ fn draw_internal(
     );
 
     let triangles = &mut scratch.projected_triangles;
-    let mut cpu_pick_targets = Vec::new();
     let retain_cpu_triangles = gpu.is_none();
     let cpu_pick_pointer = if retain_cpu_triangles && response.clicked_by(PointerButton::Primary) {
         response.interact_pointer_pos()
@@ -1189,7 +1199,7 @@ fn draw_internal(
     // retain responsive navigation. Source geometry remains intact in assets.
     let mut remaining_budget = viewport_triangle_budget(gpu.is_some(), camera.cpu_preview_quality);
 
-    for component in &project.components {
+    for (component_index, component) in project.components.iter().enumerate() {
         let Some(asset_id) = component.geometry_asset_id else {
             continue;
         };
@@ -1213,6 +1223,9 @@ fn draw_internal(
         else {
             continue;
         };
+        let Some(camera_bounds) = component_camera_bounds(mesh, world_transform, basis) else {
+            continue;
+        };
 
         if gpu.is_some() {
             if mesh.triangle_count() == 0
@@ -1221,10 +1234,6 @@ fn draw_internal(
                 continue;
             }
             let Some(world_matrices) = world_transform.to_gpu_matrices() else {
-                continue;
-            };
-
-            let Some(camera_bounds) = component_camera_bounds(mesh, world_transform, basis) else {
                 continue;
             };
 
@@ -1263,78 +1272,39 @@ fn draw_internal(
             }
         }
 
-        if remaining_budget == 0 {
+        if remaining_budget == 0 || mesh.triangle_count() == 0 {
             continue;
         }
-        let stride = if gpu.is_some() {
-            1
-        } else {
-            mesh.triangle_count().div_ceil(remaining_budget).max(1)
-        };
-        if cpu_pick_pointer.is_some()
-            && let Some(camera_bounds) = component_camera_bounds(mesh, world_transform, basis)
-        {
-            cpu_pick_targets.push(CpuPickTarget {
-                component_id: component.id,
-                world_transform,
-                camera_bounds,
-                mesh,
-                triangle_stride: stride,
-            });
+
+        let stride = mesh.triangle_count().div_ceil(remaining_budget).max(1);
+        let display_triangle_count = mesh.triangle_count().div_ceil(stride).min(remaining_budget);
+        scratch.cpu_render_targets.push(CpuRenderTarget {
+            component_index,
+            asset_id,
+            world_transform,
+            camera_bounds,
+            triangle_stride: stride,
+        });
+        for axis in 0..2 {
+            bounds_min[axis] = bounds_min[axis].min(camera_bounds.min[axis]);
+            bounds_max[axis] = bounds_max[axis].max(camera_bounds.max[axis]);
         }
-        for triangle in mesh.triangles.iter().step_by(stride) {
-            if remaining_budget == 0 {
-                break;
-            }
-            let Some(points) = world_transform.transform_triangle(triangle.points) else {
-                continue;
-            };
-            let a = points[0];
-            let b = points[1];
-            let c = points[2];
-            let normal = normalize(cross(sub(b, a), sub(c, a)));
-            let diffuse = dot(normal, [0.35, -0.45, 0.82]).abs().clamp(0.0, 1.0);
-            let shade = 0.34 + diffuse * 0.66;
-            let base_color = component
-                .appearance
-                .map(|appearance| srgba_color(appearance.base_color_srgba))
-                .unwrap_or(triangle.base_color);
-            let color = shade_color(base_color, shade, *selected_component == Some(component.id));
-            let center = scale(add(add(a, b), c), 1.0 / 3.0);
-            let mut projected = [egui::Pos2::ZERO; 3];
-            for (index, point) in points.iter().enumerate() {
-                let view_point = project_camera_point(*point, basis);
-                bounds_min[0] = bounds_min[0].min(view_point[0]);
-                bounds_min[1] = bounds_min[1].min(view_point[1]);
-                bounds_max[0] = bounds_max[0].max(view_point[0]);
-                bounds_max[1] = bounds_max[1].max(view_point[1]);
-                bounds_depth_min = bounds_depth_min.min(view_point[2]);
-                bounds_depth_max = bounds_depth_max.max(view_point[2]);
-                projected[index] = egui::pos2(view_point[0] as f32, view_point[1] as f32);
-            }
-            if retain_cpu_triangles {
-                triangles.push(ProjectedTriangle {
-                    points: projected,
-                    depth: dot(center, basis.view),
-                    draw_order: triangles.len() as u32,
-                    color,
-                });
-            }
-            remaining_budget -= 1;
-        }
+        bounds_depth_min = bounds_depth_min.min(camera_bounds.depth_min);
+        bounds_depth_max = bounds_depth_max.max(camera_bounds.depth_max);
+        remaining_budget = remaining_budget.saturating_sub(display_triangle_count);
     }
 
+    let has_geometry = if retain_cpu_triangles {
+        !scratch.cpu_render_targets.is_empty()
+    } else {
+        !gpu_instances.is_empty()
+    };
     if response.clicked_by(PointerButton::Primary)
-        && (triangles.is_empty() && gpu_instances.is_empty()
-            || !bounds_min[0].is_finite()
-            || !bounds_max[0].is_finite())
+        && (!has_geometry || !bounds_min[0].is_finite() || !bounds_max[0].is_finite())
     {
         *selected_component = None;
     }
-    if (triangles.is_empty() && gpu_instances.is_empty())
-        || !bounds_min[0].is_finite()
-        || !bounds_max[0].is_finite()
-    {
+    if !has_geometry || !bounds_min[0].is_finite() || !bounds_max[0].is_finite() {
         if response.clicked_by(PointerButton::Primary)
             && let Some(renderer) = gpu
             && renderer.supports_gpu_picking()
@@ -1404,6 +1374,105 @@ fn draw_internal(
         );
         draw_axes(&painter, basis, center, scale, screen_center);
     }
+
+    if retain_cpu_triangles {
+        for target in &scratch.cpu_render_targets {
+            if !camera_bounds_intersects_viewport(
+                target.camera_bounds,
+                center,
+                scale,
+                screen_center,
+                rect,
+            ) {
+                continue;
+            }
+            let Some(component) = project.components.get(target.component_index) else {
+                continue;
+            };
+            let Some(mesh) = mesh_cache.get(&target.asset_id) else {
+                continue;
+            };
+
+            if cpu_pick_pointer.is_some() {
+                cpu_pick_targets.push(CpuPickTarget {
+                    component_id: component.id,
+                    world_transform: target.world_transform,
+                    camera_bounds: target.camera_bounds,
+                    mesh,
+                    triangle_stride: target.triangle_stride,
+                });
+            }
+
+            for triangle in mesh.triangles.iter().step_by(target.triangle_stride) {
+                let Some(points) = target.world_transform.transform_triangle(triangle.points)
+                else {
+                    continue;
+                };
+                let a = points[0];
+                let b = points[1];
+                let c = points[2];
+                let normal = normalize(cross(sub(b, a), sub(c, a)));
+                let diffuse = dot(normal, [0.35, -0.45, 0.82]).abs().clamp(0.0, 1.0);
+                let shade = 0.34 + diffuse * 0.66;
+                let base_color = component
+                    .appearance
+                    .map(|appearance| srgba_color(appearance.base_color_srgba))
+                    .unwrap_or(triangle.base_color);
+                let color = shade_color(base_color, shade, *selected_component == Some(component.id));
+                let triangle_center = scale(add(add(a, b), c), 1.0 / 3.0);
+                let projected = points.map(|point| {
+                    let view_point = project_camera_point(point, basis);
+                    egui::pos2(view_point[0] as f32, view_point[1] as f32)
+                });
+                triangles.push(ProjectedTriangle {
+                    points: projected,
+                    depth: dot(triangle_center, basis.view),
+                    draw_order: triangles.len() as u32,
+                    color,
+                });
+            }
+        }
+    }
+
+    if retain_cpu_triangles && triangles.is_empty() {
+        if response.clicked_by(PointerButton::Primary) {
+            *selected_component = None;
+        }
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "No geometry intersects the current view",
+            FontId::proportional(14.0),
+            Color32::from_gray(165),
+        );
+        update_viewport_performance(
+            camera,
+            ViewportFrameMetrics {
+                frame_started,
+                source_triangles: source_triangle_count,
+                display_triangles: 0,
+                cached_bvh_build_ms: if camera.show_performance_overlay {
+                    mesh_cache.values().map(|mesh| mesh.bvh.build_time_ms).sum()
+                } else {
+                    0.0
+                },
+                cached_mesh_payload_bytes: if camera.show_performance_overlay {
+                    mesh_cache
+                        .values()
+                        .map(ViewportMesh::estimated_heap_payload_bytes)
+                        .fold(0usize, usize::saturating_add)
+                } else {
+                    0
+                },
+                last_cpu_pick_ms,
+                bvh_stats: last_bvh_stats,
+            },
+            gpu,
+        );
+        draw_viewport_performance_overlay(&painter, rect, camera, gpu);
+        return;
+    }
+
 
     if retain_cpu_triangles {
         sort_projected_triangles(triangles.as_mut_slice());
