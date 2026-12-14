@@ -53,6 +53,7 @@ struct TriangleBvhNode {
 struct TriangleBvh {
     nodes: Vec<TriangleBvhNode>,
     triangle_order: Vec<u32>,
+    build_time_ms: f64,
 }
 
 trait BvhTraversalObserver {
@@ -95,6 +96,7 @@ impl TriangleBvh {
         if triangle_count == 0 {
             return Self::default();
         }
+        let build_started = Instant::now();
 
         fn triangle_centroid(triangle: &ViewportTriangle, axis: usize) -> f32 {
             triangle.points[0][axis] / 3.0
@@ -166,6 +168,7 @@ impl TriangleBvh {
         Self {
             nodes,
             triangle_order,
+            build_time_ms: build_started.elapsed().as_secs_f64() * 1_000.0,
         }
     }
 
@@ -659,6 +662,7 @@ struct ViewportPerformanceStats {
     frame_time_ms: f64,
     source_triangles: usize,
     display_triangles: usize,
+    cached_bvh_build_ms: f64,
     last_cpu_pick_ms: Option<f64>,
     last_gpu_pick_ms: Option<f64>,
     last_bvh_nodes_visited: usize,
@@ -1105,6 +1109,11 @@ fn draw_internal(
             frame_started,
             source_triangle_count,
             0,
+            if camera.show_performance_overlay {
+                mesh_cache.values().map(|mesh| mesh.bvh.build_time_ms).sum()
+            } else {
+                0.0
+            },
             last_cpu_pick_ms,
             last_bvh_stats,
             gpu,
@@ -1398,6 +1407,11 @@ fn draw_internal(
         } else {
             triangles.len()
         },
+        if camera.show_performance_overlay {
+            mesh_cache.values().map(|mesh| mesh.bvh.build_time_ms).sum()
+        } else {
+            0.0
+        },
         last_cpu_pick_ms,
         last_bvh_stats,
         gpu,
@@ -1418,6 +1432,7 @@ fn update_viewport_performance(
     frame_started: Option<Instant>,
     source_triangles: usize,
     display_triangles: usize,
+    cached_bvh_build_ms: f64,
     last_cpu_pick_ms: Option<f64>,
     bvh_stats: BvhTraversalStats,
     gpu: Option<&GpuViewportRenderer>,
@@ -1430,6 +1445,7 @@ fn update_viewport_performance(
     }
     camera.performance.source_triangles = source_triangles;
     camera.performance.display_triangles = display_triangles;
+    camera.performance.cached_bvh_build_ms = cached_bvh_build_ms;
     if let Some(pick_ms) = last_cpu_pick_ms {
         camera.performance.last_cpu_pick_ms = Some(pick_ms);
         camera.performance.last_bvh_nodes_visited = bvh_stats.nodes_visited;
@@ -1486,14 +1502,15 @@ fn draw_viewport_performance_overlay(
     };
 
     let label = format!(
-        "{renderer_label}\nViewport CPU: {:.2} ms\nTriangles: {} source / {} display\n{pick_label}",
+        "{renderer_label}\nViewport CPU: {:.2} ms\nTriangles: {} source / {} display\nBVH build cached: {:.2} ms\n{pick_label}",
         camera.performance.frame_time_ms,
         camera.performance.source_triangles,
         camera.performance.display_triangles,
+        camera.performance.cached_bvh_build_ms,
     );
     let panel = egui::Rect::from_min_size(
         rect.left_top() + Vec2::new(10.0, 10.0),
-        Vec2::new(340.0, 78.0),
+        Vec2::new(340.0, 92.0),
     );
     painter.rect_filled(
         panel,
