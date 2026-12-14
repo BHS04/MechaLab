@@ -1673,7 +1673,7 @@ fn draw_internal(
             }
 
             if camera.show_mesh_edges {
-                for triangle in &triangles {
+                for triangle in triangles.iter() {
                     let screen_points = triangle.points.map(project_screen);
                     for (start, end) in [(0, 1), (1, 2), (2, 0)] {
                         append_projected_line_quad(
@@ -1690,7 +1690,7 @@ fn draw_internal(
             prepare_retained_cpu_mesh(Arc::make_mut(&mut scratch.cpu_outline_mesh), 0);
         }
 
-        for triangle in &triangles {
+        for triangle in triangles.iter() {
             let screen_points = triangle.points.map(project_screen);
             let first_index = render_mesh.vertices.len() as u32;
             for point in screen_points {
