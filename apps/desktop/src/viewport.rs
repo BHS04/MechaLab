@@ -4176,36 +4176,44 @@ mod tests {
     }
 
     #[test]
-    fn triangle_bvh_respects_the_cpu_display_stride() {
+    fn triangle_bvh_respects_spatial_display_stride_for_render_and_pick() {
         let triangle_at_depth = |depth: f32| ViewportTriangle {
             points: [[0.0, 0.0, depth], [1.0, 0.0, depth], [0.0, 1.0, depth]],
             base_color: Color32::WHITE,
         };
-        let triangles = [
-            triangle_at_depth(3.0),
-            triangle_at_depth(8.0),
-            triangle_at_depth(5.0),
-        ];
+        let triangles: Vec<_> = (0..32)
+            .map(|index| triangle_at_depth(((index * 13) % 32 + 1) as f32))
+            .collect();
         let bvh = TriangleBvh::build(&triangles);
 
-        // The CPU painter and picker both sample every second entry in
-        // the exact same spatial BVH order.
-        let sampled_indices: Vec<_> = bvh
-            .triangle_order
-            .iter()
-            .step_by(2)
-            .map(|index| *index as usize)
-            .collect();
-        let expected_depth = sampled_indices
-            .iter()
-            .map(|index| f64::from(triangles[*index].points[0][2]))
-            .max_by(f64::total_cmp)
-            .expect("at least one sampled triangle");
+        assert_ne!(
+            bvh.triangle_order,
+            (0..triangles.len() as u32).collect::<Vec<_>>(),
+            "fixture must force the BVH to reorder source triangles spatially",
+        );
 
-        let depth = bvh
-            .intersect_ray(&triangles, [0.2, 0.2, 0.0], [0.0, 0.0, 1.0], 2)
-            .expect("ray should hit a displayed triangle");
-        assert!((depth - expected_depth).abs() < 1.0e-9);
+        // The CPU painter and picker sample the same BVH-order positions.
+        for stride in [1, 2, 3, 4, 8, 16, 32, 64] {
+            let sampled_indices: Vec<_> = bvh
+                .triangle_order
+                .iter()
+                .step_by(stride)
+                .map(|index| *index as usize)
+                .collect();
+            let expected_depth = sampled_indices
+                .iter()
+                .map(|index| f64::from(triangles[*index].points[0][2]))
+                .max_by(f64::total_cmp)
+                .expect("every positive stride samples at least one triangle");
+
+            let depth = bvh
+                .intersect_ray(&triangles, [0.2, 0.2, 0.0], [0.0, 0.0, 1.0], stride)
+                .expect("ray should hit a displayed triangle");
+            assert!(
+                (depth - expected_depth).abs() < 1.0e-9,
+                "picker must match the rendered BVH-order sample at stride {stride}",
+            );
+        }
     }
 
     #[test]
