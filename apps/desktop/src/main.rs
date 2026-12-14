@@ -2996,6 +2996,20 @@ impl MechaLabApp {
                 continue;
             }
 
+            let staged_object = self
+                .staged_asset_objects
+                .iter()
+                .find(|object| object.sha256 == asset.mesh_sha256)
+                .cloned();
+            let project_path = if staged_object.is_none() {
+                self.current_file.clone()
+            } else {
+                None
+            };
+            if staged_object.is_none() && project_path.is_none() {
+                continue;
+            }
+
             let mut budget =
                 viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
             // Make room for a full per-asset display mesh where possible. Evict
@@ -3026,12 +3040,7 @@ impl MechaLabApp {
                 continue;
             }
 
-            if let Some(object) = self
-                .staged_asset_objects
-                .iter()
-                .find(|object| object.sha256 == asset.mesh_sha256)
-                .cloned()
-            {
+            if let Some(object) = staged_object {
                 let asset_id = asset.id;
                 let requested_mesh_sha256 = asset.mesh_sha256.clone();
                 let asset_for_worker = asset.clone();
@@ -3062,7 +3071,7 @@ impl MechaLabApp {
                 continue;
             }
 
-            let Some(path) = self.current_file.clone() else {
+            let Some(path) = project_path else {
                 continue;
             };
             let asset_id = asset.id;
