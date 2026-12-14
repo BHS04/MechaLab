@@ -2181,6 +2181,7 @@ fn multiply_matrix_vector(matrix: [[f64; 3]; 3], vector: [f64; 3]) -> [f64; 3] {
     matrix.map(|row| dot(row, vector))
 }
 
+#[cfg(test)]
 fn component_world_ray_to_local(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
@@ -2996,6 +2997,76 @@ mod tests {
                 assert!((actual[axis] - expected[axis]).abs() < 1.0e-10);
             }
         }
+    }
+
+    #[test]
+    fn frame_transform_cache_resolves_shared_ancestor_once_for_sibling_components() {
+        let parent = Component::assembly(
+            "Shared parent",
+            Transform {
+                position_m: [2.0, -1.0, 0.5],
+                rotation_xyzw: [0.0, 0.0, 0.2_f64.sin(), 0.2_f64.cos()],
+                scale: [2.0, 0.75, 1.5],
+            },
+        );
+        let left = Component {
+            parent_component_id: Some(parent.id),
+            transform: Transform {
+                position_m: [-1.0, 0.5, 0.0],
+                ..Transform::identity()
+            },
+            ..Component::placeholder("Left occurrence")
+        };
+        let right = Component {
+            parent_component_id: Some(parent.id),
+            transform: Transform {
+                position_m: [1.5, -0.25, 0.75],
+                ..Component::placeholder("Right occurrence").transform
+            },
+            ..Component::placeholder("Right occurrence")
+        };
+        let components = HashMap::from([
+            (parent.id, &parent),
+            (left.id, &left),
+            (right.id, &right),
+        ]);
+        let cache = build_component_world_transform_cache([left.id, right.id], &components);
+
+        assert_eq!(cache.len(), 3);
+        for component in [&parent, &left, &right] {
+            let expected = component_world_transform(component, &components)
+                .expect("reference hierarchy transform");
+            let actual = cache
+                .get(&component.id)
+                .copied()
+                .expect("cached hierarchy transform");
+            for axis in 0..3 {
+                assert!((actual.origin[axis] - expected.origin[axis]).abs() < 1.0e-10);
+                for column in 0..3 {
+                    assert!(
+                        (actual.linear[axis][column] - expected.linear[axis][column]).abs()
+                            < 1.0e-10
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frame_transform_cache_rejects_cycles_and_missing_parents() {
+        let mut cycle_a = Component::placeholder("Cycle A");
+        let mut cycle_b = Component::placeholder("Cycle B");
+        cycle_a.parent_component_id = Some(cycle_b.id);
+        cycle_b.parent_component_id = Some(cycle_a.id);
+        let cycle_map = HashMap::from([(cycle_a.id, &cycle_a), (cycle_b.id, &cycle_b)]);
+        let cycle_cache = build_component_world_transform_cache([cycle_a.id], &cycle_map);
+        assert!(cycle_cache.is_empty());
+
+        let mut orphan = Component::placeholder("Orphan");
+        orphan.parent_component_id = Some(Uuid::from_u128(0xDEAD_BEEF));
+        let orphan_map = HashMap::from([(orphan.id, &orphan)]);
+        let orphan_cache = build_component_world_transform_cache([orphan.id], &orphan_map);
+        assert!(orphan_cache.is_empty());
     }
 
     #[test]
