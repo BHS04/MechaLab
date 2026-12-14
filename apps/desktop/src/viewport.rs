@@ -880,6 +880,7 @@ struct ProjectedTriangle {
 pub struct ViewportScratch {
     projected_triangles: Vec<ProjectedTriangle>,
     cpu_render_targets: Vec<CpuRenderTarget>,
+    cpu_pick_targets: Vec<CpuPickTarget>,
     visible_asset_ids: Vec<Uuid>,
     world_transform_cache: ComponentWorldTransformCache,
     transform_path: Vec<Uuid>,
@@ -902,6 +903,7 @@ impl ViewportScratch {
         // repeatedly allocate the same projected-triangle and hierarchy buffers.
         self.projected_triangles.clear();
         self.cpu_render_targets.clear();
+        self.cpu_pick_targets.clear();
         self.visible_asset_ids.clear();
         self.world_transform_cache.clear();
         self.transform_path.clear();
@@ -1014,11 +1016,12 @@ impl ComponentWorldTransform {
     }
 }
 
-struct CpuPickTarget<'a> {
+#[derive(Clone, Copy)]
+struct CpuPickTarget {
     component_id: Uuid,
+    asset_id: Uuid,
     world_transform: ComponentWorldTransform,
     camera_bounds: CameraSpaceBounds,
-    mesh: &'a ViewportMesh,
     triangle_stride: usize,
 }
 
@@ -1406,7 +1409,7 @@ fn draw_internal(
         draw_axes(&painter, basis, center, scale, screen_center);
     }
 
-    let mut cpu_pick_targets = Vec::new();
+    let cpu_pick_targets = &mut scratch.cpu_pick_targets;
     if retain_cpu_triangles {
         // Allocate the CPU triangle budget only after screen-space culling so
         // off-screen components cannot consume work needed by visible geometry.
@@ -1460,9 +1463,9 @@ fn draw_internal(
             if cpu_pick_pointer.is_some() {
                 cpu_pick_targets.push(CpuPickTarget {
                     component_id: component.id,
+                    asset_id: target.asset_id,
                     world_transform: target.world_transform,
                     camera_bounds: target.camera_bounds,
-                    mesh,
                     triangle_stride: stride,
                 });
             }
@@ -1560,7 +1563,7 @@ fn draw_internal(
             if let Some((ray_origin, ray_direction)) =
                 camera_pick_ray(pointer, center, scale, screen_center, basis)
             {
-                for target in &cpu_pick_targets {
+                for target in cpu_pick_targets.iter() {
                     if !camera_bounds_contains_pointer(
                         target.camera_bounds,
                         center,
@@ -1570,6 +1573,9 @@ fn draw_internal(
                     ) {
                         continue;
                     }
+                    let Some(mesh) = mesh_cache.get(&target.asset_id) else {
+                        continue;
+                    };
                     let Some((local_origin, local_direction)) = target
                         .world_transform
                         .transform_ray_to_local(ray_origin, ray_direction)
@@ -1577,16 +1583,16 @@ fn draw_internal(
                         continue;
                     };
                     let (depth, stats) = if camera.show_performance_overlay {
-                        target.mesh.bvh.intersect_ray_with_stats(
-                            &target.mesh.triangles,
+                        mesh.bvh.intersect_ray_with_stats(
+                            &mesh.triangles,
                             local_origin,
                             local_direction,
                             target.triangle_stride,
                         )
                     } else {
                         (
-                            target.mesh.bvh.intersect_ray(
-                                &target.mesh.triangles,
+                            mesh.bvh.intersect_ray(
+                                &mesh.triangles,
                                 local_origin,
                                 local_direction,
                                 target.triangle_stride,
@@ -3294,6 +3300,18 @@ mod tests {
                 depth_max: 1.0,
             },
         });
+        scratch.cpu_pick_targets.push(CpuPickTarget {
+            component_id,
+            asset_id: component_id,
+            world_transform: transform,
+            camera_bounds: CameraSpaceBounds {
+                min: [-1.0, -1.0],
+                max: [1.0, 1.0],
+                depth_min: -1.0,
+                depth_max: 1.0,
+            },
+            triangle_stride: 1,
+        });
 
         let capacities = (
             scratch.projected_triangles.capacity(),
@@ -3307,6 +3325,7 @@ mod tests {
             scratch.cpu_render_mesh.vertices.capacity(),
             scratch.cpu_render_mesh.indices.capacity(),
             scratch.cpu_render_targets.capacity(),
+            scratch.cpu_pick_targets.capacity(),
         );
 
         scratch.clear_for_frame();
@@ -3318,6 +3337,7 @@ mod tests {
         assert!(scratch.component_indices.is_empty());
         assert!(scratch.asset_indices.is_empty());
         assert!(scratch.cpu_render_targets.is_empty());
+        assert!(scratch.cpu_pick_targets.is_empty());
         assert!(scratch.cpu_outline_mesh.vertices.is_empty());
         assert!(scratch.cpu_outline_mesh.indices.is_empty());
         assert!(scratch.cpu_render_mesh.vertices.is_empty());
@@ -3333,6 +3353,7 @@ mod tests {
         assert!(scratch.cpu_render_mesh.vertices.capacity() >= capacities.8);
         assert!(scratch.cpu_render_mesh.indices.capacity() >= capacities.9);
         assert!(scratch.cpu_render_targets.capacity() >= capacities.10);
+        assert!(scratch.cpu_pick_targets.capacity() >= capacities.11);
     }
 
     #[test]
