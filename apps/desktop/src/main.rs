@@ -304,8 +304,10 @@ impl MechaLabApp {
                 self.selected_component = None;
                 self.staged_asset_objects.clear();
                 self.viewport_mesh_cache.clear();
-                self.viewport_mesh_requested.clear();
-                self.viewport_mesh_reserved_triangles.clear();
+                self.viewport_mesh_requested
+                    .retain(|asset_id, _| self.viewport_mesh_inflight.contains(asset_id));
+                self.viewport_mesh_reserved_triangles
+                    .retain(|asset_id, _| self.viewport_mesh_inflight.contains(asset_id));
                 self.viewport_camera = viewport::ViewportCamera::default();
                 self.status = format!("Created new project: {}", self.session.document().name);
             }
@@ -1680,8 +1682,10 @@ impl MechaLabApp {
                                 self.current_file_sha256 = Some(manifest_sha256);
                                 self.staged_asset_objects.clear();
                                 self.viewport_mesh_cache.clear();
-                                self.viewport_mesh_requested.clear();
-                                self.viewport_mesh_reserved_triangles.clear();
+                                self.viewport_mesh_requested
+                                    .retain(|asset_id, _| self.viewport_mesh_inflight.contains(asset_id));
+                                self.viewport_mesh_reserved_triangles
+                                    .retain(|asset_id, _| self.viewport_mesh_inflight.contains(asset_id));
                                 self.viewport_camera = viewport::ViewportCamera::default();
                                 self.pending_document_action = None;
                                 self.show_unsaved_dialog = false;
@@ -2893,10 +2897,14 @@ impl MechaLabApp {
         );
         self.viewport_mesh_cache
             .retain(|asset_id, _| self.viewport_referenced_asset_ids.contains(asset_id));
-        self.viewport_mesh_requested
-            .retain(|asset_id, _| self.viewport_referenced_asset_ids.contains(asset_id));
+        self.viewport_mesh_requested.retain(|asset_id, _| {
+            self.viewport_referenced_asset_ids.contains(asset_id)
+                || self.viewport_mesh_inflight.contains(asset_id)
+        });
+        // In-flight decode reservations survive asset removal until the worker
+        // returns; this keeps temporary decoder memory inside the global cap.
         self.viewport_mesh_reserved_triangles
-            .retain(|asset_id, _| self.viewport_referenced_asset_ids.contains(asset_id));
+            .retain(|asset_id, _| self.viewport_mesh_inflight.contains(asset_id));
 
         // Collect unique document asset indices into retained scratch storage.
         // Repeated component occurrences share one decoded mesh and must not
