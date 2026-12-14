@@ -3005,20 +3005,11 @@ impl MechaLabApp {
             // user has selected. If no victim remains, use the smaller budget
             // still available under the hard global triangle cap.
             while budget < viewport::MAX_VIEWPORT_TRIANGLES_PER_ASSET {
-                let victim_id = self
-                    .viewport_mesh_cache
-                    .keys()
-                    .copied()
-                    .filter(|asset_id| Some(*asset_id) != selected_asset_id)
-                    .min_by_key(|asset_id| {
-                        (
-                            self.viewport_mesh_last_used
-                                .get(asset_id)
-                                .copied()
-                                .unwrap_or(0),
-                            *asset_id,
-                        )
-                    });
+                let victim_id = viewport::least_recently_visible_asset(
+                    self.viewport_mesh_cache.keys().copied(),
+                    &self.viewport_mesh_last_used,
+                    selected_asset_id,
+                );
                 let Some(victim_id) = victim_id else {
                     break;
                 };
