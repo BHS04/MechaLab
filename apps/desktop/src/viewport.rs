@@ -62,10 +62,7 @@ impl TriangleBvh {
         }
 
         fn triangle_centroid(triangle: &ViewportTriangle, axis: usize) -> f32 {
-            (triangle.points[0][axis]
-                + triangle.points[1][axis]
-                + triangle.points[2][axis])
-                / 3.0
+            (triangle.points[0][axis] + triangle.points[1][axis] + triangle.points[2][axis]) / 3.0
         }
 
         fn build_node(
@@ -156,12 +153,9 @@ impl TriangleBvh {
             let Some(node) = self.nodes.get(node_index) else {
                 continue;
             };
-            let Some(bounds_far_depth) = ray_aabb_far_depth(
-                ray_origin,
-                ray_direction,
-                node.bounds_min,
-                node.bounds_max,
-            ) else {
+            let Some(bounds_far_depth) =
+                ray_aabb_far_depth(ray_origin, ray_direction, node.bounds_min, node.bounds_max)
+            else {
                 continue;
             };
             if best_depth.is_some_and(|best| bounds_far_depth <= best) {
@@ -1554,12 +1548,9 @@ fn component_world_point(
 }
 
 fn inverse_3x3(matrix: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
-    let determinant = matrix[0][0]
-        * (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1])
-        - matrix[0][1]
-            * (matrix[1][0] * matrix[2][2] - matrix[1][2] * matrix[2][0])
-        + matrix[0][2]
-            * (matrix[1][0] * matrix[2][1] - matrix[1][1] * matrix[2][0]);
+    let determinant = matrix[0][0] * (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1])
+        - matrix[0][1] * (matrix[1][0] * matrix[2][2] - matrix[1][2] * matrix[2][0])
+        + matrix[0][2] * (matrix[1][0] * matrix[2][1] - matrix[1][1] * matrix[2][0]);
     if !determinant.is_finite() || determinant.abs() <= 1.0e-12 {
         return None;
     }
