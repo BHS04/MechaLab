@@ -4340,7 +4340,7 @@ mod tests {
         );
         let mut project = ProjectDocument::new("Orphan frame test");
         project.reference_frames.push(frame);
-        let cache = HashMap::new();
+        let cache = ComponentWorldTransformCache::default();
 
         assert!(build_reference_frame_axes(&project, &cache, 100.0).is_empty());
         assert!(build_reference_frame_axes(&project, &cache, 0.0).is_empty());
