@@ -1077,7 +1077,12 @@ fn normalized_workplane_frame(
     raw_u: [f64; 3],
     raw_v: [f64; 3],
 ) -> Option<WorkplaneFrame> {
-    if origin.iter().chain(raw_u.iter()).chain(raw_v.iter()).any(|x| !x.is_finite()) {
+    if origin
+        .iter()
+        .chain(raw_u.iter())
+        .chain(raw_v.iter())
+        .any(|x| !x.is_finite())
+    {
         return None;
     }
     let u_length = dot(raw_u, raw_u).sqrt();
@@ -1103,16 +1108,24 @@ fn reference_frame_workplane(
     world_transforms: &ComponentWorldTransformCache,
     frame_id: Uuid,
 ) -> Option<WorkplaneFrame> {
-    let frame = project.reference_frames.iter().find(|frame| frame.id == frame_id)?;
-    let body = project.bodies.iter().find(|body| body.id == frame.body_id)?;
+    let frame = project
+        .reference_frames
+        .iter()
+        .find(|frame| frame.id == frame_id)?;
+    let body = project
+        .bodies
+        .iter()
+        .find(|body| body.id == frame.body_id)?;
     let body_world = world_transforms.get(&body.component_id).copied()?;
     let frame_local = local_component_world_transform(&frame.transform)?;
     let frame_world = compose_component_world_transform(body_world, frame_local)?;
-    let column = |index: usize| [
-        frame_world.linear[0][index],
-        frame_world.linear[1][index],
-        frame_world.linear[2][index],
-    ];
+    let column = |index: usize| {
+        [
+            frame_world.linear[0][index],
+            frame_world.linear[1][index],
+            frame_world.linear[2][index],
+        ]
+    };
     normalized_workplane_frame(frame_world.origin, column(0), column(1))
 }
 
@@ -1322,7 +1335,8 @@ fn draw_internal(
         ui.checkbox(&mut camera.show_mesh_edges, "Outline");
         ui.checkbox(&mut camera.show_reference_frames, "Frames");
         ui.checkbox(&mut camera.show_workplane_grid, "Grid");
-        let active_workplane_label = camera.active_workplane
+        let active_workplane_label = camera
+            .active_workplane
             .and_then(|id| project.reference_frames.iter().find(|frame| frame.id == id))
             .map(|frame| frame.name.as_str())
             .unwrap_or("Ground XY");
@@ -1330,7 +1344,11 @@ fn draw_internal(
             .selected_text(format!("Plane: {active_workplane_label}"))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut camera.active_workplane, None, "Ground XY");
-                for frame in project.reference_frames.iter().take(MAX_REFERENCE_FRAME_MARKERS) {
+                for frame in project
+                    .reference_frames
+                    .iter()
+                    .take(MAX_REFERENCE_FRAME_MARKERS)
+                {
                     ui.selectable_value(
                         &mut camera.active_workplane,
                         Some(frame.id),
@@ -1585,7 +1603,8 @@ fn draw_internal(
     } else {
         Vec::new()
     };
-    let workplane = camera.active_workplane
+    let workplane = camera
+        .active_workplane
         .and_then(|id| reference_frame_workplane(project, &scratch.world_transform_cache, id))
         .unwrap_or_else(WorkplaneFrame::ground_xy);
 
@@ -2565,12 +2584,11 @@ fn append_gpu_reference_frame_axes(
 const MAX_WORKPLANE_GRID_SEGMENTS: usize = 512;
 const WORKPLANE_GRID_TARGET_PIXELS: f64 = 16.0;
 
-fn workplane_grid_parameters(
-    rect: egui::Rect,
-    pixels_per_unit: f32,
-) -> Option<(f64, i32)> {
-    if !pixels_per_unit.is_finite() || pixels_per_unit <= 0.0
-        || !rect.width().is_finite() || !rect.height().is_finite()
+fn workplane_grid_parameters(rect: egui::Rect, pixels_per_unit: f32) -> Option<(f64, i32)> {
+    if !pixels_per_unit.is_finite()
+        || pixels_per_unit <= 0.0
+        || !rect.width().is_finite()
+        || !rect.height().is_finite()
     {
         return None;
     }
@@ -2580,15 +2598,20 @@ fn workplane_grid_parameters(
     }
     let decade = 10.0_f64.powf(desired_step.log10().floor());
     let normalized = desired_step / decade;
-    let step = if normalized <= 1.0 { decade }
-        else if normalized <= 2.0 { 2.0 * decade }
-        else if normalized <= 5.0 { 5.0 * decade }
-        else { 10.0 * decade };
+    let step = if normalized <= 1.0 {
+        decade
+    } else if normalized <= 2.0 {
+        2.0 * decade
+    } else if normalized <= 5.0 {
+        5.0 * decade
+    } else {
+        10.0 * decade
+    };
     if !step.is_finite() || step <= 0.0 {
         return None;
     }
-    let half_extent = f64::from(rect.width().max(rect.height())) * 0.5
-        / f64::from(pixels_per_unit);
+    let half_extent =
+        f64::from(rect.width().max(rect.height())) * 0.5 / f64::from(pixels_per_unit);
     let max_line_count = (MAX_WORKPLANE_GRID_SEGMENTS.saturating_sub(2) / 4) as f64;
     let line_count = (half_extent / step).ceil().clamp(2.0, max_line_count) as i32;
     Some((step, line_count))
@@ -2603,8 +2626,10 @@ fn workplane_grid_depth_range(
     let (step, count) = workplane_grid_parameters(rect, pixels_per_unit)?;
     let half = step * f64::from(count);
     let corners = [
-        frame.point(-half, -half), frame.point(-half, half),
-        frame.point(half, -half), frame.point(half, half),
+        frame.point(-half, -half),
+        frame.point(-half, half),
+        frame.point(half, -half),
+        frame.point(half, half),
     ];
     if corners.iter().flatten().any(|x| !x.is_finite()) {
         return None;
@@ -2635,7 +2660,11 @@ fn gpu_grid_vertex_data(
     }
     for index in -line_count..=line_count {
         let coordinate = f64::from(index) * step;
-        let color = if index % 5 == 0 { Color32::from_gray(52) } else { Color32::from_gray(35) };
+        let color = if index % 5 == 0 {
+            Color32::from_gray(52)
+        } else {
+            Color32::from_gray(35)
+        };
         let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, -half), color);
         let _ = append_gpu_line_vertex(&mut bytes, frame.point(coordinate, half), color);
         let _ = append_gpu_line_vertex(&mut bytes, frame.point(-half, coordinate), color);
@@ -2672,8 +2701,14 @@ fn draw_grid(
         } else {
             stroke
         };
-        painter.line_segment([grid_point(coordinate, -half), grid_point(coordinate, half)], line_stroke);
-        painter.line_segment([grid_point(-half, coordinate), grid_point(half, coordinate)], line_stroke);
+        painter.line_segment(
+            [grid_point(coordinate, -half), grid_point(coordinate, half)],
+            line_stroke,
+        );
+        painter.line_segment(
+            [grid_point(-half, coordinate), grid_point(half, coordinate)],
+            line_stroke,
+        );
     }
 }
 
@@ -3910,15 +3945,11 @@ mod tests {
         assert!((read_f32(24) - 35.0 / 255.0).abs() < 1.0e-7);
         assert_eq!(read_f32(36), 1.0);
     }
-
-
     #[test]
     fn workplane_frame_orthonormalizes_skewed_reference_axes() {
-        let frame = normalized_workplane_frame(
-            [1.0, 2.0, 3.0],
-            [2.0, 0.0, 0.0],
-            [1.0, 3.0, 0.0],
-        ).expect("valid frame");
+        let frame =
+            normalized_workplane_frame([1.0, 2.0, 3.0], [2.0, 0.0, 0.0], [1.0, 3.0, 0.0])
+                .expect("valid frame");
         assert!((dot(frame.u, frame.u) - 1.0).abs() < 1.0e-12);
         assert!((dot(frame.v, frame.v) - 1.0).abs() < 1.0e-12);
         assert!(dot(frame.u, frame.v).abs() < 1.0e-12);
@@ -3930,22 +3961,28 @@ mod tests {
     fn workplane_frame_rejects_degenerate_and_non_finite_axes() {
         assert!(normalized_workplane_frame([0.0; 3], [0.0; 3], [0.0, 1.0, 0.0]).is_none());
         assert!(normalized_workplane_frame([0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]).is_none());
-        assert!(normalized_workplane_frame([f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]).is_none());
+        assert!(
+            normalized_workplane_frame(
+                [f64::NAN, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0]
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn workplane_grid_generation_is_bounded_and_uses_world_coordinates() {
-        let frame = normalized_workplane_frame(
-            [3.0, 4.0, 5.0],
-            [0.0, 1.0, 0.0],
-            [-1.0, 0.0, 0.0],
-        ).unwrap();
+        let frame =
+            normalized_workplane_frame([3.0, 4.0, 5.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0])
+                .unwrap();
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(1600.0, 900.0));
         let (bytes, vertices) = gpu_grid_vertex_data(frame, rect, 50.0);
         assert!(vertices > 0);
         assert!(vertices as usize <= MAX_WORKPLANE_GRID_SEGMENTS * 2);
         assert_eq!(bytes.len(), vertices as usize * 40);
-        let read = |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+        let read =
+            |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
         assert!((read(8) - 5.0).abs() < 1.0e-6);
         assert!(read(0).is_finite() && read(4).is_finite());
         assert!((read(0) - 3.0).abs() > 1.0e-3 || (read(4) - 4.0).abs() > 1.0e-3);
