@@ -2740,7 +2740,6 @@ fn draw_grid(
     let Some((step, line_count)) = workplane_grid_parameters(rect, pixels_per_unit) else {
         return;
     };
-    let stroke = Stroke::new(1.0, Color32::from_gray(35));
     let grid_point = |u: f64, v: f64| {
         let projected = project_camera_point(frame.point(u, v), basis);
         egui::pos2(
