@@ -1822,12 +1822,7 @@ mod tests {
         }];
         let bvh = TriangleBvh::build(&triangles);
         let depth = bvh
-            .intersect_ray(
-                &triangles,
-                [0.2e-9, 0.2e-9, -1.0e-9],
-                [0.0, 0.0, 1.0],
-                1,
-            )
+            .intersect_ray(&triangles, [0.2e-9, 0.2e-9, -1.0e-9], [0.0, 0.0, 1.0], 1)
             .expect("micro-scale ray should intersect");
 
         assert!((depth - 1.0e-9).abs() < 1.0e-15);
