@@ -3112,6 +3112,18 @@ mod tests {
         scratch.transform_root_ids.insert(component_id);
         scratch.component_indices.insert(component_id, 0);
         scratch.asset_indices.insert(component_id, 0);
+        scratch.cpu_render_targets.push(CpuRenderTarget {
+            component_index: 0,
+            asset_id: component_id,
+            world_transform: transform,
+            camera_bounds: CameraSpaceBounds {
+                min: [-1.0, -1.0],
+                max: [1.0, 1.0],
+                depth_min: -1.0,
+                depth_max: 1.0,
+            },
+            triangle_stride: 1,
+        });
 
         let capacities = (
             scratch.projected_triangles.capacity(),
@@ -3125,6 +3137,7 @@ mod tests {
             scratch.cpu_outline_mesh.indices.capacity(),
             scratch.cpu_render_mesh.vertices.capacity(),
             scratch.cpu_render_mesh.indices.capacity(),
+            scratch.cpu_render_targets.capacity(),
         );
 
         scratch.clear_for_frame();
@@ -3136,6 +3149,7 @@ mod tests {
         assert!(scratch.transform_root_ids.is_empty());
         assert!(scratch.component_indices.is_empty());
         assert!(scratch.asset_indices.is_empty());
+        assert!(scratch.cpu_render_targets.is_empty());
         assert!(scratch.cpu_outline_mesh.vertices.is_empty());
         assert!(scratch.cpu_outline_mesh.indices.is_empty());
         assert!(scratch.cpu_render_mesh.vertices.is_empty());
@@ -3151,6 +3165,7 @@ mod tests {
         assert!(scratch.cpu_outline_mesh.indices.capacity() >= capacities.8);
         assert!(scratch.cpu_render_mesh.vertices.capacity() >= capacities.9);
         assert!(scratch.cpu_render_mesh.indices.capacity() >= capacities.10);
+        assert!(scratch.cpu_render_targets.capacity() >= capacities.11);
     }
 
     #[test]
