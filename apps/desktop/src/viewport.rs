@@ -2996,6 +2996,8 @@ mod tests {
             .insert(component_id, WorldTransformBuildState::Resolved);
         scratch.transform_path.push(component_id);
         scratch.transform_root_ids.insert(component_id);
+        scratch.component_indices.insert(component_id, 0);
+        scratch.asset_indices.insert(component_id, 0);
 
         let capacities = (
             scratch.projected_triangles.capacity(),
@@ -3003,6 +3005,8 @@ mod tests {
             scratch.transform_states.capacity(),
             scratch.transform_path.capacity(),
             scratch.transform_root_ids.capacity(),
+            scratch.component_indices.capacity(),
+            scratch.asset_indices.capacity(),
             scratch.cpu_outline_mesh.vertices.capacity(),
             scratch.cpu_outline_mesh.indices.capacity(),
             scratch.cpu_render_mesh.vertices.capacity(),
@@ -3016,6 +3020,8 @@ mod tests {
         assert!(scratch.transform_states.is_empty());
         assert!(scratch.transform_path.is_empty());
         assert!(scratch.transform_root_ids.is_empty());
+        assert!(scratch.component_indices.is_empty());
+        assert!(scratch.asset_indices.is_empty());
         assert!(scratch.cpu_outline_mesh.vertices.is_empty());
         assert!(scratch.cpu_outline_mesh.indices.is_empty());
         assert!(scratch.cpu_render_mesh.vertices.is_empty());
@@ -3025,10 +3031,12 @@ mod tests {
         assert!(scratch.transform_states.capacity() >= capacities.2);
         assert!(scratch.transform_path.capacity() >= capacities.3);
         assert!(scratch.transform_root_ids.capacity() >= capacities.4);
-        assert!(scratch.cpu_outline_mesh.vertices.capacity() >= capacities.5);
-        assert!(scratch.cpu_outline_mesh.indices.capacity() >= capacities.6);
-        assert!(scratch.cpu_render_mesh.vertices.capacity() >= capacities.7);
-        assert!(scratch.cpu_render_mesh.indices.capacity() >= capacities.8);
+        assert!(scratch.component_indices.capacity() >= capacities.5);
+        assert!(scratch.asset_indices.capacity() >= capacities.6);
+        assert!(scratch.cpu_outline_mesh.vertices.capacity() >= capacities.7);
+        assert!(scratch.cpu_outline_mesh.indices.capacity() >= capacities.8);
+        assert!(scratch.cpu_render_mesh.vertices.capacity() >= capacities.9);
+        assert!(scratch.cpu_render_mesh.indices.capacity() >= capacities.10);
     }
 
     #[test]
@@ -3801,6 +3809,76 @@ mod tests {
                 for column in 0..3 {
                     assert!(
                         (actual.linear[axis][column] - expected.linear[axis][column]).abs()
+                            < 1.0e-10
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_frame_transform_cache_matches_reference_for_shared_ancestors() {
+        let parent = Component::assembly(
+            "Indexed shared parent",
+            Transform {
+                position_m: [1.25, -0.5, 2.0],
+                rotation_xyzw: [0.0, 0.0, 0.3_f64.sin(), 0.3_f64.cos()],
+                scale: [1.5, 0.75, 2.0],
+            },
+        );
+        let left = Component {
+            parent_component_id: Some(parent.id),
+            transform: Transform {
+                position_m: [-1.0, 0.25, 0.0],
+                ..Transform::identity()
+            },
+            ..Component::placeholder("Indexed left")
+        };
+        let right = Component {
+            parent_component_id: Some(parent.id),
+            transform: Transform {
+                position_m: [0.75, 1.0, -0.5],
+                ..Transform::identity()
+            },
+            ..Component::placeholder("Indexed right")
+        };
+        let components = vec![parent, left, right];
+        let component_indices: HashMap<_, _> = components
+            .iter()
+            .enumerate()
+            .map(|(index, component)| (component.id, index))
+            .collect();
+        let mut cache = HashMap::new();
+        let mut states = HashMap::new();
+        let mut path = Vec::new();
+        build_component_world_transform_cache_from_indices_into(
+            [components[1].id, components[2].id],
+            &components,
+            &component_indices,
+            &mut cache,
+            &mut states,
+            &mut path,
+        );
+
+        assert_eq!(cache.len(), 3);
+        for component in &components {
+            let expected = component_world_transform(
+                component,
+                &components
+                    .iter()
+                    .map(|entry| (entry.id, entry))
+                    .collect(),
+            )
+            .expect("reference component transform");
+            let actual = cache
+                .get(&component.id)
+                .copied()
+                .expect("indexed component transform");
+            for row in 0..3 {
+                assert!((actual.origin[row] - expected.origin[row]).abs() < 1.0e-10);
+                for column in 0..3 {
+                    assert!(
+                        (actual.linear[row][column] - expected.linear[row][column]).abs()
                             < 1.0e-10
                     );
                 }
