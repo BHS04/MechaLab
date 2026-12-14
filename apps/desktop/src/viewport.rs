@@ -1613,7 +1613,7 @@ fn draw_internal(
             pointer, center, scale, screen_center, basis, workplane,
         );
         let coordinate_text = match coordinates {
-            Some([u, v]) => format!("U {u:.3} mm   V {v:.3} mm"),
+            Some([u, v]) => format!("U {:.3} mm   V {:.3} mm", u * 1_000.0, v * 1_000.0),
             None => "Workplane: parallel view".to_owned(),
         };
         painter.text(
@@ -2766,7 +2766,8 @@ fn gpu_grid_vertex_data(
             u_axis_color,
         );
     }
-    (bytes, (bytes.len() / 40) as u32)
+    let vertex_count = (bytes.len() / 40) as u32;
+    (bytes, vertex_count)
 }
 
 fn draw_grid(
