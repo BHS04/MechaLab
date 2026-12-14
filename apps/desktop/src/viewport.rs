@@ -1020,8 +1020,7 @@ fn draw_internal(
     let mut gpu_triangle_count = 0usize;
     // CPU-only rendering uses a stricter frame budget so low-power machines
     // retain responsive navigation. Source geometry remains intact in assets.
-    let mut remaining_budget =
-        viewport_triangle_budget(gpu.is_some(), camera.cpu_preview_quality);
+    let mut remaining_budget = viewport_triangle_budget(gpu.is_some(), camera.cpu_preview_quality);
 
     for component in &project.components {
         let Some(asset_id) = component.geometry_asset_id else {
@@ -2240,7 +2239,10 @@ mod tests {
 
     #[test]
     fn viewport_budget_selects_cpu_quality_and_keeps_gpu_budget_independent() {
-        assert_eq!(viewport_triangle_budget(false, CpuPreviewQuality::Fast), 10_000);
+        assert_eq!(
+            viewport_triangle_budget(false, CpuPreviewQuality::Fast),
+            10_000
+        );
         assert_eq!(
             viewport_triangle_budget(false, CpuPreviewQuality::Balanced),
             25_000,
