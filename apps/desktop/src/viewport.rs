@@ -4919,12 +4919,12 @@ mod tests {
         let origin = [7.0, 4.0, 1.5];
         let pan = camera_pan_to_center_world_point(origin, center, 20.0, basis);
         let projected = project_camera_point(origin, basis);
-        let screen = [
-            center[0] + f64::from(pan[0]) / 20.0 + projected[0] - center[0],
-            center[1] + f64::from(pan[1]) / 20.0 - projected[1] + center[1],
+        let screen_offset = [
+            f64::from(pan[0]) / 20.0 + projected[0] - center[0],
+            f64::from(pan[1]) / 20.0 - projected[1] + center[1],
         ];
-        assert!(screen[0].abs() < 1.0e-5);
-        assert!((screen[1] - 0.0).abs() < 1.0e-5);
+        assert!(screen_offset[0].abs() < 1.0e-5);
+        assert!(screen_offset[1].abs() < 1.0e-5);
     }
 
     #[test]
