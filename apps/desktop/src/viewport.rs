@@ -864,6 +864,7 @@ struct ProjectedTriangle {
 pub struct ViewportScratch {
     projected_triangles: Vec<ProjectedTriangle>,
     cpu_render_targets: Vec<CpuRenderTarget>,
+    visible_asset_ids: Vec<Uuid>,
     world_transform_cache: ComponentWorldTransformCache,
     transform_path: Vec<Uuid>,
     transform_root_ids: Vec<Uuid>,
@@ -874,11 +875,18 @@ pub struct ViewportScratch {
 }
 
 impl ViewportScratch {
+    /// Assets whose cached meshes intersected the viewport and were submitted
+    /// for display in the most recently built frame.
+    pub fn visible_asset_ids(&self) -> &[Uuid] {
+        &self.visible_asset_ids
+    }
+
     fn clear_for_frame(&mut self) {
         // clear() retains the allocations so large CPU preview frames do not
         // repeatedly allocate the same projected-triangle and hierarchy buffers.
         self.projected_triangles.clear();
         self.cpu_render_targets.clear();
+        self.visible_asset_ids.clear();
         self.world_transform_cache.clear();
         self.transform_path.clear();
         self.transform_root_ids.clear();
@@ -1387,19 +1395,19 @@ fn draw_internal(
         // Allocate the CPU triangle budget only after screen-space culling so
         // off-screen components cannot consume work needed by visible geometry.
         let mut remaining_cpu_budget = viewport_triangle_budget(false, camera.cpu_preview_quality);
-        let visible_target_count = scratch
-            .cpu_render_targets
-            .iter()
-            .filter(|target| {
-                camera_bounds_intersects_viewport(
-                    target.camera_bounds,
-                    center,
-                    scale,
-                    screen_center,
-                    rect,
-                )
-            })
-            .count();
+        let mut visible_target_count = 0usize;
+        for target in &scratch.cpu_render_targets {
+            if camera_bounds_intersects_viewport(
+                target.camera_bounds,
+                center,
+                scale,
+                screen_center,
+                rect,
+            ) {
+                visible_target_count += 1;
+                scratch.visible_asset_ids.push(target.asset_id);
+            }
+        }
         let mut remaining_visible_targets = visible_target_count;
         for target in &scratch.cpu_render_targets {
             if !camera_bounds_intersects_viewport(
@@ -1617,6 +1625,16 @@ fn draw_internal(
             }
         }
         visible_instances.retain(|instance| available_meshes.contains(&instance.key));
+        for instance in &visible_instances {
+            if let Some(component_index) = scratch.component_indices.get(&instance.component_id)
+                && let Some(asset_id) = project
+                    .components
+                    .get(*component_index)
+                    .and_then(|component| component.geometry_asset_id)
+            {
+                scratch.visible_asset_ids.push(asset_id);
+            }
+        }
 
         // GPU-capable adapters resolve the actual visible pixel asynchronously.
         // Only adapters without an integer render target use the CPU triangle picker.
