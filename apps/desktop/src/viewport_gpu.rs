@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     num::NonZeroU64,
     sync::{Arc, Mutex, RwLock},
+    time::Instant,
 };
 
 use wgpu::util::DeviceExt as _;
@@ -61,6 +62,8 @@ struct PickReadbackState {
     generation: u64,
     completed: Option<Option<uuid::Uuid>>,
     queued: Option<(GpuPickRequest, Vec<uuid::Uuid>)>,
+    request_started_at: Option<Instant>,
+    last_pick_latency_ms: Option<f64>,
 }
 
 fn prefers_cpu_preview_for_adapter(device_type: wgpu::DeviceType) -> bool {
@@ -77,6 +80,7 @@ fn start_pick_generation(state: &mut PickReadbackState) -> u64 {
     state.generation = state.generation.saturating_add(1);
     state.completed = None;
     state.queued = None;
+    state.request_started_at = Some(Instant::now());
     state.generation
 }
 
@@ -87,6 +91,10 @@ fn finish_pick_generation(
 ) {
     if state.generation == generation {
         state.completed = Some(picked_component);
+        state.last_pick_latency_ms = state
+            .request_started_at
+            .take()
+            .map(|started_at| started_at.elapsed().as_secs_f64() * 1_000.0);
     }
     state.in_flight = false;
 }
@@ -143,6 +151,8 @@ pub struct GpuViewportRenderer {
     resident_meshes: Arc<RwLock<HashSet<GpuMeshKey>>>,
     pick_state: Arc<Mutex<PickReadbackState>>,
     picking_supported: bool,
+    adapter_name: String,
+    adapter_device_type: wgpu::DeviceType,
 }
 
 impl GpuViewportRenderer {
@@ -174,6 +184,8 @@ impl GpuViewportRenderer {
             resident_meshes,
             pick_state,
             picking_supported,
+            adapter_name: adapter_info.name,
+            adapter_device_type: adapter_info.device_type,
         })
     }
 
@@ -187,6 +199,21 @@ impl GpuViewportRenderer {
     #[must_use]
     pub fn supports_gpu_picking(&self) -> bool {
         self.picking_supported
+    }
+
+    #[must_use]
+    pub fn adapter_name(&self) -> &str {
+        &self.adapter_name
+    }
+
+    #[must_use]
+    pub fn adapter_device_type(&self) -> wgpu::DeviceType {
+        self.adapter_device_type
+    }
+
+    #[must_use]
+    pub fn last_pick_latency_ms(&self) -> Option<f64> {
+        self.pick_state.lock().ok()?.last_pick_latency_ms
     }
 
     /// Start a new user intent and invalidate any older result still in flight.
