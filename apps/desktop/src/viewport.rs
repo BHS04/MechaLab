@@ -1643,6 +1643,34 @@ fn draw_internal(
                 let interval_m = camera.snap_interval_mm / 1_000.0;
                 snap_workplane_coordinates([u, v], interval_m)
                     .map(|[snap_u, snap_v]| {
+                        let snapped_world = workplane.point(snap_u, snap_v);
+                        let snapped_camera = project_camera_point(snapped_world, basis);
+                        let snapped_screen = egui::pos2(
+                            screen_center.x
+                                + (snapped_camera[0] - center[0]) as f32 * scale,
+                            screen_center.y
+                                - (snapped_camera[1] - center[1]) as f32 * scale,
+                        );
+                        let snap_color = Color32::from_rgb(255, 190, 64);
+                        painter.circle_stroke(
+                            snapped_screen,
+                            7.0,
+                            Stroke::new(1.5, snap_color),
+                        );
+                        painter.line_segment(
+                            [
+                                snapped_screen + Vec2::new(-10.0, 0.0),
+                                snapped_screen + Vec2::new(10.0, 0.0),
+                            ],
+                            Stroke::new(1.0, snap_color),
+                        );
+                        painter.line_segment(
+                            [
+                                snapped_screen + Vec2::new(0.0, -10.0),
+                                snapped_screen + Vec2::new(0.0, 10.0),
+                            ],
+                            Stroke::new(1.0, snap_color),
+                        );
                         format!(
                             "U {:.3} mm   V {:.3} mm   Snap U {:.3} mm   V {:.3} mm",
                             u * 1_000.0,
