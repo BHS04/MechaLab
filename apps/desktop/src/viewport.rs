@@ -1419,7 +1419,8 @@ fn draw_internal(
                     .appearance
                     .map(|appearance| srgba_color(appearance.base_color_srgba))
                     .unwrap_or(triangle.base_color);
-                let color = shade_color(base_color, shade, *selected_component == Some(component.id));
+                let color =
+                    shade_color(base_color, shade, *selected_component == Some(component.id));
                 let triangle_center = scale(add(add(a, b), c), 1.0 / 3.0);
                 let projected = points.map(|point| {
                     let view_point = project_camera_point(point, basis);
@@ -1473,7 +1474,6 @@ fn draw_internal(
         draw_viewport_performance_overlay(&painter, rect, camera, gpu);
         return;
     }
-
 
     if retain_cpu_triangles {
         sort_projected_triangles(triangles.as_mut_slice());
