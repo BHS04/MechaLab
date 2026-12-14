@@ -5632,6 +5632,12 @@ mod tests {
         let components = HashMap::from([(component.id, &component)]);
         let cache = build_component_world_transform_cache([component.id], &components);
         let axes = build_reference_frame_axes(&project, &cache, 120.0);
+        let workplane = reference_frame_workplane(&project, &cache, frame.id)
+            .expect("body-local reference frame should resolve as a workplane");
+        assert_eq!(workplane.origin, [1.0, 3.0, 3.0]);
+        assert!((workplane.u[1] - 1.0).abs() < 1.0e-9);
+        assert!((workplane.v[0] + 1.0).abs() < 1.0e-9);
+        assert!((workplane.n[2] - 1.0).abs() < 1.0e-9);
 
         assert_eq!(axes.len(), 3);
         let origin = [1.0, 3.0, 3.0];
