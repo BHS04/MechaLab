@@ -804,6 +804,7 @@ struct ViewportPerformanceStats {
     display_triangles: usize,
     cached_bvh_build_ms: f64,
     cached_mesh_payload_bytes: usize,
+    cpu_scratch_payload_bytes: usize,
     last_cpu_pick_ms: Option<f64>,
     cpu_pick_timings: RollingTimings,
     last_gpu_pick_ms: Option<f64>,
@@ -818,6 +819,7 @@ struct ViewportFrameMetrics {
     display_triangles: usize,
     cached_bvh_build_ms: f64,
     cached_mesh_payload_bytes: usize,
+    cpu_scratch_payload_bytes: usize,
     last_cpu_pick_ms: Option<f64>,
     bvh_stats: BvhTraversalStats,
 }
@@ -902,6 +904,55 @@ impl ViewportScratch {
     /// for display in the most recently built frame.
     pub fn visible_asset_ids(&self) -> &[Uuid] {
         &self.visible_asset_ids
+    }
+
+    fn estimated_heap_payload_bytes(&self) -> usize {
+        // Retained element/buffer payload from Vec and HashMap capacity. This
+        // excludes hash-table control bytes, allocator metadata, and egui/backend copies.
+        let mesh_payload_bytes = |mesh: &egui::epaint::Mesh| {
+            mesh.vertices
+                .capacity()
+                .saturating_mul(std::mem::size_of::<egui::epaint::Vertex>())
+                .saturating_add(
+                    mesh.indices
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<u32>()),
+                )
+        };
+        [
+            self.projected_triangles
+                .capacity()
+                .saturating_mul(std::mem::size_of::<ProjectedTriangle>()),
+            self.cpu_render_targets
+                .capacity()
+                .saturating_mul(std::mem::size_of::<CpuRenderTarget>()),
+            self.cpu_pick_targets
+                .capacity()
+                .saturating_mul(std::mem::size_of::<CpuPickTarget>()),
+            self.visible_asset_ids
+                .capacity()
+                .saturating_mul(std::mem::size_of::<Uuid>()),
+            self.transform_path
+                .capacity()
+                .saturating_mul(std::mem::size_of::<Uuid>()),
+            self.transform_root_ids
+                .capacity()
+                .saturating_mul(std::mem::size_of::<Uuid>()),
+            self.component_indices
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(Uuid, usize)>()),
+            self.asset_indices
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(Uuid, usize)>()),
+            self.world_transform_cache
+                .entries
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(Uuid, WorldTransformCacheEntry)>()),
+            mesh_payload_bytes(&self.cpu_outline_mesh),
+            mesh_payload_bytes(&self.cpu_render_mesh),
+        ]
+        .into_iter()
+        .fold(0usize, usize::saturating_add)
     }
 
     fn clear_for_frame(&mut self) {
@@ -1370,6 +1421,11 @@ fn draw_internal(
                 } else {
                     0
                 },
+                cpu_scratch_payload_bytes: if camera.show_performance_overlay {
+                    scratch.estimated_heap_payload_bytes()
+                } else {
+                    0
+                },
                 last_cpu_pick_ms,
                 bvh_stats: last_bvh_stats,
             },
@@ -1548,6 +1604,11 @@ fn draw_internal(
                         .values()
                         .map(ViewportMesh::estimated_heap_payload_bytes)
                         .fold(0usize, usize::saturating_add)
+                } else {
+                    0
+                },
+                cpu_scratch_payload_bytes: if camera.show_performance_overlay {
+                    scratch.estimated_heap_payload_bytes()
                 } else {
                     0
                 },
@@ -1930,6 +1991,11 @@ fn draw_internal(
             } else {
                 0
             },
+            cpu_scratch_payload_bytes: if camera.show_performance_overlay {
+                scratch.estimated_heap_payload_bytes()
+            } else {
+                0
+            },
             last_cpu_pick_ms,
             bvh_stats: last_bvh_stats,
         },
@@ -1963,6 +2029,7 @@ fn update_viewport_performance(
     camera.performance.display_triangles = metrics.display_triangles;
     camera.performance.cached_bvh_build_ms = metrics.cached_bvh_build_ms;
     camera.performance.cached_mesh_payload_bytes = metrics.cached_mesh_payload_bytes;
+    camera.performance.cpu_scratch_payload_bytes = metrics.cpu_scratch_payload_bytes;
     if let Some(pick_ms) = metrics.last_cpu_pick_ms {
         camera.performance.last_cpu_pick_ms = Some(pick_ms);
         camera.performance.cpu_pick_timings.push(pick_ms);
@@ -2022,7 +2089,7 @@ fn draw_viewport_performance_overlay(
     };
 
     let label = format!(
-        "{renderer_label}\nViewport CPU: {:.2}/{:.2} ms · p95\nTriangles: {} source / {} display\nMesh/BVH payload: {:.1} MiB\nBVH build cached: {:.2} ms\n{pick_label}",
+        "{renderer_label}\nViewport CPU: {:.2}/{:.2} ms · p95\nTriangles: {} source / {} display\nMesh/BVH payload: {:.1} MiB\nCPU scratch payload: {:.1} MiB\nBVH build cached: {:.2} ms\n{pick_label}",
         camera.performance.frame_time_ms,
         camera
             .performance
@@ -2032,11 +2099,12 @@ fn draw_viewport_performance_overlay(
         camera.performance.source_triangles,
         camera.performance.display_triangles,
         camera.performance.cached_mesh_payload_bytes as f64 / (1024.0 * 1024.0),
+        camera.performance.cpu_scratch_payload_bytes as f64 / (1024.0 * 1024.0),
         camera.performance.cached_bvh_build_ms,
     );
     let panel = egui::Rect::from_min_size(
         rect.left_top() + Vec2::new(10.0, 10.0),
-        Vec2::new(420.0, 106.0),
+        Vec2::new(420.0, 120.0),
     );
     painter.rect_filled(
         panel,
@@ -3428,6 +3496,46 @@ mod tests {
             .saturating_add(mesh.face_appearance_sha256.capacity());
 
         assert_eq!(mesh.estimated_heap_payload_bytes(), expected);
+    }
+
+    #[test]
+    fn viewport_scratch_heap_payload_counts_retained_buffers_and_entry_payloads() {
+        let mut scratch = ViewportScratch::default();
+        scratch.projected_triangles.reserve(5);
+        scratch.cpu_render_targets.reserve(3);
+        scratch.cpu_pick_targets.reserve(2);
+        scratch.visible_asset_ids.reserve(7);
+        scratch.transform_path.reserve(4);
+        scratch.transform_root_ids.reserve(3);
+        scratch.component_indices.reserve(6);
+        scratch.asset_indices.reserve(5);
+        scratch.world_transform_cache.entries.reserve(4);
+        prepare_retained_cpu_mesh(Arc::make_mut(&mut scratch.cpu_outline_mesh), 12, 18);
+        prepare_retained_cpu_mesh(Arc::make_mut(&mut scratch.cpu_render_mesh), 15, 15);
+
+        let expected = [
+            scratch.projected_triangles.capacity() * std::mem::size_of::<ProjectedTriangle>(),
+            scratch.cpu_render_targets.capacity() * std::mem::size_of::<CpuRenderTarget>(),
+            scratch.cpu_pick_targets.capacity() * std::mem::size_of::<CpuPickTarget>(),
+            scratch.visible_asset_ids.capacity() * std::mem::size_of::<Uuid>(),
+            scratch.transform_path.capacity() * std::mem::size_of::<Uuid>(),
+            scratch.transform_root_ids.capacity() * std::mem::size_of::<Uuid>(),
+            scratch.component_indices.capacity() * std::mem::size_of::<(Uuid, usize)>(),
+            scratch.asset_indices.capacity() * std::mem::size_of::<(Uuid, usize)>(),
+            scratch.world_transform_cache.entries.capacity()
+                * std::mem::size_of::<(Uuid, WorldTransformCacheEntry)>(),
+            scratch.cpu_outline_mesh.vertices.capacity()
+                * std::mem::size_of::<egui::epaint::Vertex>(),
+            scratch.cpu_outline_mesh.indices.capacity() * std::mem::size_of::<u32>(),
+            scratch.cpu_render_mesh.vertices.capacity()
+                * std::mem::size_of::<egui::epaint::Vertex>(),
+            scratch.cpu_render_mesh.indices.capacity() * std::mem::size_of::<u32>(),
+        ]
+        .into_iter()
+        .fold(0usize, usize::saturating_add);
+
+        assert_eq!(scratch.estimated_heap_payload_bytes(), expected);
+        assert!(expected > 0);
     }
 
     #[test]
