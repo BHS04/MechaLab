@@ -1846,11 +1846,42 @@ fn component_world_transform(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
 ) -> Option<ComponentWorldTransform> {
-    let origin = component_world_point(component, components, [0.0, 0.0, 0.0])?;
-    let x = component_world_point(component, components, [1.0, 0.0, 0.0])?;
-    let y = component_world_point(component, components, [0.0, 1.0, 0.0])?;
-    let z = component_world_point(component, components, [0.0, 0.0, 1.0])?;
-    let basis = [sub(x, origin), sub(y, origin), sub(z, origin)];
+    // Carry the origin and basis points through the ancestor chain together.
+    // This performs the parent lookups once per component instead of walking
+    // the same hierarchy independently for each basis point.
+    let mut points = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+    let mut current = Some(component);
+    let mut visited = 0usize;
+    while let Some(item) = current {
+        for point in &mut points {
+            *point = transform_point(&item.transform, *point);
+            if point.iter().any(|value| !value.is_finite()) {
+                return None;
+            }
+        }
+        visited += 1;
+        if visited > components.len() {
+            return None;
+        }
+        current = item
+            .parent_component_id
+            .and_then(|parent_id| components.get(&parent_id).copied());
+        if item.parent_component_id.is_some() && current.is_none() {
+            return None;
+        }
+    }
+
+    let origin = points[0];
+    let basis = [
+        sub(points[1], origin),
+        sub(points[2], origin),
+        sub(points[3], origin),
+    ];
     let linear = [
         [basis[0][0], basis[1][0], basis[2][0]],
         [basis[0][1], basis[1][1], basis[2][1]],
