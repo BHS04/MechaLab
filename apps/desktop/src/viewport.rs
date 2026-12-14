@@ -72,6 +72,13 @@ fn cpu_triangle_lod_for_budget(
     Some((stride, display_triangle_count))
 }
 
+fn cpu_triangle_budget_share(remaining_budget: usize, remaining_targets: usize) -> Option<usize> {
+    if remaining_budget == 0 || remaining_targets == 0 {
+        return None;
+    }
+    Some(remaining_budget.div_ceil(remaining_targets).max(1))
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ViewportTriangle {
     points: [[f32; 3]; 3],
@@ -1380,6 +1387,20 @@ fn draw_internal(
         // Allocate the CPU triangle budget only after screen-space culling so
         // off-screen components cannot consume work needed by visible geometry.
         let mut remaining_cpu_budget = viewport_triangle_budget(false, camera.cpu_preview_quality);
+        let visible_target_count = scratch
+            .cpu_render_targets
+            .iter()
+            .filter(|target| {
+                camera_bounds_intersects_viewport(
+                    target.camera_bounds,
+                    center,
+                    scale,
+                    screen_center,
+                    rect,
+                )
+            })
+            .count();
+        let mut remaining_visible_targets = visible_target_count;
         for target in &scratch.cpu_render_targets {
             if !camera_bounds_intersects_viewport(
                 target.camera_bounds,
@@ -1390,14 +1411,24 @@ fn draw_internal(
             ) {
                 continue;
             }
+            if remaining_cpu_budget == 0 {
+                break;
+            }
+            let target_count_for_share = remaining_visible_targets;
+            remaining_visible_targets = remaining_visible_targets.saturating_sub(1);
             let Some(component) = project.components.get(target.component_index) else {
                 continue;
             };
             let Some(mesh) = mesh_cache.get(&target.asset_id) else {
                 continue;
             };
-            let Some((stride, display_triangle_count)) =
-                cpu_triangle_lod_for_budget(mesh.triangle_count(), remaining_cpu_budget)
+            let Some(target_budget) =
+                cpu_triangle_budget_share(remaining_cpu_budget, target_count_for_share)
+            else {
+                break;
+            };
+            let Some((stride, _)) =
+                cpu_triangle_lod_for_budget(mesh.triangle_count(), target_budget)
             else {
                 continue;
             };
@@ -1412,6 +1443,7 @@ fn draw_internal(
                 });
             }
 
+            let mut rendered_triangle_count = 0usize;
             for triangle in mesh.triangles.iter().step_by(stride) {
                 let Some(points) = target.world_transform.transform_triangle(triangle.points)
                 else {
@@ -1444,8 +1476,9 @@ fn draw_internal(
                     draw_order: triangles.len() as u32,
                     color,
                 });
+                rendered_triangle_count += 1;
             }
-            remaining_cpu_budget = remaining_cpu_budget.saturating_sub(display_triangle_count);
+            remaining_cpu_budget = remaining_cpu_budget.saturating_sub(rendered_triangle_count);
         }
     }
 
@@ -3313,6 +3346,47 @@ mod tests {
         assert_eq!(viewport_mesh_decode_budget(400_000, 550_000), 50_000);
         assert_eq!(viewport_mesh_decode_budget(800_000, 200_000), 0);
         assert_eq!(viewport_mesh_decode_budget(usize::MAX, 0), 0);
+    }
+
+    #[test]
+    fn cpu_triangle_budget_is_shared_across_visible_targets_and_redistributes_unused_quota() {
+        let mut remaining_budget = 25_000;
+        let mut remaining_targets = 3;
+        let mut rendered = Vec::new();
+
+        for triangle_count in [100_000, 100_000, 100_000] {
+            let share = cpu_triangle_budget_share(remaining_budget, remaining_targets)
+                .expect("each visible target receives a quota");
+            remaining_targets -= 1;
+            let (_, display_count) = cpu_triangle_lod_for_budget(triangle_count, share)
+                .expect("large target uses its share");
+            rendered.push(display_count);
+            remaining_budget = remaining_budget.saturating_sub(display_count);
+        }
+
+        assert!(rendered.iter().all(|count| *count > 0));
+        assert!(rendered.iter().sum::<usize>() <= 25_000);
+        let largest = *rendered.iter().max().expect("three targets");
+        let smallest = *rendered.iter().min().expect("three targets");
+        assert!(largest - smallest < 1_000);
+
+        let mut remaining_budget = 30;
+        let mut remaining_targets = 3;
+        let mut redistributable_counts = Vec::new();
+        for triangle_count in [2, 100_000, 100_000] {
+            let share = cpu_triangle_budget_share(remaining_budget, remaining_targets)
+                .expect("remaining target quota");
+            remaining_targets -= 1;
+            let (_, display_count) = cpu_triangle_lod_for_budget(triangle_count, share)
+                .expect("target receives a display LOD");
+            redistributable_counts.push(display_count);
+            remaining_budget = remaining_budget.saturating_sub(display_count);
+        }
+
+        assert_eq!(redistributable_counts, vec![2, 14, 14]);
+        assert_eq!(remaining_budget, 0);
+        assert_eq!(cpu_triangle_budget_share(0, 1), None);
+        assert_eq!(cpu_triangle_budget_share(1, 0), None);
     }
 
     #[test]
