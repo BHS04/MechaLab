@@ -861,6 +861,12 @@ impl ViewportScratch {
         self.transform_states.clear();
         self.transform_path.clear();
         self.transform_root_ids.clear();
+        if Arc::strong_count(&self.cpu_outline_mesh) == 1 {
+            prepare_retained_cpu_mesh(Arc::make_mut(&mut self.cpu_outline_mesh), 0);
+        }
+        if Arc::strong_count(&self.cpu_render_mesh) == 1 {
+            prepare_retained_cpu_mesh(Arc::make_mut(&mut self.cpu_render_mesh), 0);
+        }
     }
 }
 
@@ -1676,6 +1682,8 @@ fn draw_internal(
                     }
                 }
             }
+        } else {
+            prepare_retained_cpu_mesh(Arc::make_mut(&mut scratch.cpu_outline_mesh), 0);
         }
 
         for triangle in &triangles {
