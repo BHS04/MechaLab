@@ -2614,6 +2614,13 @@ fn gpu_grid_vertex_data(
     let vertex_count = ((line_count * 2 + 1) * 4) as u32;
     let mut bytes = Vec::with_capacity(vertex_count as usize * 40);
     let half = step * f64::from(line_count);
+    let corners = [
+        frame.point(-half, -half), frame.point(-half, half),
+        frame.point(half, -half), frame.point(half, half),
+    ];
+    if corners.iter().flatten().any(|coordinate| !(*coordinate as f32).is_finite()) {
+        return (Vec::new(), 0);
+    }
     for index in -line_count..=line_count {
         let coordinate = f64::from(index) * step;
         let color = if index % 5 == 0 { Color32::from_gray(52) } else { Color32::from_gray(35) };
