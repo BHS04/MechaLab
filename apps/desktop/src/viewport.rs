@@ -990,6 +990,16 @@ fn draw_internal(
         .iter()
         .map(|asset| (asset.id, asset))
         .collect();
+    // Resolve shared ancestors once for every component with geometry. The
+    // resulting immutable frame cache is reused by rendering, bounds, and picking.
+    let world_transform_cache = build_component_world_transform_cache(
+        project
+            .components
+            .iter()
+            .filter(|component| component.geometry_asset_id.is_some())
+            .map(|component| component.id),
+        &component_map,
+    );
 
     let mut triangles = Vec::new();
     let mut cpu_pick_targets = Vec::new();
@@ -1033,7 +1043,7 @@ fn draw_internal(
         }
 
         source_triangle_count = source_triangle_count.saturating_add(mesh.source_triangle_count());
-        let Some(world_transform) = component_world_transform(component, &component_map) else {
+        let Some(world_transform) = world_transform_cache.get(&component.id).copied() else {
             continue;
         };
 
@@ -1325,12 +1335,14 @@ fn draw_internal(
                     let Some(mesh) = mesh_cache.get(&asset_id) else {
                         continue;
                     };
-                    let Some((local_origin, local_direction)) = component_world_ray_to_local(
-                        component,
-                        &component_map,
-                        ray_origin,
-                        ray_direction,
-                    ) else {
+                    let Some(world_transform) =
+                        world_transform_cache.get(&instance.component_id).copied()
+                    else {
+                        continue;
+                    };
+                    let Some((local_origin, local_direction)) =
+                        world_transform.transform_ray_to_local(ray_origin, ray_direction)
+                    else {
                         continue;
                     };
                     let (depth, stats) = if camera.show_performance_overlay {
@@ -1926,13 +1938,152 @@ fn component_world_point(
     Some(point)
 }
 
+fn local_component_world_transform(
+    transform: &Transform,
+) -> Option<ComponentWorldTransform> {
+    let origin = transform_point(transform, [0.0, 0.0, 0.0]);
+    let x = transform_point(transform, [1.0, 0.0, 0.0]);
+    let y = transform_point(transform, [0.0, 1.0, 0.0]);
+    let z = transform_point(transform, [0.0, 0.0, 1.0]);
+    let basis = [sub(x, origin), sub(y, origin), sub(z, origin)];
+    let linear = [
+        [basis[0][0], basis[1][0], basis[2][0]],
+        [basis[0][1], basis[1][1], basis[2][1]],
+        [basis[0][2], basis[1][2], basis[2][2]],
+    ];
+    if origin
+        .iter()
+        .chain(linear.iter().flatten())
+        .any(|value| !value.is_finite())
+    {
+        return None;
+    }
+    Some(ComponentWorldTransform {
+        origin,
+        linear,
+        inverse: inverse_3x3(linear),
+    })
+}
+
+fn compose_component_world_transform(
+    parent: ComponentWorldTransform,
+    local: ComponentWorldTransform,
+) -> Option<ComponentWorldTransform> {
+    let origin = parent.transform_point(local.origin)?;
+    let mut linear = [[0.0; 3]; 3];
+    for (row, output_row) in linear.iter_mut().enumerate() {
+        for (column, output) in output_row.iter_mut().enumerate() {
+            *output = (0..3)
+                .map(|inner| parent.linear[row][inner] * local.linear[inner][column])
+                .sum();
+        }
+    }
+    if origin
+        .iter()
+        .chain(linear.iter().flatten())
+        .any(|value| !value.is_finite())
+    {
+        return None;
+    }
+    Some(ComponentWorldTransform {
+        origin,
+        linear,
+        inverse: inverse_3x3(linear),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WorldTransformBuildState {
+    Visiting,
+    Resolved,
+    Invalid,
+}
+
+fn build_component_world_transform_cache(
+    root_component_ids: impl IntoIterator<Item = Uuid>,
+    components: &HashMap<Uuid, &Component>,
+) -> HashMap<Uuid, ComponentWorldTransform> {
+    let mut cache = HashMap::with_capacity(components.len());
+    let mut states = HashMap::with_capacity(components.len());
+    let mut path = Vec::with_capacity(16);
+
+    for root_id in root_component_ids {
+        if states.contains_key(&root_id) {
+            continue;
+        }
+
+        path.clear();
+        let mut current_id = Some(root_id);
+        let mut chain_valid = true;
+
+        while let Some(component_id) = current_id {
+            match states.get(&component_id) {
+                Some(WorldTransformBuildState::Resolved) => break,
+                Some(WorldTransformBuildState::Visiting | WorldTransformBuildState::Invalid) => {
+                    // A visiting node is a cycle in this chain; an invalid
+                    // node means a previously resolved ancestor chain failed.
+                    chain_valid = false;
+                    break;
+                }
+                None => {}
+            }
+
+            let Some(component) = components.get(&component_id).copied() else {
+                chain_valid = false;
+                break;
+            };
+
+            states.insert(component_id, WorldTransformBuildState::Visiting);
+            path.push(component_id);
+            current_id = component.parent_component_id;
+
+            if current_id.is_some_and(|parent_id| !components.contains_key(&parent_id)) {
+                chain_valid = false;
+                break;
+            }
+        }
+
+        for component_id in path.drain(..).rev() {
+            if !chain_valid {
+                states.insert(component_id, WorldTransformBuildState::Invalid);
+                continue;
+            }
+
+            let Some(component) = components.get(&component_id).copied() else {
+                states.insert(component_id, WorldTransformBuildState::Invalid);
+                chain_valid = false;
+                continue;
+            };
+
+            let local = local_component_world_transform(&component.transform);
+            let world = match (component.parent_component_id, local) {
+                (None, Some(local)) => Some(local),
+                (Some(parent_id), Some(local)) => cache
+                    .get(&parent_id)
+                    .copied()
+                    .and_then(|parent| compose_component_world_transform(parent, local)),
+                _ => None,
+            };
+
+            if let Some(world) = world {
+                cache.insert(component_id, world);
+                states.insert(component_id, WorldTransformBuildState::Resolved);
+            } else {
+                states.insert(component_id, WorldTransformBuildState::Invalid);
+                chain_valid = false;
+            }
+        }
+    }
+
+    cache
+}
+
+#[cfg(test)]
 fn component_world_transform(
     component: &Component,
     components: &HashMap<Uuid, &Component>,
 ) -> Option<ComponentWorldTransform> {
-    // Carry the origin and basis points through the ancestor chain together.
-    // This performs the parent lookups once per component instead of walking
-    // the same hierarchy independently for each basis point.
+    // Independent reference implementation used to verify the shared cache.
     let mut points = [
         [0.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],
@@ -1959,7 +2110,6 @@ fn component_world_transform(
             return None;
         }
     }
-
     let origin = points[0];
     let basis = [
         sub(points[1], origin),
