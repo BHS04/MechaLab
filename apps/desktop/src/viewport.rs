@@ -5144,8 +5144,8 @@ mod tests {
             }
 
             let inverse = actual
-            .inverse_matrix()
-            .expect("non-singular transform inverse");
+                .inverse_matrix()
+                .expect("non-singular transform inverse");
             let inverse_columns: [[f64; 3]; 3] =
                 std::array::from_fn(|column| std::array::from_fn(|row| inverse[row][column]));
             for (row_index, linear_row) in actual.linear.iter().enumerate() {
