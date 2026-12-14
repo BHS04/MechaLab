@@ -1351,9 +1351,11 @@ mod tests {
     #[test]
     fn triangle_edge_index_builder_emits_closed_triangle_edges() {
         let bytes = build_triangle_edge_index_bytes(6).expect("two triangles");
-        let indices: Vec<u32> = bytes
-            .chunks_exact(4)
-            .map(|chunk| u32::from_le_bytes(chunk.try_into().expect("u32 index")))
+        let (index_chunks, remainder) = bytes.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        let indices: Vec<u32> = index_chunks
+            .iter()
+            .map(|chunk| u32::from_le_bytes(*chunk))
             .collect();
         assert_eq!(indices, vec![0, 1, 1, 2, 2, 0, 3, 4, 4, 5, 5, 3]);
     }
