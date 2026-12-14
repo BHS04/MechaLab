@@ -1944,12 +1944,8 @@ mod tests {
             })
             .collect();
         let bvh = TriangleBvh::build(&triangles);
-        let (depth, stats) = bvh.intersect_ray_with_stats(
-            &triangles,
-            [32.1, 32.1, -1.0],
-            [0.0, 0.0, 1.0],
-            1,
-        );
+        let (depth, stats) =
+            bvh.intersect_ray_with_stats(&triangles, [32.1, 32.1, -1.0], [0.0, 0.0, 1.0], 1);
 
         assert!((depth.expect("ray should hit the grid") - 1.0).abs() < 1.0e-9);
         assert!(stats.nodes_visited < bvh.nodes.len() / 4);
