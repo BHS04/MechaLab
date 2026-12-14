@@ -928,21 +928,21 @@ fn draw_internal(
                 CpuPreviewQuality::Detailed => "CPU: Detailed",
             };
             ui.menu_button(quality_label, |ui| {
-                    ui.selectable_value(
-                        &mut camera.cpu_preview_quality,
-                        CpuPreviewQuality::Fast,
-                        "Fast · 10k triangles",
-                    );
-                    ui.selectable_value(
-                        &mut camera.cpu_preview_quality,
-                        CpuPreviewQuality::Balanced,
-                        "Balanced · 25k triangles",
-                    );
-                    ui.selectable_value(
-                        &mut camera.cpu_preview_quality,
-                        CpuPreviewQuality::Detailed,
-                        "Detailed · 50k triangles",
-                    );
+                ui.selectable_value(
+                    &mut camera.cpu_preview_quality,
+                    CpuPreviewQuality::Fast,
+                    "Fast · 10k triangles",
+                );
+                ui.selectable_value(
+                    &mut camera.cpu_preview_quality,
+                    CpuPreviewQuality::Balanced,
+                    "Balanced · 25k triangles",
+                );
+                ui.selectable_value(
+                    &mut camera.cpu_preview_quality,
+                    CpuPreviewQuality::Detailed,
+                    "Detailed · 50k triangles",
+                );
             });
         }
         ui.checkbox(&mut camera.show_performance_overlay, "Perf");
@@ -3023,11 +3023,8 @@ mod tests {
             },
             ..Component::placeholder("Right occurrence")
         };
-        let components = HashMap::from([
-            (parent.id, &parent),
-            (left.id, &left),
-            (right.id, &right),
-        ]);
+        let components =
+            HashMap::from([(parent.id, &parent), (left.id, &left), (right.id, &right)]);
         let cache = build_component_world_transform_cache([left.id, right.id], &components);
 
         assert_eq!(cache.len(), 3);
