@@ -849,6 +849,18 @@ pub struct ViewportScratch {
     transform_root_ids: HashSet<Uuid>,
 }
 
+impl ViewportScratch {
+    fn clear_for_frame(&mut self) {
+        // clear() retains the allocations so large CPU preview frames do not
+        // repeatedly allocate the same projected-triangle and hierarchy buffers.
+        self.projected_triangles.clear();
+        self.world_transform_cache.clear();
+        self.transform_states.clear();
+        self.transform_path.clear();
+        self.transform_root_ids.clear();
+    }
+}
+
 #[derive(Clone, Copy)]
 struct CameraBasis {
     right: [f64; 3],
@@ -1033,11 +1045,7 @@ fn draw_internal(
     scratch: &mut ViewportScratch,
 ) {
     // Preserve capacity across frames, but never retain stale frame data.
-    scratch.projected_triangles.clear();
-    scratch.world_transform_cache.clear();
-    scratch.transform_states.clear();
-    scratch.transform_path.clear();
-    scratch.transform_root_ids.clear();
+    scratch.clear_for_frame();
 
     let frame_started = camera.show_performance_overlay.then(Instant::now);
 
@@ -2798,6 +2806,49 @@ mod tests {
             .saturating_add(mesh.face_appearance_sha256.capacity());
 
         assert_eq!(mesh.estimated_heap_payload_bytes(), expected);
+    }
+
+    #[test]
+    fn viewport_scratch_clears_frame_data_without_releasing_cpu_buffers() {
+        let mut scratch = ViewportScratch::default();
+        scratch.projected_triangles.reserve(64);
+        scratch.projected_triangles.push(ProjectedTriangle {
+            points: [egui::Pos2::ZERO; 3],
+            depth: 1.0,
+            draw_order: 0,
+            color: Color32::WHITE,
+        });
+
+        let component_id = Uuid::new_v4();
+        let transform = local_component_world_transform(&Transform::identity())
+            .expect("identity transform is valid");
+        scratch.world_transform_cache.insert(component_id, transform);
+        scratch
+            .transform_states
+            .insert(component_id, WorldTransformBuildState::Resolved);
+        scratch.transform_path.push(component_id);
+        scratch.transform_root_ids.insert(component_id);
+
+        let capacities = (
+            scratch.projected_triangles.capacity(),
+            scratch.world_transform_cache.capacity(),
+            scratch.transform_states.capacity(),
+            scratch.transform_path.capacity(),
+            scratch.transform_root_ids.capacity(),
+        );
+
+        scratch.clear_for_frame();
+
+        assert!(scratch.projected_triangles.is_empty());
+        assert!(scratch.world_transform_cache.is_empty());
+        assert!(scratch.transform_states.is_empty());
+        assert!(scratch.transform_path.is_empty());
+        assert!(scratch.transform_root_ids.is_empty());
+        assert!(scratch.projected_triangles.capacity() >= capacities.0);
+        assert!(scratch.world_transform_cache.capacity() >= capacities.1);
+        assert!(scratch.transform_states.capacity() >= capacities.2);
+        assert!(scratch.transform_path.capacity() >= capacities.3);
+        assert!(scratch.transform_root_ids.capacity() >= capacities.4);
     }
 
     #[test]
