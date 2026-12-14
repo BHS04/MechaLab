@@ -28,7 +28,10 @@ use rfd::FileDialog;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Arc, mpsc::{self, Receiver, Sender, TryRecvError}},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender, TryRecvError},
+    },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
