@@ -1970,6 +1970,7 @@ fn prepare_retained_cpu_mesh(mesh: &mut egui::epaint::Mesh, expected_triangle_co
     if mesh.indices.capacity() > index_capacity_limit {
         mesh.indices.shrink_to(expected_indices);
     }
+    mesh.reserve_vertices(expected_vertices);
     mesh.reserve_triangles(expected_triangle_count);
 }
 
