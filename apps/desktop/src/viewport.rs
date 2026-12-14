@@ -735,11 +735,11 @@ struct ComponentWorldTransform {
 
 impl ComponentWorldTransform {
     fn transform_point(self, point: [f64; 3]) -> Option<[f64; 3]> {
-        let transformed = add(
-            self.origin,
-            self.linear.map(|row| dot(row, point)),
-        );
-        transformed.iter().all(|value| value.is_finite()).then_some(transformed)
+        let transformed = add(self.origin, self.linear.map(|row| dot(row, point)));
+        transformed
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some(transformed)
     }
 
     fn transform_triangle(self, points: [[f32; 3]; 3]) -> Option<[[f64; 3]; 3]> {
@@ -1152,8 +1152,9 @@ fn draw_internal(
                 camera_pick_ray(pointer, center, scale, screen_center, basis)
             {
                 for target in &cpu_pick_targets {
-                    let Some((local_origin, local_direction)) =
-                        target.world_transform.transform_ray_to_local(ray_origin, ray_direction)
+                    let Some((local_origin, local_direction)) = target
+                        .world_transform
+                        .transform_ray_to_local(ray_origin, ray_direction)
                     else {
                         continue;
                     };
