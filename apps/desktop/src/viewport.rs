@@ -1018,8 +1018,11 @@ fn draw_internal(
     // Resolve shared ancestors once for every geometry component and every
     // rigid body. Reference-frame overlays need transforms even for bodies
     // whose components do not carry display geometry.
-    let mut transform_root_ids: HashSet<Uuid> =
-        project.bodies.iter().map(|body| body.component_id).collect();
+    let mut transform_root_ids: HashSet<Uuid> = project
+        .bodies
+        .iter()
+        .map(|body| body.component_id)
+        .collect();
     transform_root_ids.extend(
         project
             .components
@@ -1908,11 +1911,7 @@ fn grid_spacing(extent: f64, rect: egui::Rect, pixels_per_unit: f32) -> (f64, i3
     (step, (world_span / step).ceil().clamp(2.0, 100.0) as i32)
 }
 
-fn append_gpu_line_vertex(
-    output: &mut Vec<u8>,
-    point: [f64; 3],
-    color: Color32,
-) -> bool {
+fn append_gpu_line_vertex(output: &mut Vec<u8>, point: [f64; 3], color: Color32) -> bool {
     if point.iter().any(|coordinate| !coordinate.is_finite()) {
         return false;
     }
@@ -1941,7 +1940,8 @@ fn append_gpu_reference_frame_axes(
     vertex_count: &mut u32,
     axes: &[ReferenceFrameAxis],
 ) {
-    let available = crate::viewport_gpu::MAX_GPU_GRID_VERTICES.saturating_sub(*vertex_count as usize);
+    let available =
+        crate::viewport_gpu::MAX_GPU_GRID_VERTICES.saturating_sub(*vertex_count as usize);
     let axis_count = axes.len().min(available / 2);
     for axis in axes.iter().take(axis_count) {
         if !append_gpu_line_vertex(output, axis.start, axis.color)
@@ -2193,7 +2193,10 @@ fn build_reference_frame_axes(
             if !magnitude.is_finite() || magnitude <= f64::MIN_POSITIVE {
                 continue;
             }
-            let end = add(frame_world.origin, scale(direction, axis_length / magnitude));
+            let end = add(
+                frame_world.origin,
+                scale(direction, axis_length / magnitude),
+            );
             if end.iter().any(|value| !value.is_finite()) {
                 continue;
             }
@@ -3440,11 +3443,7 @@ mod tests {
 
         assert_eq!(axes.len(), 3);
         let origin = [1.0, 3.0, 3.0];
-        let expected_ends = [
-            [1.0, 3.3, 3.0],
-            [0.7, 3.0, 3.0],
-            [1.0, 3.0, 3.3],
-        ];
+        let expected_ends = [[1.0, 3.3, 3.0], [0.7, 3.0, 3.0], [1.0, 3.0, 3.3]];
         let expected_colors = [
             Color32::from_rgb(220, 80, 75),
             Color32::from_rgb(85, 185, 110),
@@ -3453,9 +3452,7 @@ mod tests {
         for (index, axis) in axes.iter().enumerate() {
             for coordinate in 0..3 {
                 assert!((axis.start[coordinate] - origin[coordinate]).abs() < 1.0e-9);
-                assert!(
-                    (axis.end[coordinate] - expected_ends[index][coordinate]).abs() < 1.0e-9
-                );
+                assert!((axis.end[coordinate] - expected_ends[index][coordinate]).abs() < 1.0e-9);
             }
             assert_eq!(axis.color, expected_colors[index]);
         }
@@ -3498,7 +3495,11 @@ mod tests {
         assert_eq!(vertex_count, 4);
         assert_eq!(bytes.len(), 4 * 40);
         let read_f32 = |offset: usize| {
-            f32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("four-byte float"))
+            f32::from_le_bytes(
+                bytes[offset..offset + 4]
+                    .try_into()
+                    .expect("four-byte float"),
+            )
         };
         assert_eq!([read_f32(0), read_f32(4), read_f32(8)], [1.0, 2.0, 3.0]);
         assert_eq!([read_f32(40), read_f32(44), read_f32(48)], [2.0, 2.0, 3.0]);
