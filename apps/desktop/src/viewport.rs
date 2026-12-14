@@ -838,6 +838,17 @@ struct ProjectedTriangle {
     color: Color32,
 }
 
+/// Retained CPU-side viewport working memory. Keep one per desktop viewport so
+/// large projected-triangle and hierarchy-cache allocations are reused across frames.
+#[derive(Default)]
+pub struct ViewportScratch {
+    projected_triangles: Vec<ProjectedTriangle>,
+    world_transform_cache: HashMap<Uuid, ComponentWorldTransform>,
+    transform_states: HashMap<Uuid, WorldTransformBuildState>,
+    transform_path: Vec<Uuid>,
+    transform_root_ids: HashSet<Uuid>,
+}
+
 #[derive(Clone, Copy)]
 struct CameraBasis {
     right: [f64; 3],
@@ -957,7 +968,19 @@ pub fn draw(
     camera: &mut ViewportCamera,
     selected_component: &mut Option<Uuid>,
 ) {
-    draw_internal(ui, project, mesh_cache, camera, selected_component, None);
+    let mut scratch = ViewportScratch::default();
+    draw_with_scratch(ui, project, mesh_cache, camera, selected_component, &mut scratch);
+}
+
+pub fn draw_with_scratch(
+    ui: &mut egui::Ui,
+    project: &ProjectDocument,
+    mesh_cache: &HashMap<Uuid, ViewportMesh>,
+    camera: &mut ViewportCamera,
+    selected_component: &mut Option<Uuid>,
+    scratch: &mut ViewportScratch,
+) {
+    draw_internal(ui, project, mesh_cache, camera, selected_component, None, scratch);
 }
 
 pub fn draw_gpu(
@@ -968,6 +991,27 @@ pub fn draw_gpu(
     selected_component: &mut Option<Uuid>,
     gpu: &GpuViewportRenderer,
 ) {
+    let mut scratch = ViewportScratch::default();
+    draw_gpu_with_scratch(
+        ui,
+        project,
+        mesh_cache,
+        camera,
+        selected_component,
+        gpu,
+        &mut scratch,
+    );
+}
+
+pub fn draw_gpu_with_scratch(
+    ui: &mut egui::Ui,
+    project: &ProjectDocument,
+    mesh_cache: &HashMap<Uuid, ViewportMesh>,
+    camera: &mut ViewportCamera,
+    selected_component: &mut Option<Uuid>,
+    gpu: &GpuViewportRenderer,
+    scratch: &mut ViewportScratch,
+) {
     draw_internal(
         ui,
         project,
@@ -975,6 +1019,7 @@ pub fn draw_gpu(
         camera,
         selected_component,
         Some(gpu),
+        scratch,
     );
 }
 
@@ -985,7 +1030,15 @@ fn draw_internal(
     camera: &mut ViewportCamera,
     selected_component: &mut Option<Uuid>,
     gpu: Option<&GpuViewportRenderer>,
+    scratch: &mut ViewportScratch,
 ) {
+    // Preserve capacity across frames, but never retain stale frame data.
+    scratch.projected_triangles.clear();
+    scratch.world_transform_cache.clear();
+    scratch.transform_states.clear();
+    scratch.transform_path.clear();
+    scratch.transform_root_ids.clear();
+
     let frame_started = camera.show_performance_overlay.then(Instant::now);
 
     if let Some(renderer) = gpu
@@ -1089,22 +1142,23 @@ fn draw_internal(
     // Resolve shared ancestors once for every geometry component and every
     // rigid body. Reference-frame overlays need transforms even for bodies
     // whose components do not carry display geometry.
-    let mut transform_root_ids: HashSet<Uuid> = project
-        .bodies
-        .iter()
-        .map(|body| body.component_id)
-        .collect();
-    transform_root_ids.extend(
+    scratch.transform_root_ids.extend(project.bodies.iter().map(|body| body.component_id));
+    scratch.transform_root_ids.extend(
         project
             .components
             .iter()
             .filter(|component| component.geometry_asset_id.is_some())
             .map(|component| component.id),
     );
-    let world_transform_cache =
-        build_component_world_transform_cache(transform_root_ids, &component_map);
+    build_component_world_transform_cache_into(
+        scratch.transform_root_ids.iter().copied(),
+        &component_map,
+        &mut scratch.world_transform_cache,
+        &mut scratch.transform_states,
+        &mut scratch.transform_path,
+    );
 
-    let mut triangles = Vec::new();
+    let triangles = &mut scratch.projected_triangles;
     let mut cpu_pick_targets = Vec::new();
     let retain_cpu_triangles = gpu.is_none();
     let cpu_pick_pointer = if retain_cpu_triangles && response.clicked_by(PointerButton::Primary) {
@@ -1339,7 +1393,7 @@ fn draw_internal(
     }
 
     if retain_cpu_triangles {
-        sort_projected_triangles(&mut triangles);
+        sort_projected_triangles(triangles.as_mut_slice());
 
         if let Some(pointer) = cpu_pick_pointer {
             let pick_started = camera.show_performance_overlay.then(Instant::now);
