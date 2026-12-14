@@ -2014,20 +2014,13 @@ mod tests {
         let pixels_per_unit = 82.0;
         let screen_center = egui::pos2(240.0, 135.0);
         let pointer = egui::pos2(307.5, 91.0);
-        let (ray_origin, ray_direction) = camera_pick_ray(
-            pointer,
-            center,
-            pixels_per_unit,
-            screen_center,
-            basis,
-        )
-        .expect("valid orthographic click ray");
+        let (ray_origin, ray_direction) =
+            camera_pick_ray(pointer, center, pixels_per_unit, screen_center, basis)
+                .expect("valid orthographic click ray");
         let world_point = add(ray_origin, scale(ray_direction, 12.5));
         let projected = project_camera_point(world_point, basis);
-        let screen_x =
-            screen_center.x + (projected[0] - center[0]) as f32 * pixels_per_unit;
-        let screen_y =
-            screen_center.y - (projected[1] - center[1]) as f32 * pixels_per_unit;
+        let screen_x = screen_center.x + (projected[0] - center[0]) as f32 * pixels_per_unit;
+        let screen_y = screen_center.y - (projected[1] - center[1]) as f32 * pixels_per_unit;
 
         assert!((screen_x - pointer.x).abs() < 1.0e-4);
         assert!((screen_y - pointer.y).abs() < 1.0e-4);
