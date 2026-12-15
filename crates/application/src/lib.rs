@@ -9,15 +9,15 @@ pub mod geometry_snap;
 pub mod kinematics;
 pub mod reconcile;
 
-pub use geometry_snap::{
-    SnapCandidate, SnapFeatureKind, SnapFeatureMask, SnapQuerySettings, SnapTriangle,
-    query_geometry_snap,
-};
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
     CylindricalFeatureQuery, CylindricalFeatureSkipReason, GeometryQueryError,
     SkippedCylindricalFeature, find_coaxial_cylindrical_candidates,
     query_project_cylindrical_features,
+};
+pub use geometry_snap::{
+    SnapCandidate, SnapFeatureKind, SnapFeatureMask, SnapQuerySettings, SnapTriangle,
+    query_geometry_snap,
 };
 pub use kinematics::{
     MatingFrameCorrectionApplyError, MatingFrameCorrectionError, MatingFrameCorrectionJointImpact,
