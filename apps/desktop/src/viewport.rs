@@ -5310,6 +5310,83 @@ mod tests {
     }
 
     #[test]
+    fn geometry_snap_broadphase_expands_bvh_bounds_by_cursor_tolerance() {
+        assert!(ray_aabb_intersects_expanded(
+            [0.0, 0.0, -2.0],
+            [0.0, 0.0, 1.0],
+            [-1.0; 3],
+            [1.0; 3],
+            0.01,
+        ));
+        assert!(!ray_aabb_intersects_expanded(
+            [2.0, 0.0, -2.0],
+            [0.0, 0.0, 1.0],
+            [-1.0; 3],
+            [1.0; 3],
+            0.5,
+        ));
+        assert!(ray_aabb_intersects_expanded(
+            [1.4, 0.0, -2.0],
+            [0.0, 0.0, 1.0],
+            [-1.0; 3],
+            [1.0; 3],
+            0.5,
+        ));
+    }
+
+    #[test]
+    fn geometry_snap_measures_vertex_and_edge_distance_in_screen_plane() {
+        let origin = [0.0, 0.0, 0.0];
+        let direction = [0.0, 0.0, 1.0];
+        assert!((point_to_ray_distance([0.003, 0.004, 5.0], origin, direction) - 0.005).abs() < 1.0e-12);
+        let (point, distance) = closest_point_on_segment_to_ray(
+            [-1.0, 0.02, 4.0],
+            [1.0, 0.02, 4.0],
+            origin,
+            direction,
+        );
+        assert!(point[0].abs() < 1.0e-12);
+        assert!((point[1] - 0.02).abs() < 1.0e-12);
+        assert!((point[2] - 4.0).abs() < 1.0e-12);
+        assert!((distance - 0.02).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn geometry_snap_candidate_prefers_nearest_then_vertex_priority() {
+        let component_id = Uuid::nil();
+        let mut best = None;
+        update_geometry_snap_candidate(
+            &mut best,
+            component_id,
+            [0.0, 0.0, 0.0],
+            0.004,
+            1_000.0,
+            SnapFeatureKind::Edge,
+            10.0,
+        );
+        update_geometry_snap_candidate(
+            &mut best,
+            component_id,
+            [0.0, 0.0, 0.0],
+            0.004,
+            1_000.0,
+            SnapFeatureKind::Vertex,
+            10.0,
+        );
+        assert_eq!(best.map(|candidate| candidate.kind), Some(SnapFeatureKind::Vertex));
+        update_geometry_snap_candidate(
+            &mut best,
+            component_id,
+            [0.0, 0.0, 0.0],
+            0.006,
+            1_000.0,
+            SnapFeatureKind::FaceCenter,
+            10.0,
+        );
+        assert_eq!(best.map(|candidate| candidate.distance_pixels), Some(4.0));
+    }
+
+    #[test]
     fn physical_workplane_snapping_is_zoom_independent_and_handles_negative_values() {
         let interval_m = 0.01;
         let snapped = snap_workplane_coordinates([0.014, -0.016], interval_m)
