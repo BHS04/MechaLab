@@ -258,13 +258,7 @@ pub fn solve_sketch(
     let candidate_sketch = apply_parameters(sketch, &parameters, &blocks)?;
     let final_residuals = evaluate_system(sketch, &parameters, &blocks, settings)?;
     let final_scaled = scale_residuals(&final_residuals, settings);
-    let jacobian = numerical_jacobian(
-        sketch,
-        &parameters,
-        &blocks,
-        &final_scaled,
-        settings,
-    )?;
+    let jacobian = numerical_jacobian(sketch, &parameters, &blocks, &final_scaled, settings)?;
     let rank = numerical_rank(&jacobian, settings.rank_tolerance);
     let remaining_dof = parameters.len().saturating_sub(rank);
     let satisfied_count = final_residuals
@@ -515,10 +509,7 @@ fn constraint_residuals(
         } => {
             let a = normalized_direction(sketch, *first_entity_id)?;
             let b = normalized_direction(sketch, *second_entity_id)?;
-            vec![(
-                cross(a, b).abs().atan2(dot(a, b)) - *angle_rad,
-                angle,
-            )]
+            vec![(cross(a, b).abs().atan2(dot(a, b)) - *angle_rad, angle)]
         }
         Kind::Distance {
             first,
@@ -547,11 +538,15 @@ fn constraint_residuals(
             let b = resolve_sketch_point_reference(sketch, *second)?;
             vec![(b[1] - a[1] - *distance_m, length)]
         }
-        Kind::Radius { entity_id, radius_m } => {
+        Kind::Radius {
+            entity_id,
+            radius_m,
+        } => {
             let entity = find_entity(sketch, *entity_id)?;
             let current = match &entity.geometry {
-                SketchGeometry::Circle { radius_m, .. }
-                | SketchGeometry::Arc { radius_m, .. } => *radius_m,
+                SketchGeometry::Circle { radius_m, .. } | SketchGeometry::Arc { radius_m, .. } => {
+                    *radius_m
+                }
                 _ => {
                     return Err(SketchQueryError::WrongGeometryKind {
                         entity_id: *entity_id,
@@ -569,8 +564,12 @@ fn constraint_residuals(
             let entity = find_entity(sketch, *entity_id)?;
             match (&entity.geometry, reference_geometry) {
                 (
-                    SketchGeometry::Point { position_m: current },
-                    SketchGeometry::Point { position_m: reference },
+                    SketchGeometry::Point {
+                        position_m: current,
+                    },
+                    SketchGeometry::Point {
+                        position_m: reference,
+                    },
                 ) => vec![
                     (current[0] - reference[0], length),
                     (current[1] - reference[1], length),
@@ -642,10 +641,7 @@ fn find_entity(sketch: &Sketch, id: Uuid) -> Result<&SketchEntity, SketchQueryEr
         .ok_or(SketchQueryError::EntityNotFound(id))
 }
 
-fn line_endpoints(
-    sketch: &Sketch,
-    id: Uuid,
-) -> Result<([f64; 2], [f64; 2]), SketchQueryError> {
+fn line_endpoints(sketch: &Sketch, id: Uuid) -> Result<([f64; 2], [f64; 2]), SketchQueryError> {
     let entity = find_entity(sketch, id)?;
     match &entity.geometry {
         SketchGeometry::LineSegment { start_m, end_m } => Ok((*start_m, *end_m)),
@@ -684,9 +680,7 @@ fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 fn shortest_angle_difference(a: f64, b: f64) -> f64 {
-    ((a - b + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
-        - std::f64::consts::PI)
-        .abs()
+    ((a - b + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI).abs()
 }
 
 fn scale_residuals(residuals: &[RawResidual], settings: SketchSolveSettings) -> Vec<f64> {
@@ -867,15 +861,15 @@ mod tests {
         });
         let line_id = line.id;
         sketch.entities.push(line);
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Horizontal {
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
                 entity_id: line_id,
-            },
-        ));
+            }));
         let original = sketch.clone();
 
-        let result = solve_sketch(&sketch, SketchSolveSettings::default())
-            .expect("solve horizontal line");
+        let result =
+            solve_sketch(&sketch, SketchSolveSettings::default()).expect("solve horizontal line");
 
         assert_eq!(sketch, original);
         assert_eq!(result.status, SketchSolveStatus::SolvedUnderconstrained);
@@ -901,14 +895,15 @@ mod tests {
         let second_id = second.id;
         let fixed_geometry = first.geometry.clone();
         sketch.entities.extend([first, second]);
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Fixed {
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Fixed {
                 entity_id: first_id,
                 reference_geometry: fixed_geometry,
-            },
-        ));
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Coincident {
+            }));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Coincident {
                 first: SketchPointReference {
                     entity_id: first_id,
                     anchor: SketchPointAnchor::Point,
@@ -917,11 +912,10 @@ mod tests {
                     entity_id: second_id,
                     anchor: SketchPointAnchor::Point,
                 },
-            },
-        ));
+            }));
 
-        let result = solve_sketch(&sketch, SketchSolveSettings::default())
-            .expect("solve coincident points");
+        let result =
+            solve_sketch(&sketch, SketchSolveSettings::default()).expect("solve coincident points");
         assert_eq!(result.status, SketchSolveStatus::SolvedFullyConstrained);
         assert_eq!(result.remaining_degrees_of_freedom, 0);
         match result.sketch.entities[1].geometry {
@@ -936,8 +930,8 @@ mod tests {
     #[test]
     fn empty_constraint_system_is_explicitly_not_solved() {
         let sketch = Sketch::new("Free sketch", None);
-        let result = solve_sketch(&sketch, SketchSolveSettings::default())
-            .expect("empty constraint system");
+        let result =
+            solve_sketch(&sketch, SketchSolveSettings::default()).expect("empty constraint system");
         assert_eq!(result.status, SketchSolveStatus::NoConstraints);
         assert_eq!(result.iterations, 0);
         assert_eq!(result.equation_count, 0);
