@@ -100,4 +100,15 @@ Required release gates include:
 - This makes the same deterministic query available to future sketch, placement, measurement, viewport, and external adapter code without depending on egui or a GPU renderer.
 - Candidate classes include vertices, closest points on edges, edge-edge intersections, edge midpoints, and triangle centers. Feature masks, screen-space tolerance, world-to-screen scale, and a bounded 512-edge intersection budget are configurable.
 - The query rejects invalid numeric input and candidates behind the forward ray origin, and uses deterministic distance/feature/component tie-breaking.
-- **Not yet complete:** current desktop viewport preview still uses its optimized cached-BVH path, and no sketch/placement command consumes this API yet. Its input is tessellated triangles, not authoritative persistent B-rep topology. Future CAD adapters must supply topological entities when available, and large-model callers should provide spatially culled candidates.
+- The optimized desktop viewport still performs BVH-based per-component broadphase and cross-component edge pairing, but now shares the application candidate type, feature taxonomy, human-readable labels, and deterministic ranking policy. This keeps the hot path spatially bounded without duplicating snap semantics.
+- **Not yet complete:** no sketch/placement command consumes the query yet. Its input is tessellated triangles, not authoritative persistent B-rep topology. Future CAD adapters must supply topological entities when available, and large-model callers should provide spatially culled candidates.
+
+
+### Application-level workplane geometry
+
+- Added `crates/application/src/workplane.rs` with the renderer-independent `WorkplaneFrame` and `WorkplaneIntersection` types.
+- The API constructs right-handed orthonormal frames from skewed input axes using Gram-Schmidt, maps local U/V coordinates to world space and back, and intersects a line or forward ray with the plane.
+- Degenerate axes, non-finite inputs, nearly parallel intersections, and intersections behind a forward ray are handled explicitly.
+- The desktop viewport now uses the shared application workplane frame for ground/reference-plane construction and cursor ray-to-workplane coordinate projection.
+- Unit tests cover frame normalization, degenerate input, local/world round trips, forward-ray intersection, and parallel/behind-ray rejection.
+- **Not yet complete:** this is geometric infrastructure, not a parametric sketch document model or constraint solver. No persistent sketch entities, dimensions, or placement commands have been introduced yet.
