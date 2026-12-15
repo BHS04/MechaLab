@@ -25,7 +25,9 @@ pub enum SnapFeatureKind {
 }
 
 impl SnapFeatureKind {
-    const fn priority(self) -> u8 {
+    /// Stable tie-break priority after geometric distance.
+    #[must_use]
+    pub const fn priority(self) -> u8 {
         match self {
             Self::Vertex => 0,
             Self::Intersection => 1,
@@ -119,6 +121,19 @@ pub struct SnapCandidate {
     pub distance_pixels: f64,
     /// Feature class represented by this candidate.
     pub kind: SnapFeatureKind,
+}
+
+impl SnapCandidate {
+    /// Returns whether this candidate should precede another under the
+    /// application-wide deterministic ranking policy.
+    #[must_use]
+    pub fn ranks_before(self, other: Self) -> bool {
+        self.distance_pixels
+            .total_cmp(&other.distance_pixels)
+            .then_with(|| self.kind.priority().cmp(&other.kind.priority()))
+            .then_with(|| self.component_id.cmp(&other.component_id))
+            .is_lt()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -296,14 +311,7 @@ fn update_best(
         distance_pixels,
         kind,
     };
-    let replace = best.is_none_or(|current: SnapCandidate| {
-        candidate
-            .distance_pixels
-            .total_cmp(&current.distance_pixels)
-            .then_with(|| candidate.kind.priority().cmp(&current.kind.priority()))
-            .then_with(|| candidate.component_id.cmp(&current.component_id))
-            .is_lt()
-    });
+    let replace = best.is_none_or(|current: SnapCandidate| candidate.ranks_before(current));
     if replace {
         *best = Some(candidate);
     }
@@ -501,6 +509,28 @@ mod tests {
         assert!(
             query_geometry_snap(&mesh, [0.0; 3], [0.0, 0.0, 1.0], settings).is_none()
         );
+    }
+
+    #[test]
+    fn candidate_ranking_uses_distance_then_feature_priority_then_component_id() {
+        let nearest = SnapCandidate {
+            component_id: Uuid::from_u128(9),
+            point: [0.0; 3],
+            distance_pixels: 2.0,
+            kind: SnapFeatureKind::Edge,
+        };
+        let same_distance_vertex = SnapCandidate {
+            kind: SnapFeatureKind::Vertex,
+            ..nearest
+        };
+        let same_feature_lower_id = SnapCandidate {
+            component_id: Uuid::from_u128(3),
+            ..same_distance_vertex
+        };
+
+        assert!(same_distance_vertex.ranks_before(nearest));
+        assert!(same_feature_lower_id.ranks_before(same_distance_vertex));
+        assert!(!nearest.ranks_before(same_distance_vertex));
     }
 
     #[test]
