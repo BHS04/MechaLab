@@ -940,11 +940,11 @@ mod tests {
         });
         let line_id = line.id;
         sketch.entities.push(line);
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Horizontal {
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
                 entity_id: line_id,
-            },
-        ));
+            }));
         let sketch_id = sketch.id;
         project.sketches.push(sketch);
         (
@@ -957,12 +957,9 @@ mod tests {
     fn session_preview_apply_and_undo_use_document_revision_commands() {
         let (mut session, sketch_id) = session_with_horizontal_sketch();
         let original = session.document().sketches[0].clone();
-        let preview = preview_session_sketch_solve(
-            &session,
-            sketch_id,
-            SketchSolveSettings::default(),
-        )
-        .expect("preview solve");
+        let preview =
+            preview_session_sketch_solve(&session, sketch_id, SketchSolveSettings::default())
+                .expect("preview solve");
         assert_eq!(preview.base_revision, 0);
         assert_eq!(session.document().sketches[0], original);
 
@@ -976,7 +973,9 @@ mod tests {
             _ => panic!("line geometry should remain a line"),
         }
 
-        session.undo(session.revision()).expect("undo accepted solve");
+        session
+            .undo(session.revision())
+            .expect("undo accepted solve");
         assert_eq!(session.document().sketches[0], original);
     }
 
@@ -1003,10 +1002,12 @@ mod tests {
 
         assert!(matches!(
             apply_session_sketch_solve(&mut session, preview),
-            Err(SketchSessionSolveError::Session(SessionError::StaleRevision {
-                expected: 0,
-                actual: 1
-            }))
+            Err(SketchSessionSolveError::Session(
+                SessionError::StaleRevision {
+                    expected: 0,
+                    actual: 1
+                }
+            ))
         ));
         assert_eq!(session.document().sketches[0].name, "Newer profile");
     }
@@ -1018,12 +1019,9 @@ mod tests {
         let sketch_id = sketch.id;
         project.sketches.push(sketch);
         let mut session = DocumentSession::new_unsaved(project).expect("valid session");
-        let preview = preview_session_sketch_solve(
-            &session,
-            sketch_id,
-            SketchSolveSettings::default(),
-        )
-        .expect("preview no-constraint sketch");
+        let preview =
+            preview_session_sketch_solve(&session, sketch_id, SketchSolveSettings::default())
+                .expect("preview no-constraint sketch");
 
         assert!(matches!(
             apply_session_sketch_solve(&mut session, preview),
