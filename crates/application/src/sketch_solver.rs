@@ -1,0 +1,906 @@
+//! Bounded nonlinear planar sketch constraint solving.
+//!
+//! The solver returns a proposed sketch and diagnostics. It never mutates a
+//! project document or commits a command. Callers must preview and explicitly
+//! apply the proposal through the revision-checked document session.
+
+use crate::sketch::{SketchQueryError, SketchResidualUnit, resolve_sketch_point_reference};
+use mecha_domain::{Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry};
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Numerical and convergence settings for a sketch solve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SketchSolveSettings {
+    pub max_iterations: usize,
+    pub initial_damping: f64,
+    pub maximum_damping: f64,
+    pub finite_difference_step: f64,
+    pub length_scale_m: f64,
+    pub angle_scale_rad: f64,
+    pub dimensionless_scale: f64,
+    pub length_tolerance_m: f64,
+    pub angle_tolerance_rad: f64,
+    pub dimensionless_tolerance: f64,
+    pub rank_tolerance: f64,
+    pub step_tolerance: f64,
+}
+
+impl Default for SketchSolveSettings {
+    fn default() -> Self {
+        Self {
+            max_iterations: 60,
+            initial_damping: 1.0e-3,
+            maximum_damping: 1.0e12,
+            finite_difference_step: 1.0e-6,
+            length_scale_m: 0.01,
+            angle_scale_rad: 1.0,
+            dimensionless_scale: 1.0,
+            length_tolerance_m: 1.0e-9,
+            angle_tolerance_rad: 1.0e-9,
+            dimensionless_tolerance: 1.0e-9,
+            rank_tolerance: 1.0e-8,
+            step_tolerance: 1.0e-10,
+        }
+    }
+}
+
+/// Final state of a solve attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SketchSolveStatus {
+    SolvedFullyConstrained,
+    SolvedUnderconstrained,
+    Inconsistent,
+    IterationLimit,
+    NoConstraints,
+}
+
+/// One scalar equation before objective scaling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SketchSolveResidual {
+    pub constraint_id: Uuid,
+    pub component_index: usize,
+    pub value: f64,
+    pub unit: SketchResidualUnit,
+    pub satisfied: bool,
+}
+
+/// A non-mutating solve proposal and numerical diagnostics.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchSolveResult {
+    pub sketch: Sketch,
+    pub status: SketchSolveStatus,
+    pub iterations: usize,
+    pub equation_count: usize,
+    pub satisfied_equation_count: usize,
+    pub jacobian_rank: usize,
+    pub remaining_degrees_of_freedom: usize,
+    pub redundant_equation_count: usize,
+    pub scaled_residual_norm: f64,
+    pub maximum_scaled_residual: f64,
+    pub final_damping: f64,
+    pub residuals: Vec<SketchSolveResidual>,
+}
+
+/// Invalid settings or unsupported numerical state.
+#[derive(Clone, Debug, Error, PartialEq)]
+pub enum SketchSolveError {
+    #[error("sketch solver settings are invalid")]
+    InvalidSettings,
+    #[error("sketch parameter vector contains a non-finite value")]
+    NonFiniteParameters,
+    #[error("sketch constraint evaluation failed: {0}")]
+    Query(#[from] SketchQueryError),
+    #[error("sketch constraint system changed its equation count during evaluation")]
+    UnstableEquationCount,
+}
+
+#[derive(Clone, Copy)]
+struct ParameterBlock {
+    entity_id: Uuid,
+    start: usize,
+    length: usize,
+}
+
+#[derive(Clone, Copy)]
+struct RawResidual {
+    constraint_id: Uuid,
+    component_index: usize,
+    value: f64,
+    unit: SketchResidualUnit,
+}
+
+/// Solve the sketch from its current geometry using damped Gauss–Newton
+/// (Levenberg–Marquardt), central finite differences, and a pivoted dense
+/// linear solve. This implementation targets small-to-medium planar sketches;
+/// larger documents will need sparse Jacobian assembly.
+///
+/// The returned sketch is a proposal only. The caller must explicitly preview
+/// and commit it through a normal revision-checked document command.
+pub fn solve_sketch(
+    sketch: &Sketch,
+    settings: SketchSolveSettings,
+) -> Result<SketchSolveResult, SketchSolveError> {
+    validate_settings(settings)?;
+    let (mut parameters, blocks) = encode_parameters(sketch);
+    if parameters.iter().any(|value| !value.is_finite()) {
+        return Err(SketchSolveError::NonFiniteParameters);
+    }
+
+    if sketch.constraints.is_empty() {
+        return Ok(SketchSolveResult {
+            sketch: sketch.clone(),
+            status: SketchSolveStatus::NoConstraints,
+            iterations: 0,
+            equation_count: 0,
+            satisfied_equation_count: 0,
+            jacobian_rank: 0,
+            remaining_degrees_of_freedom: parameters.len(),
+            redundant_equation_count: 0,
+            scaled_residual_norm: 0.0,
+            maximum_scaled_residual: 0.0,
+            final_damping: settings.initial_damping,
+            residuals: Vec::new(),
+        });
+    }
+
+    let mut residuals = evaluate_system(sketch, &parameters, &blocks, settings)?;
+    let equation_count = residuals.len();
+    if equation_count == 0 {
+        return Err(SketchSolveError::UnstableEquationCount);
+    }
+    let mut scaled = scale_residuals(&residuals, settings);
+    let mut objective = squared_norm(&scaled);
+    let mut damping = settings.initial_damping;
+    let mut iterations = 0;
+    let mut terminal_status = None;
+
+    for iteration in 0..settings.max_iterations {
+        if all_satisfied(&residuals, settings) {
+            break;
+        }
+
+        let jacobian = numerical_jacobian(sketch, &parameters, &blocks, &scaled, settings)?;
+        let (normal, gradient) = normal_equations(&jacobian, &scaled);
+        let diagonal = normal
+            .iter()
+            .enumerate()
+            .map(|(index, row)| row[index].abs().max(1.0e-12))
+            .collect::<Vec<_>>();
+        let mut damped = normal;
+        for index in 0..damped.len() {
+            damped[index][index] += damping * diagonal[index];
+        }
+
+        let rhs = gradient.iter().map(|value| -*value).collect::<Vec<_>>();
+        let Some(step) = solve_linear_system(damped, rhs) else {
+            damping *= 10.0;
+            if damping > settings.maximum_damping {
+                terminal_status = Some(SketchSolveStatus::Inconsistent);
+                break;
+            }
+            continue;
+        };
+
+        let step_norm = euclidean_norm(&step);
+        let parameter_norm = euclidean_norm(&parameters).max(1.0);
+        if step_norm <= settings.step_tolerance * parameter_norm {
+            terminal_status = Some(SketchSolveStatus::Inconsistent);
+            break;
+        }
+
+        let candidate_parameters = parameters
+            .iter()
+            .zip(&step)
+            .map(|(value, delta)| value + delta)
+            .collect::<Vec<_>>();
+        if candidate_parameters.iter().any(|value| !value.is_finite()) {
+            return Err(SketchSolveError::NonFiniteParameters);
+        }
+        let candidate_residuals =
+            evaluate_system(sketch, &candidate_parameters, &blocks, settings)?;
+        if candidate_residuals.len() != equation_count {
+            return Err(SketchSolveError::UnstableEquationCount);
+        }
+        let candidate_scaled = scale_residuals(&candidate_residuals, settings);
+        let candidate_objective = squared_norm(&candidate_scaled);
+
+        if candidate_objective < objective {
+            parameters = candidate_parameters;
+            residuals = candidate_residuals;
+            scaled = candidate_scaled;
+            objective = candidate_objective;
+            damping = (damping * 0.3).max(1.0e-12);
+            iterations = iteration + 1;
+        } else {
+            damping *= 10.0;
+            if damping > settings.maximum_damping {
+                terminal_status = Some(SketchSolveStatus::Inconsistent);
+                break;
+            }
+        }
+    }
+
+    let candidate_sketch = apply_parameters(sketch, &parameters, &blocks)?;
+    let final_residuals = evaluate_system(sketch, &parameters, &blocks, settings)?;
+    let final_scaled = scale_residuals(&final_residuals, settings);
+    let jacobian = numerical_jacobian(
+        sketch,
+        &parameters,
+        &blocks,
+        &final_scaled,
+        settings,
+    )?;
+    let rank = numerical_rank(&jacobian, settings.rank_tolerance);
+    let remaining_dof = parameters.len().saturating_sub(rank);
+    let satisfied_count = final_residuals
+        .iter()
+        .filter(|residual| residual_satisfied(**residual, settings))
+        .count();
+    let all_ok = all_satisfied(&final_residuals, settings);
+    let status = if all_ok && remaining_dof == 0 {
+        SketchSolveStatus::SolvedFullyConstrained
+    } else if all_ok {
+        SketchSolveStatus::SolvedUnderconstrained
+    } else {
+        terminal_status.unwrap_or(SketchSolveStatus::IterationLimit)
+    };
+
+    let reported_residuals = final_residuals
+        .iter()
+        .map(|residual| SketchSolveResidual {
+            constraint_id: residual.constraint_id,
+            component_index: residual.component_index,
+            value: residual.value,
+            unit: residual.unit,
+            satisfied: residual_satisfied(*residual, settings),
+        })
+        .collect::<Vec<_>>();
+    let maximum_scaled_residual = final_scaled
+        .iter()
+        .map(|value| value.abs())
+        .fold(0.0, f64::max);
+
+    Ok(SketchSolveResult {
+        sketch: candidate_sketch,
+        status,
+        iterations,
+        equation_count,
+        satisfied_equation_count: satisfied_count,
+        jacobian_rank: rank,
+        remaining_degrees_of_freedom: remaining_dof,
+        redundant_equation_count: equation_count.saturating_sub(rank),
+        scaled_residual_norm: euclidean_norm(&final_scaled),
+        maximum_scaled_residual,
+        final_damping: damping,
+        residuals: reported_residuals,
+    })
+}
+
+fn validate_settings(settings: SketchSolveSettings) -> Result<(), SketchSolveError> {
+    if settings.max_iterations == 0
+        || !settings.initial_damping.is_finite()
+        || settings.initial_damping <= 0.0
+        || !settings.maximum_damping.is_finite()
+        || settings.maximum_damping <= settings.initial_damping
+        || !settings.finite_difference_step.is_finite()
+        || settings.finite_difference_step <= 0.0
+        || !settings.length_scale_m.is_finite()
+        || settings.length_scale_m <= 0.0
+        || !settings.angle_scale_rad.is_finite()
+        || settings.angle_scale_rad <= 0.0
+        || !settings.dimensionless_scale.is_finite()
+        || settings.dimensionless_scale <= 0.0
+        || !settings.length_tolerance_m.is_finite()
+        || settings.length_tolerance_m <= 0.0
+        || !settings.angle_tolerance_rad.is_finite()
+        || settings.angle_tolerance_rad <= 0.0
+        || !settings.dimensionless_tolerance.is_finite()
+        || settings.dimensionless_tolerance <= 0.0
+        || !settings.rank_tolerance.is_finite()
+        || settings.rank_tolerance <= 0.0
+        || !settings.step_tolerance.is_finite()
+        || settings.step_tolerance <= 0.0
+    {
+        return Err(SketchSolveError::InvalidSettings);
+    }
+    Ok(())
+}
+
+fn encode_parameters(sketch: &Sketch) -> (Vec<f64>, Vec<ParameterBlock>) {
+    let mut parameters = Vec::new();
+    let mut blocks = Vec::with_capacity(sketch.entities.len());
+    for entity in &sketch.entities {
+        let start = parameters.len();
+        match &entity.geometry {
+            SketchGeometry::Point { position_m } => parameters.extend(position_m),
+            SketchGeometry::LineSegment { start_m, end_m } => {
+                parameters.extend(start_m);
+                parameters.extend(end_m);
+            }
+            SketchGeometry::Circle { center_m, radius_m } => {
+                parameters.extend(center_m);
+                parameters.push(*radius_m);
+            }
+            SketchGeometry::Arc {
+                center_m,
+                radius_m,
+                start_angle_rad,
+                sweep_angle_rad,
+            } => {
+                parameters.extend(center_m);
+                parameters.push(*radius_m);
+                parameters.push(*start_angle_rad);
+                parameters.push(*sweep_angle_rad);
+            }
+        }
+        blocks.push(ParameterBlock {
+            entity_id: entity.id,
+            start,
+            length: parameters.len() - start,
+        });
+    }
+    (parameters, blocks)
+}
+
+fn apply_parameters(
+    source: &Sketch,
+    parameters: &[f64],
+    blocks: &[ParameterBlock],
+) -> Result<Sketch, SketchSolveError> {
+    if parameters.iter().any(|value| !value.is_finite()) {
+        return Err(SketchSolveError::NonFiniteParameters);
+    }
+    let mut candidate = source.clone();
+    for block in blocks {
+        let entity = candidate
+            .entities
+            .iter_mut()
+            .find(|entity| entity.id == block.entity_id)
+            .ok_or(SketchSolveError::UnstableEquationCount)?;
+        let values = &parameters[block.start..block.start + block.length];
+        entity.geometry = match &entity.geometry {
+            SketchGeometry::Point { .. } => SketchGeometry::Point {
+                position_m: [values[0], values[1]],
+            },
+            SketchGeometry::LineSegment { .. } => SketchGeometry::LineSegment {
+                start_m: [values[0], values[1]],
+                end_m: [values[2], values[3]],
+            },
+            SketchGeometry::Circle { .. } => SketchGeometry::Circle {
+                center_m: [values[0], values[1]],
+                radius_m: values[2],
+            },
+            SketchGeometry::Arc { .. } => SketchGeometry::Arc {
+                center_m: [values[0], values[1]],
+                radius_m: values[2],
+                start_angle_rad: values[3],
+                sweep_angle_rad: values[4],
+            },
+        };
+    }
+    Ok(candidate)
+}
+
+fn evaluate_system(
+    source: &Sketch,
+    parameters: &[f64],
+    blocks: &[ParameterBlock],
+    _settings: SketchSolveSettings,
+) -> Result<Vec<RawResidual>, SketchSolveError> {
+    let candidate = apply_parameters(source, parameters, blocks)?;
+    let mut residuals = Vec::new();
+    for constraint in &candidate.constraints {
+        let values = constraint_residuals(&candidate, constraint)?;
+        for (component_index, (value, unit)) in values.into_iter().enumerate() {
+            if !value.is_finite() {
+                return Err(SketchSolveError::NonFiniteParameters);
+            }
+            residuals.push(RawResidual {
+                constraint_id: constraint.id,
+                component_index,
+                value,
+                unit,
+            });
+        }
+    }
+    Ok(residuals)
+}
+
+fn constraint_residuals(
+    sketch: &Sketch,
+    constraint: &SketchConstraint,
+) -> Result<Vec<(f64, SketchResidualUnit)>, SketchSolveError> {
+    use SketchConstraintKind as Kind;
+    let length = SketchResidualUnit::Meters;
+    let dimensionless = SketchResidualUnit::Dimensionless;
+    let angle = SketchResidualUnit::Radians;
+
+    let values = match &constraint.definition {
+        Kind::Coincident { first, second } => {
+            let a = resolve_sketch_point_reference(sketch, *first)?;
+            let b = resolve_sketch_point_reference(sketch, *second)?;
+            vec![(a[0] - b[0], length), (a[1] - b[1], length)]
+        }
+        Kind::Horizontal { entity_id } => {
+            let (start, end) = line_endpoints(sketch, *entity_id)?;
+            vec![(end[1] - start[1], length)]
+        }
+        Kind::Vertical { entity_id } => {
+            let (start, end) = line_endpoints(sketch, *entity_id)?;
+            vec![(end[0] - start[0], length)]
+        }
+        Kind::Parallel {
+            first_entity_id,
+            second_entity_id,
+        } => {
+            let a = normalized_direction(sketch, *first_entity_id)?;
+            let b = normalized_direction(sketch, *second_entity_id)?;
+            vec![(cross(a, b), dimensionless)]
+        }
+        Kind::Perpendicular {
+            first_entity_id,
+            second_entity_id,
+        } => {
+            let a = normalized_direction(sketch, *first_entity_id)?;
+            let b = normalized_direction(sketch, *second_entity_id)?;
+            vec![(dot(a, b), dimensionless)]
+        }
+        Kind::Equal {
+            first_entity_id,
+            second_entity_id,
+        } => vec![(
+            line_length(sketch, *first_entity_id)? - line_length(sketch, *second_entity_id)?,
+            length,
+        )],
+        Kind::Angle {
+            first_entity_id,
+            second_entity_id,
+            angle_rad,
+        } => {
+            let a = normalized_direction(sketch, *first_entity_id)?;
+            let b = normalized_direction(sketch, *second_entity_id)?;
+            vec![(
+                cross(a, b).abs().atan2(dot(a, b)) - angle_rad,
+                angle,
+            )]
+        }
+        Kind::Distance {
+            first,
+            second,
+            distance_m,
+        } => {
+            let a = resolve_sketch_point_reference(sketch, *first)?;
+            let b = resolve_sketch_point_reference(sketch, *second)?;
+            vec![(distance(a, b) - distance_m, length)]
+        }
+        Kind::HorizontalDistance {
+            first,
+            second,
+            distance_m,
+        } => {
+            let a = resolve_sketch_point_reference(sketch, *first)?;
+            let b = resolve_sketch_point_reference(sketch, *second)?;
+            vec![(b[0] - a[0] - distance_m, length)]
+        }
+        Kind::VerticalDistance {
+            first,
+            second,
+            distance_m,
+        } => {
+            let a = resolve_sketch_point_reference(sketch, *first)?;
+            let b = resolve_sketch_point_reference(sketch, *second)?;
+            vec![(b[1] - a[1] - distance_m, length)]
+        }
+        Kind::Radius { entity_id, radius_m } => {
+            let entity = find_entity(sketch, *entity_id)?;
+            let current = match entity.geometry {
+                SketchGeometry::Circle { radius_m, .. }
+                | SketchGeometry::Arc { radius_m, .. } => radius_m,
+                _ => {
+                    return Err(SketchQueryError::WrongGeometryKind {
+                        entity_id: *entity_id,
+                        required: "circle or arc",
+                    }
+                    .into());
+                }
+            };
+            vec![(current - radius_m, length)]
+        }
+        Kind::Fixed {
+            entity_id,
+            reference_geometry,
+        } => {
+            let entity = find_entity(sketch, *entity_id)?;
+            match (&entity.geometry, reference_geometry) {
+                (
+                    SketchGeometry::Point { position_m: current },
+                    SketchGeometry::Point { position_m: reference },
+                ) => vec![
+                    (current[0] - reference[0], length),
+                    (current[1] - reference[1], length),
+                ],
+                (
+                    SketchGeometry::LineSegment {
+                        start_m: current_start,
+                        end_m: current_end,
+                    },
+                    SketchGeometry::LineSegment {
+                        start_m: ref_start,
+                        end_m: ref_end,
+                    },
+                ) => vec![
+                    (current_start[0] - ref_start[0], length),
+                    (current_start[1] - ref_start[1], length),
+                    (current_end[0] - ref_end[0], length),
+                    (current_end[1] - ref_end[1], length),
+                ],
+                (
+                    SketchGeometry::Circle {
+                        center_m: current_center,
+                        radius_m: current_radius,
+                    },
+                    SketchGeometry::Circle {
+                        center_m: ref_center,
+                        radius_m: ref_radius,
+                    },
+                ) => vec![
+                    (current_center[0] - ref_center[0], length),
+                    (current_center[1] - ref_center[1], length),
+                    (current_radius - ref_radius, length),
+                ],
+                (
+                    SketchGeometry::Arc {
+                        center_m: current_center,
+                        radius_m: current_radius,
+                        start_angle_rad: current_start,
+                        sweep_angle_rad: current_sweep,
+                    },
+                    SketchGeometry::Arc {
+                        center_m: ref_center,
+                        radius_m: ref_radius,
+                        start_angle_rad: ref_start,
+                        sweep_angle_rad: ref_sweep,
+                    },
+                ) => vec![
+                    (current_center[0] - ref_center[0], length),
+                    (current_center[1] - ref_center[1], length),
+                    (current_radius - ref_radius, length),
+                    (
+                        shortest_angle_difference(*current_start, *ref_start) * *current_radius,
+                        length,
+                    ),
+                    ((current_sweep - ref_sweep) * *current_radius, length),
+                ],
+                _ => return Err(SketchQueryError::FixedGeometryMismatch(*entity_id).into()),
+            }
+        }
+    };
+    Ok(values)
+}
+
+fn find_entity(sketch: &Sketch, id: Uuid) -> Result<&SketchEntity, SketchQueryError> {
+    sketch
+        .entities
+        .iter()
+        .find(|entity| entity.id == id)
+        .ok_or(SketchQueryError::EntityNotFound(id))
+}
+
+fn line_endpoints(
+    sketch: &Sketch,
+    id: Uuid,
+) -> Result<([f64; 2], [f64; 2]), SketchQueryError> {
+    let entity = find_entity(sketch, id)?;
+    match &entity.geometry {
+        SketchGeometry::LineSegment { start_m, end_m } => Ok((*start_m, *end_m)),
+        _ => Err(SketchQueryError::WrongGeometryKind {
+            entity_id: id,
+            required: "line segment",
+        }),
+    }
+}
+
+fn line_length(sketch: &Sketch, id: Uuid) -> Result<f64, SketchQueryError> {
+    let (start, end) = line_endpoints(sketch, id)?;
+    Ok(distance(start, end))
+}
+
+fn normalized_direction(sketch: &Sketch, id: Uuid) -> Result<[f64; 2], SketchQueryError> {
+    let (start, end) = line_endpoints(sketch, id)?;
+    let delta = [end[0] - start[0], end[1] - start[1]];
+    let length = delta[0].hypot(delta[1]);
+    if !length.is_finite() || length <= 1.0e-12 {
+        return Err(SketchQueryError::InvalidGeometry(id).into());
+    }
+    Ok([delta[0] / length, delta[1] / length])
+}
+
+fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+fn shortest_angle_difference(a: f64, b: f64) -> f64 {
+    ((a - b + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+        - std::f64::consts::PI)
+        .abs()
+}
+
+fn scale_residuals(residuals: &[RawResidual], settings: SketchSolveSettings) -> Vec<f64> {
+    residuals
+        .iter()
+        .map(|residual| {
+            residual.value
+                / match residual.unit {
+                    SketchResidualUnit::Meters => settings.length_scale_m,
+                    SketchResidualUnit::Radians => settings.angle_scale_rad,
+                    SketchResidualUnit::Dimensionless => settings.dimensionless_scale,
+                }
+        })
+        .collect()
+}
+
+fn residual_satisfied(residual: RawResidual, settings: SketchSolveSettings) -> bool {
+    residual.value.abs()
+        <= match residual.unit {
+            SketchResidualUnit::Meters => settings.length_tolerance_m,
+            SketchResidualUnit::Radians => settings.angle_tolerance_rad,
+            SketchResidualUnit::Dimensionless => settings.dimensionless_tolerance,
+        }
+}
+
+fn all_satisfied(residuals: &[RawResidual], settings: SketchSolveSettings) -> bool {
+    residuals
+        .iter()
+        .all(|residual| residual_satisfied(*residual, settings))
+}
+
+fn numerical_jacobian(
+    source: &Sketch,
+    parameters: &[f64],
+    blocks: &[ParameterBlock],
+    base: &[f64],
+    settings: SketchSolveSettings,
+) -> Result<Vec<Vec<f64>>, SketchSolveError> {
+    let mut jacobian = vec![vec![0.0; parameters.len()]; base.len()];
+    for column in 0..parameters.len() {
+        let step = settings.finite_difference_step * parameters[column].abs().max(1.0e-4);
+        let mut plus = parameters.to_vec();
+        let mut minus = parameters.to_vec();
+        plus[column] += step;
+        minus[column] -= step;
+        let plus_raw = evaluate_system(source, &plus, blocks, settings)?;
+        let minus_raw = evaluate_system(source, &minus, blocks, settings)?;
+        if plus_raw.len() != base.len() || minus_raw.len() != base.len() {
+            return Err(SketchSolveError::UnstableEquationCount);
+        }
+        let plus_values = scale_residuals(&plus_raw, settings);
+        let minus_values = scale_residuals(&minus_raw, settings);
+        for row in 0..base.len() {
+            jacobian[row][column] = (plus_values[row] - minus_values[row]) / (2.0 * step);
+        }
+    }
+    Ok(jacobian)
+}
+
+fn normal_equations(jacobian: &[Vec<f64>], residuals: &[f64]) -> (Vec<Vec<f64>>, Vec<f64>) {
+    let columns = jacobian.first().map_or(0, Vec::len);
+    let mut normal = vec![vec![0.0; columns]; columns];
+    let mut gradient = vec![0.0; columns];
+    for (row_index, row) in jacobian.iter().enumerate() {
+        for column in 0..columns {
+            gradient[column] += row[column] * residuals[row_index];
+            for other in 0..columns {
+                normal[column][other] += row[column] * row[other];
+            }
+        }
+    }
+    (normal, gradient)
+}
+
+fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Option<Vec<f64>> {
+    let size = rhs.len();
+    if matrix.len() != size || matrix.iter().any(|row| row.len() != size) {
+        return None;
+    }
+    for pivot_column in 0..size {
+        let pivot_row = (pivot_column..size).max_by(|left, right| {
+            matrix[*left][pivot_column]
+                .abs()
+                .total_cmp(&matrix[*right][pivot_column].abs())
+        })?;
+        if matrix[pivot_row][pivot_column].abs() <= 1.0e-24 {
+            return None;
+        }
+        matrix.swap(pivot_column, pivot_row);
+        rhs.swap(pivot_column, pivot_row);
+
+        let pivot = matrix[pivot_column][pivot_column];
+        for column in pivot_column..size {
+            matrix[pivot_column][column] /= pivot;
+        }
+        rhs[pivot_column] /= pivot;
+
+        for row in 0..size {
+            if row == pivot_column {
+                continue;
+            }
+            let factor = matrix[row][pivot_column];
+            if factor == 0.0 {
+                continue;
+            }
+            for column in pivot_column..size {
+                matrix[row][column] -= factor * matrix[pivot_column][column];
+            }
+            rhs[row] -= factor * rhs[pivot_column];
+        }
+    }
+    rhs.iter().all(|value| value.is_finite()).then_some(rhs)
+}
+
+fn numerical_rank(jacobian: &[Vec<f64>], tolerance: f64) -> usize {
+    if jacobian.is_empty() || jacobian[0].is_empty() {
+        return 0;
+    }
+    let mut matrix = jacobian.to_vec();
+    let rows = matrix.len();
+    let columns = matrix[0].len();
+    let maximum = matrix
+        .iter()
+        .flatten()
+        .map(|value| value.abs())
+        .fold(0.0, f64::max);
+    if maximum == 0.0 {
+        return 0;
+    }
+    let threshold = maximum * tolerance;
+    let mut pivot_row = 0;
+    for column in 0..columns {
+        if pivot_row >= rows {
+            break;
+        }
+        let Some(best_row) = (pivot_row..rows).max_by(|left, right| {
+            matrix[*left][column]
+                .abs()
+                .total_cmp(&matrix[*right][column].abs())
+        }) else {
+            break;
+        };
+        if matrix[best_row][column].abs() <= threshold {
+            continue;
+        }
+        matrix.swap(pivot_row, best_row);
+        let pivot = matrix[pivot_row][column];
+        for row in (pivot_row + 1)..rows {
+            let factor = matrix[row][column] / pivot;
+            for inner in column..columns {
+                matrix[row][inner] -= factor * matrix[pivot_row][inner];
+            }
+        }
+        pivot_row += 1;
+    }
+    pivot_row
+}
+
+fn squared_norm(values: &[f64]) -> f64 {
+    values.iter().map(|value| value * value).sum()
+}
+
+fn euclidean_norm(values: &[f64]) -> f64 {
+    squared_norm(values).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mecha_domain::{SketchPointAnchor, SketchPointReference};
+
+    #[test]
+    fn solves_horizontal_line_without_mutating_source_sketch() {
+        let mut sketch = Sketch::new("Horizontal", None);
+        let line = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0.0, 0.01],
+            end_m: [0.05, 0.03],
+        });
+        let line_id = line.id;
+        sketch.entities.push(line);
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Horizontal {
+                entity_id: line_id,
+            },
+        ));
+        let original = sketch.clone();
+
+        let result = solve_sketch(&sketch, SketchSolveSettings::default())
+            .expect("solve horizontal line");
+
+        assert_eq!(sketch, original);
+        assert_eq!(result.status, SketchSolveStatus::SolvedUnderconstrained);
+        match result.sketch.entities[0].geometry {
+            SketchGeometry::LineSegment { start_m, end_m } => {
+                assert!((start_m[1] - end_m[1]).abs() < 1.0e-9);
+            }
+            _ => panic!("line geometry should remain a line"),
+        }
+        assert!(result.remaining_degrees_of_freedom >= 3);
+    }
+
+    #[test]
+    fn solves_coincident_points_with_one_fixed_point_and_reports_full_rank() {
+        let mut sketch = Sketch::new("Coincident points", None);
+        let first = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.0, 0.0],
+        });
+        let first_id = first.id;
+        let second = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.02, -0.01],
+        });
+        let second_id = second.id;
+        let fixed_geometry = first.geometry.clone();
+        sketch.entities.extend([first, second]);
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Fixed {
+                entity_id: first_id,
+                reference_geometry: fixed_geometry,
+            },
+        ));
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Coincident {
+                first: SketchPointReference {
+                    entity_id: first_id,
+                    anchor: SketchPointAnchor::Point,
+                },
+                second: SketchPointReference {
+                    entity_id: second_id,
+                    anchor: SketchPointAnchor::Point,
+                },
+            },
+        ));
+
+        let result = solve_sketch(&sketch, SketchSolveSettings::default())
+            .expect("solve coincident points");
+        assert_eq!(result.status, SketchSolveStatus::SolvedFullyConstrained);
+        assert_eq!(result.remaining_degrees_of_freedom, 0);
+        match result.sketch.entities[1].geometry {
+            SketchGeometry::Point { position_m } => {
+                assert!(position_m[0].abs() < 1.0e-8);
+                assert!(position_m[1].abs() < 1.0e-8);
+            }
+            _ => panic!("point geometry should remain a point"),
+        }
+    }
+
+    #[test]
+    fn empty_constraint_system_is_explicitly_not_solved() {
+        let sketch = Sketch::new("Free sketch", None);
+        let result = solve_sketch(&sketch, SketchSolveSettings::default())
+            .expect("empty constraint system");
+        assert_eq!(result.status, SketchSolveStatus::NoConstraints);
+        assert_eq!(result.iterations, 0);
+        assert_eq!(result.equation_count, 0);
+        assert_eq!(result.remaining_degrees_of_freedom, 0);
+    }
+
+    #[test]
+    fn invalid_iteration_limit_is_rejected() {
+        let sketch = Sketch::new("Invalid settings", None);
+        assert_eq!(
+            solve_sketch(
+                &sketch,
+                SketchSolveSettings {
+                    max_iterations: 0,
+                    ..SketchSolveSettings::default()
+                }
+            ),
+            Err(SketchSolveError::InvalidSettings)
+        );
+    }
+}
