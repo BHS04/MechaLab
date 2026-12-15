@@ -15,7 +15,7 @@ use mecha_application::{
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, ImportEntityKind, ImportIdentityStability, JointType,
     LengthUnit, ProjectDocument, ReferenceFrame, Sketch, SketchConstraint, SketchConstraintKind,
-    SketchEntity, SketchGeometry, Transform, UpAxis,
+    SketchEntity, SketchGeometry, SketchPointAnchor, SketchPointReference, Transform, UpAxis,
 };
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
@@ -185,6 +185,12 @@ struct MechaLabApp {
     sketch_reference_frame_id: Option<Uuid>,
     sketch_selected_id: Option<Uuid>,
     sketch_selected_entity_id: Option<Uuid>,
+    sketch_secondary_entity_id: Option<Uuid>,
+    sketch_first_anchor: SketchPointAnchor,
+    sketch_second_anchor: SketchPointAnchor,
+    sketch_distance_mm: f64,
+    sketch_angle_deg: f64,
+    sketch_radius_constraint_mm: f64,
     sketch_point_mm: [f64; 2],
     sketch_line_start_mm: [f64; 2],
     sketch_line_end_mm: [f64; 2],
@@ -266,6 +272,12 @@ impl Default for MechaLabApp {
             sketch_reference_frame_id: None,
             sketch_selected_id: None,
             sketch_selected_entity_id: None,
+            sketch_secondary_entity_id: None,
+            sketch_first_anchor: SketchPointAnchor::Point,
+            sketch_second_anchor: SketchPointAnchor::Point,
+            sketch_distance_mm: 20.0,
+            sketch_angle_deg: 90.0,
+            sketch_radius_constraint_mm: 10.0,
             sketch_point_mm: [0.0, 0.0],
             sketch_line_start_mm: [0.0, 0.0],
             sketch_line_end_mm: [50.0, 0.0],
@@ -2406,11 +2418,18 @@ impl MechaLabApp {
                                     } else {
                                         ""
                                     };
-                                    ui.selectable_value(
-                                        &mut self.sketch_selected_entity_id,
-                                        Some(entity.id),
-                                        format!("{label}{construction}"),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.selectable_value(
+                                            &mut self.sketch_selected_entity_id,
+                                            Some(entity.id),
+                                            format!("A · {label}{construction}"),
+                                        );
+                                        ui.selectable_value(
+                                            &mut self.sketch_secondary_entity_id,
+                                            Some(entity.id),
+                                            "B",
+                                        );
+                                    });
                                 }
                             });
                     });
@@ -2604,6 +2623,159 @@ impl MechaLabApp {
                         });
                     } else {
                         ui.weak("Select an entity to add a constraint or delete it.");
+                    }
+
+                    ui.separator();
+                    ui.heading("Constraint tools");
+                    let first_entity = self
+                        .sketch_selected_entity_id
+                        .and_then(|id| sketch.entities.iter().find(|entity| entity.id == id));
+                    let second_entity = self
+                        .sketch_secondary_entity_id
+                        .and_then(|id| sketch.entities.iter().find(|entity| entity.id == id));
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_label("A anchor")
+                            .selected_text(format!("{:?}", self.sketch_first_anchor))
+                            .show_ui(ui, |ui| {
+                                for anchor in [
+                                    SketchPointAnchor::Point,
+                                    SketchPointAnchor::Start,
+                                    SketchPointAnchor::End,
+                                    SketchPointAnchor::Center,
+                                    SketchPointAnchor::ArcStart,
+                                    SketchPointAnchor::ArcEnd,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.sketch_first_anchor,
+                                        anchor,
+                                        format!("{anchor:?}"),
+                                    );
+                                }
+                            });
+                        egui::ComboBox::from_label("B anchor")
+                            .selected_text(format!("{:?}", self.sketch_second_anchor))
+                            .show_ui(ui, |ui| {
+                                for anchor in [
+                                    SketchPointAnchor::Point,
+                                    SketchPointAnchor::Start,
+                                    SketchPointAnchor::End,
+                                    SketchPointAnchor::Center,
+                                    SketchPointAnchor::ArcStart,
+                                    SketchPointAnchor::ArcEnd,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.sketch_second_anchor,
+                                        anchor,
+                                        format!("{anchor:?}"),
+                                    );
+                                }
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Distance");
+                        ui.add(egui::DragValue::new(&mut self.sketch_distance_mm).suffix(" mm"));
+                        ui.label("Angle");
+                        ui.add(egui::DragValue::new(&mut self.sketch_angle_deg).suffix(" deg"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Radius");
+                        ui.add(
+                            egui::DragValue::new(&mut self.sketch_radius_constraint_mm)
+                                .suffix(" mm"),
+                        );
+                    });
+
+                    if let (Some(first), Some(second)) = (first_entity, second_entity) {
+                        let first_ref = SketchPointReference {
+                            entity_id: first.id,
+                            anchor: self.sketch_first_anchor,
+                        };
+                        let second_ref = SketchPointReference {
+                            entity_id: second.id,
+                            anchor: self.sketch_second_anchor,
+                        };
+                        ui.horizontal(|ui| {
+                            if ui.button("Coincident A/B").clicked() {
+                                add_constraint = Some((
+                                    sketch.id,
+                                    SketchConstraint::new(SketchConstraintKind::Coincident {
+                                        first: first_ref,
+                                        second: second_ref,
+                                    }),
+                                ));
+                            }
+                            if ui.button("Distance A/B").clicked() {
+                                add_constraint = Some((
+                                    sketch.id,
+                                    SketchConstraint::new(SketchConstraintKind::Distance {
+                                        first: first_ref,
+                                        second: second_ref,
+                                        distance_m: self.sketch_distance_mm * 0.001,
+                                    }),
+                                ));
+                            }
+                        });
+                        if matches!(&first.geometry, SketchGeometry::LineSegment { .. })
+                            && matches!(&second.geometry, SketchGeometry::LineSegment { .. })
+                        {
+                            ui.horizontal(|ui| {
+                                for (label, definition) in [
+                                    (
+                                        "Parallel",
+                                        SketchConstraintKind::Parallel {
+                                            first_entity_id: first.id,
+                                            second_entity_id: second.id,
+                                        },
+                                    ),
+                                    (
+                                        "Perpendicular",
+                                        SketchConstraintKind::Perpendicular {
+                                            first_entity_id: first.id,
+                                            second_entity_id: second.id,
+                                        },
+                                    ),
+                                    (
+                                        "Equal",
+                                        SketchConstraintKind::Equal {
+                                            first_entity_id: first.id,
+                                            second_entity_id: second.id,
+                                        },
+                                    ),
+                                    (
+                                        "Angle",
+                                        SketchConstraintKind::Angle {
+                                            first_entity_id: first.id,
+                                            second_entity_id: second.id,
+                                            angle_rad: self.sketch_angle_deg.to_radians(),
+                                        },
+                                    ),
+                                ] {
+                                    if ui.button(label).clicked() {
+                                        add_constraint = Some((
+                                            sketch.id,
+                                            SketchConstraint::new(definition),
+                                        ));
+                                    }
+                                }
+                            });
+                        }
+                    } else {
+                        ui.weak("Choose entity A and B in the geometry list for pair constraints.");
+                    }
+                    if let Some(entity) = first_entity
+                        && matches!(
+                            &entity.geometry,
+                            SketchGeometry::Circle { .. } | SketchGeometry::Arc { .. }
+                        )
+                        && ui.button("Apply radius constraint to A").clicked()
+                    {
+                        add_constraint = Some((
+                            sketch.id,
+                            SketchConstraint::new(SketchConstraintKind::Radius {
+                                entity_id: entity.id,
+                                radius_m: self.sketch_radius_constraint_mm * 0.001,
+                            }),
+                        ));
                     }
 
                     ui.separator();
