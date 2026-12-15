@@ -1338,13 +1338,7 @@ fn apply_command(
             let sketch = find_sketch_mut(document, *sketch_id)?;
             let entity = (**entity).clone();
             let entity_id = entity.id;
-            insert_sketch_record(
-                &mut sketch.entities,
-                entity,
-                *index,
-                *sketch_id,
-                "entity",
-            )?;
+            insert_sketch_record(&mut sketch.entities, entity, *index, *sketch_id, "entity")?;
             Ok(AppliedCommand {
                 inverse: DocumentCommand::RemoveSketchEntity {
                     sketch_id: *sketch_id,
@@ -1689,15 +1683,17 @@ mod tests {
             .expect("move point");
 
         let revision_before_rejection = session.revision();
-        assert!(session
-            .execute(
-                DocumentCommand::RemoveSketchEntity {
-                    sketch_id,
-                    entity_id: line_id,
-                },
-                revision_before_rejection,
-            )
-            .is_err());
+        assert!(
+            session
+                .execute(
+                    DocumentCommand::RemoveSketchEntity {
+                        sketch_id,
+                        entity_id: line_id,
+                    },
+                    revision_before_rejection,
+                )
+                .is_err()
+        );
         assert_eq!(session.revision(), revision_before_rejection);
         assert_eq!(
             session.document().sketches[0].constraints[0].id,
@@ -1754,9 +1750,8 @@ mod tests {
             )
             .expect("create sketch");
 
-        let constraint = SketchConstraint::new(SketchConstraintKind::Horizontal {
-            entity_id: line_id,
-        });
+        let constraint =
+            SketchConstraint::new(SketchConstraintKind::Horizontal { entity_id: line_id });
         let constraint_id = constraint.id;
         session
             .execute(
