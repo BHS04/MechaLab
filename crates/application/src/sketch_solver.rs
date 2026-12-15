@@ -982,12 +982,9 @@ mod tests {
     #[test]
     fn stale_solve_preview_cannot_overwrite_newer_sketch_edits() {
         let (mut session, sketch_id) = session_with_horizontal_sketch();
-        let preview = preview_session_sketch_solve(
-            &session,
-            sketch_id,
-            SketchSolveSettings::default(),
-        )
-        .expect("preview solve");
+        let preview =
+            preview_session_sketch_solve(&session, sketch_id, SketchSolveSettings::default())
+                .expect("preview solve");
 
         let mut newer = session.document().sketches[0].clone();
         newer.name = "Newer profile".to_owned();
