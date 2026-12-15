@@ -145,7 +145,7 @@ Achievements:
 Candidate work, not first-release commitments:
 - [x] Establish the persistent sketch foundation: schema v9 geometry/constraint records, strict v8 migration, validation, revision-aware CRUD commands, and analytic residual/bounds queries.
 - [x] Add a bounded nonlinear planar solver with residuals, numerical Jacobian rank/DOF estimates, explicit statuses, and a non-mutating solve proposal for small-to-medium sketches.
-- [x] Add a first native Sketch Workbench with numeric point/line/circle/arc authoring, viewport point/line/circle placement, basic constraints, and explicit solve preview/accept.
+- [x] Add a first native Sketch Workbench with numeric point/line/circle/arc authoring, viewport point/line/circle/arc placement, pairwise geometric/dimensional constraints, and explicit solve preview/accept.
 - [ ] Complete drag editing, live placement previews, full dimensional/geometric constraint tools and viewport diagnostics; build sparse large-sketch solving, robust redundancy/branch management, and feature history.
 - More robust closed-loop multibody dynamics.
 - FMI 3.x import/export.
