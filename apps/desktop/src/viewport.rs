@@ -2812,10 +2812,7 @@ fn closest_point_on_segment_to_ray(
         min_t
     };
     let point = add(start, scale(edge, t));
-    (
-        point,
-        point_to_ray_distance(point, ray_origin, direction),
-    )
+    (point, point_to_ray_distance(point, ray_origin, direction))
 }
 
 fn update_geometry_snap_candidate(
