@@ -9,6 +9,7 @@ pub mod geometry_snap;
 pub mod kinematics;
 pub mod reconcile;
 pub mod sketch;
+pub mod sketch_solver;
 pub mod workplane;
 
 pub use geometry_query::{
@@ -38,6 +39,10 @@ pub use sketch::{
     SketchBounds, SketchConstraintResidual, SketchQueryError, SketchQueryTolerance,
     SketchResidualUnit, evaluate_sketch_constraint, resolve_sketch_point_reference,
     sketch_entity_bounds,
+};
+pub use sketch_solver::{
+    SketchSolveError, SketchSolveResidual, SketchSolveResult, SketchSolveSettings,
+    SketchSolveStatus, solve_sketch,
 };
 pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordinates};
 
