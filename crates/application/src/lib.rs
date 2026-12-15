@@ -1327,6 +1327,86 @@ mod tests {
             .expect("fresh project should be valid")
     }
 
+    #[test]
+    fn sketch_create_edit_remove_and_undo_redo_preserve_complete_records() {
+        let mut session = new_session();
+        let mut sketch = Sketch::new("Profile", None);
+        sketch.entities.push(mecha_domain::SketchEntity::new(
+            mecha_domain::SketchGeometry::LineSegment {
+                start_m: [0.0, 0.0],
+                end_m: [0.05, 0.0],
+            },
+        ));
+        let sketch_id = sketch.id;
+        let entity_id = sketch.entities[0].id;
+
+        let added = session
+            .execute(
+                DocumentCommand::AddSketch {
+                    sketch: Box::new(sketch.clone()),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("create sketch");
+        assert!(added.changed);
+        assert_eq!(session.document().sketches, vec![sketch.clone()]);
+        assert!(added.affected_ids.contains(&sketch_id));
+        assert!(added.affected_ids.contains(&entity_id));
+
+        session.undo(session.revision()).expect("undo sketch creation");
+        assert!(session.document().sketches.is_empty());
+        session.redo(session.revision()).expect("redo sketch creation");
+        assert_eq!(session.document().sketches, vec![sketch.clone()]);
+
+        let mut edited = sketch.clone();
+        edited.name = "Updated profile".to_owned();
+        edited.entities[0].construction = true;
+        session
+            .execute(
+                DocumentCommand::UpdateSketch {
+                    sketch: Box::new(edited.clone()),
+                },
+                session.revision(),
+            )
+            .expect("edit sketch");
+        assert_eq!(session.document().sketches, vec![edited]);
+        session.undo(session.revision()).expect("undo sketch edit");
+        assert_eq!(session.document().sketches, vec![sketch.clone()]);
+
+        session
+            .execute(
+                DocumentCommand::RemoveSketch { sketch_id },
+                session.revision(),
+            )
+            .expect("remove sketch");
+        assert!(session.document().sketches.is_empty());
+        session.undo(session.revision()).expect("undo sketch removal");
+        assert_eq!(session.document().sketches, vec![sketch]);
+    }
+
+    #[test]
+    fn invalid_sketch_commands_are_rejected_without_mutating_session() {
+        let mut session = new_session();
+        let sketch = Sketch::new("Broken attachment", Some(Uuid::new_v4()));
+        let result = session.execute(
+            DocumentCommand::AddSketch {
+                sketch: Box::new(sketch),
+                index: None,
+            },
+            session.revision(),
+        );
+
+        assert!(matches!(
+            result,
+            Err(SessionError::Project(ProjectError::InvalidProject(message)))
+                if message.contains("missing workplane frame")
+        ));
+        assert!(session.document().sketches.is_empty());
+        assert_eq!(session.revision(), 0);
+        assert!(!session.is_dirty());
+    }
+
     fn add_component(session: &mut DocumentSession, name: &str) -> Component {
         let component = Component::placeholder(name);
         session
