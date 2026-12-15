@@ -1641,9 +1641,8 @@ mod tests {
             end_m: [0.02, 0.0],
         });
         let line_id = line.id;
-        let constraint = SketchConstraint::new(SketchConstraintKind::Horizontal {
-            entity_id: line_id,
-        });
+        let constraint =
+            SketchConstraint::new(SketchConstraintKind::Horizontal { entity_id: line_id });
         let constraint_id = constraint.id;
         sketch.entities.push(line);
         sketch.constraints.push(constraint);
@@ -1700,7 +1699,10 @@ mod tests {
             )
             .is_err());
         assert_eq!(session.revision(), revision_before_rejection);
-        assert_eq!(session.document().sketches[0].constraints[0].id, constraint_id);
+        assert_eq!(
+            session.document().sketches[0].constraints[0].id,
+            constraint_id
+        );
 
         let receipt = session
             .execute_batch(
@@ -1721,8 +1723,13 @@ mod tests {
         assert_eq!(session.document().sketches[0].constraints.len(), 0);
         assert_eq!(session.document().sketches[0].entities.len(), 1);
 
-        session.undo(session.revision()).expect("undo batch deletion");
-        assert_eq!(session.document().sketches[0].constraints[0].id, constraint_id);
+        session
+            .undo(session.revision())
+            .expect("undo batch deletion");
+        assert_eq!(
+            session.document().sketches[0].constraints[0].id,
+            constraint_id
+        );
         assert_eq!(session.document().sketches[0].entities[1].id, line_id);
     }
 
@@ -1764,9 +1771,7 @@ mod tests {
 
         let replacement = SketchConstraint {
             id: constraint_id,
-            definition: SketchConstraintKind::Vertical {
-                entity_id: line_id,
-            },
+            definition: SketchConstraintKind::Vertical { entity_id: line_id },
         };
         session
             .execute(
@@ -1782,7 +1787,9 @@ mod tests {
             session.document().sketches[0].constraints[0].definition,
             SketchConstraintKind::Vertical { entity_id } if entity_id == line_id
         ));
-        session.undo(session.revision()).expect("undo constraint edit");
+        session
+            .undo(session.revision())
+            .expect("undo constraint edit");
         assert!(matches!(
             session.document().sketches[0].constraints[0].definition,
             SketchConstraintKind::Horizontal { entity_id } if entity_id == line_id
