@@ -1360,9 +1360,13 @@ mod tests {
         assert!(added.affected_ids.contains(&sketch_id));
         assert!(added.affected_ids.contains(&entity_id));
 
-        session.undo(session.revision()).expect("undo sketch creation");
+        session
+            .undo(session.revision())
+            .expect("undo sketch creation");
         assert!(session.document().sketches.is_empty());
-        session.redo(session.revision()).expect("redo sketch creation");
+        session
+            .redo(session.revision())
+            .expect("redo sketch creation");
         assert_eq!(session.document().sketches, vec![sketch.clone()]);
 
         let mut edited = sketch.clone();
@@ -1387,7 +1391,9 @@ mod tests {
             )
             .expect("remove sketch");
         assert!(session.document().sketches.is_empty());
-        session.undo(session.revision()).expect("undo sketch removal");
+        session
+            .undo(session.revision())
+            .expect("undo sketch removal");
         assert_eq!(session.document().sketches, vec![sketch]);
     }
 
