@@ -144,10 +144,7 @@ impl WorkplaneFrame {
 /// independent of screen zoom. Invalid, non-positive, or overflowing inputs
 /// are rejected.
 #[must_use]
-pub fn snap_workplane_coordinates(
-    coordinates_m: [f64; 2],
-    interval_m: f64,
-) -> Option<[f64; 2]> {
+pub fn snap_workplane_coordinates(coordinates_m: [f64; 2], interval_m: f64) -> Option<[f64; 2]> {
     if !interval_m.is_finite()
         || interval_m <= 0.0
         || coordinates_m.iter().any(|value| !value.is_finite())
