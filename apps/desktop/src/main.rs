@@ -143,6 +143,7 @@ enum SketchViewportTool {
     Point,
     Line,
     Circle,
+    Arc,
 }
 
 struct MechaLabApp {
@@ -203,6 +204,7 @@ struct MechaLabApp {
     sketch_construction: bool,
     sketch_viewport_tool: SketchViewportTool,
     sketch_pending_viewport_point_m: Option<[f64; 2]>,
+    sketch_pending_arc_start_m: Option<[f64; 2]>,
     pending_sketch_solve_preview: Option<SketchSolvePreview>,
     show_assembly_workbench: bool,
     assembly_component_id: Option<Uuid>,
@@ -290,6 +292,7 @@ impl Default for MechaLabApp {
             sketch_construction: false,
             sketch_viewport_tool: SketchViewportTool::Select,
             sketch_pending_viewport_point_m: None,
+            sketch_pending_arc_start_m: None,
             pending_sketch_solve_preview: None,
             show_assembly_workbench: false,
             assembly_component_id: None,
@@ -2239,6 +2242,48 @@ impl MechaLabApp {
                     return;
                 }
             }
+            SketchViewportTool::Arc => {
+                if let Some(center_m) = self.sketch_pending_viewport_point_m {
+                    if let Some(start_m) = self.sketch_pending_arc_start_m.take() {
+                        let radius_m = (start_m[0] - center_m[0]).hypot(start_m[1] - center_m[1]);
+                        let end_radius_m =
+                            (coordinates_m[0] - center_m[0]).hypot(coordinates_m[1] - center_m[1]);
+                        if radius_m <= 1.0e-12 || end_radius_m <= 1.0e-12 {
+                            self.sketch_pending_viewport_point_m = None;
+                            self.status = "Arc start and end must be away from the center.".to_owned();
+                            return;
+                        }
+                        let start_angle_rad = (start_m[1] - center_m[1])
+                            .atan2(start_m[0] - center_m[0]);
+                        let end_angle_rad = (coordinates_m[1] - center_m[1])
+                            .atan2(coordinates_m[0] - center_m[0]);
+                        let sweep_angle_rad =
+                            (end_angle_rad - start_angle_rad).rem_euclid(std::f64::consts::TAU);
+                        if sweep_angle_rad <= 1.0e-12 {
+                            self.sketch_pending_viewport_point_m = None;
+                            self.status = "Arc sweep must be greater than zero.".to_owned();
+                            return;
+                        }
+                        let mut entity = SketchEntity::new(SketchGeometry::Arc {
+                            center_m,
+                            radius_m,
+                            start_angle_rad,
+                            sweep_angle_rad,
+                        });
+                        entity.construction = self.sketch_construction;
+                        self.sketch_pending_viewport_point_m = None;
+                        Some(entity)
+                    } else {
+                        self.sketch_pending_arc_start_m = Some(coordinates_m);
+                        self.status = "Arc start set. Click the arc end point.".to_owned();
+                        return;
+                    }
+                } else {
+                    self.sketch_pending_viewport_point_m = Some(coordinates_m);
+                    self.status = "Arc center set. Click the arc start point.".to_owned();
+                    return;
+                }
+            }
         };
 
         if let Some(entity) = command {
@@ -2441,6 +2486,7 @@ impl MechaLabApp {
                         SketchViewportTool::Point => "Point",
                         SketchViewportTool::Line => "Line",
                         SketchViewportTool::Circle => "Circle",
+                        SketchViewportTool::Arc => "Arc",
                     };
                     let tool_changed = egui::ComboBox::from_label("Viewport tool")
                         .selected_text(selected_tool)
@@ -2465,24 +2511,40 @@ impl MechaLabApp {
                                 SketchViewportTool::Circle,
                                 "Circle · center then radius",
                             );
+                            ui.selectable_value(
+                                &mut self.sketch_viewport_tool,
+                                SketchViewportTool::Arc,
+                                "Arc · center, start, end",
+                            );
                         })
                         .response
                         .changed();
                     if tool_changed {
                         self.sketch_pending_viewport_point_m = None;
+                        self.sketch_pending_arc_start_m = None;
                     }
                     if self.sketch_viewport_tool != SketchViewportTool::Select {
                         ui.weak("Click the viewport to place geometry on the active sketch workplane. Physical snapping follows the viewport Snap setting.");
                     }
                     if let Some(point) = self.sketch_pending_viewport_point_m {
                         ui.label(format!(
-                            "First point: ({:.3}, {:.3}) mm",
+                            "Pending point: ({:.3}, {:.3}) mm",
                             point[0] * 1_000.0,
                             point[1] * 1_000.0
                         ));
-                        if ui.small_button("Cancel pending placement").clicked() {
-                            self.sketch_pending_viewport_point_m = None;
-                        }
+                    }
+                    if let Some(point) = self.sketch_pending_arc_start_m {
+                        ui.label(format!(
+                            "Arc start: ({:.3}, {:.3}) mm",
+                            point[0] * 1_000.0,
+                            point[1] * 1_000.0
+                        ));
+                    }
+                    if self.sketch_pending_viewport_point_m.is_some()
+                        && ui.small_button("Cancel pending placement").clicked()
+                    {
+                        self.sketch_pending_viewport_point_m = None;
+                        self.sketch_pending_arc_start_m = None;
                     }
                     ui.checkbox(&mut self.sketch_construction, "Construction geometry");
                     ui.collapsing("Point", |ui| {
