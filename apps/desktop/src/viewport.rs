@@ -933,6 +933,8 @@ pub struct ViewportScratch {
     cpu_pick_targets: Vec<CpuPickTarget>,
     snap_targets: Vec<CpuRenderTarget>,
     snap_edges: Vec<SnapEdge>,
+    /// One-frame primary-click position projected onto the active workplane.
+    pub pointer_workplane_click: Option<[f64; 2]>,
     visible_asset_ids: Vec<Uuid>,
     world_transform_cache: ComponentWorldTransformCache,
     transform_path: Vec<Uuid>,
@@ -1022,6 +1024,7 @@ impl ViewportScratch {
         self.cpu_pick_targets.clear();
         self.snap_targets.clear();
         self.snap_edges.clear();
+        self.pointer_workplane_click = None;
         self.visible_asset_ids.clear();
         self.world_transform_cache.clear();
         self.transform_path.clear();
@@ -1608,6 +1611,19 @@ fn draw_internal(
     if focus_workplane_requested {
         camera.pan = camera_pan_to_center_world_point(workplane.origin, center, scale, basis);
         screen_center = rect.center() + Vec2::new(camera.pan[0], camera.pan[1]);
+    }
+
+    if response.clicked_by(PointerButton::Primary)
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        scratch.pointer_workplane_click = camera_ray_workplane_coordinates(
+            pointer,
+            center,
+            scale,
+            screen_center,
+            basis,
+            workplane,
+        );
     }
 
     if let Some(pointer) = response.hover_pos() {
