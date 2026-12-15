@@ -8,6 +8,7 @@ pub mod geometry_query;
 pub mod geometry_snap;
 pub mod kinematics;
 pub mod reconcile;
+pub mod sketch;
 pub mod workplane;
 
 pub use geometry_query::{
@@ -32,6 +33,11 @@ pub use reconcile::{
     ReconciliationPreview, ReconciliationTarget, ReconciliationTolerance, UnresolvedReason,
     apply_reconciliation_preview, apply_reconciliation_preview_with_lineage,
     build_import_detachment_preview, build_reconciliation_preview,
+};
+pub use sketch::{
+    SketchBounds, SketchConstraintResidual, SketchQueryError, SketchQueryTolerance,
+    SketchResidualUnit, evaluate_sketch_constraint, resolve_sketch_point_reference,
+    sketch_entity_bounds,
 };
 pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordinates};
 
