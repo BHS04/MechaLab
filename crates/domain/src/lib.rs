@@ -577,6 +577,8 @@ pub enum SketchConstraintKind {
     },
     Fixed {
         entity_id: Uuid,
+        /// Geometry snapshot captured when the fixed relation is created.
+        reference_geometry: SketchGeometry,
     },
 }
 
