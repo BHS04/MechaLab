@@ -12,7 +12,13 @@ use uuid::Uuid;
 /// Numerical and convergence settings for a sketch solve.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SketchSolveSettings {
+    /// Maximum accepted solver iterations.
     pub max_iterations: usize,
+    /// Upper bound on scalar geometry parameters in the dense system.
+    pub maximum_parameters: usize,
+    /// Upper bound on scalar residual equations in the dense system.
+    pub maximum_equations: usize,
+    /// Initial Levenberg–Marquardt damping parameter.
     pub initial_damping: f64,
     pub maximum_damping: f64,
     pub finite_difference_step: f64,
@@ -30,6 +36,8 @@ impl Default for SketchSolveSettings {
     fn default() -> Self {
         Self {
             max_iterations: 60,
+            maximum_parameters: 1024,
+            maximum_equations: 4096,
             initial_damping: 1.0e-3,
             maximum_damping: 1.0e12,
             finite_difference_step: 1.0e-6,
@@ -50,7 +58,7 @@ impl Default for SketchSolveSettings {
 pub enum SketchSolveStatus {
     SolvedFullyConstrained,
     SolvedUnderconstrained,
-    Inconsistent,
+    Stagnated,
     IterationLimit,
     NoConstraints,
 }
@@ -93,6 +101,13 @@ pub enum SketchSolveError {
     Query(#[from] SketchQueryError),
     #[error("sketch constraint system changed its equation count during evaluation")]
     UnstableEquationCount,
+    #[error("sketch solve resource limit exceeded: {parameters} parameters and {equations} equations (limits {maximum_parameters} and {maximum_equations})")]
+    ResourceLimitExceeded {
+        parameters: usize,
+        equations: usize,
+        maximum_parameters: usize,
+        maximum_equations: usize,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -126,6 +141,17 @@ pub fn solve_sketch(
     if parameters.iter().any(|value| !value.is_finite()) {
         return Err(SketchSolveError::NonFiniteParameters);
     }
+    let estimated_equations = estimate_equation_count(sketch);
+    if parameters.len() > settings.maximum_parameters
+        || estimated_equations > settings.maximum_equations
+    {
+        return Err(SketchSolveError::ResourceLimitExceeded {
+            parameters: parameters.len(),
+            equations: estimated_equations,
+            maximum_parameters: settings.maximum_parameters,
+            maximum_equations: settings.maximum_equations,
+        });
+    }
 
     if sketch.constraints.is_empty() {
         return Ok(SketchSolveResult {
@@ -148,6 +174,14 @@ pub fn solve_sketch(
     let equation_count = residuals.len();
     if equation_count == 0 {
         return Err(SketchSolveError::UnstableEquationCount);
+    }
+    if equation_count > settings.maximum_equations {
+        return Err(SketchSolveError::ResourceLimitExceeded {
+            parameters: parameters.len(),
+            equations: equation_count,
+            maximum_parameters: settings.maximum_parameters,
+            maximum_equations: settings.maximum_equations,
+        });
     }
     let mut scaled = scale_residuals(&residuals, settings);
     let mut objective = squared_norm(&scaled);
@@ -176,7 +210,7 @@ pub fn solve_sketch(
         let Some(step) = solve_linear_system(damped, rhs) else {
             damping *= 10.0;
             if damping > settings.maximum_damping {
-                terminal_status = Some(SketchSolveStatus::Inconsistent);
+                terminal_status = Some(SketchSolveStatus::Stagnated);
                 break;
             }
             continue;
@@ -279,6 +313,8 @@ pub fn solve_sketch(
 
 fn validate_settings(settings: SketchSolveSettings) -> Result<(), SketchSolveError> {
     if settings.max_iterations == 0
+        || settings.maximum_parameters == 0
+        || settings.maximum_equations == 0
         || !settings.initial_damping.is_finite()
         || settings.initial_damping <= 0.0
         || !settings.maximum_damping.is_finite()
@@ -305,6 +341,25 @@ fn validate_settings(settings: SketchSolveSettings) -> Result<(), SketchSolveErr
         return Err(SketchSolveError::InvalidSettings);
     }
     Ok(())
+}
+
+fn estimate_equation_count(sketch: &Sketch) -> usize {
+    sketch.constraints.iter().fold(0usize, |total, constraint| {
+        let count = match &constraint.definition {
+            SketchConstraintKind::Coincident { .. } => 2,
+            SketchConstraintKind::Fixed {
+                reference_geometry,
+                ..
+            } => match reference_geometry {
+                SketchGeometry::Point { .. } => 2,
+                SketchGeometry::LineSegment { .. } => 4,
+                SketchGeometry::Circle { .. } => 3,
+                SketchGeometry::Arc { .. } => 5,
+            },
+            _ => 1,
+        };
+        total.saturating_add(count)
+    })
 }
 
 fn encode_parameters(sketch: &Sketch) -> (Vec<f64>, Vec<ParameterBlock>) {
@@ -887,6 +942,29 @@ mod tests {
         assert_eq!(result.iterations, 0);
         assert_eq!(result.equation_count, 0);
         assert_eq!(result.remaining_degrees_of_freedom, 0);
+    }
+
+    #[test]
+    fn dense_solver_rejects_sketches_above_configured_resource_limits() {
+        let mut sketch = Sketch::new("Large sketch", None);
+        sketch.entities.push(SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.0, 0.0],
+        }));
+        let result = solve_sketch(
+            &sketch,
+            SketchSolveSettings {
+                maximum_parameters: 1,
+                ..SketchSolveSettings::default()
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(SketchSolveError::ResourceLimitExceeded {
+                parameters: 2,
+                maximum_parameters: 1,
+                ..
+            })
+        ));
     }
 
     #[test]
