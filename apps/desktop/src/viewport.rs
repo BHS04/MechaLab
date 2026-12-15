@@ -1682,7 +1682,7 @@ fn draw_internal(
             basis,
             workplane,
         );
-        let coordinate_text = match coordinates {
+        let mut coordinate_text = match coordinates {
             Some([u, v]) if camera.snap_enabled => {
                 let interval_m = camera.snap_interval_mm / 1_000.0;
                 snap_workplane_coordinates([u, v], interval_m)
@@ -1728,6 +1728,70 @@ fn draw_internal(
             Some([u, v]) => format!("U {:.3} mm   V {:.3} mm", u * 1_000.0, v * 1_000.0),
             None => "Workplane: parallel view".to_owned(),
         };
+        if camera.snap_enabled
+            && let Some((ray_origin, ray_direction)) =
+                camera_pick_ray(pointer, center, scale, screen_center, basis)
+        {
+            let pointer_camera = [
+                center[0] + f64::from(pointer.x - screen_center.x) / f64::from(scale),
+                center[1] - f64::from(pointer.y - screen_center.y) / f64::from(scale),
+            ];
+            let mut best_candidate = None;
+            for target in &scratch.snap_targets {
+                let broadphase_radius = 10.0 / f64::from(scale);
+                if pointer_camera[0] < target.camera_bounds.min[0] - broadphase_radius
+                    || pointer_camera[0] > target.camera_bounds.max[0] + broadphase_radius
+                    || pointer_camera[1] < target.camera_bounds.min[1] - broadphase_radius
+                    || pointer_camera[1] > target.camera_bounds.max[1] + broadphase_radius
+                {
+                    continue;
+                }
+                let Some(component) = project.components.get(target.component_index) else {
+                    continue;
+                };
+                let Some(mesh) = mesh_cache.get(&target.asset_id) else {
+                    continue;
+                };
+                query_mesh_geometry_snap(
+                    mesh,
+                    target.world_transform,
+                    component.id,
+                    ray_origin,
+                    ray_direction,
+                    scale,
+                    10.0,
+                    &mut best_candidate,
+                );
+            }
+            if let Some(candidate) = best_candidate {
+                let camera_point = project_camera_point(candidate.world_point, basis);
+                let candidate_screen = egui::pos2(
+                    screen_center.x + (camera_point[0] - center[0]) as f32 * scale,
+                    screen_center.y - (camera_point[1] - center[1]) as f32 * scale,
+                );
+                let snap_color = Color32::from_rgb(80, 220, 255);
+                painter.circle_stroke(candidate_screen, 8.0, Stroke::new(2.0, snap_color));
+                painter.line_segment(
+                    [
+                        candidate_screen + Vec2::new(-12.0, 0.0),
+                        candidate_screen + Vec2::new(12.0, 0.0),
+                    ],
+                    Stroke::new(1.5, snap_color),
+                );
+                painter.line_segment(
+                    [
+                        candidate_screen + Vec2::new(0.0, -12.0),
+                        candidate_screen + Vec2::new(0.0, 12.0),
+                    ],
+                    Stroke::new(1.5, snap_color),
+                );
+                coordinate_text.push_str(&format!(
+                    "   {} · {:.1} px",
+                    candidate.kind.label(),
+                    candidate.distance_pixels
+                ));
+            }
+        }
         painter.text(
             rect.left_bottom() + Vec2::new(12.0, -12.0),
             Align2::LEFT_BOTTOM,
