@@ -6,11 +6,11 @@ use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
     MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
-    ReconciliationTolerance, SketchSolvePreview, SketchSolveSettings,
-    analyze_project_mobility, apply_mating_frame_correction,
-    apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
-    build_import_detachment_preview, build_reconciliation_preview, preview_mating_frame_correction,
-    preview_session_sketch_solve, snap_workplane_coordinates, validate_project_mating_frames,
+    ReconciliationTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,
+    apply_mating_frame_correction, apply_reconciliation_preview_with_lineage,
+    apply_session_sketch_solve, build_import_detachment_preview, build_reconciliation_preview,
+    preview_mating_frame_correction, preview_session_sketch_solve, snap_workplane_coordinates,
+    validate_project_mating_frames,
 };
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, ImportEntityKind, ImportIdentityStability, JointType,
@@ -2207,16 +2207,14 @@ impl MechaLabApp {
             }
             SketchViewportTool::Circle => {
                 if let Some(center_m) = self.sketch_pending_viewport_point_m.take() {
-                    let radius_m = (coordinates_m[0] - center_m[0])
-                        .hypot(coordinates_m[1] - center_m[1]);
+                    let radius_m =
+                        (coordinates_m[0] - center_m[0]).hypot(coordinates_m[1] - center_m[1]);
                     if radius_m <= 1.0e-12 {
                         self.status = "Circle radius must be greater than zero.".to_owned();
                         return;
                     }
-                    let mut entity = SketchEntity::new(SketchGeometry::Circle {
-                        center_m,
-                        radius_m,
-                    });
+                    let mut entity =
+                        SketchEntity::new(SketchGeometry::Circle { center_m, radius_m });
                     entity.construction = self.sketch_construction;
                     Some(entity)
                 } else {
@@ -2798,7 +2796,8 @@ impl MechaLabApp {
                 match apply_session_sketch_solve(&mut self.session, preview) {
                     Ok(receipt) => {
                         self.pending_sketch_solve_preview = None;
-                        self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+                        self.status =
+                            format!("{} (revision {}).", receipt.command, receipt.revision);
                     }
                     Err(error) => {
                         self.status = format!("Could not accept solve preview: {error}");
