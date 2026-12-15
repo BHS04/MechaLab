@@ -113,7 +113,7 @@ Required release gates include:
 - Physical U/V coordinate snapping is part of the same application service. It rounds to a caller-supplied interval in metres, is independent of zoom, and rejects invalid or overflowing inputs; the viewport consumes this shared function rather than maintaining a duplicate.
 - The desktop viewport now uses the shared application workplane frame for ground/reference-plane construction and cursor ray-to-workplane coordinate projection.
 - Unit tests cover frame normalization, degenerate input, local/world round trips, forward-ray intersection, parallel/behind-ray rejection, and physical-coordinate snapping including negative values and overflow guards.
-- **Not yet complete:** this is geometric infrastructure, not a parametric sketch document model or constraint solver. No persistent sketch entities, dimensions, or placement commands have been introduced yet.
+- The shared workplane utilities now support the persistent sketch model and solver described below.
 
 
 ### Persistent sketch model and analytic query foundation
@@ -124,4 +124,6 @@ Required release gates include:
 - Project validation checks workplane references, globally unique sketch/entity/constraint IDs, finite/bounded geometry, non-degenerate lines, valid radii/arcs, type-correct constraint references, finite dimensions, and per-project/per-sketch record limits.
 - Added revision-checked `AddSketch`, `UpdateSketch`, and `RemoveSketch` document commands. Their complete records participate in atomic candidate validation, affected-ID reporting, and undo/redo.
 - Added renderer-independent analytic queries for entity anchors, exact bounds of lines/circles/arcs, and scalar constraint residuals with explicit metres/radians/dimensionless units and caller-defined tolerances. A fixed constraint captures its reference geometry rather than acting as an ungrounded boolean.
-- **Not yet complete:** the residual API reports current constraint error but does not solve or move geometry. There is no sketch editor UI, parameter/DOF solver, constraint redundancy analysis, DXF profile import/export, or feature-history/recompute graph yet. Those remain separate engineering workstreams.
+- Added a bounded CPU nonlinear solver using damped Gauss–Newton/Levenberg–Marquardt, central finite-difference Jacobians, and a pivoted dense linear solve. It returns a proposed sketch only; it never mutates the document. Reports per-equation residuals, units, satisfied state, Jacobian-rank/DOF estimates, dependent-equation count, iteration count, and explicit solved-underconstrained / solved-fully-constrained / stagnated / iteration-limit / no-constraints status.
+- Dense solve resources are explicitly bounded (default 128 geometry parameters, 512 scalar equations, 40 iterations; hard upper limits are enforced). This is intended for small-to-medium planar sketches. Large sketches need sparse Jacobian assembly/solving; numerical-rank estimates depend on tolerances and are not a proof of global constraint uniqueness.
+- **Not yet complete:** no interactive sketch editor UI, sparse industrial-scale solver, branch/solution management, robust redundant-constraint classification, DXF profile import/export, or feature-history/recompute graph yet.
