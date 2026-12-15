@@ -1708,17 +1708,11 @@ fn draw_internal(
                         let snapped_world = workplane.point(snap_u, snap_v);
                         let snapped_camera = project_camera_point(snapped_world, basis);
                         let snapped_screen = egui::pos2(
-                            screen_center.x
-                                + (snapped_camera[0] - center[0]) as f32 * scale,
-                            screen_center.y
-                                - (snapped_camera[1] - center[1]) as f32 * scale,
+                            screen_center.x + (snapped_camera[0] - center[0]) as f32 * scale,
+                            screen_center.y - (snapped_camera[1] - center[1]) as f32 * scale,
                         );
                         let snap_color = Color32::from_rgb(255, 190, 64);
-                        painter.circle_stroke(
-                            snapped_screen,
-                            7.0,
-                            Stroke::new(1.5, snap_color),
-                        );
+                        painter.circle_stroke(snapped_screen, 7.0, Stroke::new(1.5, snap_color));
                         painter.line_segment(
                             [
                                 snapped_screen + Vec2::new(-10.0, 0.0),
@@ -1789,18 +1783,21 @@ fn draw_internal(
                     let b = scratch.snap_edges[second];
                     let direction_a = sub(a.end, a.start);
                     let direction_b = sub(b.end, b.start);
-                    let cross_length = dot(cross(direction_a, direction_b), cross(direction_a, direction_b)).sqrt();
-                    let direction_scale = dot(direction_a, direction_a).sqrt()
-                        * dot(direction_b, direction_b).sqrt();
+                    let cross_length = dot(
+                        cross(direction_a, direction_b),
+                        cross(direction_a, direction_b),
+                    )
+                    .sqrt();
+                    let direction_scale =
+                        dot(direction_a, direction_a).sqrt() * dot(direction_b, direction_b).sqrt();
                     if direction_scale <= f64::MIN_POSITIVE
                         || cross_length <= direction_scale * 1.0e-8
                     {
                         // Coincident/parallel triangulation edges are not intersections.
                         continue;
                     }
-                    let (point_a, point_b) = closest_points_between_segments(
-                        a.start, a.end, b.start, b.end,
-                    );
+                    let (point_a, point_b) =
+                        closest_points_between_segments(a.start, a.end, b.start, b.end);
                     let separation = dot(sub(point_a, point_b), sub(point_a, point_b)).sqrt();
                     let endpoint_tolerance = 1.0e-9;
                     let near_endpoint = [
@@ -2835,11 +2832,7 @@ fn ray_aabb_intersects_expanded(
     far_depth >= 0.0
 }
 
-fn point_to_ray_distance(
-    point: [f64; 3],
-    ray_origin: [f64; 3],
-    ray_direction: [f64; 3],
-) -> f64 {
+fn point_to_ray_distance(point: [f64; 3], ray_origin: [f64; 3], ray_direction: [f64; 3]) -> f64 {
     let offset = sub(point, ray_origin);
     let depth = dot(offset, ray_direction);
     let closest = add(ray_origin, scale(ray_direction, depth));
@@ -2863,7 +2856,10 @@ fn closest_point_on_segment_to_ray(
         0.0
     };
     let point = add(start, scale(edge, t));
-    (point, point_to_ray_distance(point, ray_origin, ray_direction))
+    (
+        point,
+        point_to_ray_distance(point, ray_origin, ray_direction),
+    )
 }
 
 fn update_geometry_snap_candidate(
@@ -3034,7 +3030,11 @@ fn query_mesh_geometry_snap(
                     max_distance_pixels,
                 );
             }
-            for (start, end) in [(world[0], world[1]), (world[1], world[2]), (world[2], world[0])] {
+            for (start, end) in [
+                (world[0], world[1]),
+                (world[1], world[2]),
+                (world[2], world[0]),
+            ] {
                 let (point, distance) = closest_point_on_segment_to_ray(
                     start,
                     end,
@@ -3088,10 +3088,7 @@ fn query_mesh_geometry_snap(
     }
 }
 
-fn snap_workplane_coordinates(
-    coordinates_m: [f64; 2],
-    interval_m: f64,
-) -> Option<[f64; 2]> {
+fn snap_workplane_coordinates(coordinates_m: [f64; 2], interval_m: f64) -> Option<[f64; 2]> {
     if !interval_m.is_finite()
         || interval_m <= 0.0
         || coordinates_m.iter().any(|value| !value.is_finite())
@@ -3099,7 +3096,10 @@ fn snap_workplane_coordinates(
         return None;
     }
     let snapped = coordinates_m.map(|value| (value / interval_m).round() * interval_m);
-    snapped.iter().all(|value| value.is_finite()).then_some(snapped)
+    snapped
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(snapped)
 }
 
 fn camera_pan_to_center_world_point(
@@ -5469,13 +5469,11 @@ mod tests {
     fn geometry_snap_measures_vertex_and_edge_distance_in_screen_plane() {
         let origin = [0.0, 0.0, 0.0];
         let direction = [0.0, 0.0, 1.0];
-        assert!((point_to_ray_distance([0.003, 0.004, 5.0], origin, direction) - 0.005).abs() < 1.0e-12);
-        let (point, distance) = closest_point_on_segment_to_ray(
-            [-1.0, 0.02, 4.0],
-            [1.0, 0.02, 4.0],
-            origin,
-            direction,
+        assert!(
+            (point_to_ray_distance([0.003, 0.004, 5.0], origin, direction) - 0.005).abs() < 1.0e-12
         );
+        let (point, distance) =
+            closest_point_on_segment_to_ray([-1.0, 0.02, 4.0], [1.0, 0.02, 4.0], origin, direction);
         assert!(point[0].abs() < 1.0e-12);
         assert!((point[1] - 0.02).abs() < 1.0e-12);
         assert!((point[2] - 4.0).abs() < 1.0e-12);
@@ -5524,7 +5522,10 @@ mod tests {
             SnapFeatureKind::Vertex,
             10.0,
         );
-        assert_eq!(best.map(|candidate| candidate.kind), Some(SnapFeatureKind::Vertex));
+        assert_eq!(
+            best.map(|candidate| candidate.kind),
+            Some(SnapFeatureKind::Vertex)
+        );
         update_geometry_snap_candidate(
             &mut best,
             component_id,
@@ -5534,7 +5535,10 @@ mod tests {
             SnapFeatureKind::EdgeMidpoint,
             10.0,
         );
-        assert_eq!(best.map(|candidate| candidate.kind), Some(SnapFeatureKind::EdgeMidpoint));
+        assert_eq!(
+            best.map(|candidate| candidate.kind),
+            Some(SnapFeatureKind::EdgeMidpoint)
+        );
         update_geometry_snap_candidate(
             &mut best,
             component_id,
