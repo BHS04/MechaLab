@@ -5,7 +5,7 @@ use std::{
 };
 
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
-use mecha_application::WorkplaneFrame;
+use mecha_application::{WorkplaneFrame, snap_workplane_coordinates};
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Transform,
 };
@@ -3045,20 +3045,6 @@ fn query_mesh_geometry_snap(
             );
         }
     }
-}
-
-fn snap_workplane_coordinates(coordinates_m: [f64; 2], interval_m: f64) -> Option<[f64; 2]> {
-    if !interval_m.is_finite()
-        || interval_m <= 0.0
-        || coordinates_m.iter().any(|value| !value.is_finite())
-    {
-        return None;
-    }
-    let snapped = coordinates_m.map(|value| (value / interval_m).round() * interval_m);
-    snapped
-        .iter()
-        .all(|value| value.is_finite())
-        .then_some(snapped)
 }
 
 fn camera_pan_to_center_world_point(
