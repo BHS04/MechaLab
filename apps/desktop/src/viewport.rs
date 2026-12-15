@@ -5391,6 +5391,16 @@ mod tests {
             &mut best,
             component_id,
             [0.0, 0.0, 0.0],
+            0.003,
+            1_000.0,
+            SnapFeatureKind::EdgeMidpoint,
+            10.0,
+        );
+        assert_eq!(best.map(|candidate| candidate.kind), Some(SnapFeatureKind::EdgeMidpoint));
+        update_geometry_snap_candidate(
+            &mut best,
+            component_id,
+            [0.0, 0.0, 0.0],
             0.006,
             1_000.0,
             SnapFeatureKind::FaceCenter,
