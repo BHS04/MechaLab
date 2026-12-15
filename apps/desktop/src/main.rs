@@ -10,7 +10,7 @@ use mecha_application::{
     analyze_project_mobility, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
     build_import_detachment_preview, build_reconciliation_preview, preview_mating_frame_correction,
-    preview_session_sketch_solve, validate_project_mating_frames,
+    preview_session_sketch_solve, snap_workplane_coordinates, validate_project_mating_frames,
 };
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, ImportEntityKind, ImportIdentityStability, JointType,
@@ -136,6 +136,15 @@ struct PendingReconciliationReview {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum SketchViewportTool {
+    #[default]
+    Select,
+    Point,
+    Line,
+    Circle,
+}
+
 struct MechaLabApp {
     session: DocumentSession,
     project_name_input: String,
@@ -186,6 +195,8 @@ struct MechaLabApp {
     sketch_arc_start_deg: f64,
     sketch_arc_sweep_deg: f64,
     sketch_construction: bool,
+    sketch_viewport_tool: SketchViewportTool,
+    sketch_pending_viewport_point_m: Option<[f64; 2]>,
     pending_sketch_solve_preview: Option<SketchSolvePreview>,
     show_assembly_workbench: bool,
     assembly_component_id: Option<Uuid>,
@@ -265,6 +276,8 @@ impl Default for MechaLabApp {
             sketch_arc_start_deg: 0.0,
             sketch_arc_sweep_deg: 90.0,
             sketch_construction: false,
+            sketch_viewport_tool: SketchViewportTool::Select,
+            sketch_pending_viewport_point_m: None,
             pending_sketch_solve_preview: None,
             show_assembly_workbench: false,
             assembly_component_id: None,
@@ -2148,6 +2161,98 @@ impl MechaLabApp {
         }
     }
 
+    fn handle_sketch_viewport_click(&mut self, raw_coordinates_m: [f64; 2]) {
+        let Some(sketch_id) = self.sketch_selected_id else {
+            self.status = "Create or select a sketch before drawing in the viewport.".to_owned();
+            return;
+        };
+        let coordinates_m = if self.viewport_camera.snap_enabled {
+            let interval_m = self.viewport_camera.snap_interval_mm / 1_000.0;
+            snap_workplane_coordinates(raw_coordinates_m, interval_m).unwrap_or(raw_coordinates_m)
+        } else {
+            raw_coordinates_m
+        };
+        let command = match self.sketch_viewport_tool {
+            SketchViewportTool::Select => return,
+            SketchViewportTool::Point => {
+                let mut entity = SketchEntity::new(SketchGeometry::Point {
+                    position_m: coordinates_m,
+                });
+                entity.construction = self.sketch_construction;
+                Some(entity)
+            }
+            SketchViewportTool::Line => {
+                if let Some(start_m) = self.sketch_pending_viewport_point_m.take() {
+                    if (coordinates_m[0] - start_m[0]).hypot(coordinates_m[1] - start_m[1])
+                        <= 1.0e-12
+                    {
+                        self.status = "Line endpoints must be distinct.".to_owned();
+                        return;
+                    }
+                    let mut entity = SketchEntity::new(SketchGeometry::LineSegment {
+                        start_m,
+                        end_m: coordinates_m,
+                    });
+                    entity.construction = self.sketch_construction;
+                    Some(entity)
+                } else {
+                    self.sketch_pending_viewport_point_m = Some(coordinates_m);
+                    self.status = format!(
+                        "Line start set at ({:.3}, {:.3}) mm. Click the end point.",
+                        coordinates_m[0] * 1_000.0,
+                        coordinates_m[1] * 1_000.0
+                    );
+                    return;
+                }
+            }
+            SketchViewportTool::Circle => {
+                if let Some(center_m) = self.sketch_pending_viewport_point_m.take() {
+                    let radius_m = (coordinates_m[0] - center_m[0])
+                        .hypot(coordinates_m[1] - center_m[1]);
+                    if radius_m <= 1.0e-12 {
+                        self.status = "Circle radius must be greater than zero.".to_owned();
+                        return;
+                    }
+                    let mut entity = SketchEntity::new(SketchGeometry::Circle {
+                        center_m,
+                        radius_m,
+                    });
+                    entity.construction = self.sketch_construction;
+                    Some(entity)
+                } else {
+                    self.sketch_pending_viewport_point_m = Some(coordinates_m);
+                    self.status = format!(
+                        "Circle center set at ({:.3}, {:.3}) mm. Click a point on the circumference.",
+                        coordinates_m[0] * 1_000.0,
+                        coordinates_m[1] * 1_000.0
+                    );
+                    return;
+                }
+            }
+        };
+
+        if let Some(entity) = command {
+            let entity_id = entity.id;
+            match self.session.execute(
+                DocumentCommand::AddSketchEntity {
+                    sketch_id,
+                    entity: Box::new(entity),
+                    index: None,
+                },
+                self.session.revision(),
+            ) {
+                Ok(receipt) => {
+                    self.sketch_selected_entity_id = Some(entity_id);
+                    self.pending_sketch_solve_preview = None;
+                    self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+                }
+                Err(error) => {
+                    self.status = format!("Could not create viewport sketch geometry: {error}");
+                }
+            }
+        }
+    }
+
     fn draw_sketch_workbench(&mut self, ctx: &egui::Context) {
         if !self.show_sketch_workbench {
             return;
@@ -2314,6 +2419,54 @@ impl MechaLabApp {
 
                     ui.separator();
                     ui.heading("Create geometry");
+                    let selected_tool = match self.sketch_viewport_tool {
+                        SketchViewportTool::Select => "Select",
+                        SketchViewportTool::Point => "Point",
+                        SketchViewportTool::Line => "Line",
+                        SketchViewportTool::Circle => "Circle",
+                    };
+                    let tool_changed = egui::ComboBox::from_label("Viewport tool")
+                        .selected_text(selected_tool)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.sketch_viewport_tool,
+                                SketchViewportTool::Select,
+                                "Select / navigate",
+                            );
+                            ui.selectable_value(
+                                &mut self.sketch_viewport_tool,
+                                SketchViewportTool::Point,
+                                "Point · one click",
+                            );
+                            ui.selectable_value(
+                                &mut self.sketch_viewport_tool,
+                                SketchViewportTool::Line,
+                                "Line · two clicks",
+                            );
+                            ui.selectable_value(
+                                &mut self.sketch_viewport_tool,
+                                SketchViewportTool::Circle,
+                                "Circle · center then radius",
+                            );
+                        })
+                        .response
+                        .changed();
+                    if tool_changed {
+                        self.sketch_pending_viewport_point_m = None;
+                    }
+                    if self.sketch_viewport_tool != SketchViewportTool::Select {
+                        ui.weak("Click the viewport to place geometry on the active sketch workplane. Physical snapping follows the viewport Snap setting.");
+                    }
+                    if let Some(point) = self.sketch_pending_viewport_point_m {
+                        ui.label(format!(
+                            "First point: ({:.3}, {:.3}) mm",
+                            point[0] * 1_000.0,
+                            point[1] * 1_000.0
+                        ));
+                        if ui.small_button("Cancel pending placement").clicked() {
+                            self.sketch_pending_viewport_point_m = None;
+                        }
+                    }
                     ui.checkbox(&mut self.sketch_construction, "Construction geometry");
                     ui.collapsing("Point", |ui| {
                         ui.horizontal(|ui| {
@@ -3650,6 +3803,17 @@ impl MechaLabApp {
         }
     }
     fn draw_viewport(&mut self, ui: &mut egui::Ui) {
+        if self.show_sketch_workbench
+            && let Some(sketch_id) = self.sketch_selected_id
+            && let Some(sketch) = self
+                .session
+                .document()
+                .sketches
+                .iter()
+                .find(|sketch| sketch.id == sketch_id)
+        {
+            self.viewport_camera.active_workplane = sketch.reference_frame_id;
+        }
         self.ensure_viewport_meshes();
         if let Some(gpu) = &self.viewport_gpu {
             viewport::draw_gpu_with_scratch(
@@ -3670,6 +3834,13 @@ impl MechaLabApp {
                 &mut self.selected_component,
                 &mut self.viewport_scratch,
             );
+        }
+
+        if self.show_sketch_workbench
+            && self.sketch_viewport_tool != SketchViewportTool::Select
+            && let Some(coordinates_m) = self.viewport_scratch.pointer_workplane_click.take()
+        {
+            self.handle_sketch_viewport_click(coordinates_m);
         }
 
         self.viewport_frame_index = self.viewport_frame_index.wrapping_add(1);
