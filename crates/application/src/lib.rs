@@ -33,7 +33,7 @@ pub use reconcile::{
     apply_reconciliation_preview, apply_reconciliation_preview_with_lineage,
     build_import_detachment_preview, build_reconciliation_preview,
 };
-pub use workplane::{WorkplaneFrame, WorkplaneIntersection};
+pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordinates};
 
 use mecha_domain::{
     AssemblyBody, AssemblyJoint, Component, GeometryAsset, ImportEntityKind, ImportLineage,
