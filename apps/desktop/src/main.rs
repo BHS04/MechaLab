@@ -181,6 +181,10 @@ struct MechaLabApp {
     sketch_line_end_mm: [f64; 2],
     sketch_circle_center_mm: [f64; 2],
     sketch_circle_radius_mm: f64,
+    sketch_arc_center_mm: [f64; 2],
+    sketch_arc_radius_mm: f64,
+    sketch_arc_start_deg: f64,
+    sketch_arc_sweep_deg: f64,
     sketch_construction: bool,
     pending_sketch_solve_preview: Option<SketchSolvePreview>,
     show_assembly_workbench: bool,
@@ -256,6 +260,10 @@ impl Default for MechaLabApp {
             sketch_line_end_mm: [50.0, 0.0],
             sketch_circle_center_mm: [0.0, 0.0],
             sketch_circle_radius_mm: 10.0,
+            sketch_arc_center_mm: [0.0, 0.0],
+            sketch_arc_radius_mm: 10.0,
+            sketch_arc_start_deg: 0.0,
+            sketch_arc_sweep_deg: 90.0,
             sketch_construction: false,
             pending_sketch_solve_preview: None,
             show_assembly_workbench: false,
@@ -2367,6 +2375,36 @@ impl MechaLabApp {
                                         self.sketch_circle_center_mm[1] * 0.001,
                                     ],
                                     radius_m: self.sketch_circle_radius_mm * 0.001,
+                                });
+                                entity.construction = self.sketch_construction;
+                                add_entity = Some((sketch.id, entity));
+                            }
+                        });
+                    });
+                    ui.collapsing("Circular arc", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Center U/V");
+                            ui.add(egui::DragValue::new(&mut self.sketch_arc_center_mm[0]).suffix(" mm"));
+                            ui.add(egui::DragValue::new(&mut self.sketch_arc_center_mm[1]).suffix(" mm"));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Radius");
+                            ui.add(egui::DragValue::new(&mut self.sketch_arc_radius_mm).suffix(" mm"));
+                            ui.label("Start");
+                            ui.add(egui::DragValue::new(&mut self.sketch_arc_start_deg).suffix(" deg"));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Sweep");
+                            ui.add(egui::DragValue::new(&mut self.sketch_arc_sweep_deg).suffix(" deg"));
+                            if ui.button("Add arc").clicked() {
+                                let mut entity = SketchEntity::new(SketchGeometry::Arc {
+                                    center_m: [
+                                        self.sketch_arc_center_mm[0] * 0.001,
+                                        self.sketch_arc_center_mm[1] * 0.001,
+                                    ],
+                                    radius_m: self.sketch_arc_radius_mm * 0.001,
+                                    start_angle_rad: self.sketch_arc_start_deg.to_radians(),
+                                    sweep_angle_rad: self.sketch_arc_sweep_deg.to_radians(),
                                 });
                                 entity.construction = self.sketch_construction;
                                 add_entity = Some((sketch.id, entity));
