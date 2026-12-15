@@ -260,9 +260,7 @@ pub fn evaluate_sketch_constraint(
             distance_m,
         } => {
             if !distance_m.is_finite() {
-                return Err(SketchQueryError::InvalidConstraintParameter(
-                    constraint.id,
-                ));
+                return Err(SketchQueryError::InvalidConstraintParameter(constraint.id));
             }
             let first = resolve_sketch_point_reference(sketch, *first)?;
             let second = resolve_sketch_point_reference(sketch, *second)?;
@@ -277,9 +275,7 @@ pub fn evaluate_sketch_constraint(
             distance_m,
         } => {
             if !distance_m.is_finite() {
-                return Err(SketchQueryError::InvalidConstraintParameter(
-                    constraint.id,
-                ));
+                return Err(SketchQueryError::InvalidConstraintParameter(constraint.id));
             }
             let first = resolve_sketch_point_reference(sketch, *first)?;
             let second = resolve_sketch_point_reference(sketch, *second)?;
@@ -293,9 +289,7 @@ pub fn evaluate_sketch_constraint(
             radius_m,
         } => {
             if !valid_positive_length(*radius_m) {
-                return Err(SketchQueryError::InvalidConstraintParameter(
-                    constraint.id,
-                ));
+                return Err(SketchQueryError::InvalidConstraintParameter(constraint.id));
             }
             let entity = find_entity(sketch, *entity_id)?;
             let current = match &entity.geometry {
@@ -330,9 +324,7 @@ pub fn evaluate_sketch_constraint(
     };
 
     if !value.is_finite() {
-        return Err(SketchQueryError::InvalidConstraintParameter(
-            constraint.id,
-        ));
+        return Err(SketchQueryError::InvalidConstraintParameter(constraint.id));
     }
     let threshold = match unit {
         SketchResidualUnit::Meters => tolerance.length_m,
