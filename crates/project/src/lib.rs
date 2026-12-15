@@ -3828,6 +3828,148 @@ mod tests {
         cleanup_project(&path);
     }
 
+    fn sketch_project_with_reference_frame() -> (ProjectDocument, Uuid) {
+        let mut project = ProjectDocument::new("Sketch validation");
+        let component = Component::placeholder("Grounded part");
+        let component_id = component.id;
+        project.components.push(component);
+        let body = mecha_domain::AssemblyBody::new("Grounded body", component_id, true);
+        let body_id = body.id;
+        project.bodies.push(body);
+        let frame = mecha_domain::ReferenceFrame::new(
+            "Sketch plane",
+            body_id,
+            Transform::identity(),
+        );
+        let frame_id = frame.id;
+        project.reference_frames.push(frame);
+        (project, frame_id)
+    }
+
+    #[test]
+    fn v8_migration_adds_empty_sketches_without_changing_existing_identity() {
+        let mut project = ProjectDocument::new("Legacy schema v8");
+        let project_id = project.project_id;
+        project.schema_version = 8;
+        let mut value = serde_json::to_value(&project).expect("serialize schema-v8 fixture");
+        value["schema_version"] = Value::from(8);
+        value
+            .as_object_mut()
+            .expect("project object")
+            .remove("sketches");
+        let contents = serde_json::to_string(&value).expect("encode schema-v8 manifest");
+
+        let migrated = deserialize_project(&contents).expect("migrate schema v8");
+        assert_eq!(migrated.schema_version, 9);
+        assert_eq!(migrated.project_id, project_id);
+        assert!(migrated.sketches.is_empty());
+    }
+
+    #[test]
+    fn v8_migration_rejects_sketch_data_from_a_future_schema() {
+        let project = ProjectDocument::new("Invalid schema v8");
+        let mut value = serde_json::to_value(&project).expect("serialize fixture");
+        value["schema_version"] = Value::from(8);
+        let contents = serde_json::to_string(&value).expect("encode fixture");
+
+        assert!(matches!(
+            deserialize_project(&contents),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("schema v8 contains an unknown field")
+        ));
+    }
+
+    #[test]
+    fn project_accepts_a_valid_persistent_sketch_and_horizontal_constraint() {
+        let (mut project, frame_id) = sketch_project_with_reference_frame();
+        let mut sketch = mecha_domain::Sketch::new("Base profile", Some(frame_id));
+        let line = mecha_domain::SketchEntity::new(mecha_domain::SketchGeometry::LineSegment {
+            start_m: [0.0, 0.0],
+            end_m: [0.05, 0.0],
+        });
+        let line_id = line.id;
+        sketch.entities.push(line);
+        sketch.constraints.push(mecha_domain::SketchConstraint::new(
+            SketchConstraintKind::Horizontal {
+                entity_id: line_id,
+            },
+        ));
+        project.sketches.push(sketch);
+
+        validate_project(&project).expect("valid persistent sketch");
+    }
+
+    #[test]
+    fn project_rejects_sketches_with_missing_frames_or_invalid_constraint_anchors() {
+        let (mut project, frame_id) = sketch_project_with_reference_frame();
+        let mut sketch = mecha_domain::Sketch::new("Invalid profile", Some(Uuid::new_v4()));
+        let line = mecha_domain::SketchEntity::new(mecha_domain::SketchGeometry::LineSegment {
+            start_m: [0.0, 0.0],
+            end_m: [0.05, 0.0],
+        });
+        let line_id = line.id;
+        sketch.entities.push(line);
+        sketch.constraints.push(mecha_domain::SketchConstraint::new(
+            SketchConstraintKind::Coincident {
+                first: SketchPointReference {
+                    entity_id: line_id,
+                    anchor: SketchPointAnchor::Center,
+                },
+                second: SketchPointReference {
+                    entity_id: line_id,
+                    anchor: SketchPointAnchor::Start,
+                },
+            },
+        ));
+        project.sketches.push(sketch);
+
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("missing workplane frame")
+        ));
+
+        project.sketches[0].reference_frame_id = Some(frame_id);
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("invalid references or parameters")
+        ));
+    }
+
+    #[test]
+    fn project_rejects_degenerate_sketch_geometry_and_duplicate_sketch_ids() {
+        let (mut project, frame_id) = sketch_project_with_reference_frame();
+        let mut sketch = mecha_domain::Sketch::new("Degenerate profile", Some(frame_id));
+        let line = mecha_domain::SketchEntity::new(mecha_domain::SketchGeometry::LineSegment {
+            start_m: [1.0, 1.0],
+            end_m: [1.0, 1.0],
+        });
+        sketch.entities.push(line);
+        project.sketches.push(sketch);
+
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("invalid geometry entity")
+        ));
+
+        project.sketches[0].entities.clear();
+        let sketch_id = project.sketches[0].id;
+        project.sketches[0].entities.push(mecha_domain::SketchEntity {
+            id: sketch_id,
+            construction: false,
+            geometry: mecha_domain::SketchGeometry::Point {
+                position_m: [0.0, 0.0],
+            },
+        });
+        assert!(matches!(
+            validate_project(&project),
+            Err(ProjectError::InvalidProject(message))
+                if message.contains("duplicate persistent ID")
+        ));
+    }
+
     #[test]
     fn v1_starter_project_migrates() {
         let contents = include_str!("../../../examples/desktop-foundation/sample-project.json");
