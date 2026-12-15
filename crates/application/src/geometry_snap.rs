@@ -36,6 +36,18 @@ impl SnapFeatureKind {
             Self::FaceCenter => 4,
         }
     }
+
+    /// Human-readable description suitable for selection and status UI.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Vertex => "Mesh vertex",
+            Self::Intersection => "Edge intersection",
+            Self::Edge => "Mesh edge",
+            Self::EdgeMidpoint => "Edge midpoint",
+            Self::FaceCenter => "Triangle center",
+        }
+    }
 }
 
 /// Independently enables or disables candidate feature classes.
