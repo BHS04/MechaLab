@@ -930,6 +930,7 @@ pub struct ViewportScratch {
     cpu_render_targets: Vec<CpuRenderTarget>,
     cpu_pick_targets: Vec<CpuPickTarget>,
     snap_targets: Vec<CpuRenderTarget>,
+    snap_edges: Vec<SnapEdge>,
     visible_asset_ids: Vec<Uuid>,
     world_transform_cache: ComponentWorldTransformCache,
     transform_path: Vec<Uuid>,
@@ -973,6 +974,9 @@ impl ViewportScratch {
             self.snap_targets
                 .capacity()
                 .saturating_mul(std::mem::size_of::<CpuRenderTarget>()),
+            self.snap_edges
+                .capacity()
+                .saturating_mul(std::mem::size_of::<SnapEdge>()),
             self.visible_asset_ids
                 .capacity()
                 .saturating_mul(std::mem::size_of::<Uuid>()),
@@ -1015,6 +1019,7 @@ impl ViewportScratch {
         self.cpu_render_targets.clear();
         self.cpu_pick_targets.clear();
         self.snap_targets.clear();
+        self.snap_edges.clear();
         self.visible_asset_ids.clear();
         self.world_transform_cache.clear();
         self.transform_path.clear();
@@ -1218,6 +1223,7 @@ impl ComponentWorldTransform {
 enum SnapFeatureKind {
     Vertex,
     Edge,
+    Intersection,
     EdgeMidpoint,
     FaceCenter,
 }
@@ -1227,6 +1233,7 @@ impl SnapFeatureKind {
         match self {
             Self::Vertex => "Mesh vertex",
             Self::Edge => "Mesh edge",
+            Self::Intersection => "Edge intersection",
             Self::EdgeMidpoint => "Edge midpoint",
             Self::FaceCenter => "Triangle center",
         }
@@ -1235,11 +1242,19 @@ impl SnapFeatureKind {
     const fn priority(self) -> u8 {
         match self {
             Self::Vertex => 0,
-            Self::Edge => 1,
-            Self::EdgeMidpoint => 2,
-            Self::FaceCenter => 3,
+            Self::Intersection => 1,
+            Self::Edge => 2,
+            Self::EdgeMidpoint => 3,
+            Self::FaceCenter => 4,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SnapEdge {
+    component_id: Uuid,
+    start: [f64; 3],
+    end: [f64; 3],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1763,8 +1778,32 @@ fn draw_internal(
                     ray_direction,
                     scale,
                     10.0,
+                    &mut scratch.snap_edges,
                     &mut best_candidate,
                 );
+            }
+            let intersection_tolerance_world = 0.5 / f64::from(scale);
+            for first in 0..scratch.snap_edges.len() {
+                for second in (first + 1)..scratch.snap_edges.len() {
+                    let a = scratch.snap_edges[first];
+                    let b = scratch.snap_edges[second];
+                    let (point_a, point_b) = closest_points_between_segments(
+                        a.start, a.end, b.start, b.end,
+                    );
+                    let separation = dot(sub(point_a, point_b), sub(point_a, point_b)).sqrt();
+                    if separation <= intersection_tolerance_world {
+                        let intersection = scale(add(point_a, point_b), 0.5);
+                        update_geometry_snap_candidate(
+                            &mut best_candidate,
+                            a.component_id,
+                            intersection,
+                            point_to_ray_distance(intersection, ray_origin, ray_direction),
+                            scale,
+                            SnapFeatureKind::Intersection,
+                            10.0,
+                        );
+                    }
+                }
             }
             if let Some(candidate) = best_candidate {
                 let camera_point = project_camera_point(candidate.world_point, basis);
@@ -2838,6 +2877,51 @@ fn update_geometry_snap_candidate(
     }
 }
 
+fn closest_points_between_segments(
+    p1: [f64; 3],
+    q1: [f64; 3],
+    p2: [f64; 3],
+    q2: [f64; 3],
+) -> ([f64; 3], [f64; 3]) {
+    let d1 = sub(q1, p1);
+    let d2 = sub(q2, p2);
+    let r = sub(p1, p2);
+    let a = dot(d1, d1);
+    let e = dot(d2, d2);
+    let f = dot(d2, r);
+    let (mut s, mut t);
+    if a <= f64::EPSILON && e <= f64::EPSILON {
+        return (p1, p2);
+    }
+    if a <= f64::EPSILON {
+        s = 0.0;
+        t = (f / e).clamp(0.0, 1.0);
+    } else {
+        let c = dot(d1, r);
+        if e <= f64::EPSILON {
+            t = 0.0;
+            s = (-c / a).clamp(0.0, 1.0);
+        } else {
+            let b = dot(d1, d2);
+            let denominator = a * e - b * b;
+            s = if denominator.abs() > f64::EPSILON {
+                ((b * f - c * e) / denominator).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+        }
+    }
+    (add(p1, scale(d1, s)), add(p2, scale(d2, t)))
+}
+
 fn query_mesh_geometry_snap(
     mesh: &ViewportMesh,
     world_transform: ComponentWorldTransform,
@@ -2846,6 +2930,7 @@ fn query_mesh_geometry_snap(
     ray_direction_world: [f64; 3],
     pixels_per_unit: f32,
     max_distance_pixels: f64,
+    nearby_edges: &mut Vec<SnapEdge>,
     best: &mut Option<GeometrySnapCandidate>,
 ) {
     if mesh.bvh.nodes.is_empty()
@@ -2932,6 +3017,15 @@ fn query_mesh_geometry_snap(
                     ray_origin_world,
                     ray_direction_world,
                 );
+                if nearby_edges.len() < 512
+                    && distance * f64::from(pixels_per_unit) <= max_distance_pixels
+                {
+                    nearby_edges.push(SnapEdge {
+                        component_id,
+                        start,
+                        end,
+                    });
+                }
                 update_geometry_snap_candidate(
                     best,
                     component_id,
