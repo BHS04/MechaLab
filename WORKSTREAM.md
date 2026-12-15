@@ -93,12 +93,11 @@ Required release gates include:
 - Performance claims are backed by recorded reference-machine measurements.
 - Known import fidelity limits and unsupported source data are visible to users.
 
-### Reusable geometry snapping query core
+### Application-level geometry snapping service
 
-- Added `apps/desktop/src/geometry_snap.rs`, a renderer-independent world-space snapping API.
-- `SnapTriangle` accepts world-space triangle geometry with component identity; `query_geometry_snap` accepts a world-space ray and returns a deterministic nearest `SnapCandidate`.
-- `SnapQuerySettings` controls pixel tolerance, world-to-screen scale, per-feature filters, and the bounded edge-intersection workload.
-- Feature mask independently enables mesh vertices, nearest points on edges, edge intersections, edge midpoints, and triangle centers.
-- The query normalizes ray direction, rejects invalid numeric inputs, uses deterministic distance/feature/component tie-breaking, and bounds intersection edge storage to 512 by default.
-- This is a reusable mesh adapter boundary, not yet a B-rep topology service. A CAD kernel adapter should supply authoritative topological vertices/edges/faces rather than tessellation triangles.
-- The existing viewport preview remains on its optimized cached-BVH path for now; integration with sketch/placement commands is the next step. The public query core can already be called by those tools once they adapt their geometry to world-space triangles.
+- Promoted the renderer-independent snapping query from the desktop executable into `crates/application/src/geometry_snap.rs` and exported it through `mecha_application`.
+- The application crate now owns `SnapTriangle`, `SnapCandidate`, `SnapFeatureKind`, `SnapFeatureMask`, `SnapQuerySettings`, and `query_geometry_snap`; desktop re-exports are compatibility-only.
+- This makes the same deterministic query available to future sketch, placement, measurement, viewport, and external adapter code without depending on egui or a GPU renderer.
+- Candidate classes include vertices, closest points on edges, edge-edge intersections, edge midpoints, and triangle centers. Feature masks, screen-space tolerance, world-to-screen scale, and a bounded 512-edge intersection budget are configurable.
+- The query rejects invalid numeric input and candidates behind the forward ray origin, and uses deterministic distance/feature/component tie-breaking.
+- **Not yet complete:** current desktop viewport preview still uses its optimized cached-BVH path, and no sketch/placement command consumes this API yet. Its input is tessellated triangles, not authoritative persistent B-rep topology. Future CAD adapters must supply topological entities when available, and large-model callers should provide spatially culled candidates.
