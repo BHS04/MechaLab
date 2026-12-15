@@ -92,3 +92,13 @@ Required release gates include:
 - Viewport selection agrees with depth-tested visibility.
 - Performance claims are backed by recorded reference-machine measurements.
 - Known import fidelity limits and unsupported source data are visible to users.
+
+### Reusable geometry snapping query core
+
+- Added `apps/desktop/src/geometry_snap.rs`, a renderer-independent world-space snapping API.
+- `SnapTriangle` accepts world-space triangle geometry with component identity; `query_geometry_snap` accepts a world-space ray and returns a deterministic nearest `SnapCandidate`.
+- `SnapQuerySettings` controls pixel tolerance, world-to-screen scale, per-feature filters, and the bounded edge-intersection workload.
+- Feature mask independently enables mesh vertices, nearest points on edges, edge intersections, edge midpoints, and triangle centers.
+- The query normalizes ray direction, rejects invalid numeric inputs, uses deterministic distance/feature/component tie-breaking, and bounds intersection edge storage to 512 by default.
+- This is a reusable mesh adapter boundary, not yet a B-rep topology service. A CAD kernel adapter should supply authoritative topological vertices/edges/faces rather than tessellation triangles.
+- The existing viewport preview remains on its optimized cached-BVH path for now; integration with sketch/placement commands is the next step. The public query core can already be called by those tools once they adapt their geometry to world-space triangles.
