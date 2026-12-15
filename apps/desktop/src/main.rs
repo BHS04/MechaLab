@@ -6,13 +6,16 @@ use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
     MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
-    ReconciliationTolerance, analyze_project_mobility, apply_mating_frame_correction,
-    apply_reconciliation_preview_with_lineage, build_import_detachment_preview,
-    build_reconciliation_preview, preview_mating_frame_correction, validate_project_mating_frames,
+    ReconciliationTolerance, SketchSolvePreview, SketchSolveSettings,
+    SketchSolveStatus, analyze_project_mobility, apply_mating_frame_correction,
+    apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
+    build_import_detachment_preview, build_reconciliation_preview, preview_mating_frame_correction,
+    preview_session_sketch_solve, validate_project_mating_frames,
 };
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, ImportEntityKind, ImportIdentityStability, JointType,
-    LengthUnit, ProjectDocument, ReferenceFrame, Transform, UpAxis,
+    LengthUnit, ProjectDocument, ReferenceFrame, Sketch, SketchConstraint, SketchConstraintKind,
+    SketchEntity, SketchGeometry, Transform, UpAxis,
 };
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
@@ -168,6 +171,18 @@ struct MechaLabApp {
     pending_reconciliation: Option<PendingReconciliationReview>,
     import_transactions: Vec<mecha_project::ImportTransactionRecord>,
     show_import_recovery: bool,
+    show_sketch_workbench: bool,
+    sketch_name_input: String,
+    sketch_reference_frame_id: Option<Uuid>,
+    sketch_selected_id: Option<Uuid>,
+    sketch_selected_entity_id: Option<Uuid>,
+    sketch_point_mm: [f64; 2],
+    sketch_line_start_mm: [f64; 2],
+    sketch_line_end_mm: [f64; 2],
+    sketch_circle_center_mm: [f64; 2],
+    sketch_circle_radius_mm: f64,
+    sketch_construction: bool,
+    pending_sketch_solve_preview: Option<SketchSolvePreview>,
     show_assembly_workbench: bool,
     assembly_component_id: Option<Uuid>,
     assembly_frame_body_id: Option<Uuid>,
@@ -231,6 +246,18 @@ impl Default for MechaLabApp {
             pending_reconciliation: None,
             import_transactions: Vec::new(),
             show_import_recovery: false,
+            show_sketch_workbench: false,
+            sketch_name_input: "Sketch".to_owned(),
+            sketch_reference_frame_id: None,
+            sketch_selected_id: None,
+            sketch_selected_entity_id: None,
+            sketch_point_mm: [0.0, 0.0],
+            sketch_line_start_mm: [0.0, 0.0],
+            sketch_line_end_mm: [50.0, 0.0],
+            sketch_circle_center_mm: [0.0, 0.0],
+            sketch_circle_radius_mm: 10.0,
+            sketch_construction: false,
+            pending_sketch_solve_preview: None,
             show_assembly_workbench: false,
             assembly_component_id: None,
             assembly_frame_body_id: None,
@@ -2113,6 +2140,483 @@ impl MechaLabApp {
         }
     }
 
+    fn draw_sketch_workbench(&mut self, ctx: &egui::Context) {
+        if !self.show_sketch_workbench {
+            return;
+        }
+
+        if self
+            .pending_sketch_solve_preview
+            .as_ref()
+            .is_some_and(|preview| preview.base_revision != self.session.revision())
+        {
+            self.pending_sketch_solve_preview = None;
+            self.status = "Sketch solve preview cleared because the document changed.".to_owned();
+        }
+
+        let document = self.session.document().clone();
+        let mut create_sketch = false;
+        let mut add_entity: Option<(Uuid, SketchEntity)> = None;
+        let mut add_constraint: Option<(Uuid, SketchConstraint)> = None;
+        let mut remove_entity: Option<(Uuid, Uuid)> = None;
+        let mut remove_constraint: Option<(Uuid, Uuid)> = None;
+        let mut request_solve = false;
+        let mut accept_solve = false;
+
+        egui::Window::new("Sketch Workbench")
+            .open(&mut self.show_sketch_workbench)
+            .default_width(560.0)
+            .default_height(700.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.heading("Native planar sketch");
+                ui.small("Coordinates and dimensions are entered in millimetres; the document stores SI metres.");
+                ui.separator();
+
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.sketch_name_input)
+                            .desired_width(170.0),
+                    );
+                    if ui.button("Create sketch").clicked() {
+                        create_sketch = true;
+                    }
+                });
+
+                egui::ComboBox::from_label("Attach workplane")
+                    .selected_text(
+                        self.sketch_reference_frame_id
+                            .and_then(|id| {
+                                document.reference_frames.iter().find(|frame| frame.id == id)
+                            })
+                            .map(|frame| frame.name.clone())
+                            .unwrap_or_else(|| "Global XY".to_owned()),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.sketch_reference_frame_id,
+                            None,
+                            "Global XY",
+                        );
+                        for frame in &document.reference_frames {
+                            ui.selectable_value(
+                                &mut self.sketch_reference_frame_id,
+                                Some(frame.id),
+                                format!("{} (body-local)", frame.name),
+                            );
+                        }
+                    });
+
+                ui.separator();
+                if document.sketches.is_empty() {
+                    ui.weak("No sketches in this project yet.");
+                } else {
+                    if self
+                        .sketch_selected_id
+                        .is_none_or(|id| !document.sketches.iter().any(|sketch| sketch.id == id))
+                    {
+                        self.sketch_selected_id = document.sketches.first().map(|sketch| sketch.id);
+                    }
+                    let selected_name = self
+                        .sketch_selected_id
+                        .and_then(|id| document.sketches.iter().find(|sketch| sketch.id == id))
+                        .map(|sketch| sketch.name.clone())
+                        .unwrap_or_else(|| "Select sketch".to_owned());
+                    egui::ComboBox::from_label("Active sketch")
+                        .selected_text(selected_name)
+                        .show_ui(ui, |ui| {
+                            for sketch in &document.sketches {
+                                ui.selectable_value(
+                                    &mut self.sketch_selected_id,
+                                    Some(sketch.id),
+                                    &sketch.name,
+                                );
+                            }
+                        });
+                }
+
+                let active_sketch = self
+                    .sketch_selected_id
+                    .and_then(|id| document.sketches.iter().find(|sketch| sketch.id == id));
+
+                if let Some(sketch) = active_sketch {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} entities", sketch.entities.len()));
+                        ui.separator();
+                        ui.label(format!("{} constraints", sketch.constraints.len()));
+                        ui.separator();
+                        ui.weak(if sketch.reference_frame_id.is_some() {
+                            "Body-local plane"
+                        } else {
+                            "Global XY"
+                        });
+                    });
+
+                    ui.collapsing("Geometry", |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(150.0)
+                            .show(ui, |ui| {
+                                for entity in &sketch.entities {
+                                    let label = match &entity.geometry {
+                                        SketchGeometry::Point { position_m } => format!(
+                                            "Point ({:.3}, {:.3}) mm",
+                                            position_m[0] * 1000.0,
+                                            position_m[1] * 1000.0
+                                        ),
+                                        SketchGeometry::LineSegment { start_m, end_m } => format!(
+                                            "Line ({:.3}, {:.3}) → ({:.3}, {:.3}) mm",
+                                            start_m[0] * 1000.0,
+                                            start_m[1] * 1000.0,
+                                            end_m[0] * 1000.0,
+                                            end_m[1] * 1000.0
+                                        ),
+                                        SketchGeometry::Circle { center_m, radius_m } => format!(
+                                            "Circle center ({:.3}, {:.3}), r={:.3} mm",
+                                            center_m[0] * 1000.0,
+                                            center_m[1] * 1000.0,
+                                            radius_m * 1000.0
+                                        ),
+                                        SketchGeometry::Arc {
+                                            center_m,
+                                            radius_m,
+                                            sweep_angle_rad,
+                                            ..
+                                        } => format!(
+                                            "Arc center ({:.3}, {:.3}), r={:.3}, sweep={:.1}°",
+                                            center_m[0] * 1000.0,
+                                            center_m[1] * 1000.0,
+                                            radius_m * 1000.0,
+                                            sweep_angle_rad.to_degrees()
+                                        ),
+                                    };
+                                    let construction = if entity.construction {
+                                        " [construction]"
+                                    } else {
+                                        ""
+                                    };
+                                    ui.selectable_value(
+                                        &mut self.sketch_selected_entity_id,
+                                        Some(entity.id),
+                                        format!("{label}{construction}"),
+                                    );
+                                }
+                            });
+                    });
+
+                    ui.separator();
+                    ui.heading("Create geometry");
+                    ui.checkbox(&mut self.sketch_construction, "Construction geometry");
+                    ui.collapsing("Point", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("U");
+                            ui.add(egui::DragValue::new(&mut self.sketch_point_mm[0]).suffix(" mm"));
+                            ui.label("V");
+                            ui.add(egui::DragValue::new(&mut self.sketch_point_mm[1]).suffix(" mm"));
+                            if ui.button("Add point").clicked() {
+                                let mut entity = SketchEntity::new(SketchGeometry::Point {
+                                    position_m: [
+                                        self.sketch_point_mm[0] * 0.001,
+                                        self.sketch_point_mm[1] * 0.001,
+                                    ],
+                                });
+                                entity.construction = self.sketch_construction;
+                                add_entity = Some((sketch.id, entity));
+                            }
+                        });
+                    });
+                    ui.collapsing("Line segment", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Start U/V");
+                            ui.add(egui::DragValue::new(&mut self.sketch_line_start_mm[0]).suffix(" mm"));
+                            ui.add(egui::DragValue::new(&mut self.sketch_line_start_mm[1]).suffix(" mm"));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("End U/V");
+                            ui.add(egui::DragValue::new(&mut self.sketch_line_end_mm[0]).suffix(" mm"));
+                            ui.add(egui::DragValue::new(&mut self.sketch_line_end_mm[1]).suffix(" mm"));
+                            if ui.button("Add line").clicked() {
+                                let mut entity = SketchEntity::new(SketchGeometry::LineSegment {
+                                    start_m: [
+                                        self.sketch_line_start_mm[0] * 0.001,
+                                        self.sketch_line_start_mm[1] * 0.001,
+                                    ],
+                                    end_m: [
+                                        self.sketch_line_end_mm[0] * 0.001,
+                                        self.sketch_line_end_mm[1] * 0.001,
+                                    ],
+                                });
+                                entity.construction = self.sketch_construction;
+                                add_entity = Some((sketch.id, entity));
+                            }
+                        });
+                    });
+                    ui.collapsing("Circle", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Center U/V");
+                            ui.add(egui::DragValue::new(&mut self.sketch_circle_center_mm[0]).suffix(" mm"));
+                            ui.add(egui::DragValue::new(&mut self.sketch_circle_center_mm[1]).suffix(" mm"));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Radius");
+                            ui.add(egui::DragValue::new(&mut self.sketch_circle_radius_mm).suffix(" mm"));
+                            if ui.button("Add circle").clicked() {
+                                let mut entity = SketchEntity::new(SketchGeometry::Circle {
+                                    center_m: [
+                                        self.sketch_circle_center_mm[0] * 0.001,
+                                        self.sketch_circle_center_mm[1] * 0.001,
+                                    ],
+                                    radius_m: self.sketch_circle_radius_mm * 0.001,
+                                });
+                                entity.construction = self.sketch_construction;
+                                add_entity = Some((sketch.id, entity));
+                            }
+                        });
+                    });
+
+                    ui.separator();
+                    ui.heading("Selected entity");
+                    let selected_entity = self
+                        .sketch_selected_entity_id
+                        .and_then(|id| sketch.entities.iter().find(|entity| entity.id == id));
+                    if let Some(entity) = selected_entity {
+                        ui.label(format!("Entity ID: {}", entity.id));
+                        ui.horizontal(|ui| {
+                            if matches!(entity.geometry, SketchGeometry::LineSegment { .. }) {
+                                if ui.button("Constrain horizontal").clicked() {
+                                    add_constraint = Some((
+                                        sketch.id,
+                                        SketchConstraint::new(SketchConstraintKind::Horizontal {
+                                            entity_id: entity.id,
+                                        }),
+                                    ));
+                                }
+                                if ui.button("Constrain vertical").clicked() {
+                                    add_constraint = Some((
+                                        sketch.id,
+                                        SketchConstraint::new(SketchConstraintKind::Vertical {
+                                            entity_id: entity.id,
+                                        }),
+                                    ));
+                                }
+                            }
+                            if ui.button("Fix geometry").clicked() {
+                                add_constraint = Some((
+                                    sketch.id,
+                                    SketchConstraint::new(SketchConstraintKind::Fixed {
+                                        entity_id: entity.id,
+                                        reference_geometry: entity.geometry.clone(),
+                                    }),
+                                ));
+                            }
+                            if ui.button("Delete entity").clicked() {
+                                remove_entity = Some((sketch.id, entity.id));
+                            }
+                        });
+                    } else {
+                        ui.weak("Select an entity to add a constraint or delete it.");
+                    }
+
+                    ui.separator();
+                    ui.heading("Constraints");
+                    if sketch.constraints.is_empty() {
+                        ui.weak("No constraints. A sketch with no constraints cannot be solved.");
+                    } else {
+                        for constraint in &sketch.constraints {
+                            let description = match &constraint.definition {
+                                SketchConstraintKind::Horizontal { .. } => "Horizontal",
+                                SketchConstraintKind::Vertical { .. } => "Vertical",
+                                SketchConstraintKind::Fixed { .. } => "Fixed geometry",
+                                SketchConstraintKind::Coincident { .. } => "Coincident",
+                                SketchConstraintKind::Parallel { .. } => "Parallel",
+                                SketchConstraintKind::Perpendicular { .. } => "Perpendicular",
+                                SketchConstraintKind::Equal { .. } => "Equal",
+                                SketchConstraintKind::Angle { .. } => "Angle",
+                                SketchConstraintKind::Distance { .. } => "Distance",
+                                SketchConstraintKind::HorizontalDistance { .. } => "Horizontal distance",
+                                SketchConstraintKind::VerticalDistance { .. } => "Vertical distance",
+                                SketchConstraintKind::Radius { .. } => "Radius",
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(description);
+                                ui.small(constraint.id.to_string());
+                                if ui.small_button("Remove").clicked() {
+                                    remove_constraint = Some((sketch.id, constraint.id));
+                                }
+                            });
+                        }
+                    }
+
+                    ui.separator();
+                    ui.heading("Constraint solver");
+                    ui.horizontal(|ui| {
+                        if ui.button("Preview solve").clicked() {
+                            request_solve = true;
+                        }
+                        if self
+                            .pending_sketch_solve_preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.sketch_id == sketch.id)
+                            && ui.button("Accept solved geometry").clicked()
+                        {
+                            accept_solve = true;
+                        }
+                    });
+                    if let Some(preview) = self
+                        .pending_sketch_solve_preview
+                        .as_ref()
+                        .filter(|preview| preview.sketch_id == sketch.id)
+                    {
+                        ui.label(format!("Status: {:?}", preview.result.status));
+                        ui.label(format!(
+                            "{} iteration(s), {} residual equation(s), {} satisfied",
+                            preview.result.iterations,
+                            preview.result.equation_count,
+                            preview.result.satisfied_equation_count
+                        ));
+                        ui.label(format!(
+                            "Estimated DOF: {}, Jacobian rank: {}, dependent equations: {}",
+                            preview.result.remaining_degrees_of_freedom,
+                            preview.result.jacobian_rank,
+                            preview.result.redundant_equation_count
+                        ));
+                        ui.label(format!(
+                            "Scaled residual norm: {:.6e}",
+                            preview.result.scaled_residual_norm
+                        ));
+                        ui.small("The result is a proposal. Accept commits it as one undoable edit.");
+                    }
+                }
+            });
+
+        if create_sketch {
+            let sketch = Sketch::new(
+                self.sketch_name_input.clone(),
+                self.sketch_reference_frame_id,
+            );
+            let sketch_id = sketch.id;
+            match self.session.execute(
+                DocumentCommand::AddSketch {
+                    sketch: Box::new(sketch),
+                    index: None,
+                },
+                self.session.revision(),
+            ) {
+                Ok(receipt) => {
+                    self.sketch_selected_id = Some(sketch_id);
+                    self.sketch_selected_entity_id = None;
+                    self.pending_sketch_solve_preview = None;
+                    self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+                }
+                Err(error) => self.status = format!("Could not create sketch: {error}"),
+            }
+        }
+
+        if let Some((sketch_id, entity)) = add_entity {
+            let entity_id = entity.id;
+            match self.session.execute(
+                DocumentCommand::AddSketchEntity {
+                    sketch_id,
+                    entity: Box::new(entity),
+                    index: None,
+                },
+                self.session.revision(),
+            ) {
+                Ok(receipt) => {
+                    self.sketch_selected_id = Some(sketch_id);
+                    self.sketch_selected_entity_id = Some(entity_id);
+                    self.pending_sketch_solve_preview = None;
+                    self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+                }
+                Err(error) => self.status = format!("Could not add sketch entity: {error}"),
+            }
+        }
+
+        if let Some((sketch_id, constraint)) = add_constraint {
+            match self.session.execute(
+                DocumentCommand::AddSketchConstraint {
+                    sketch_id,
+                    constraint: Box::new(constraint),
+                    index: None,
+                },
+                self.session.revision(),
+            ) {
+                Ok(receipt) => {
+                    self.pending_sketch_solve_preview = None;
+                    self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+                }
+                Err(error) => self.status = format!("Could not add sketch constraint: {error}"),
+            }
+        }
+
+        if let Some((sketch_id, constraint_id)) = remove_constraint {
+            match self.session.execute(
+                DocumentCommand::RemoveSketchConstraint {
+                    sketch_id,
+                    constraint_id,
+                },
+                self.session.revision(),
+            ) {
+                Ok(receipt) => {
+                    self.pending_sketch_solve_preview = None;
+                    self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+                }
+                Err(error) => self.status = format!("Could not remove sketch constraint: {error}"),
+            }
+        }
+
+        if let Some((sketch_id, entity_id)) = remove_entity {
+            match self.session.execute(
+                DocumentCommand::RemoveSketchEntity {
+                    sketch_id,
+                    entity_id,
+                },
+                self.session.revision(),
+            ) {
+                Ok(receipt) => {
+                    self.sketch_selected_entity_id = None;
+                    self.pending_sketch_solve_preview = None;
+                    self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+                }
+                Err(error) => {
+                    self.status = format!(
+                        "Could not remove entity. Remove its dependent constraints first: {error}"
+                    );
+                }
+            }
+        }
+
+        if request_solve {
+            if let Some(sketch_id) = self.sketch_selected_id {
+                match preview_session_sketch_solve(
+                    &self.session,
+                    sketch_id,
+                    SketchSolveSettings::default(),
+                ) {
+                    Ok(preview) => {
+                        self.status = format!("Sketch solve preview: {:?}.", preview.result.status);
+                        self.pending_sketch_solve_preview = Some(preview);
+                    }
+                    Err(error) => self.status = format!("Could not solve sketch: {error}"),
+                }
+            }
+        }
+
+        if accept_solve {
+            if let Some(preview) = self.pending_sketch_solve_preview.take() {
+                match apply_session_sketch_solve(&mut self.session, preview) {
+                    Ok(receipt) => {
+                        self.pending_sketch_solve_preview = None;
+                        self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+                    }
+                    Err(error) => {
+                        self.status = format!("Could not accept solve preview: {error}");
+                    }
+                }
+            }
+        }
+    }
+
     fn draw_assembly_workbench(&mut self, ctx: &egui::Context) {
         if !self.show_assembly_workbench {
             return;
@@ -3243,6 +3747,12 @@ impl eframe::App for MechaLabApp {
                     self.show_kinematics_workbench = true;
                 }
                 if ui
+                    .add_enabled(!document_locked, egui::Button::new("Sketch"))
+                    .clicked()
+                {
+                    self.show_sketch_workbench = true;
+                }
+                if ui
                     .add_enabled(!document_locked, egui::Button::new("Assembly"))
                     .clicked()
                 {
@@ -3364,6 +3874,7 @@ impl eframe::App for MechaLabApp {
         self.draw_import_settings(&ctx);
         self.draw_reconciliation_review(&ctx);
         self.draw_import_recovery(&ctx);
+        self.draw_sketch_workbench(&ctx);
         self.draw_assembly_workbench(&ctx);
         self.draw_kinematics_workbench(&ctx);
     }
