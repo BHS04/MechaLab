@@ -42,11 +42,7 @@ impl WorkplaneFrame {
     /// against U using Gram-Schmidt, and the normal is U cross V. Degenerate,
     /// non-finite, or nearly parallel input axes are rejected.
     #[must_use]
-    pub fn from_axes(
-        origin: [f64; 3],
-        raw_u: [f64; 3],
-        raw_v: [f64; 3],
-    ) -> Option<Self> {
+    pub fn from_axes(origin: [f64; 3], raw_u: [f64; 3], raw_v: [f64; 3]) -> Option<Self> {
         if origin
             .iter()
             .chain(raw_u.iter())
@@ -180,12 +176,8 @@ mod tests {
 
     #[test]
     fn frame_from_axes_orthonormalizes_skewed_input() {
-        let frame = WorkplaneFrame::from_axes(
-            [1.0, 2.0, 3.0],
-            [2.0, 0.0, 0.0],
-            [1.0, 3.0, 0.0],
-        )
-        .expect("valid non-parallel axes");
+        let frame = WorkplaneFrame::from_axes([1.0, 2.0, 3.0], [2.0, 0.0, 0.0], [1.0, 3.0, 0.0])
+            .expect("valid non-parallel axes");
         assert_eq!(frame.u, [1.0, 0.0, 0.0]);
         assert_eq!(frame.v, [0.0, 1.0, 0.0]);
         assert_eq!(frame.n, [0.0, 0.0, 1.0]);
@@ -196,23 +188,15 @@ mod tests {
         assert!(WorkplaneFrame::from_axes([0.0; 3], [0.0; 3], [0.0, 1.0, 0.0]).is_none());
         assert!(WorkplaneFrame::from_axes([0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]).is_none());
         assert!(
-            WorkplaneFrame::from_axes(
-                [f64::NAN, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0]
-            )
-            .is_none()
+            WorkplaneFrame::from_axes([f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+                .is_none()
         );
     }
 
     #[test]
     fn local_world_coordinate_mapping_round_trips() {
-        let frame = WorkplaneFrame::from_axes(
-            [1.0, 2.0, 3.0],
-            [0.0, 1.0, 0.0],
-            [-1.0, 0.0, 0.0],
-        )
-        .expect("valid rotated workplane");
+        let frame = WorkplaneFrame::from_axes([1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0])
+            .expect("valid rotated workplane");
         let point = frame.point(4.0, -2.0);
         assert_eq!(point, [3.0, 6.0, 3.0]);
         assert_eq!(frame.coordinates_of(point), Some([4.0, -2.0]));
@@ -232,8 +216,20 @@ mod tests {
     #[test]
     fn ray_rejects_parallel_or_behind_origin_workplanes() {
         let frame = WorkplaneFrame::ground_xy();
-        assert!(frame.intersect_ray([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]).is_none());
-        assert!(frame.intersect_ray([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]).is_none());
-        assert!(frame.intersect_line([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]).is_some());
+        assert!(
+            frame
+                .intersect_ray([0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+                .is_none()
+        );
+        assert!(
+            frame
+                .intersect_ray([0.0, 0.0, -1.0], [0.0, 0.0, 1.0])
+                .is_none()
+        );
+        assert!(
+            frame
+                .intersect_line([0.0, 0.0, -1.0], [0.0, 0.0, 1.0])
+                .is_some()
+        );
     }
 }
