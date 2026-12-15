@@ -513,10 +513,7 @@ fn angle_on_sweep(start: f64, sweep: f64, angle: f64) -> bool {
 }
 
 fn shortest_angle_difference(a: f64, b: f64) -> f64 {
-    (a - b + std::f64::consts::PI)
-        .rem_euclid(TAU)
-        .sub(std::f64::consts::PI)
-        .abs()
+    ((a - b + std::f64::consts::PI).rem_euclid(TAU) - std::f64::consts::PI).abs()
 }
 
 fn distance_2d(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -599,7 +596,7 @@ mod tests {
             sweep_angle_rad: 1.5,
         });
         let bounds = sketch_entity_bounds(&arc).expect("valid wrapped arc");
-        assert!((bounds.minimum_m[0] - 0.0_f64.min(5.5_f64.cos()).min(7.0_f64.cos())).abs() < 1.0e-12);
+        assert!((bounds.minimum_m[0] - 5.5_f64.cos()).abs() < 1.0e-12);
         assert!((bounds.maximum_m[0] - 1.0).abs() < 1.0e-12);
     }
 
