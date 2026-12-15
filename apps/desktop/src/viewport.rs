@@ -5,6 +5,7 @@ use std::{
 };
 
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
+use mecha_application::WorkplaneFrame;
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Transform,
 };
@@ -1066,58 +1067,12 @@ struct ReferenceFrameAxis {
     color: Color32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct WorkplaneFrame {
-    origin: [f64; 3],
-    u: [f64; 3],
-    v: [f64; 3],
-    n: [f64; 3],
-}
-
-impl WorkplaneFrame {
-    const fn ground_xy() -> Self {
-        Self {
-            origin: [0.0, 0.0, 0.0],
-            u: [1.0, 0.0, 0.0],
-            v: [0.0, 1.0, 0.0],
-            n: [0.0, 0.0, 1.0],
-        }
-    }
-
-    fn point(self, u: f64, v: f64) -> [f64; 3] {
-        add(self.origin, add(scale(self.u, u), scale(self.v, v)))
-    }
-}
-
 fn normalized_workplane_frame(
     origin: [f64; 3],
     raw_u: [f64; 3],
     raw_v: [f64; 3],
 ) -> Option<WorkplaneFrame> {
-    if origin
-        .iter()
-        .chain(raw_u.iter())
-        .chain(raw_v.iter())
-        .any(|x| !x.is_finite())
-    {
-        return None;
-    }
-    let u_length = dot(raw_u, raw_u).sqrt();
-    if !u_length.is_finite() || u_length <= 1.0e-12 {
-        return None;
-    }
-    let u = scale(raw_u, 1.0 / u_length);
-    let v_rejected = sub(raw_v, scale(u, dot(raw_v, u)));
-    let v_length = dot(v_rejected, v_rejected).sqrt();
-    if !v_length.is_finite() || v_length <= 1.0e-12 {
-        return None;
-    }
-    let v = scale(v_rejected, 1.0 / v_length);
-    let n = normalize(cross(u, v));
-    if n.iter().any(|x| !x.is_finite()) || dot(n, n) < 0.999_999 {
-        return None;
-    }
-    Some(WorkplaneFrame { origin, u, v, n })
+    WorkplaneFrame::from_axes(origin, raw_u, raw_v)
 }
 
 fn reference_frame_workplane(
@@ -3101,21 +3056,9 @@ fn camera_ray_workplane_coordinates(
 ) -> Option<[f64; 2]> {
     let (ray_origin, ray_direction) =
         camera_pick_ray(pointer, center, pixels_per_unit, screen_center, basis)?;
-    let denominator = dot(ray_direction, frame.n);
-    if !denominator.is_finite() || denominator.abs() <= 1.0e-10 {
-        return None;
-    }
-    let distance = dot(sub(frame.origin, ray_origin), frame.n) / denominator;
-    if !distance.is_finite() {
-        return None;
-    }
-    let world_point = add(ray_origin, scale(ray_direction, distance));
-    let relative = sub(world_point, frame.origin);
-    let coordinates = [dot(relative, frame.u), dot(relative, frame.v)];
-    coordinates
-        .iter()
-        .all(|value| value.is_finite())
-        .then_some(coordinates)
+    frame
+        .intersect_line(ray_origin, ray_direction)
+        .map(|intersection| intersection.coordinates)
 }
 
 fn append_gpu_line_vertex(
