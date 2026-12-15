@@ -3112,7 +3112,7 @@ mod tests {
 
         let contents = serde_json::to_string(&value).expect("encode schema-v7 manifest");
         let migrated = deserialize_project(&contents).expect("migrate schema v7");
-        assert_eq!(migrated.schema_version, 8);
+        assert_eq!(migrated.schema_version, 9);
         assert_eq!(migrated.geometry_assets[0].id, asset_id);
         assert_eq!(migrated.geometry_assets[0].source_sha256, source_hash);
         assert_eq!(migrated.geometry_assets[0].mesh_sha256, mesh_hash);
@@ -3120,7 +3120,7 @@ mod tests {
             migrated.geometry_assets[0].face_appearances.is_empty(),
             "schema-v7 migration must not invent source face styles"
         );
-        validate_project(&migrated).expect("migrated schema-v8 project validates");
+        validate_project(&migrated).expect("migrated schema-v9 project validates");
     }
 
     #[test]
@@ -3164,7 +3164,7 @@ mod tests {
 
         let contents = serde_json::to_string(&value).expect("encode schema-v6 manifest");
         let migrated = deserialize_project(&contents).expect("migrate schema v6");
-        assert_eq!(migrated.schema_version, 8);
+        assert_eq!(migrated.schema_version, 9);
         assert_eq!(migrated.project_id, project.project_id);
         assert_eq!(migrated.components[0].id, component_id);
         assert_eq!(migrated.components[0].geometry_asset_id, Some(asset_id));
