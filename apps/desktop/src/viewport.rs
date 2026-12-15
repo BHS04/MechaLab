@@ -1792,7 +1792,11 @@ fn draw_internal(
                     );
                     let separation = dot(sub(point_a, point_b), sub(point_a, point_b)).sqrt();
                     if separation <= intersection_tolerance_world {
-                        let intersection = scale(add(point_a, point_b), 0.5);
+                        let intersection = [
+                            (point_a[0] + point_b[0]) * 0.5,
+                            (point_a[1] + point_b[1]) * 0.5,
+                            (point_a[2] + point_b[2]) * 0.5,
+                        ];
                         update_geometry_snap_candidate(
                             &mut best_candidate,
                             a.component_id,
