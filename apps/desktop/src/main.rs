@@ -1,4 +1,5 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
+mod geometry_snap;
 mod viewport;
 mod viewport_gpu;
 use mecha_application::{
