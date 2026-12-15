@@ -101,7 +101,9 @@ pub enum SketchSolveError {
     Query(#[from] SketchQueryError),
     #[error("sketch constraint system changed its equation count during evaluation")]
     UnstableEquationCount,
-    #[error("sketch solve resource limit exceeded: {parameters} parameters and {equations} equations (limits {maximum_parameters} and {maximum_equations})")]
+    #[error(
+        "sketch solve resource limit exceeded: {parameters} parameters and {equations} equations (limits {maximum_parameters} and {maximum_equations})"
+    )]
     ResourceLimitExceeded {
         parameters: usize,
         equations: usize,
@@ -345,8 +347,7 @@ fn estimate_equation_count(sketch: &Sketch) -> usize {
         let count = match &constraint.definition {
             SketchConstraintKind::Coincident { .. } => 2,
             SketchConstraintKind::Fixed {
-                reference_geometry,
-                ..
+                reference_geometry, ..
             } => match reference_geometry {
                 SketchGeometry::Point { .. } => 2,
                 SketchGeometry::LineSegment { .. } => 4,
@@ -944,9 +945,11 @@ mod tests {
     #[test]
     fn dense_solver_rejects_sketches_above_configured_resource_limits() {
         let mut sketch = Sketch::new("Large sketch", None);
-        sketch.entities.push(SketchEntity::new(SketchGeometry::Point {
-            position_m: [0.0, 0.0],
-        }));
+        sketch
+            .entities
+            .push(SketchEntity::new(SketchGeometry::Point {
+                position_m: [0.0, 0.0],
+            }));
         let result = solve_sketch(
             &sketch,
             SketchSolveSettings {
