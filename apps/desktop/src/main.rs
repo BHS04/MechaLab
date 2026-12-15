@@ -7,7 +7,7 @@ use mecha_application::{
     MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
     ReconciliationTolerance, SketchSolvePreview, SketchSolveSettings,
-    SketchSolveStatus, analyze_project_mobility, apply_mating_frame_correction,
+    analyze_project_mobility, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
     build_import_detachment_preview, build_reconciliation_preview, preview_mating_frame_correction,
     preview_session_sketch_solve, validate_project_mating_frames,
@@ -2382,7 +2382,7 @@ impl MechaLabApp {
                     if let Some(entity) = selected_entity {
                         ui.label(format!("Entity ID: {}", entity.id));
                         ui.horizontal(|ui| {
-                            if matches!(entity.geometry, SketchGeometry::LineSegment { .. }) {
+                            if matches!(&entity.geometry, SketchGeometry::LineSegment { .. }) {
                                 if ui.button("Constrain horizontal").clicked() {
                                     add_constraint = Some((
                                         sketch.id,
