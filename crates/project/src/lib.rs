@@ -855,16 +855,16 @@ fn sketch_anchor_matches(
     let Some(geometry) = geometry_by_id.get(&reference.entity_id) else {
         return false;
     };
-    match (geometry, reference.anchor) {
+    matches!(
+        (geometry, reference.anchor),
         (SketchGeometry::Point { .. }, SketchPointAnchor::Point)
-        | (SketchGeometry::LineSegment { .. }, SketchPointAnchor::Start)
-        | (SketchGeometry::LineSegment { .. }, SketchPointAnchor::End)
-        | (SketchGeometry::Circle { .. }, SketchPointAnchor::Center)
-        | (SketchGeometry::Arc { .. }, SketchPointAnchor::Center)
-        | (SketchGeometry::Arc { .. }, SketchPointAnchor::ArcStart)
-        | (SketchGeometry::Arc { .. }, SketchPointAnchor::ArcEnd) => true,
-        _ => false,
-    }
+            | (SketchGeometry::LineSegment { .. }, SketchPointAnchor::Start)
+            | (SketchGeometry::LineSegment { .. }, SketchPointAnchor::End)
+            | (SketchGeometry::Circle { .. }, SketchPointAnchor::Center)
+            | (SketchGeometry::Arc { .. }, SketchPointAnchor::Center)
+            | (SketchGeometry::Arc { .. }, SketchPointAnchor::ArcStart)
+            | (SketchGeometry::Arc { .. }, SketchPointAnchor::ArcEnd)
+    )
 }
 
 fn sketch_constraint_references_valid(
