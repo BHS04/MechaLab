@@ -49,7 +49,7 @@ pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordi
 
 use mecha_domain::{
     AssemblyBody, AssemblyJoint, Component, GeometryAsset, ImportEntityKind, ImportLineage,
-    ProjectDocument, ReferenceFrame, Sketch, Transform,
+    ProjectDocument, ReferenceFrame, Sketch, SketchConstraint, SketchEntity, Transform,
 };
 use mecha_project::{ProjectError, validate_project};
 use std::collections::HashSet;
@@ -138,6 +138,40 @@ pub enum DocumentCommand {
     RemoveSketch {
         sketch_id: Uuid,
     },
+    /// Insert one native sketch entity at a stable array position.
+    AddSketchEntity {
+        sketch_id: Uuid,
+        entity: Box<SketchEntity>,
+        index: Option<usize>,
+    },
+    /// Replace an entity while preserving its persistent identity.
+    UpdateSketchEntity {
+        sketch_id: Uuid,
+        entity_id: Uuid,
+        entity: Box<SketchEntity>,
+    },
+    /// Remove one entity; referencing constraints must be removed in the same transaction.
+    RemoveSketchEntity {
+        sketch_id: Uuid,
+        entity_id: Uuid,
+    },
+    /// Insert one geometric or dimensional constraint.
+    AddSketchConstraint {
+        sketch_id: Uuid,
+        constraint: Box<SketchConstraint>,
+        index: Option<usize>,
+    },
+    /// Replace one constraint while preserving its persistent identity.
+    UpdateSketchConstraint {
+        sketch_id: Uuid,
+        constraint_id: Uuid,
+        constraint: Box<SketchConstraint>,
+    },
+    /// Remove one persistent sketch constraint.
+    RemoveSketchConstraint {
+        sketch_id: Uuid,
+        constraint_id: Uuid,
+    },
     /// Register an approved source-import lineage as part of the same undoable
     /// transaction as the imported component/asset records.
     AddImportLineage {
@@ -175,6 +209,12 @@ impl DocumentCommand {
             Self::AddSketch { .. } => "Create sketch",
             Self::UpdateSketch { .. } => "Edit sketch",
             Self::RemoveSketch { .. } => "Remove sketch",
+            Self::AddSketchEntity { .. } => "Add sketch entity",
+            Self::UpdateSketchEntity { .. } => "Edit sketch entity",
+            Self::RemoveSketchEntity { .. } => "Remove sketch entity",
+            Self::AddSketchConstraint { .. } => "Add sketch constraint",
+            Self::UpdateSketchConstraint { .. } => "Edit sketch constraint",
+            Self::RemoveSketchConstraint { .. } => "Remove sketch constraint",
             Self::AddImportLineage { .. } => "Register import lineage",
             Self::UpdateImportLineage { .. } => "Update import lineage",
             Self::RemoveImportLineage { .. } => "Detach import lineage",
@@ -768,6 +808,38 @@ fn normalize_name(name: &str, entity: &str) -> Result<String, SessionError> {
     Ok(normalized.to_owned())
 }
 
+fn find_sketch_mut(
+    document: &mut ProjectDocument,
+    sketch_id: Uuid,
+) -> Result<&mut Sketch, SessionError> {
+    document
+        .sketches
+        .iter_mut()
+        .find(|sketch| sketch.id == sketch_id)
+        .ok_or_else(|| {
+            ProjectError::InvalidProject(format!("sketch {sketch_id} does not exist")).into()
+        })
+}
+
+fn insert_sketch_record<T>(
+    records: &mut Vec<T>,
+    record: T,
+    index: Option<usize>,
+    sketch_id: Uuid,
+    record_kind: &str,
+) -> Result<usize, SessionError> {
+    let insertion_index = index.unwrap_or(records.len());
+    if insertion_index > records.len() {
+        return Err(ProjectError::InvalidProject(format!(
+            "{record_kind} insertion index {insertion_index} is outside sketch {sketch_id} list (length {})",
+            records.len()
+        ))
+        .into());
+    }
+    records.insert(insertion_index, record);
+    Ok(insertion_index)
+}
+
 fn sketch_affected_ids(sketch: &Sketch) -> Vec<Uuid> {
     let mut ids = vec![sketch.id];
     for id in sketch
@@ -1258,6 +1330,163 @@ fn apply_command(
                 affected_ids: sketch_affected_ids(&sketch),
             })
         }
+        DocumentCommand::AddSketchEntity {
+            sketch_id,
+            entity,
+            index,
+        } => {
+            let sketch = find_sketch_mut(document, *sketch_id)?;
+            let entity = (**entity).clone();
+            let entity_id = entity.id;
+            insert_sketch_record(
+                &mut sketch.entities,
+                entity,
+                *index,
+                *sketch_id,
+                "entity",
+            )?;
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveSketchEntity {
+                    sketch_id: *sketch_id,
+                    entity_id,
+                },
+                affected_ids: vec![*sketch_id, entity_id],
+            })
+        }
+        DocumentCommand::UpdateSketchEntity {
+            sketch_id,
+            entity_id,
+            entity,
+        } => {
+            if entity.id != *entity_id {
+                return Err(ProjectError::InvalidProject(
+                    "sketch entity replacement must preserve its persistent ID".to_owned(),
+                )
+                .into());
+            }
+            let sketch = find_sketch_mut(document, *sketch_id)?;
+            let index = sketch
+                .entities
+                .iter()
+                .position(|existing| existing.id == *entity_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "sketch entity {entity_id} does not exist in sketch {sketch_id}"
+                    ))
+                })?;
+            let previous = std::mem::replace(&mut sketch.entities[index], (**entity).clone());
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::UpdateSketchEntity {
+                    sketch_id: *sketch_id,
+                    entity_id: *entity_id,
+                    entity: Box::new(previous),
+                },
+                affected_ids: vec![*sketch_id, *entity_id],
+            })
+        }
+        DocumentCommand::RemoveSketchEntity {
+            sketch_id,
+            entity_id,
+        } => {
+            let sketch = find_sketch_mut(document, *sketch_id)?;
+            let index = sketch
+                .entities
+                .iter()
+                .position(|entity| entity.id == *entity_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "sketch entity {entity_id} does not exist in sketch {sketch_id}"
+                    ))
+                })?;
+            let entity = sketch.entities.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddSketchEntity {
+                    sketch_id: *sketch_id,
+                    entity: Box::new(entity),
+                    index: Some(index),
+                },
+                affected_ids: vec![*sketch_id, *entity_id],
+            })
+        }
+        DocumentCommand::AddSketchConstraint {
+            sketch_id,
+            constraint,
+            index,
+        } => {
+            let sketch = find_sketch_mut(document, *sketch_id)?;
+            let constraint = (**constraint).clone();
+            let constraint_id = constraint.id;
+            insert_sketch_record(
+                &mut sketch.constraints,
+                constraint,
+                *index,
+                *sketch_id,
+                "constraint",
+            )?;
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveSketchConstraint {
+                    sketch_id: *sketch_id,
+                    constraint_id,
+                },
+                affected_ids: vec![*sketch_id, constraint_id],
+            })
+        }
+        DocumentCommand::UpdateSketchConstraint {
+            sketch_id,
+            constraint_id,
+            constraint,
+        } => {
+            if constraint.id != *constraint_id {
+                return Err(ProjectError::InvalidProject(
+                    "sketch constraint replacement must preserve its persistent ID".to_owned(),
+                )
+                .into());
+            }
+            let sketch = find_sketch_mut(document, *sketch_id)?;
+            let index = sketch
+                .constraints
+                .iter()
+                .position(|existing| existing.id == *constraint_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "sketch constraint {constraint_id} does not exist in sketch {sketch_id}"
+                    ))
+                })?;
+            let previous =
+                std::mem::replace(&mut sketch.constraints[index], (**constraint).clone());
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::UpdateSketchConstraint {
+                    sketch_id: *sketch_id,
+                    constraint_id: *constraint_id,
+                    constraint: Box::new(previous),
+                },
+                affected_ids: vec![*sketch_id, *constraint_id],
+            })
+        }
+        DocumentCommand::RemoveSketchConstraint {
+            sketch_id,
+            constraint_id,
+        } => {
+            let sketch = find_sketch_mut(document, *sketch_id)?;
+            let index = sketch
+                .constraints
+                .iter()
+                .position(|constraint| constraint.id == *constraint_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "sketch constraint {constraint_id} does not exist in sketch {sketch_id}"
+                    ))
+                })?;
+            let constraint = sketch.constraints.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddSketchConstraint {
+                    sketch_id: *sketch_id,
+                    constraint: Box::new(constraint),
+                    index: Some(index),
+                },
+                affected_ids: vec![*sketch_id, *constraint_id],
+            })
+        }
         DocumentCommand::AddImportLineage { lineage, index } => {
             let mut lineage = (**lineage).clone();
             lineage.name = normalize_name(&lineage.name, "import lineage")?;
@@ -1401,6 +1630,163 @@ mod tests {
             .undo(session.revision())
             .expect("undo sketch removal");
         assert_eq!(session.document().sketches, vec![sketch]);
+    }
+
+    #[test]
+    fn granular_sketch_commands_preserve_ids_and_batch_dependent_deletions() {
+        let mut session = new_session();
+        let mut sketch = Sketch::new("Editable profile", None);
+        let line = SketchEntity::new(mecha_domain::SketchGeometry::LineSegment {
+            start_m: [0.0, 0.0],
+            end_m: [0.02, 0.0],
+        });
+        let line_id = line.id;
+        let constraint = SketchConstraint::new(SketchConstraintKind::Horizontal {
+            entity_id: line_id,
+        });
+        let constraint_id = constraint.id;
+        sketch.entities.push(line);
+        sketch.constraints.push(constraint);
+        let sketch_id = sketch.id;
+        session
+            .execute(
+                DocumentCommand::AddSketch {
+                    sketch: Box::new(sketch.clone()),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("create sketch");
+
+        let extra = SketchEntity::new(mecha_domain::SketchGeometry::Point {
+            position_m: [0.01, 0.02],
+        });
+        let extra_id = extra.id;
+        session
+            .execute(
+                DocumentCommand::AddSketchEntity {
+                    sketch_id,
+                    entity: Box::new(extra),
+                    index: Some(0),
+                },
+                session.revision(),
+            )
+            .expect("add point");
+        assert_eq!(session.document().sketches[0].entities[0].id, extra_id);
+
+        let mut moved = session.document().sketches[0].entities[0].clone();
+        moved.geometry = mecha_domain::SketchGeometry::Point {
+            position_m: [0.03, 0.04],
+        };
+        session
+            .execute(
+                DocumentCommand::UpdateSketchEntity {
+                    sketch_id,
+                    entity_id: extra_id,
+                    entity: Box::new(moved),
+                },
+                session.revision(),
+            )
+            .expect("move point");
+
+        let revision_before_rejection = session.revision();
+        assert!(session
+            .execute(
+                DocumentCommand::RemoveSketchEntity {
+                    sketch_id,
+                    entity_id: line_id,
+                },
+                revision_before_rejection,
+            )
+            .is_err());
+        assert_eq!(session.revision(), revision_before_rejection);
+        assert_eq!(session.document().sketches[0].constraints[0].id, constraint_id);
+
+        let receipt = session
+            .execute_batch(
+                vec![
+                    DocumentCommand::RemoveSketchConstraint {
+                        sketch_id,
+                        constraint_id,
+                    },
+                    DocumentCommand::RemoveSketchEntity {
+                        sketch_id,
+                        entity_id: line_id,
+                    },
+                ],
+                session.revision(),
+            )
+            .expect("remove dependent constraint and entity atomically");
+        assert!(receipt.changed);
+        assert_eq!(session.document().sketches[0].constraints.len(), 0);
+        assert_eq!(session.document().sketches[0].entities.len(), 1);
+
+        session.undo(session.revision()).expect("undo batch deletion");
+        assert_eq!(session.document().sketches[0].constraints[0].id, constraint_id);
+        assert_eq!(session.document().sketches[0].entities[1].id, line_id);
+    }
+
+    #[test]
+    fn granular_constraint_edits_preserve_constraint_identity() {
+        let mut session = new_session();
+        let mut sketch = Sketch::new("Constraint edit", None);
+        let line = SketchEntity::new(mecha_domain::SketchGeometry::LineSegment {
+            start_m: [0.0, 0.0],
+            end_m: [0.02, 0.0],
+        });
+        let line_id = line.id;
+        sketch.entities.push(line);
+        let sketch_id = sketch.id;
+        session
+            .execute(
+                DocumentCommand::AddSketch {
+                    sketch: Box::new(sketch),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("create sketch");
+
+        let constraint = SketchConstraint::new(SketchConstraintKind::Horizontal {
+            entity_id: line_id,
+        });
+        let constraint_id = constraint.id;
+        session
+            .execute(
+                DocumentCommand::AddSketchConstraint {
+                    sketch_id,
+                    constraint: Box::new(constraint),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("add horizontal constraint");
+
+        let replacement = SketchConstraint {
+            id: constraint_id,
+            definition: SketchConstraintKind::Vertical {
+                entity_id: line_id,
+            },
+        };
+        session
+            .execute(
+                DocumentCommand::UpdateSketchConstraint {
+                    sketch_id,
+                    constraint_id,
+                    constraint: Box::new(replacement),
+                },
+                session.revision(),
+            )
+            .expect("edit constraint");
+        assert!(matches!(
+            session.document().sketches[0].constraints[0].definition,
+            SketchConstraintKind::Vertical { entity_id } if entity_id == line_id
+        ));
+        session.undo(session.revision()).expect("undo constraint edit");
+        assert!(matches!(
+            session.document().sketches[0].constraints[0].definition,
+            SketchConstraintKind::Horizontal { entity_id } if entity_id == line_id
+        ));
     }
 
     #[test]
