@@ -8,7 +8,8 @@ pub const PROJECT_FORMAT: &str = "mechalab-project";
 pub const CURRENT_SCHEMA_VERSION: u32 = 9;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
-/// and a rigid-body assembly graph while keeping v1 migration deterministic.
+/// and a rigid-body assembly graph; schema v9 adds native planar sketches.
+/// Earlier schema migrations remain deterministic and preserve stable IDs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectDocument {
