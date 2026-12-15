@@ -8,6 +8,7 @@ pub mod geometry_query;
 pub mod geometry_snap;
 pub mod kinematics;
 pub mod reconcile;
+pub mod workplane;
 
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
@@ -32,6 +33,7 @@ pub use reconcile::{
     apply_reconciliation_preview, apply_reconciliation_preview_with_lineage,
     build_import_detachment_preview, build_reconciliation_preview,
 };
+pub use workplane::{WorkplaneFrame, WorkplaneIntersection};
 
 use mecha_domain::{
     AssemblyBody, AssemblyJoint, Component, GeometryAsset, ImportEntityKind, ImportLineage,
