@@ -1787,11 +1787,31 @@ fn draw_internal(
                 for second in (first + 1)..scratch.snap_edges.len() {
                     let a = scratch.snap_edges[first];
                     let b = scratch.snap_edges[second];
+                    let direction_a = sub(a.end, a.start);
+                    let direction_b = sub(b.end, b.start);
+                    let cross_length = dot(cross(direction_a, direction_b), cross(direction_a, direction_b)).sqrt();
+                    let direction_scale = dot(direction_a, direction_a).sqrt()
+                        * dot(direction_b, direction_b).sqrt();
+                    if direction_scale <= f64::MIN_POSITIVE
+                        || cross_length <= direction_scale * 1.0e-8
+                    {
+                        // Coincident/parallel triangulation edges are not intersections.
+                        continue;
+                    }
                     let (point_a, point_b) = closest_points_between_segments(
                         a.start, a.end, b.start, b.end,
                     );
                     let separation = dot(sub(point_a, point_b), sub(point_a, point_b)).sqrt();
-                    if separation <= intersection_tolerance_world {
+                    let endpoint_tolerance = 1.0e-9;
+                    let near_endpoint = [
+                        dot(sub(point_a, a.start), sub(point_a, a.start)).sqrt(),
+                        dot(sub(point_a, a.end), sub(point_a, a.end)).sqrt(),
+                        dot(sub(point_b, b.start), sub(point_b, b.start)).sqrt(),
+                        dot(sub(point_b, b.end), sub(point_b, b.end)).sqrt(),
+                    ]
+                    .into_iter()
+                    .any(|distance| distance <= endpoint_tolerance);
+                    if separation <= intersection_tolerance_world && !near_endpoint {
                         let intersection = [
                             (point_a[0] + point_b[0]) * 0.5,
                             (point_a[1] + point_b[1]) * 0.5,
