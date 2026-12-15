@@ -461,7 +461,7 @@ fn constraint_residuals(
             let a = normalized_direction(sketch, *first_entity_id)?;
             let b = normalized_direction(sketch, *second_entity_id)?;
             vec![(
-                cross(a, b).abs().atan2(dot(a, b)) - angle_rad,
+                cross(a, b).abs().atan2(dot(a, b)) - *angle_rad,
                 angle,
             )]
         }
@@ -472,7 +472,7 @@ fn constraint_residuals(
         } => {
             let a = resolve_sketch_point_reference(sketch, *first)?;
             let b = resolve_sketch_point_reference(sketch, *second)?;
-            vec![(distance(a, b) - distance_m, length)]
+            vec![(distance(a, b) - *distance_m, length)]
         }
         Kind::HorizontalDistance {
             first,
@@ -481,7 +481,7 @@ fn constraint_residuals(
         } => {
             let a = resolve_sketch_point_reference(sketch, *first)?;
             let b = resolve_sketch_point_reference(sketch, *second)?;
-            vec![(b[0] - a[0] - distance_m, length)]
+            vec![(b[0] - a[0] - *distance_m, length)]
         }
         Kind::VerticalDistance {
             first,
@@ -490,13 +490,13 @@ fn constraint_residuals(
         } => {
             let a = resolve_sketch_point_reference(sketch, *first)?;
             let b = resolve_sketch_point_reference(sketch, *second)?;
-            vec![(b[1] - a[1] - distance_m, length)]
+            vec![(b[1] - a[1] - *distance_m, length)]
         }
         Kind::Radius { entity_id, radius_m } => {
             let entity = find_entity(sketch, *entity_id)?;
-            let current = match entity.geometry {
+            let current = match &entity.geometry {
                 SketchGeometry::Circle { radius_m, .. }
-                | SketchGeometry::Arc { radius_m, .. } => radius_m,
+                | SketchGeometry::Arc { radius_m, .. } => *radius_m,
                 _ => {
                     return Err(SketchQueryError::WrongGeometryKind {
                         entity_id: *entity_id,
@@ -505,7 +505,7 @@ fn constraint_residuals(
                     .into());
                 }
             };
-            vec![(current - radius_m, length)]
+            vec![(current - *radius_m, length)]
         }
         Kind::Fixed {
             entity_id,
@@ -547,7 +547,7 @@ fn constraint_residuals(
                 ) => vec![
                     (current_center[0] - ref_center[0], length),
                     (current_center[1] - ref_center[1], length),
-                    (current_radius - ref_radius, length),
+                    (current_radius - *ref_radius, length),
                 ],
                 (
                     SketchGeometry::Arc {
