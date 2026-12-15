@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 8;
+pub const CURRENT_SCHEMA_VERSION: u32 = 9;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph while keeping v1 migration deterministic.
@@ -30,6 +30,10 @@ pub struct ProjectDocument {
     /// Added in schema v3; empty for projects that have no managed imports.
     #[serde(default)]
     pub import_lineages: Vec<ImportLineage>,
+    /// Native planar sketches attached to a body-local reference frame or the
+    /// global XY plane. Added in schema v9.
+    #[serde(default)]
+    pub sketches: Vec<Sketch>,
 }
 
 impl ProjectDocument {
@@ -60,6 +64,7 @@ impl ProjectDocument {
             reference_frames: Vec::new(),
             joints: Vec::new(),
             import_lineages: Vec::new(),
+            sketches: Vec::new(),
         }
     }
 }
@@ -424,6 +429,175 @@ impl ReferenceFrame {
     }
 }
 
+/// A planar parametric sketch persisted in local SI coordinates.
+///
+/// A missing reference frame means the global XY plane. A present frame ID
+/// anchors the sketch to a body-local reference frame and follows that body.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sketch {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub reference_frame_id: Option<Uuid>,
+    #[serde(default)]
+    pub entities: Vec<SketchEntity>,
+    #[serde(default)]
+    pub constraints: Vec<SketchConstraint>,
+}
+
+impl Sketch {
+    #[must_use]
+    pub fn new(name: impl Into<String>, reference_frame_id: Option<Uuid>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            reference_frame_id,
+            entities: Vec::new(),
+            constraints: Vec::new(),
+        }
+    }
+}
+
+/// One persistent sketch primitive. Coordinates and radii are in metres.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SketchEntity {
+    pub id: Uuid,
+    pub construction: bool,
+    pub geometry: SketchGeometry,
+}
+
+impl SketchEntity {
+    #[must_use]
+    pub fn new(geometry: SketchGeometry) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            construction: false,
+            geometry,
+        }
+    }
+}
+
+/// Initial native 2D sketch geometry. Arc sweep is signed and measured in
+/// radians; circles are represented separately rather than by a 2π arc.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SketchGeometry {
+    Point {
+        position_m: [f64; 2],
+    },
+    LineSegment {
+        start_m: [f64; 2],
+        end_m: [f64; 2],
+    },
+    Circle {
+        center_m: [f64; 2],
+        radius_m: f64,
+    },
+    Arc {
+        center_m: [f64; 2],
+        radius_m: f64,
+        start_angle_rad: f64,
+        sweep_angle_rad: f64,
+    },
+}
+
+/// A named point on a sketch entity used by dimensional/geometric constraints.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SketchPointAnchor {
+    Point,
+    Start,
+    End,
+    Center,
+    ArcStart,
+    ArcEnd,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SketchPointReference {
+    pub entity_id: Uuid,
+    pub anchor: SketchPointAnchor,
+}
+
+/// A persistent geometric/dimensional relation between sketch entities.
+///
+/// This records engineering intent only. Solving, residual evaluation and
+/// degree-of-freedom analysis are separate deterministic application services.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SketchConstraintKind {
+    Coincident {
+        first: SketchPointReference,
+        second: SketchPointReference,
+    },
+    Horizontal {
+        entity_id: Uuid,
+    },
+    Vertical {
+        entity_id: Uuid,
+    },
+    Parallel {
+        first_entity_id: Uuid,
+        second_entity_id: Uuid,
+    },
+    Perpendicular {
+        first_entity_id: Uuid,
+        second_entity_id: Uuid,
+    },
+    Equal {
+        first_entity_id: Uuid,
+        second_entity_id: Uuid,
+    },
+    Angle {
+        first_entity_id: Uuid,
+        second_entity_id: Uuid,
+        angle_rad: f64,
+    },
+    Distance {
+        first: SketchPointReference,
+        second: SketchPointReference,
+        distance_m: f64,
+    },
+    HorizontalDistance {
+        first: SketchPointReference,
+        second: SketchPointReference,
+        distance_m: f64,
+    },
+    VerticalDistance {
+        first: SketchPointReference,
+        second: SketchPointReference,
+        distance_m: f64,
+    },
+    Radius {
+        entity_id: Uuid,
+        radius_m: f64,
+    },
+    Fixed {
+        entity_id: Uuid,
+    },
+}
+
+/// One persistent sketch constraint with a stable project-wide ID.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SketchConstraint {
+    pub id: Uuid,
+    pub definition: SketchConstraintKind,
+}
+
+impl SketchConstraint {
+    #[must_use]
+    pub fn new(definition: SketchConstraintKind) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            definition,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JointType {
@@ -521,6 +695,7 @@ mod tests {
         assert!(project.reference_frames.is_empty());
         assert!(project.joints.is_empty());
         assert!(project.import_lineages.is_empty());
+        assert!(project.sketches.is_empty());
     }
 
     #[test]
