@@ -801,6 +801,157 @@ fn insert_id(ids: &mut HashSet<Uuid>, id: Uuid) -> Result<(), ProjectError> {
     Ok(())
 }
 
+const MAX_SKETCHES_PER_PROJECT: usize = 10_000;
+const MAX_SKETCH_RECORDS: usize = 100_000;
+const MAX_SKETCH_COORDINATE_METERS: f64 = 1.0e12;
+const MAX_SKETCH_ARC_SWEEP_RADIANS: f64 = std::f64::consts::TAU;
+
+fn finite_sketch_point(point: [f64; 2]) -> bool {
+    point
+        .iter()
+        .all(|value| value.is_finite() && value.abs() <= MAX_SKETCH_COORDINATE_METERS)
+}
+
+fn valid_sketch_geometry(geometry: &SketchGeometry) -> bool {
+    match geometry {
+        SketchGeometry::Point { position_m } => finite_sketch_point(*position_m),
+        SketchGeometry::LineSegment { start_m, end_m } => {
+            finite_sketch_point(*start_m)
+                && finite_sketch_point(*end_m)
+                && (end_m[0] - start_m[0]).hypot(end_m[1] - start_m[1]) > 1.0e-12
+        }
+        SketchGeometry::Circle { center_m, radius_m } => {
+            finite_sketch_point(*center_m)
+                && radius_m.is_finite()
+                && *radius_m > 1.0e-12
+                && *radius_m <= MAX_SKETCH_COORDINATE_METERS
+        }
+        SketchGeometry::Arc {
+            center_m,
+            radius_m,
+            start_angle_rad,
+            sweep_angle_rad,
+        } => {
+            finite_sketch_point(*center_m)
+                && radius_m.is_finite()
+                && *radius_m > 1.0e-12
+                && *radius_m <= MAX_SKETCH_COORDINATE_METERS
+                && start_angle_rad.is_finite()
+                && sweep_angle_rad.is_finite()
+                && sweep_angle_rad.abs() > 1.0e-12
+                && sweep_angle_rad.abs() <= MAX_SKETCH_ARC_SWEEP_RADIANS
+        }
+    }
+}
+
+fn sketch_anchor_matches(
+    reference: SketchPointReference,
+    geometry_by_id: &HashMap<Uuid, &SketchGeometry>,
+) -> bool {
+    let Some(geometry) = geometry_by_id.get(&reference.entity_id) else {
+        return false;
+    };
+    match (geometry, reference.anchor) {
+        (SketchGeometry::Point { .. }, SketchPointAnchor::Point)
+        | (SketchGeometry::LineSegment { .. }, SketchPointAnchor::Start)
+        | (SketchGeometry::LineSegment { .. }, SketchPointAnchor::End)
+        | (SketchGeometry::Circle { .. }, SketchPointAnchor::Center)
+        | (SketchGeometry::Arc { .. }, SketchPointAnchor::Center)
+        | (SketchGeometry::Arc { .. }, SketchPointAnchor::ArcStart)
+        | (SketchGeometry::Arc { .. }, SketchPointAnchor::ArcEnd) => true,
+        _ => false,
+    }
+}
+
+fn sketch_constraint_references_valid(
+    constraint: &SketchConstraintKind,
+    geometry_by_id: &HashMap<Uuid, &SketchGeometry>,
+) -> bool {
+    let is_line = |id: &Uuid| {
+        matches!(
+            geometry_by_id.get(id),
+            Some(SketchGeometry::LineSegment { .. })
+        )
+    };
+    let is_circle_or_arc = |id: &Uuid| {
+        matches!(
+            geometry_by_id.get(id),
+            Some(SketchGeometry::Circle { .. } | SketchGeometry::Arc { .. })
+        )
+    };
+    let valid_point_pair = |first: SketchPointReference, second: SketchPointReference| {
+        sketch_anchor_matches(first, geometry_by_id)
+            && sketch_anchor_matches(second, geometry_by_id)
+            && (first.entity_id != second.entity_id || first.anchor != second.anchor)
+    };
+    match constraint {
+        SketchConstraintKind::Coincident { first, second } => {
+            valid_point_pair(*first, *second)
+        }
+        SketchConstraintKind::Horizontal { entity_id }
+        | SketchConstraintKind::Vertical { entity_id } => is_line(entity_id),
+        SketchConstraintKind::Parallel {
+            first_entity_id,
+            second_entity_id,
+        }
+        | SketchConstraintKind::Perpendicular {
+            first_entity_id,
+            second_entity_id,
+        }
+        | SketchConstraintKind::Equal {
+            first_entity_id,
+            second_entity_id,
+        } => {
+            first_entity_id != second_entity_id
+                && is_line(first_entity_id)
+                && is_line(second_entity_id)
+        }
+        SketchConstraintKind::Angle {
+            first_entity_id,
+            second_entity_id,
+            angle_rad,
+        } => {
+            first_entity_id != second_entity_id
+                && is_line(first_entity_id)
+                && is_line(second_entity_id)
+                && angle_rad.is_finite()
+                && *angle_rad > 1.0e-12
+                && *angle_rad <= std::f64::consts::PI
+        }
+        SketchConstraintKind::Distance {
+            first,
+            second,
+            distance_m,
+        } => {
+            valid_point_pair(*first, *second)
+                && distance_m.is_finite()
+                && *distance_m > 0.0
+                && *distance_m <= MAX_SKETCH_COORDINATE_METERS
+        }
+        SketchConstraintKind::HorizontalDistance {
+            first,
+            second,
+            distance_m,
+        }
+        | SketchConstraintKind::VerticalDistance {
+            first,
+            second,
+            distance_m,
+        } => {
+            valid_point_pair(*first, *second)
+                && distance_m.is_finite()
+                && distance_m.abs() <= MAX_SKETCH_COORDINATE_METERS
+        }
+        SketchConstraintKind::Radius { entity_id, radius_m } => {
+            is_circle_or_arc(entity_id)
+                && radius_m.is_finite()
+                && *radius_m > 0.0
+                && *radius_m <= MAX_SKETCH_COORDINATE_METERS
+        }
+        SketchConstraintKind::Fixed { entity_id } => geometry_by_id.contains_key(entity_id),
+    }
+}
+
 /// Validate identities, references, asset metadata, body graph, frames, joints,
 /// and all persisted transforms.
 pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
@@ -1003,6 +1154,53 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         }
         validate_transform(&frame.transform, &format!("frame {}", frame.id))?;
         frame_ids.insert(frame.id);
+    }
+
+    if project.sketches.len() > MAX_SKETCHES_PER_PROJECT {
+        return Err(ProjectError::InvalidProject(format!(
+            "project exceeds the sketch limit of {MAX_SKETCHES_PER_PROJECT}"
+        )));
+    }
+    for sketch in &project.sketches {
+        validate_name(&sketch.name, "sketch")?;
+        insert_id(&mut ids, sketch.id)?;
+        if let Some(frame_id) = sketch.reference_frame_id
+            && !frame_ids.contains(&frame_id)
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "sketch {} references missing workplane frame {}",
+                sketch.id, frame_id
+            )));
+        }
+        if sketch.entities.len() > MAX_SKETCH_RECORDS
+            || sketch.constraints.len() > MAX_SKETCH_RECORDS
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "sketch {} exceeds the entity or constraint limit",
+                sketch.id
+            )));
+        }
+
+        let mut geometry_by_id = HashMap::with_capacity(sketch.entities.len());
+        for entity in &sketch.entities {
+            insert_id(&mut ids, entity.id)?;
+            if !valid_sketch_geometry(&entity.geometry) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "sketch {} has invalid geometry entity {}",
+                    sketch.id, entity.id
+                )));
+            }
+            geometry_by_id.insert(entity.id, &entity.geometry);
+        }
+        for constraint in &sketch.constraints {
+            insert_id(&mut ids, constraint.id)?;
+            if !sketch_constraint_references_valid(&constraint.definition, &geometry_by_id) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "sketch {} has invalid references or parameters in constraint {}",
+                    sketch.id, constraint.id
+                )));
+            }
+        }
     }
 
     for joint in &project.joints {
