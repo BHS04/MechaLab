@@ -1765,13 +1765,15 @@ fn draw_internal(
                     continue;
                 };
                 query_mesh_geometry_snap(
-                    mesh,
-                    target.world_transform,
-                    component.id,
-                    ray_origin,
-                    ray_direction,
-                    scale,
-                    10.0,
+                    GeometrySnapQuery {
+                        mesh,
+                        world_transform: target.world_transform,
+                        component_id: component.id,
+                        ray_origin_world: ray_origin,
+                        ray_direction_world: ray_direction,
+                        pixels_per_unit: scale,
+                        max_distance_pixels: 10.0,
+                    },
                     &mut scratch.snap_edges,
                     &mut best_candidate,
                 );
@@ -2942,17 +2944,30 @@ fn closest_points_between_segments(
     (add(p1, scale(d1, s)), add(p2, scale(d2, t)))
 }
 
-fn query_mesh_geometry_snap(
-    mesh: &ViewportMesh,
+struct GeometrySnapQuery<'a> {
+    mesh: &'a ViewportMesh,
     world_transform: ComponentWorldTransform,
     component_id: Uuid,
     ray_origin_world: [f64; 3],
     ray_direction_world: [f64; 3],
     pixels_per_unit: f32,
     max_distance_pixels: f64,
+}
+
+fn query_mesh_geometry_snap(
+    query: GeometrySnapQuery<'_>,
     nearby_edges: &mut Vec<SnapEdge>,
     best: &mut Option<GeometrySnapCandidate>,
 ) {
+    let GeometrySnapQuery {
+        mesh,
+        world_transform,
+        component_id,
+        ray_origin_world,
+        ray_direction_world,
+        pixels_per_unit,
+        max_distance_pixels,
+    } = query;
     if mesh.bvh.nodes.is_empty()
         || !pixels_per_unit.is_finite()
         || pixels_per_unit <= 0.0
@@ -4706,7 +4721,7 @@ mod tests {
         assert!(workplane_grid_parameters(rect, f32::NAN).is_none());
         let (step, count) = workplane_grid_parameters(rect, 0.001).unwrap();
         assert!(step.is_finite() && step > 0.0);
-        assert!(2 <= count && count <= 127);
+        assert!((2..=127).contains(&count));
     }
 
     #[test]
