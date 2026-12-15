@@ -2754,9 +2754,16 @@ fn ray_aabb_intersects_expanded(
 }
 
 fn point_to_ray_distance(point: [f64; 3], ray_origin: [f64; 3], ray_direction: [f64; 3]) -> f64 {
+    let direction_length_squared = dot(ray_direction, ray_direction);
+    if !direction_length_squared.is_finite() || direction_length_squared <= f64::MIN_POSITIVE {
+        return f64::INFINITY;
+    }
     let offset = sub(point, ray_origin);
-    let depth = dot(offset, ray_direction);
-    let closest = add(ray_origin, scale(ray_direction, depth));
+    let parameter = dot(offset, ray_direction) / direction_length_squared;
+    if !parameter.is_finite() || parameter < 0.0 {
+        return f64::INFINITY;
+    }
+    let closest = add(ray_origin, scale(ray_direction, parameter));
     dot(sub(point, closest), sub(point, closest)).sqrt()
 }
 
@@ -2766,20 +2773,48 @@ fn closest_point_on_segment_to_ray(
     ray_origin: [f64; 3],
     ray_direction: [f64; 3],
 ) -> ([f64; 3], f64) {
+    let direction_length = dot(ray_direction, ray_direction).sqrt();
+    if !direction_length.is_finite() || direction_length <= f64::MIN_POSITIVE {
+        return (start, f64::INFINITY);
+    }
+    let direction = scale(ray_direction, 1.0 / direction_length);
     let edge = sub(end, start);
     let offset = sub(start, ray_origin);
-    let projected_edge = sub(edge, scale(ray_direction, dot(edge, ray_direction)));
-    let projected_offset = sub(offset, scale(ray_direction, dot(offset, ray_direction)));
-    let denominator = dot(projected_edge, projected_edge);
-    let t = if denominator > f64::MIN_POSITIVE {
-        (-dot(projected_offset, projected_edge) / denominator).clamp(0.0, 1.0)
+    let start_depth = dot(offset, direction);
+    let end_depth = start_depth + dot(edge, direction);
+    if start_depth < 0.0 && end_depth < 0.0 {
+        return (start, f64::INFINITY);
+    }
+
+    // Restrict the segment parameter to the part in front of the ray origin.
+    // This handles edges crossing the ray-origin plane without snapping to
+    // their rearward portion.
+    let min_t = if start_depth < 0.0 {
+        (-start_depth / dot(edge, direction)).clamp(0.0, 1.0)
     } else {
         0.0
+    };
+    let max_t = if end_depth < 0.0 {
+        (-start_depth / dot(edge, direction)).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if min_t > max_t {
+        return (start, f64::INFINITY);
+    }
+
+    let projected_edge = sub(edge, scale(direction, dot(edge, direction)));
+    let projected_offset = sub(offset, scale(direction, dot(offset, direction)));
+    let denominator = dot(projected_edge, projected_edge);
+    let t = if denominator > f64::MIN_POSITIVE {
+        (-dot(projected_offset, projected_edge) / denominator).clamp(min_t, max_t)
+    } else {
+        min_t
     };
     let point = add(start, scale(edge, t));
     (
         point,
-        point_to_ray_distance(point, ray_origin, ray_direction),
+        point_to_ray_distance(point, ray_origin, direction),
     )
 }
 
@@ -5393,6 +5428,16 @@ mod tests {
         assert!((point[1] - 0.02).abs() < 1.0e-12);
         assert!((point[2] - 4.0).abs() < 1.0e-12);
         assert!((distance - 0.02).abs() < 1.0e-12);
+
+        assert!(point_to_ray_distance([0.0, 0.0, -4.0], origin, direction).is_infinite());
+        let (_, behind_distance) =
+            closest_point_on_segment_to_ray([-1.0, 0.0, -4.0], [1.0, 0.0, -4.0], origin, direction);
+        assert!(behind_distance.is_infinite());
+
+        let (crossing_point, crossing_distance) =
+            closest_point_on_segment_to_ray([-1.0, 0.0, -2.0], [1.0, 0.0, 2.0], origin, direction);
+        assert!(crossing_distance < 1.0e-12);
+        assert!(crossing_point.iter().all(|value| value.abs() < 1.0e-12));
     }
 
     #[test]
