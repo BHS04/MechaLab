@@ -234,7 +234,11 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 { dot(sub(a,b), sub(a,b)).sqrt() }
 
 fn point_ray_distance(point: [f64; 3], origin: [f64; 3], direction: [f64; 3]) -> f64 {
     let offset = sub(point, origin);
-    distance(point, add(origin, scale(direction, dot(offset, direction))))
+    let depth = dot(offset, direction);
+    if depth < 0.0 {
+        return f64::INFINITY;
+    }
+    distance(point, add(origin, scale(direction, depth)))
 }
 
 fn closest_segment_to_ray(
@@ -323,6 +327,26 @@ mod tests {
         };
         let candidate = query_geometry_snap(&mesh, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], settings).unwrap();
         assert_eq!(candidate.kind, SnapFeatureKind::Edge);
+    }
+
+    #[test]
+    fn query_does_not_snap_to_geometry_behind_the_ray_origin() {
+        let mesh = [triangle([
+            [0.0, 0.0, -2.0],
+            [1.0, 0.0, -2.0],
+            [0.0, 1.0, -2.0],
+        ])];
+        let settings = SnapQuerySettings {
+            features: SnapFeatureMask {
+                vertices: true,
+                edges: false,
+                intersections: false,
+                edge_midpoints: false,
+                face_centers: false,
+            },
+            ..SnapQuerySettings::default()
+        };
+        assert!(query_geometry_snap(&mesh, [0.0; 3], [0.0, 0.0, 1.0], settings).is_none());
     }
 
     #[test]
