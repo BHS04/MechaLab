@@ -144,7 +144,8 @@ Achievements:
 
 Candidate work, not first-release commitments:
 - [x] Establish the persistent sketch foundation: schema v9 geometry/constraint records, strict v8 migration, validation, revision-aware CRUD commands, and analytic residual/bounds queries.
-- [ ] Deliver the interactive sketch editor, nonlinear constraint solver, degree-of-freedom/redundancy diagnostics, and feature history.
+- [x] Add a bounded nonlinear planar solver with residuals, numerical Jacobian rank/DOF estimates, explicit statuses, and a non-mutating solve proposal for small-to-medium sketches.
+- [ ] Deliver the interactive sketch editor, sparse large-sketch solver, robust redundancy/branch diagnostics, and feature history.
 - More robust closed-loop multibody dynamics.
 - FMI 3.x import/export.
 - Hydraulic/pneumatic co-simulation via MechaSim.
