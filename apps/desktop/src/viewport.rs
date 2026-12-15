@@ -1218,6 +1218,7 @@ impl ComponentWorldTransform {
 enum SnapFeatureKind {
     Vertex,
     Edge,
+    EdgeMidpoint,
     FaceCenter,
 }
 
@@ -1226,6 +1227,7 @@ impl SnapFeatureKind {
         match self {
             Self::Vertex => "Mesh vertex",
             Self::Edge => "Mesh edge",
+            Self::EdgeMidpoint => "Edge midpoint",
             Self::FaceCenter => "Triangle center",
         }
     }
@@ -1234,7 +1236,8 @@ impl SnapFeatureKind {
         match self {
             Self::Vertex => 0,
             Self::Edge => 1,
-            Self::FaceCenter => 2,
+            Self::EdgeMidpoint => 2,
+            Self::FaceCenter => 3,
         }
     }
 }
@@ -2936,6 +2939,16 @@ fn query_mesh_geometry_snap(
                     distance,
                     pixels_per_unit,
                     SnapFeatureKind::Edge,
+                    max_distance_pixels,
+                );
+                let midpoint = scale(add(start, end), 0.5);
+                update_geometry_snap_candidate(
+                    best,
+                    component_id,
+                    midpoint,
+                    point_to_ray_distance(midpoint, ray_origin_world, ray_direction_world),
+                    pixels_per_unit,
+                    SnapFeatureKind::EdgeMidpoint,
                     max_distance_pixels,
                 );
             }
