@@ -204,8 +204,7 @@ pub fn query_geometry_snap(
             (world[1], world[2]),
             (world[2], world[0]),
         ] {
-            let (point, distance_world) =
-                closest_segment_to_ray(start, end, ray_origin, direction);
+            let (point, distance_world) = closest_segment_to_ray(start, end, ray_origin, direction);
 
             if settings.features.edges {
                 update_best(
@@ -232,8 +231,7 @@ pub fn query_geometry_snap(
 
             if settings.features.intersections
                 && edges.len() < settings.max_edges.min(DEFAULT_EDGE_CAP)
-                && distance_world * settings.pixels_per_world_unit
-                    <= settings.tolerance_pixels
+                && distance_world * settings.pixels_per_world_unit <= settings.tolerance_pixels
             {
                 edges.push(Edge {
                     component_id: triangle.component_id,
@@ -477,13 +475,8 @@ mod tests {
             },
             ..SnapQuerySettings::default()
         };
-        let candidate = query_geometry_snap(
-            &mesh,
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            settings,
-        )
-        .unwrap();
+        let candidate =
+            query_geometry_snap(&mesh, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], settings).unwrap();
 
         assert_eq!(candidate.kind, SnapFeatureKind::Edge);
     }
@@ -506,9 +499,7 @@ mod tests {
             ..SnapQuerySettings::default()
         };
 
-        assert!(
-            query_geometry_snap(&mesh, [0.0; 3], [0.0, 0.0, 1.0], settings).is_none()
-        );
+        assert!(query_geometry_snap(&mesh, [0.0; 3], [0.0, 0.0, 1.0], settings).is_none());
     }
 
     #[test]
@@ -560,16 +551,8 @@ mod tests {
     #[test]
     fn query_enforces_intersection_edge_budget() {
         let mesh = [
-            triangle([
-                [-1.0, 0.0, 3.0],
-                [1.0, 0.0, 3.0],
-                [0.0, 1.0, 3.0],
-            ]),
-            triangle([
-                [0.0, -1.0, 3.0],
-                [0.0, 1.0, 3.0],
-                [1.0, 0.0, 3.0],
-            ]),
+            triangle([[-1.0, 0.0, 3.0], [1.0, 0.0, 3.0], [0.0, 1.0, 3.0]]),
+            triangle([[0.0, -1.0, 3.0], [0.0, 1.0, 3.0], [1.0, 0.0, 3.0]]),
         ];
         let settings = SnapQuerySettings {
             max_edges: 0,
