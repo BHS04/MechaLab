@@ -1224,9 +1224,9 @@ enum SnapFeatureKind {
 impl SnapFeatureKind {
     const fn label(self) -> &'static str {
         match self {
-            Self::Vertex => "Vertex",
-            Self::Edge => "Edge",
-            Self::FaceCenter => "Face center",
+            Self::Vertex => "Mesh vertex",
+            Self::Edge => "Mesh edge",
+            Self::FaceCenter => "Triangle center",
         }
     }
 
