@@ -929,6 +929,7 @@ pub struct ViewportScratch {
     projected_triangles: Vec<ProjectedTriangle>,
     cpu_render_targets: Vec<CpuRenderTarget>,
     cpu_pick_targets: Vec<CpuPickTarget>,
+    snap_targets: Vec<CpuRenderTarget>,
     visible_asset_ids: Vec<Uuid>,
     world_transform_cache: ComponentWorldTransformCache,
     transform_path: Vec<Uuid>,
@@ -969,6 +970,9 @@ impl ViewportScratch {
             self.cpu_pick_targets
                 .capacity()
                 .saturating_mul(std::mem::size_of::<CpuPickTarget>()),
+            self.snap_targets
+                .capacity()
+                .saturating_mul(std::mem::size_of::<CpuRenderTarget>()),
             self.visible_asset_ids
                 .capacity()
                 .saturating_mul(std::mem::size_of::<Uuid>()),
@@ -1010,6 +1014,7 @@ impl ViewportScratch {
         self.projected_triangles.clear();
         self.cpu_render_targets.clear();
         self.cpu_pick_targets.clear();
+        self.snap_targets.clear();
         self.visible_asset_ids.clear();
         self.world_transform_cache.clear();
         self.transform_path.clear();
@@ -1207,6 +1212,39 @@ impl ComponentWorldTransform {
             normal: to_f32(normal)?,
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SnapFeatureKind {
+    Vertex,
+    Edge,
+    FaceCenter,
+}
+
+impl SnapFeatureKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Vertex => "Vertex",
+            Self::Edge => "Edge",
+            Self::FaceCenter => "Face center",
+        }
+    }
+
+    const fn priority(self) -> u8 {
+        match self {
+            Self::Vertex => 0,
+            Self::Edge => 1,
+            Self::FaceCenter => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GeometrySnapCandidate {
+    component_id: Uuid,
+    world_point: [f64; 3],
+    distance_pixels: f64,
+    kind: SnapFeatureKind,
 }
 
 #[derive(Clone, Copy)]
@@ -1490,6 +1528,12 @@ fn draw_internal(
         let Some(camera_bounds) = component_camera_bounds(mesh, world_transform, basis) else {
             continue;
         };
+        scratch.snap_targets.push(CpuRenderTarget {
+            component_index,
+            asset_id,
+            world_transform,
+            camera_bounds,
+        });
 
         if gpu.is_some() {
             if mesh.triangle_count() == 0
@@ -2627,6 +2671,226 @@ fn camera_pick_ray(
         return None;
     }
     Some((ray_origin, ray_direction))
+}
+
+fn ray_aabb_intersects_expanded(
+    ray_origin: [f64; 3],
+    ray_direction: [f64; 3],
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    radius: f64,
+) -> bool {
+    if !radius.is_finite() || radius < 0.0 {
+        return false;
+    }
+    let mut near_depth = f64::NEG_INFINITY;
+    let mut far_depth = f64::INFINITY;
+    for axis in 0..3 {
+        let min = f64::from(bounds_min[axis]) - radius;
+        let max = f64::from(bounds_max[axis]) + radius;
+        if ray_direction[axis].abs() <= f64::EPSILON {
+            if ray_origin[axis] < min || ray_origin[axis] > max {
+                return false;
+            }
+            continue;
+        }
+        let a = (min - ray_origin[axis]) / ray_direction[axis];
+        let b = (max - ray_origin[axis]) / ray_direction[axis];
+        near_depth = near_depth.max(a.min(b));
+        far_depth = far_depth.min(a.max(b));
+        if near_depth > far_depth {
+            return false;
+        }
+    }
+    far_depth >= 0.0
+}
+
+fn point_to_ray_distance(
+    point: [f64; 3],
+    ray_origin: [f64; 3],
+    ray_direction: [f64; 3],
+) -> f64 {
+    let offset = sub(point, ray_origin);
+    let depth = dot(offset, ray_direction);
+    let closest = add(ray_origin, scale(ray_direction, depth));
+    dot(sub(point, closest), sub(point, closest)).sqrt()
+}
+
+fn closest_point_on_segment_to_ray(
+    start: [f64; 3],
+    end: [f64; 3],
+    ray_origin: [f64; 3],
+    ray_direction: [f64; 3],
+) -> ([f64; 3], f64) {
+    let edge = sub(end, start);
+    let offset = sub(start, ray_origin);
+    let projected_edge = sub(edge, scale(ray_direction, dot(edge, ray_direction)));
+    let projected_offset = sub(offset, scale(ray_direction, dot(offset, ray_direction)));
+    let denominator = dot(projected_edge, projected_edge);
+    let t = if denominator > f64::MIN_POSITIVE {
+        (-dot(projected_offset, projected_edge) / denominator).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let point = add(start, scale(edge, t));
+    (point, point_to_ray_distance(point, ray_origin, ray_direction))
+}
+
+fn update_geometry_snap_candidate(
+    best: &mut Option<GeometrySnapCandidate>,
+    component_id: Uuid,
+    world_point: [f64; 3],
+    distance_world: f64,
+    pixels_per_unit: f32,
+    kind: SnapFeatureKind,
+    max_distance_pixels: f64,
+) {
+    let distance_pixels = distance_world * f64::from(pixels_per_unit);
+    if !distance_pixels.is_finite()
+        || distance_pixels > max_distance_pixels
+        || world_point.iter().any(|value| !value.is_finite())
+    {
+        return;
+    }
+    let candidate = GeometrySnapCandidate {
+        component_id,
+        world_point,
+        distance_pixels,
+        kind,
+    };
+    let replace = best.is_none_or(|current| {
+        candidate
+            .distance_pixels
+            .total_cmp(&current.distance_pixels)
+            .then_with(|| candidate.kind.priority().cmp(&current.kind.priority()))
+            .then_with(|| candidate.component_id.cmp(&current.component_id))
+            .is_lt()
+    });
+    if replace {
+        *best = Some(candidate);
+    }
+}
+
+fn query_mesh_geometry_snap(
+    mesh: &ViewportMesh,
+    world_transform: ComponentWorldTransform,
+    component_id: Uuid,
+    ray_origin_world: [f64; 3],
+    ray_direction_world: [f64; 3],
+    pixels_per_unit: f32,
+    max_distance_pixels: f64,
+    best: &mut Option<GeometrySnapCandidate>,
+) {
+    if mesh.bvh.nodes.is_empty()
+        || !pixels_per_unit.is_finite()
+        || pixels_per_unit <= 0.0
+        || !max_distance_pixels.is_finite()
+        || max_distance_pixels <= 0.0
+    {
+        return;
+    }
+    let Some((ray_origin_local, ray_direction_local)) =
+        world_transform.transform_ray_to_local(ray_origin_world, ray_direction_world)
+    else {
+        return;
+    };
+    let Some(inverse) = world_transform.inverse_matrix() else {
+        return;
+    };
+    // The Frobenius norm bounds the inverse transform's largest singular
+    // value, keeping this broadphase conservative under non-uniform scale.
+    let inverse_norm = inverse
+        .iter()
+        .flatten()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    let world_radius = max_distance_pixels / f64::from(pixels_per_unit);
+    let local_radius = world_radius * inverse_norm;
+    if !local_radius.is_finite() {
+        return;
+    }
+
+    let mut stack = [0_u32; BVH_STACK_CAPACITY];
+    let mut stack_len = 1usize;
+    while stack_len > 0 {
+        stack_len -= 1;
+        let Some(node) = mesh.bvh.nodes.get(stack[stack_len] as usize) else {
+            continue;
+        };
+        if !ray_aabb_intersects_expanded(
+            ray_origin_local,
+            ray_direction_local,
+            node.bounds_min,
+            node.bounds_max,
+            local_radius,
+        ) {
+            continue;
+        }
+        if node.triangle_count == 0 {
+            for child in [node.left_child, node.right_child] {
+                if stack_len < BVH_STACK_CAPACITY {
+                    stack[stack_len] = child;
+                    stack_len += 1;
+                }
+            }
+            continue;
+        }
+        let end = node.first_triangle.saturating_add(node.triangle_count);
+        for order_index in node.first_triangle..end {
+            let Some(&triangle_index) = mesh.bvh.triangle_order.get(order_index as usize) else {
+                continue;
+            };
+            let Some(triangle) = mesh.triangles.get(triangle_index as usize) else {
+                continue;
+            };
+            let Some(world) = world_transform.transform_triangle(triangle.points) else {
+                continue;
+            };
+            for point in world {
+                update_geometry_snap_candidate(
+                    best,
+                    component_id,
+                    point,
+                    point_to_ray_distance(point, ray_origin_world, ray_direction_world),
+                    pixels_per_unit,
+                    SnapFeatureKind::Vertex,
+                    max_distance_pixels,
+                );
+            }
+            for (start, end) in [(world[0], world[1]), (world[1], world[2]), (world[2], world[0])] {
+                let (point, distance) = closest_point_on_segment_to_ray(
+                    start,
+                    end,
+                    ray_origin_world,
+                    ray_direction_world,
+                );
+                update_geometry_snap_candidate(
+                    best,
+                    component_id,
+                    point,
+                    distance,
+                    pixels_per_unit,
+                    SnapFeatureKind::Edge,
+                    max_distance_pixels,
+                );
+            }
+            let center = [
+                world[0][0] / 3.0 + world[1][0] / 3.0 + world[2][0] / 3.0,
+                world[0][1] / 3.0 + world[1][1] / 3.0 + world[2][1] / 3.0,
+                world[0][2] / 3.0 + world[1][2] / 3.0 + world[2][2] / 3.0,
+            ];
+            update_geometry_snap_candidate(
+                best,
+                component_id,
+                center,
+                point_to_ray_distance(center, ray_origin_world, ray_direction_world),
+                pixels_per_unit,
+                SnapFeatureKind::FaceCenter,
+                max_distance_pixels,
+            );
+        }
+    }
 }
 
 fn snap_workplane_coordinates(
