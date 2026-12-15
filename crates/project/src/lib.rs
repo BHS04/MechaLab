@@ -953,7 +953,16 @@ fn sketch_constraint_references_valid(
                 && *radius_m > 0.0
                 && *radius_m <= MAX_SKETCH_COORDINATE_METERS
         }
-        SketchConstraintKind::Fixed { entity_id } => geometry_by_id.contains_key(entity_id),
+        SketchConstraintKind::Fixed {
+            entity_id,
+            reference_geometry,
+        } => geometry_by_id
+            .get(entity_id)
+            .is_some_and(|current| {
+                valid_sketch_geometry(reference_geometry)
+                    && std::mem::discriminant(*current)
+                        == std::mem::discriminant(reference_geometry)
+            }),
     }
 }
 
