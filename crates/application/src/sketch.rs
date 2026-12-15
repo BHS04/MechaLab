@@ -1,0 +1,702 @@
+//! Deterministic analytic queries for persistent planar sketch geometry.
+//!
+//! These services operate on the native 2D entities directly. They do not
+//! tessellate curves, mutate sketches, or solve constraint systems.
+
+use mecha_domain::{
+    Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry,
+    SketchPointAnchor, SketchPointReference,
+};
+use thiserror::Error;
+use uuid::Uuid;
+
+const GEOMETRY_EPSILON: f64 = 1.0e-12;
+const TAU: f64 = std::f64::consts::TAU;
+
+/// Axis-aligned bounds in sketch-local SI coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SketchBounds {
+    /// Minimum U and V values in metres.
+    pub minimum_m: [f64; 2],
+    /// Maximum U and V values in metres.
+    pub maximum_m: [f64; 2],
+}
+
+impl SketchBounds {
+    fn from_point(point: [f64; 2]) -> Self {
+        Self {
+            minimum_m: point,
+            maximum_m: point,
+        }
+    }
+
+    fn include(&mut self, point: [f64; 2]) {
+        for axis in 0..2 {
+            self.minimum_m[axis] = self.minimum_m[axis].min(point[axis]);
+            self.maximum_m[axis] = self.maximum_m[axis].max(point[axis]);
+        }
+    }
+}
+
+/// Units associated with a scalar constraint residual.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SketchResidualUnit {
+    /// Linear error in metres.
+    Meters,
+    /// Angular error in radians.
+    Radians,
+    /// Normalized geometric error without a physical unit.
+    Dimensionless,
+}
+
+/// Tolerances used only to report whether an existing constraint is satisfied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SketchQueryTolerance {
+    /// Linear tolerance in metres.
+    pub length_m: f64,
+    /// Angular tolerance in radians.
+    pub angle_rad: f64,
+    /// Tolerance for normalized direction relations.
+    pub dimensionless: f64,
+}
+
+impl Default for SketchQueryTolerance {
+    fn default() -> Self {
+        Self {
+            length_m: 1.0e-9,
+            angle_rad: 1.0e-9,
+            dimensionless: 1.0e-9,
+        }
+    }
+}
+
+/// Scalar residual for one persistent sketch constraint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SketchConstraintResidual {
+    /// Persistent constraint identifier.
+    pub constraint_id: Uuid,
+    /// Signed difference from the target, or non-negative error for coincidence/fixed geometry.
+    pub value: f64,
+    /// Physical unit of the residual.
+    pub unit: SketchResidualUnit,
+    /// Whether the residual is within the caller's tolerance.
+    pub satisfied: bool,
+}
+
+/// Failure while querying an invalid or incomplete sketch.
+#[derive(Clone, Debug, Error, PartialEq)]
+pub enum SketchQueryError {
+    #[error("sketch entity {0} does not exist")]
+    EntityNotFound(Uuid),
+    #[error("anchor {anchor:?} is not supported by sketch entity {entity_id}")]
+    InvalidAnchor {
+        entity_id: Uuid,
+        anchor: SketchPointAnchor,
+    },
+    #[error("sketch entity {0} has invalid geometry")]
+    InvalidGeometry(Uuid),
+    #[error("sketch entity {entity_id} must be a {required}")]
+    WrongGeometryKind {
+        entity_id: Uuid,
+        required: &'static str,
+    },
+    #[error("constraint {0} contains a non-finite or invalid parameter")]
+    InvalidConstraintParameter(Uuid),
+    #[error("sketch query tolerances must be finite and positive")]
+    InvalidTolerance,
+    #[error("fixed constraint {0} does not match the referenced entity geometry")]
+    FixedGeometryMismatch(Uuid),
+}
+
+/// Resolve a persistent entity anchor to an exact sketch-local point.
+pub fn resolve_sketch_point_reference(
+    sketch: &Sketch,
+    reference: SketchPointReference,
+) -> Result<[f64; 2], SketchQueryError> {
+    let entity = find_entity(sketch, reference.entity_id)?;
+    if !valid_geometry(&entity.geometry) {
+        return Err(SketchQueryError::InvalidGeometry(entity.id));
+    }
+    resolve_anchor(&entity.geometry, reference.anchor).ok_or(
+        SketchQueryError::InvalidAnchor {
+            entity_id: entity.id,
+            anchor: reference.anchor,
+        },
+    )
+}
+
+/// Compute exact axis-aligned bounds for a native point, line, circle, or arc.
+#[must_use]
+pub fn sketch_entity_bounds(entity: &SketchEntity) -> Option<SketchBounds> {
+    let geometry = &entity.geometry;
+    if !valid_geometry(geometry) {
+        return None;
+    }
+
+    match geometry {
+        SketchGeometry::Point { position_m } => Some(SketchBounds::from_point(*position_m)),
+        SketchGeometry::LineSegment { start_m, end_m } => {
+            let mut bounds = SketchBounds::from_point(*start_m);
+            bounds.include(*end_m);
+            Some(bounds)
+        }
+        SketchGeometry::Circle { center_m, radius_m } => Some(SketchBounds {
+            minimum_m: [center_m[0] - radius_m, center_m[1] - radius_m],
+            maximum_m: [center_m[0] + radius_m, center_m[1] + radius_m],
+        }),
+        SketchGeometry::Arc {
+            center_m,
+            radius_m,
+            start_angle_rad,
+            sweep_angle_rad,
+        } => {
+            let start = arc_point(*center_m, *radius_m, *start_angle_rad);
+            let end = arc_point(
+                *center_m,
+                *radius_m,
+                *start_angle_rad + *sweep_angle_rad,
+            );
+            let mut bounds = SketchBounds::from_point(start);
+            bounds.include(end);
+            for angle in [0.0, std::f64::consts::FRAC_PI_2, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2] {
+                if angle_on_sweep(*start_angle_rad, *sweep_angle_rad, angle) {
+                    bounds.include(arc_point(*center_m, *radius_m, angle));
+                }
+            }
+            Some(bounds)
+        }
+    }
+}
+
+/// Evaluate one geometric or dimensional constraint without modifying geometry.
+///
+/// The result is a scalar residual in metres, radians, or normalized units.
+/// This is a diagnostic/query service, not a nonlinear constraint solver.
+pub fn evaluate_sketch_constraint(
+    sketch: &Sketch,
+    constraint: &SketchConstraint,
+    tolerance: SketchQueryTolerance,
+) -> Result<SketchConstraintResidual, SketchQueryError> {
+    if !tolerance.length_m.is_finite()
+        || tolerance.length_m <= 0.0
+        || !tolerance.angle_rad.is_finite()
+        || tolerance.angle_rad <= 0.0
+        || !tolerance.dimensionless.is_finite()
+        || tolerance.dimensionless <= 0.0
+    {
+        return Err(SketchQueryError::InvalidTolerance);
+    }
+
+    let (value, unit) = match &constraint.definition {
+        SketchConstraintKind::Coincident { first, second } => (
+            distance_2d(
+                resolve_sketch_point_reference(sketch, *first)?,
+                resolve_sketch_point_reference(sketch, *second)?,
+            ),
+            SketchResidualUnit::Meters,
+        ),
+        SketchConstraintKind::Horizontal { entity_id } => {
+            let (start, end) = line_endpoints(sketch, *entity_id)?;
+            (end[1] - start[1], SketchResidualUnit::Meters)
+        }
+        SketchConstraintKind::Vertical { entity_id } => {
+            let (start, end) = line_endpoints(sketch, *entity_id)?;
+            (end[0] - start[0], SketchResidualUnit::Meters)
+        }
+        SketchConstraintKind::Parallel {
+            first_entity_id,
+            second_entity_id,
+        } => {
+            let first = normalized_line_direction(sketch, *first_entity_id)?;
+            let second = normalized_line_direction(sketch, *second_entity_id)?;
+            (cross_2d(first, second), SketchResidualUnit::Dimensionless)
+        }
+        SketchConstraintKind::Perpendicular {
+            first_entity_id,
+            second_entity_id,
+        } => {
+            let first = normalized_line_direction(sketch, *first_entity_id)?;
+            let second = normalized_line_direction(sketch, *second_entity_id)?;
+            (dot_2d(first, second), SketchResidualUnit::Dimensionless)
+        }
+        SketchConstraintKind::Equal {
+            first_entity_id,
+            second_entity_id,
+        } => {
+            let first = line_length(sketch, *first_entity_id)?;
+            let second = line_length(sketch, *second_entity_id)?;
+            (first - second, SketchResidualUnit::Meters)
+        }
+        SketchConstraintKind::Angle {
+            first_entity_id,
+            second_entity_id,
+            angle_rad,
+        } => {
+            if !angle_rad.is_finite() || *angle_rad <= 0.0 || *angle_rad > std::f64::consts::PI {
+                return Err(SketchQueryError::InvalidConstraintParameter(
+                    constraint.id,
+                ));
+            }
+            let first = normalized_line_direction(sketch, *first_entity_id)?;
+            let second = normalized_line_direction(sketch, *second_entity_id)?;
+            let actual = cross_2d(first, second).abs().atan2(dot_2d(first, second));
+            (actual - angle_rad, SketchResidualUnit::Radians)
+        }
+        SketchConstraintKind::Distance {
+            first,
+            second,
+            distance_m,
+        } => {
+            if !valid_positive_length(*distance_m) {
+                return Err(SketchQueryError::InvalidConstraintParameter(
+                    constraint.id,
+                ));
+            }
+            let first = resolve_sketch_point_reference(sketch, *first)?;
+            let second = resolve_sketch_point_reference(sketch, *second)?;
+            (distance_2d(first, second) - distance_m, SketchResidualUnit::Meters)
+        }
+        SketchConstraintKind::HorizontalDistance {
+            first,
+            second,
+            distance_m,
+        } => {
+            if !distance_m.is_finite() {
+                return Err(SketchQueryError::InvalidConstraintParameter(
+                    constraint.id,
+                ));
+            }
+            let first = resolve_sketch_point_reference(sketch, *first)?;
+            let second = resolve_sketch_point_reference(sketch, *second)?;
+            (second[0] - first[0] - distance_m, SketchResidualUnit::Meters)
+        }
+        SketchConstraintKind::VerticalDistance {
+            first,
+            second,
+            distance_m,
+        } => {
+            if !distance_m.is_finite() {
+                return Err(SketchQueryError::InvalidConstraintParameter(
+                    constraint.id,
+                ));
+            }
+            let first = resolve_sketch_point_reference(sketch, *first)?;
+            let second = resolve_sketch_point_reference(sketch, *second)?;
+            (second[1] - first[1] - distance_m, SketchResidualUnit::Meters)
+        }
+        SketchConstraintKind::Radius { entity_id, radius_m } => {
+            if !valid_positive_length(*radius_m) {
+                return Err(SketchQueryError::InvalidConstraintParameter(
+                    constraint.id,
+                ));
+            }
+            let entity = find_entity(sketch, *entity_id)?;
+            let current = match &entity.geometry {
+                SketchGeometry::Circle { radius_m, .. }
+                | SketchGeometry::Arc { radius_m, .. } => *radius_m,
+                _ => {
+                    return Err(SketchQueryError::WrongGeometryKind {
+                        entity_id: *entity_id,
+                        required: "circle or arc",
+                    });
+                }
+            };
+            (current - radius_m, SketchResidualUnit::Meters)
+        }
+        SketchConstraintKind::Fixed {
+            entity_id,
+            reference_geometry,
+        } => {
+            let entity = find_entity(sketch, *entity_id)?;
+            if !valid_geometry(reference_geometry)
+                || std::mem::discriminant(&entity.geometry)
+                    != std::mem::discriminant(reference_geometry)
+            {
+                return Err(SketchQueryError::FixedGeometryMismatch(*entity_id));
+            }
+            (
+                fixed_geometry_error(&entity.geometry, reference_geometry),
+                SketchResidualUnit::Meters,
+            )
+        }
+    };
+
+    if !value.is_finite() {
+        return Err(SketchQueryError::InvalidConstraintParameter(
+            constraint.id,
+        ));
+    }
+    let threshold = match unit {
+        SketchResidualUnit::Meters => tolerance.length_m,
+        SketchResidualUnit::Radians => tolerance.angle_rad,
+        SketchResidualUnit::Dimensionless => tolerance.dimensionless,
+    };
+    Ok(SketchConstraintResidual {
+        constraint_id: constraint.id,
+        value,
+        unit,
+        satisfied: value.abs() <= threshold,
+    })
+}
+
+fn find_entity(sketch: &Sketch, entity_id: Uuid) -> Result<&SketchEntity, SketchQueryError> {
+    sketch
+        .entities
+        .iter()
+        .find(|entity| entity.id == entity_id)
+        .ok_or(SketchQueryError::EntityNotFound(entity_id))
+}
+
+fn resolve_anchor(geometry: &SketchGeometry, anchor: SketchPointAnchor) -> Option<[f64; 2]> {
+    match (geometry, anchor) {
+        (SketchGeometry::Point { position_m }, SketchPointAnchor::Point) => Some(*position_m),
+        (SketchGeometry::LineSegment { start_m, .. }, SketchPointAnchor::Start) => Some(*start_m),
+        (SketchGeometry::LineSegment { end_m, .. }, SketchPointAnchor::End) => Some(*end_m),
+        (SketchGeometry::Circle { center_m, .. }, SketchPointAnchor::Center)
+        | (SketchGeometry::Arc { center_m, .. }, SketchPointAnchor::Center) => Some(*center_m),
+        (
+            SketchGeometry::Arc {
+                center_m,
+                radius_m,
+                start_angle_rad,
+                ..
+            },
+            SketchPointAnchor::ArcStart,
+        ) => Some(arc_point(*center_m, *radius_m, *start_angle_rad)),
+        (
+            SketchGeometry::Arc {
+                center_m,
+                radius_m,
+                start_angle_rad,
+                sweep_angle_rad,
+            },
+            SketchPointAnchor::ArcEnd,
+        ) => Some(arc_point(
+            *center_m,
+            *radius_m,
+            *start_angle_rad + *sweep_angle_rad,
+        )),
+        _ => None,
+    }
+}
+
+fn line_endpoints(sketch: &Sketch, entity_id: Uuid) -> Result<([f64; 2], [f64; 2]), SketchQueryError> {
+    let entity = find_entity(sketch, entity_id)?;
+    match &entity.geometry {
+        SketchGeometry::LineSegment { start_m, end_m }
+            if valid_geometry(&entity.geometry) =>
+        {
+            Ok((*start_m, *end_m))
+        }
+        SketchGeometry::LineSegment { .. } => Err(SketchQueryError::InvalidGeometry(entity_id)),
+        _ => Err(SketchQueryError::WrongGeometryKind {
+            entity_id,
+            required: "line segment",
+        }),
+    }
+}
+
+fn line_length(sketch: &Sketch, entity_id: Uuid) -> Result<f64, SketchQueryError> {
+    let (start, end) = line_endpoints(sketch, entity_id)?;
+    Ok(distance_2d(start, end))
+}
+
+fn normalized_line_direction(
+    sketch: &Sketch,
+    entity_id: Uuid,
+) -> Result<[f64; 2], SketchQueryError> {
+    let (start, end) = line_endpoints(sketch, entity_id)?;
+    let dx = end[0] - start[0];
+    let dy = end[1] - start[1];
+    let length = dx.hypot(dy);
+    Ok([dx / length, dy / length])
+}
+
+fn valid_geometry(geometry: &SketchGeometry) -> bool {
+    let finite_point = |point: [f64; 2]| {
+        point
+            .iter()
+            .all(|value| value.is_finite() && value.abs() <= 1.0e12)
+    };
+    match geometry {
+        SketchGeometry::Point { position_m } => finite_point(*position_m),
+        SketchGeometry::LineSegment { start_m, end_m } => {
+            finite_point(*start_m)
+                && finite_point(*end_m)
+                && distance_2d(*start_m, *end_m) > GEOMETRY_EPSILON
+        }
+        SketchGeometry::Circle { center_m, radius_m } => {
+            finite_point(*center_m) && valid_positive_length(*radius_m)
+        }
+        SketchGeometry::Arc {
+            center_m,
+            radius_m,
+            start_angle_rad,
+            sweep_angle_rad,
+        } => {
+            finite_point(*center_m)
+                && valid_positive_length(*radius_m)
+                && start_angle_rad.is_finite()
+                && sweep_angle_rad.is_finite()
+                && sweep_angle_rad.abs() > GEOMETRY_EPSILON
+                && sweep_angle_rad.abs() <= TAU
+        }
+    }
+}
+
+fn valid_positive_length(value: f64) -> bool {
+    value.is_finite() && value > GEOMETRY_EPSILON && value <= 1.0e12
+}
+
+fn fixed_geometry_error(current: &SketchGeometry, reference: &SketchGeometry) -> f64 {
+    match (current, reference) {
+        (
+            SketchGeometry::Point { position_m: a },
+            SketchGeometry::Point { position_m: b },
+        ) => distance_2d(*a, *b),
+        (
+            SketchGeometry::LineSegment {
+                start_m: a_start,
+                end_m: a_end,
+            },
+            SketchGeometry::LineSegment {
+                start_m: b_start,
+                end_m: b_end,
+            },
+        ) => distance_2d(*a_start, *b_start).max(distance_2d(*a_end, *b_end)),
+        (
+            SketchGeometry::Circle {
+                center_m: a_center,
+                radius_m: a_radius,
+            },
+            SketchGeometry::Circle {
+                center_m: b_center,
+                radius_m: b_radius,
+            },
+        ) => distance_2d(*a_center, *b_center) + (a_radius - b_radius).abs(),
+        (
+            SketchGeometry::Arc {
+                center_m: a_center,
+                radius_m: a_radius,
+                start_angle_rad: a_start,
+                sweep_angle_rad: a_sweep,
+            },
+            SketchGeometry::Arc {
+                center_m: b_center,
+                radius_m: b_radius,
+                start_angle_rad: b_start,
+                sweep_angle_rad: b_sweep,
+            },
+        ) => {
+            distance_2d(*a_center, *b_center)
+                + (a_radius - b_radius).abs()
+                + a_radius.max(*b_radius)
+                    * (shortest_angle_difference(*a_start, *b_start) + (a_sweep - b_sweep).abs())
+        }
+        _ => f64::INFINITY,
+    }
+}
+
+fn arc_point(center: [f64; 2], radius: f64, angle: f64) -> [f64; 2] {
+    [
+        center[0] + radius * angle.cos(),
+        center[1] + radius * angle.sin(),
+    ]
+}
+
+fn angle_on_sweep(start: f64, sweep: f64, angle: f64) -> bool {
+    if sweep >= 0.0 {
+        (angle - start).rem_euclid(TAU) <= sweep + GEOMETRY_EPSILON
+    } else {
+        (start - angle).rem_euclid(TAU) <= -sweep + GEOMETRY_EPSILON
+    }
+}
+
+fn shortest_angle_difference(a: f64, b: f64) -> f64 {
+    (a - b + std::f64::consts::PI)
+        .rem_euclid(TAU)
+        .sub(std::f64::consts::PI)
+        .abs()
+}
+
+fn distance_2d(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+fn dot_2d(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn cross_2d(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mecha_domain::{SketchConstraint, SketchEntity, SketchGeometry};
+
+    fn line(start_m: [f64; 2], end_m: [f64; 2]) -> SketchEntity {
+        SketchEntity::new(SketchGeometry::LineSegment { start_m, end_m })
+    }
+
+    #[test]
+    fn resolves_supported_entity_anchors_in_sketch_coordinates() {
+        let mut sketch = Sketch::new("Anchors", None);
+        let point = SketchEntity::new(SketchGeometry::Point {
+            position_m: [1.0, 2.0],
+        });
+        let point_id = point.id;
+        let arc = SketchEntity::new(SketchGeometry::Arc {
+            center_m: [0.0, 0.0],
+            radius_m: 2.0,
+            start_angle_rad: 0.0,
+            sweep_angle_rad: std::f64::consts::FRAC_PI_2,
+        });
+        let arc_id = arc.id;
+        sketch.entities.extend([point, arc]);
+
+        assert_eq!(
+            resolve_sketch_point_reference(
+                &sketch,
+                SketchPointReference {
+                    entity_id: point_id,
+                    anchor: SketchPointAnchor::Point,
+                },
+            ),
+            Ok([1.0, 2.0])
+        );
+        assert_eq!(
+            resolve_sketch_point_reference(
+                &sketch,
+                SketchPointReference {
+                    entity_id: arc_id,
+                    anchor: SketchPointAnchor::ArcEnd,
+                },
+            ),
+            Ok([0.0, 2.0])
+        );
+    }
+
+    #[test]
+    fn computes_exact_circle_and_wrapped_arc_bounds() {
+        let circle = SketchEntity::new(SketchGeometry::Circle {
+            center_m: [1.0, -1.0],
+            radius_m: 2.0,
+        });
+        assert_eq!(
+            sketch_entity_bounds(&circle),
+            Some(SketchBounds {
+                minimum_m: [-1.0, -3.0],
+                maximum_m: [3.0, 1.0],
+            })
+        );
+
+        let arc = SketchEntity::new(SketchGeometry::Arc {
+            center_m: [0.0, 0.0],
+            radius_m: 1.0,
+            start_angle_rad: 5.5,
+            sweep_angle_rad: 1.5,
+        });
+        let bounds = sketch_entity_bounds(&arc).expect("valid wrapped arc");
+        assert!((bounds.minimum_m[0] - 0.0_f64.min(5.5_f64.cos()).min(7.0_f64.cos())).abs() < 1.0e-12);
+        assert!((bounds.maximum_m[0] - 1.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn evaluates_linear_angular_and_fixed_constraint_residuals() {
+        let mut sketch = Sketch::new("Residuals", None);
+        let horizontal = line([0.0, 0.0], [2.0, 0.1]);
+        let horizontal_id = horizontal.id;
+        let vertical = line([0.0, 0.0], [0.0, 3.0]);
+        let vertical_id = vertical.id;
+        let circle = SketchEntity::new(SketchGeometry::Circle {
+            center_m: [1.0, 1.0],
+            radius_m: 0.5,
+        });
+        let circle_id = circle.id;
+        let fixed_reference = circle.geometry.clone();
+        sketch.entities.extend([horizontal, vertical, circle]);
+
+        let constraints = [
+            SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: horizontal_id,
+            }),
+            SketchConstraint::new(SketchConstraintKind::Perpendicular {
+                first_entity_id: horizontal_id,
+                second_entity_id: vertical_id,
+            }),
+            SketchConstraint::new(SketchConstraintKind::Radius {
+                entity_id: circle_id,
+                radius_m: 0.4,
+            }),
+            SketchConstraint::new(SketchConstraintKind::Fixed {
+                entity_id: circle_id,
+                reference_geometry: fixed_reference,
+            }),
+        ];
+
+        let horizontal_result = evaluate_sketch_constraint(
+            &sketch,
+            &constraints[0],
+            SketchQueryTolerance::default(),
+        )
+        .expect("evaluate horizontal residual");
+        assert!(!horizontal_result.satisfied);
+        assert!((horizontal_result.value - 0.1).abs() < 1.0e-12);
+
+        let perpendicular_result = evaluate_sketch_constraint(
+            &sketch,
+            &constraints[1],
+            SketchQueryTolerance::default(),
+        )
+        .expect("evaluate perpendicular residual");
+        assert!(perpendicular_result.satisfied);
+
+        let radius_result = evaluate_sketch_constraint(
+            &sketch,
+            &constraints[2],
+            SketchQueryTolerance::default(),
+        )
+        .expect("evaluate radius residual");
+        assert!((radius_result.value - 0.1).abs() < 1.0e-12);
+
+        let fixed_result = evaluate_sketch_constraint(
+            &sketch,
+            &constraints[3],
+            SketchQueryTolerance::default(),
+        )
+        .expect("evaluate fixed residual");
+        assert!(fixed_result.satisfied);
+    }
+
+    #[test]
+    fn reports_invalid_references_and_tolerances_without_panicking() {
+        let sketch = Sketch::new("Empty", None);
+        let constraint = SketchConstraint::new(SketchConstraintKind::Fixed {
+            entity_id: Uuid::new_v4(),
+            reference_geometry: SketchGeometry::Point {
+                position_m: [0.0, 0.0],
+            },
+        });
+        assert!(matches!(
+            evaluate_sketch_constraint(
+                &sketch,
+                &constraint,
+                SketchQueryTolerance::default()
+            ),
+            Err(SketchQueryError::EntityNotFound(_))
+        ));
+        assert_eq!(
+            evaluate_sketch_constraint(
+                &sketch,
+                &constraint,
+                SketchQueryTolerance {
+                    length_m: 0.0,
+                    ..SketchQueryTolerance::default()
+                }
+            ),
+            Err(SketchQueryError::InvalidTolerance)
+        );
+    }
+}
