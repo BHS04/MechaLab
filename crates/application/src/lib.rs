@@ -37,7 +37,7 @@ pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordi
 
 use mecha_domain::{
     AssemblyBody, AssemblyJoint, Component, GeometryAsset, ImportEntityKind, ImportLineage,
-    ProjectDocument, ReferenceFrame, Transform,
+    ProjectDocument, ReferenceFrame, Sketch, Transform,
 };
 use mecha_project::{ProjectError, validate_project};
 use std::collections::HashSet;
@@ -113,6 +113,19 @@ pub enum DocumentCommand {
     RemoveAssemblyJoint {
         joint_id: Uuid,
     },
+    /// Add a persistent sketch, preserving its insertion index for undo.
+    AddSketch {
+        sketch: Box<Sketch>,
+        index: Option<usize>,
+    },
+    /// Replace a sketch document as one atomic, undoable edit.
+    UpdateSketch {
+        sketch: Box<Sketch>,
+    },
+    /// Remove a sketch while retaining its complete record for undo.
+    RemoveSketch {
+        sketch_id: Uuid,
+    },
     /// Register an approved source-import lineage as part of the same undoable
     /// transaction as the imported component/asset records.
     AddImportLineage {
@@ -147,6 +160,9 @@ impl DocumentCommand {
             Self::RemoveReferenceFrame { .. } => "Remove reference frame",
             Self::AddAssemblyJoint { .. } => "Add assembly joint",
             Self::RemoveAssemblyJoint { .. } => "Remove assembly joint",
+            Self::AddSketch { .. } => "Create sketch",
+            Self::UpdateSketch { .. } => "Edit sketch",
+            Self::RemoveSketch { .. } => "Remove sketch",
             Self::AddImportLineage { .. } => "Register import lineage",
             Self::UpdateImportLineage { .. } => "Update import lineage",
             Self::RemoveImportLineage { .. } => "Detach import lineage",
@@ -740,6 +756,21 @@ fn normalize_name(name: &str, entity: &str) -> Result<String, SessionError> {
     Ok(normalized.to_owned())
 }
 
+fn sketch_affected_ids(sketch: &Sketch) -> Vec<Uuid> {
+    let mut ids = vec![sketch.id];
+    for id in sketch
+        .entities
+        .iter()
+        .map(|entity| entity.id)
+        .chain(sketch.constraints.iter().map(|constraint| constraint.id))
+    {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 fn import_lineage_affected_ids(lineage: &ImportLineage) -> Vec<Uuid> {
     let mut ids = vec![lineage.id];
     for mapping in &lineage.mappings {
@@ -1153,6 +1184,66 @@ fn apply_command(
             Ok(AppliedCommand {
                 inverse: DocumentCommand::AddAssemblyJoint { joint },
                 affected_ids: vec![*joint_id],
+            })
+        }
+        DocumentCommand::AddSketch { sketch, index } => {
+            let mut sketch = (**sketch).clone();
+            sketch.name = normalize_name(&sketch.name, "sketch")?;
+            let insertion_index = index.unwrap_or(document.sketches.len());
+            if insertion_index > document.sketches.len() {
+                return Err(ProjectError::InvalidProject(format!(
+                    "sketch insertion index {insertion_index} is outside the sketch list (length {})",
+                    document.sketches.len()
+                ))
+                .into());
+            }
+            let affected_ids = sketch_affected_ids(&sketch);
+            let sketch_id = sketch.id;
+            document.sketches.insert(insertion_index, sketch);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveSketch { sketch_id },
+                affected_ids,
+            })
+        }
+        DocumentCommand::UpdateSketch { sketch } => {
+            let mut sketch = (**sketch).clone();
+            sketch.name = normalize_name(&sketch.name, "sketch")?;
+            let index = document
+                .sketches
+                .iter()
+                .position(|existing| existing.id == sketch.id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!("sketch {} does not exist", sketch.id))
+                })?;
+            let previous = std::mem::replace(&mut document.sketches[index], sketch.clone());
+            let mut affected_ids = sketch_affected_ids(&previous);
+            for id in sketch_affected_ids(&sketch) {
+                if !affected_ids.contains(&id) {
+                    affected_ids.push(id);
+                }
+            }
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::UpdateSketch {
+                    sketch: Box::new(previous),
+                },
+                affected_ids,
+            })
+        }
+        DocumentCommand::RemoveSketch { sketch_id } => {
+            let index = document
+                .sketches
+                .iter()
+                .position(|sketch| sketch.id == *sketch_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!("sketch {sketch_id} does not exist"))
+                })?;
+            let sketch = document.sketches.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddSketch {
+                    sketch: Box::new(sketch.clone()),
+                    index: Some(index),
+                },
+                affected_ids: sketch_affected_ids(&sketch),
             })
         }
         DocumentCommand::AddImportLineage { lineage, index } => {
