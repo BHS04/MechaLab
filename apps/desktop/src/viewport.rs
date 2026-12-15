@@ -5463,6 +5463,26 @@ mod tests {
     }
 
     #[test]
+    fn closest_points_between_segments_detects_crossings_and_skew() {
+        let (a, b) = closest_points_between_segments(
+            [-1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        );
+        assert!(dot(sub(a, b), sub(a, b)).sqrt() < 1.0e-12);
+        assert!(a.iter().all(|value| value.abs() < 1.0e-12));
+
+        let (a, b) = closest_points_between_segments(
+            [-1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.1],
+            [0.0, 1.0, 0.1],
+        );
+        assert!((dot(sub(a, b), sub(a, b)).sqrt() - 0.1).abs() < 1.0e-12);
+    }
+
+    #[test]
     fn geometry_snap_candidate_prefers_nearest_then_vertex_priority() {
         let component_id = Uuid::nil();
         let mut best = None;
