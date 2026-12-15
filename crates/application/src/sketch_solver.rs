@@ -35,9 +35,9 @@ pub struct SketchSolveSettings {
 impl Default for SketchSolveSettings {
     fn default() -> Self {
         Self {
-            max_iterations: 60,
-            maximum_parameters: 1024,
-            maximum_equations: 4096,
+            max_iterations: 40,
+            maximum_parameters: 128,
+            maximum_equations: 512,
             initial_damping: 1.0e-3,
             maximum_damping: 1.0e12,
             finite_difference_step: 1.0e-6,
@@ -219,7 +219,7 @@ pub fn solve_sketch(
         let step_norm = euclidean_norm(&step);
         let parameter_norm = euclidean_norm(&parameters).max(1.0);
         if step_norm <= settings.step_tolerance * parameter_norm {
-            terminal_status = Some(SketchSolveStatus::Inconsistent);
+            terminal_status = Some(SketchSolveStatus::Stagnated);
             break;
         }
 
@@ -307,8 +307,11 @@ pub fn solve_sketch(
 
 fn validate_settings(settings: SketchSolveSettings) -> Result<(), SketchSolveError> {
     if settings.max_iterations == 0
+        || settings.max_iterations > 200
         || settings.maximum_parameters == 0
+        || settings.maximum_parameters > 512
         || settings.maximum_equations == 0
+        || settings.maximum_equations > 2048
         || !settings.initial_damping.is_finite()
         || settings.initial_damping <= 0.0
         || !settings.maximum_damping.is_finite()
