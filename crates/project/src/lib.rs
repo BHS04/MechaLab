@@ -754,19 +754,23 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         .and_then(Value::as_u64)
         .ok_or_else(|| ProjectError::InvalidProject("missing schema_version".to_owned()))?;
     let value = match version {
-        1 => migrate_v8_value(migrate_v7_value(migrate_v6_value(migrate_v5_value(migrate_v4_value(
-            migrate_v3_value(migrate_v2_value(migrate_v1_value(value)?)?)?,
-        )?)?)?)?)?,
-        2 => migrate_v8_value(migrate_v7_value(migrate_v6_value(migrate_v5_value(migrate_v4_value(
-            migrate_v3_value(migrate_v2_value(value)?)?,
-        )?)?)?)?)?,
-        3 => migrate_v8_value(migrate_v7_value(migrate_v6_value(migrate_v5_value(migrate_v4_value(
-            migrate_v3_value(value)?,
-        )?)?)?)?)?,
-        4 => migrate_v8_value(migrate_v7_value(migrate_v6_value(migrate_v5_value(migrate_v4_value(
+        1 => migrate_v8_value(migrate_v7_value(migrate_v6_value(migrate_v5_value(
+            migrate_v4_value(migrate_v3_value(migrate_v2_value(migrate_v1_value(
+                value,
+            )?)?)?)?,
+        )?)?)?)?,
+        2 => migrate_v8_value(migrate_v7_value(migrate_v6_value(migrate_v5_value(
+            migrate_v4_value(migrate_v3_value(migrate_v2_value(value)?)?)?,
+        )?)?)?)?,
+        3 => migrate_v8_value(migrate_v7_value(migrate_v6_value(migrate_v5_value(
+            migrate_v4_value(migrate_v3_value(value)?)?,
+        )?)?)?)?,
+        4 => migrate_v8_value(migrate_v7_value(migrate_v6_value(migrate_v5_value(
+            migrate_v4_value(value)?,
+        )?)?)?)?,
+        5 => migrate_v8_value(migrate_v7_value(migrate_v6_value(migrate_v5_value(
             value,
-        )?)?)?)?)?,
-        5 => migrate_v8_value(migrate_v7_value(migrate_v6_value(migrate_v5_value(value)?)?)?)?,
+        )?)?)?)?,
         6 => migrate_v8_value(migrate_v7_value(migrate_v6_value(value)?)?)?,
         7 => migrate_v8_value(migrate_v7_value(value)?)?,
         8 => migrate_v8_value(value)?,
@@ -885,9 +889,7 @@ fn sketch_constraint_references_valid(
             && (first.entity_id != second.entity_id || first.anchor != second.anchor)
     };
     match constraint {
-        SketchConstraintKind::Coincident { first, second } => {
-            valid_point_pair(*first, *second)
-        }
+        SketchConstraintKind::Coincident { first, second } => valid_point_pair(*first, *second),
         SketchConstraintKind::Horizontal { entity_id }
         | SketchConstraintKind::Vertical { entity_id } => is_line(entity_id),
         SketchConstraintKind::Parallel {
@@ -942,7 +944,10 @@ fn sketch_constraint_references_valid(
                 && distance_m.is_finite()
                 && distance_m.abs() <= MAX_SKETCH_COORDINATE_METERS
         }
-        SketchConstraintKind::Radius { entity_id, radius_m } => {
+        SketchConstraintKind::Radius {
+            entity_id,
+            radius_m,
+        } => {
             is_circle_or_arc(entity_id)
                 && radius_m.is_finite()
                 && *radius_m > 0.0
@@ -3836,11 +3841,8 @@ mod tests {
         let body = mecha_domain::AssemblyBody::new("Grounded body", component_id, true);
         let body_id = body.id;
         project.bodies.push(body);
-        let frame = mecha_domain::ReferenceFrame::new(
-            "Sketch plane",
-            body_id,
-            Transform::identity(),
-        );
+        let frame =
+            mecha_domain::ReferenceFrame::new("Sketch plane", body_id, Transform::identity());
         let frame_id = frame.id;
         project.reference_frames.push(frame);
         (project, frame_id)
@@ -3890,9 +3892,7 @@ mod tests {
         let line_id = line.id;
         sketch.entities.push(line);
         sketch.constraints.push(mecha_domain::SketchConstraint::new(
-            SketchConstraintKind::Horizontal {
-                entity_id: line_id,
-            },
+            SketchConstraintKind::Horizontal { entity_id: line_id },
         ));
         project.sketches.push(sketch);
 
@@ -3956,13 +3956,15 @@ mod tests {
 
         project.sketches[0].entities.clear();
         let sketch_id = project.sketches[0].id;
-        project.sketches[0].entities.push(mecha_domain::SketchEntity {
-            id: sketch_id,
-            construction: false,
-            geometry: mecha_domain::SketchGeometry::Point {
-                position_m: [0.0, 0.0],
-            },
-        });
+        project.sketches[0]
+            .entities
+            .push(mecha_domain::SketchEntity {
+                id: sketch_id,
+                construction: false,
+                geometry: mecha_domain::SketchGeometry::Point {
+                    position_m: [0.0, 0.0],
+                },
+            });
         assert!(matches!(
             validate_project(&project),
             Err(ProjectError::InvalidProject(message))
