@@ -5,6 +5,7 @@
 //! apply the proposal through the revision-checked document session.
 
 use crate::sketch::{SketchQueryError, SketchResidualUnit, resolve_sketch_point_reference};
+use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
 use mecha_domain::{Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry};
 use thiserror::Error;
 use uuid::Uuid;
@@ -110,6 +111,80 @@ pub enum SketchSolveError {
         maximum_parameters: usize,
         maximum_equations: usize,
     },
+}
+
+/// A solve proposal tied to the document revision it was computed from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchSolvePreview {
+    /// Sketch whose geometry was solved.
+    pub sketch_id: Uuid,
+    /// Document revision observed before solving.
+    pub base_revision: u64,
+    /// Non-mutating solver result.
+    pub result: SketchSolveResult,
+}
+
+/// Failure while previewing or accepting a document-bound solve proposal.
+#[derive(Debug, Error)]
+pub enum SketchSessionSolveError {
+    #[error("sketch {0} does not exist in the active document")]
+    SketchNotFound(Uuid),
+    #[error("solve proposal is not converged and cannot be accepted: {0:?}")]
+    ProposalNotSolved(SketchSolveStatus),
+    #[error("solve proposal contains a different sketch identity")]
+    SketchIdentityMismatch,
+    #[error(transparent)]
+    Solve(#[from] SketchSolveError),
+    #[error(transparent)]
+    Session(#[from] SessionError),
+}
+
+/// Solve one sketch from an immutable document session snapshot.
+pub fn preview_session_sketch_solve(
+    session: &DocumentSession,
+    sketch_id: Uuid,
+    settings: SketchSolveSettings,
+) -> Result<SketchSolvePreview, SketchSessionSolveError> {
+    let sketch = session
+        .document()
+        .sketches
+        .iter()
+        .find(|sketch| sketch.id == sketch_id)
+        .ok_or(SketchSessionSolveError::SketchNotFound(sketch_id))?;
+    let base_revision = session.revision();
+    let result = solve_sketch(sketch, settings)?;
+    Ok(SketchSolvePreview {
+        sketch_id,
+        base_revision,
+        result,
+    })
+}
+
+/// Accept a solved preview through the normal revision-checked update command.
+///
+/// A stale preview is rejected by DocumentSession. Unsolved or non-converged
+/// proposals cannot be accepted through this helper.
+pub fn apply_session_sketch_solve(
+    session: &mut DocumentSession,
+    preview: SketchSolvePreview,
+) -> Result<CommandReceipt, SketchSessionSolveError> {
+    if preview.result.sketch.id != preview.sketch_id {
+        return Err(SketchSessionSolveError::SketchIdentityMismatch);
+    }
+    if !matches!(
+        preview.result.status,
+        SketchSolveStatus::SolvedFullyConstrained | SketchSolveStatus::SolvedUnderconstrained
+    ) {
+        return Err(SketchSessionSolveError::ProposalNotSolved(
+            preview.result.status,
+        ));
+    }
+    Ok(session.execute(
+        DocumentCommand::UpdateSketch {
+            sketch: Box::new(preview.result.sketch),
+        },
+        preview.base_revision,
+    )?)
 }
 
 #[derive(Clone, Copy)]
@@ -855,6 +930,109 @@ fn euclidean_norm(values: &[f64]) -> f64 {
 mod tests {
     use super::*;
     use mecha_domain::{SketchPointAnchor, SketchPointReference};
+
+    fn session_with_horizontal_sketch() -> (DocumentSession, Uuid) {
+        let mut project = mecha_domain::ProjectDocument::new("Sketch solver session");
+        let mut sketch = Sketch::new("Profile", None);
+        let line = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0.0, 0.01],
+            end_m: [0.05, 0.03],
+        });
+        let line_id = line.id;
+        sketch.entities.push(line);
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Horizontal {
+                entity_id: line_id,
+            },
+        ));
+        let sketch_id = sketch.id;
+        project.sketches.push(sketch);
+        (
+            DocumentSession::new_unsaved(project).expect("valid sketch session"),
+            sketch_id,
+        )
+    }
+
+    #[test]
+    fn session_preview_apply_and_undo_use_document_revision_commands() {
+        let (mut session, sketch_id) = session_with_horizontal_sketch();
+        let original = session.document().sketches[0].clone();
+        let preview = preview_session_sketch_solve(
+            &session,
+            sketch_id,
+            SketchSolveSettings::default(),
+        )
+        .expect("preview solve");
+        assert_eq!(preview.base_revision, 0);
+        assert_eq!(session.document().sketches[0], original);
+
+        apply_session_sketch_solve(&mut session, preview).expect("accept solve proposal");
+        assert_eq!(session.revision(), 1);
+        assert!(session.is_dirty());
+        match session.document().sketches[0].entities[0].geometry {
+            SketchGeometry::LineSegment { start_m, end_m } => {
+                assert!((start_m[1] - end_m[1]).abs() < 1.0e-9);
+            }
+            _ => panic!("line geometry should remain a line"),
+        }
+
+        session.undo(session.revision()).expect("undo accepted solve");
+        assert_eq!(session.document().sketches[0], original);
+    }
+
+    #[test]
+    fn stale_solve_preview_cannot_overwrite_newer_sketch_edits() {
+        let (mut session, sketch_id) = session_with_horizontal_sketch();
+        let preview = preview_session_sketch_solve(
+            &session,
+            sketch_id,
+            SketchSolveSettings::default(),
+        )
+        .expect("preview solve");
+
+        let mut newer = session.document().sketches[0].clone();
+        newer.name = "Newer profile".to_owned();
+        session
+            .execute(
+                DocumentCommand::UpdateSketch {
+                    sketch: Box::new(newer),
+                },
+                session.revision(),
+            )
+            .expect("commit newer edit");
+
+        assert!(matches!(
+            apply_session_sketch_solve(&mut session, preview),
+            Err(SketchSessionSolveError::Session(SessionError::StaleRevision {
+                expected: 0,
+                actual: 1
+            }))
+        ));
+        assert_eq!(session.document().sketches[0].name, "Newer profile");
+    }
+
+    #[test]
+    fn unsolved_preview_cannot_be_accepted() {
+        let mut project = mecha_domain::ProjectDocument::new("No constraints");
+        let sketch = Sketch::new("Free", None);
+        let sketch_id = sketch.id;
+        project.sketches.push(sketch);
+        let mut session = DocumentSession::new_unsaved(project).expect("valid session");
+        let preview = preview_session_sketch_solve(
+            &session,
+            sketch_id,
+            SketchSolveSettings::default(),
+        )
+        .expect("preview no-constraint sketch");
+
+        assert!(matches!(
+            apply_session_sketch_solve(&mut session, preview),
+            Err(SketchSessionSolveError::ProposalNotSolved(
+                SketchSolveStatus::NoConstraints
+            ))
+        ));
+        assert_eq!(session.revision(), 0);
+    }
 
     #[test]
     fn solves_horizontal_line_without_mutating_source_sketch() {
