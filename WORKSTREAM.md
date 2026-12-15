@@ -127,3 +127,14 @@ Required release gates include:
 - Added a bounded CPU nonlinear solver using damped Gauss–Newton/Levenberg–Marquardt, central finite-difference Jacobians, and a pivoted dense linear solve. It returns a proposed sketch only; it never mutates the document. Reports per-equation residuals, units, satisfied state, Jacobian-rank/DOF estimates, dependent-equation count, iteration count, and explicit solved-underconstrained / solved-fully-constrained / stagnated / iteration-limit / no-constraints status.
 - Dense solve resources are explicitly bounded (default 128 geometry parameters, 512 scalar equations, 40 iterations; hard upper limits are enforced). This is intended for small-to-medium planar sketches. Large sketches need sparse Jacobian assembly/solving; numerical-rank estimates depend on tolerances and are not a proof of global constraint uniqueness.
 - **Not yet complete:** no interactive sketch editor UI, sparse industrial-scale solver, branch/solution management, robust redundant-constraint classification, DXF profile import/export, or feature-history/recompute graph yet.
+
+
+### First native Sketch Workbench and viewport authoring
+
+- Added a native egui Sketch Workbench to the desktop application. It creates/selects sketches, attaches them to global XY or a persisted body-local reference frame, displays their entities and constraints, and supports construction geometry.
+- Numeric authoring currently supports points, line segments, circles, and signed-sweep arcs. UI values are shown in millimetres/degrees and converted to metres/radians for persistent storage.
+- Added viewport point, line, and circle placement. Points are placed with one click; lines use start/end clicks; circles use center/radius clicks. Cursor positions are projected onto the active sketch workplane and use the same optional physical snap interval as the viewport cursor display.
+- Both CPU preview and WGPU renderers feed the same pointer-to-workplane event path. The placement model is renderer-independent.
+- Basic constraint authoring is available for horizontal, vertical, and fixed-geometry constraints. Existing constraints can be inspected and removed; entities can be removed when no remaining constraint references them.
+- Solver proposal is surfaced in the workbench with residual norm, equation count, iteration count, Jacobian rank/estimated DOF, and explicit accept action. Acceptance remains revision-checked and undoable.
+- **Not yet complete:** interactive drag-to-edit, arc mouse placement, entity/constraint multi-selection, coincident/distance/angle constraint authoring UI, dimension labels and glyphs in the viewport, constraint diagnostics visualization, sketch visibility/solver isolation in the 3D scene, and a full property/constraint inspector. Current placement uses clicks rather than live rubber-band previews.
