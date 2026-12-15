@@ -138,6 +138,30 @@ impl WorkplaneFrame {
     }
 }
 
+/// Snap local workplane coordinates to a physical interval in metres.
+///
+/// Rounding is performed independently on U and V and is deliberately
+/// independent of screen zoom. Invalid, non-positive, or overflowing inputs
+/// are rejected.
+#[must_use]
+pub fn snap_workplane_coordinates(
+    coordinates_m: [f64; 2],
+    interval_m: f64,
+) -> Option<[f64; 2]> {
+    if !interval_m.is_finite()
+        || interval_m <= 0.0
+        || coordinates_m.iter().any(|value| !value.is_finite())
+    {
+        return None;
+    }
+
+    let snapped = coordinates_m.map(|value| (value / interval_m).round() * interval_m);
+    snapped
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(snapped)
+}
+
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -211,6 +235,22 @@ mod tests {
         assert_eq!(hit.point, [2.0, 3.0, 0.0]);
         assert_eq!(hit.coordinates, [2.0, 3.0]);
         assert_eq!(hit.parameter, 2.5);
+    }
+
+    #[test]
+    fn physical_snap_is_zoom_independent_and_handles_negative_values() {
+        let snapped = snap_workplane_coordinates([0.014, -0.016], 0.01)
+            .expect("valid physical snap interval");
+        assert!((snapped[0] - 0.01).abs() < 1.0e-12);
+        assert!((snapped[1] + 0.02).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn physical_snap_rejects_invalid_or_overflowing_inputs() {
+        assert!(snap_workplane_coordinates([1.0, 2.0], 0.0).is_none());
+        assert!(snap_workplane_coordinates([1.0, 2.0], f64::NAN).is_none());
+        assert!(snap_workplane_coordinates([f64::INFINITY, 2.0], 0.01).is_none());
+        assert!(snap_workplane_coordinates([1.0e308, -1.0e308], 1.0e-308).is_none());
     }
 
     #[test]
