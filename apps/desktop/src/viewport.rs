@@ -11,6 +11,7 @@ use mecha_domain::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::geometry_snap::{SnapCandidate, SnapFeatureKind};
 use crate::viewport_gpu::{
     GpuMeshInstance, GpuMeshKey, GpuMeshUpload, GpuPickRequest, GpuViewportRenderer,
     ViewportDrawData,
@@ -1219,37 +1220,6 @@ impl ComponentWorldTransform {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SnapFeatureKind {
-    Vertex,
-    Edge,
-    Intersection,
-    EdgeMidpoint,
-    FaceCenter,
-}
-
-impl SnapFeatureKind {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Vertex => "Mesh vertex",
-            Self::Edge => "Mesh edge",
-            Self::Intersection => "Edge intersection",
-            Self::EdgeMidpoint => "Edge midpoint",
-            Self::FaceCenter => "Triangle center",
-        }
-    }
-
-    const fn priority(self) -> u8 {
-        match self {
-            Self::Vertex => 0,
-            Self::Intersection => 1,
-            Self::Edge => 2,
-            Self::EdgeMidpoint => 3,
-            Self::FaceCenter => 4,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 struct SnapEdge {
     component_id: Uuid,
@@ -1257,13 +1227,7 @@ struct SnapEdge {
     end: [f64; 3],
 }
 
-#[derive(Clone, Copy, Debug)]
-struct GeometrySnapCandidate {
-    component_id: Uuid,
-    world_point: [f64; 3],
-    distance_pixels: f64,
-    kind: SnapFeatureKind,
-}
+type GeometrySnapCandidate = SnapCandidate;
 
 #[derive(Clone, Copy)]
 struct CpuPickTarget {
@@ -1829,7 +1793,7 @@ fn draw_internal(
                 }
             }
             if let Some(candidate) = best_candidate {
-                let camera_point = project_camera_point(candidate.world_point, basis);
+                let camera_point = project_camera_point(candidate.point, basis);
                 let candidate_screen = egui::pos2(
                     screen_center.x + (camera_point[0] - center[0]) as f32 * scale,
                     screen_center.y - (camera_point[1] - center[1]) as f32 * scale,
@@ -2882,18 +2846,11 @@ fn update_geometry_snap_candidate(
     }
     let candidate = GeometrySnapCandidate {
         component_id,
-        world_point,
+        point: world_point,
         distance_pixels,
         kind,
     };
-    let replace = best.is_none_or(|current| {
-        candidate
-            .distance_pixels
-            .total_cmp(&current.distance_pixels)
-            .then_with(|| candidate.kind.priority().cmp(&current.kind.priority()))
-            .then_with(|| candidate.component_id.cmp(&current.component_id))
-            .is_lt()
-    });
+    let replace = best.is_none_or(|current| candidate.ranks_before(current));
     if replace {
         *best = Some(candidate);
     }
