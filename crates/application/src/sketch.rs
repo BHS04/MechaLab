@@ -245,9 +245,7 @@ pub fn evaluate_sketch_constraint(
             distance_m,
         } => {
             if !valid_positive_length(*distance_m) {
-                return Err(SketchQueryError::InvalidConstraintParameter(
-                    constraint.id,
-                ));
+                return Err(SketchQueryError::InvalidConstraintParameter(constraint.id));
             }
             let first = resolve_sketch_point_reference(sketch, *first)?;
             let second = resolve_sketch_point_reference(sketch, *second)?;
