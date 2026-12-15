@@ -5,9 +5,14 @@
 //! writer for one open project document.
 
 pub mod geometry_query;
+pub mod geometry_snap;
 pub mod kinematics;
 pub mod reconcile;
 
+pub use geometry_snap::{
+    SnapCandidate, SnapFeatureKind, SnapFeatureMask, SnapQuerySettings, SnapTriangle,
+    query_geometry_snap,
+};
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
     CylindricalFeatureQuery, CylindricalFeatureSkipReason, GeometryQueryError,
