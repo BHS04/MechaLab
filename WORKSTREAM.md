@@ -114,3 +114,14 @@ Required release gates include:
 - The desktop viewport now uses the shared application workplane frame for ground/reference-plane construction and cursor ray-to-workplane coordinate projection.
 - Unit tests cover frame normalization, degenerate input, local/world round trips, forward-ray intersection, parallel/behind-ray rejection, and physical-coordinate snapping including negative values and overflow guards.
 - **Not yet complete:** this is geometric infrastructure, not a parametric sketch document model or constraint solver. No persistent sketch entities, dimensions, or placement commands have been introduced yet.
+
+
+### Persistent sketch model and analytic query foundation
+
+- Advanced the project document to schema v9. The strict v8-to-v9 migration adds an empty `sketches` collection without changing existing project, component, asset, body, frame, joint, or import-lineage identities.
+- Added persistent planar sketch records with project-wide stable IDs, optional attachment to a body-local reference frame (or global XY), construction geometry, and SI-metre coordinates.
+- Initial native geometry types are point, line segment, circle, and signed-sweep arc. Constraint records include coincidence, horizontal/vertical, parallel, perpendicular, equal, angle, point-to-point distance, horizontal/vertical distance, radius, and fixed geometry snapshots.
+- Project validation checks workplane references, globally unique sketch/entity/constraint IDs, finite/bounded geometry, non-degenerate lines, valid radii/arcs, type-correct constraint references, finite dimensions, and per-project/per-sketch record limits.
+- Added revision-checked `AddSketch`, `UpdateSketch`, and `RemoveSketch` document commands. Their complete records participate in atomic candidate validation, affected-ID reporting, and undo/redo.
+- Added renderer-independent analytic queries for entity anchors, exact bounds of lines/circles/arcs, and scalar constraint residuals with explicit metres/radians/dimensionless units and caller-defined tolerances. A fixed constraint captures its reference geometry rather than acting as an ungrounded boolean.
+- **Not yet complete:** the residual API reports current constraint error but does not solve or move geometry. There is no sketch editor UI, parameter/DOF solver, constraint redundancy analysis, DXF profile import/export, or feature-history/recompute graph yet. Those remain separate engineering workstreams.
