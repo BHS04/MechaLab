@@ -41,8 +41,9 @@ pub use sketch::{
     sketch_entity_bounds,
 };
 pub use sketch_solver::{
-    SketchSolveError, SketchSolveResidual, SketchSolveResult, SketchSolveSettings,
-    SketchSolveStatus, solve_sketch,
+    SketchSessionSolveError, SketchSolveError, SketchSolvePreview, SketchSolveResidual,
+    SketchSolveResult, SketchSolveSettings, SketchSolveStatus, apply_session_sketch_solve,
+    preview_session_sketch_solve, solve_sketch,
 };
 pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordinates};
 
