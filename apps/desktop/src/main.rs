@@ -3049,8 +3049,7 @@ impl MechaLabApp {
             match apply_session_sketch_solve(&mut self.session, preview) {
                 Ok(receipt) => {
                     self.pending_sketch_solve_preview = None;
-                    self.status =
-                        format!("{} (revision {}).", receipt.command, receipt.revision);
+                    self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
                 }
                 Err(error) => {
                     self.status = format!("Could not accept solve preview: {error}");
