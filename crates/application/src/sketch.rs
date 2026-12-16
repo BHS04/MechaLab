@@ -3,6 +3,8 @@
 //! These services operate on the native 2D entities directly. They do not
 //! tessellate curves, mutate sketches, or solve constraint systems.
 
+use std::collections::{HashMap, HashSet};
+
 use mecha_domain::{
     Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry,
     SketchPointAnchor, SketchPointReference,
@@ -182,30 +184,53 @@ pub fn translated_sketch_entity(
 /// violate an absolute geometric anchor. The returned IDs are in sketch entity order.
 #[must_use]
 pub fn sketch_translation_group(sketch: &Sketch, entity_id: Uuid) -> Option<Vec<Uuid>> {
-    if !sketch.entities.iter().any(|entity| entity.id == entity_id) {
+    let entity_ids: HashSet<_> = sketch.entities.iter().map(|entity| entity.id).collect();
+    if !entity_ids.contains(&entity_id) {
         return None;
     }
 
-    let mut connected = vec![entity_id];
-    let mut cursor = 0;
-    while cursor < connected.len() {
-        let current = connected[cursor];
-        cursor += 1;
-        for constraint in &sketch.constraints {
-            let ids = constraint_entity_ids(&constraint.definition);
-            if ids.contains(&current) {
-                if matches!(&constraint.definition, SketchConstraintKind::Fixed { .. }) {
-                    return None;
-                }
-                for id in ids {
-                    if sketch.entities.iter().any(|entity| entity.id == id)
-                        && !connected.contains(&id)
-                    {
-                        connected.push(id);
-                    }
+    let mut adjacency: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    let mut fixed_entities = HashSet::new();
+    for constraint in &sketch.constraints {
+        let ids = constraint_entity_ids(&constraint.definition);
+        if let SketchConstraintKind::Fixed {
+            entity_id: fixed_id,
+            ..
+        } = &constraint.definition
+        {
+            fixed_entities.insert(*fixed_id);
+            continue;
+        }
+
+        for &id in &ids {
+            if !entity_ids.contains(&id) {
+                continue;
+            }
+            adjacency.entry(id).or_default().extend(
+                ids.iter()
+                    .copied()
+                    .filter(|other| *other != id && entity_ids.contains(other)),
+            );
+        }
+    }
+
+    let mut connected = HashSet::from([entity_id]);
+    let mut pending = vec![entity_id];
+    while let Some(current) = pending.pop() {
+        if fixed_entities.contains(&current) {
+            return None;
+        }
+        if let Some(neighbors) = adjacency.get(&current) {
+            for &neighbor in neighbors {
+                if connected.insert(neighbor) {
+                    pending.push(neighbor);
                 }
             }
         }
+    }
+
+    if connected.iter().any(|id| fixed_entities.contains(id)) {
+        return None;
     }
 
     Some(
