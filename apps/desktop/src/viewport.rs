@@ -874,6 +874,8 @@ pub struct ViewportCamera {
     pub snap_enabled: bool,
     /// Geometry feature classes considered by viewport snap queries.
     pub snap_features: SnapFeatureMask,
+    /// Maximum cursor-to-feature distance accepted by geometry snapping.
+    pub snap_tolerance_pixels: f64,
     /// Physical snap interval in millimetres; independent of viewport zoom.
     pub snap_interval_mm: f64,
     /// Enable on-demand viewport timing and BVH traversal diagnostics.
@@ -910,6 +912,7 @@ impl Default for ViewportCamera {
             show_workplane_grid: true,
             snap_enabled: false,
             snap_features: SnapFeatureMask::default(),
+            snap_tolerance_pixels: 10.0,
             snap_interval_mm: 10.0,
             show_performance_overlay: false,
             performance: ViewportPerformanceStats::default(),
@@ -1418,6 +1421,12 @@ fn draw_internal(
             }
         });
         ui.add(
+            egui::DragValue::new(&mut camera.snap_tolerance_pixels)
+                .speed(0.5)
+                .range(1.0..=50.0)
+                .suffix(" px"),
+        );
+        ui.add(
             egui::DragValue::new(&mut camera.snap_interval_mm)
                 .speed(0.1)
                 .range(0.001..=1_000_000.0)
@@ -1760,7 +1769,8 @@ fn draw_internal(
             ];
             let mut best_candidate = None;
             for target in &scratch.snap_targets {
-                let broadphase_radius = 10.0 / f64::from(scale);
+                let broadphase_radius =
+                    camera.snap_tolerance_pixels / f64::from(scale);
                 if pointer_camera[0] < target.camera_bounds.min[0] - broadphase_radius
                     || pointer_camera[0] > target.camera_bounds.max[0] + broadphase_radius
                     || pointer_camera[1] < target.camera_bounds.min[1] - broadphase_radius
@@ -1782,7 +1792,7 @@ fn draw_internal(
                         ray_origin_world: ray_origin,
                         ray_direction_world: ray_direction,
                         pixels_per_unit: scale,
-                        max_distance_pixels: 10.0,
+                        max_distance_pixels: camera.snap_tolerance_pixels,
                         features: camera.snap_features,
                     },
                     &mut scratch.snap_edges,
@@ -1835,7 +1845,7 @@ fn draw_internal(
                             point_to_ray_distance(intersection, ray_origin, ray_direction),
                             scale,
                             SnapFeatureKind::Intersection,
-                            10.0,
+                            camera.snap_tolerance_pixels,
                         );
                     }
                 }
