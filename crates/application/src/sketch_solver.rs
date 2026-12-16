@@ -5,8 +5,9 @@
 //! apply the proposal through the revision-checked document session.
 
 use crate::sketch::{
-    SketchQueryError, SketchResidualUnit, resolve_sketch_point_reference,
-    sketch_translation_group, translated_sketch_entity,
+    SketchConstraintResidual, SketchQueryError, SketchQueryTolerance, SketchResidualUnit,
+    evaluate_sketch_constraint, resolve_sketch_point_reference, sketch_translation_group,
+    translated_sketch_entity,
 };
 use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
 use mecha_domain::{Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry};
@@ -218,6 +219,54 @@ pub struct SketchTranslationPreview {
     pub solve_result: SketchSolveResult,
     /// Whether the candidate passed the solver's convergence and residual checks.
     pub valid: bool,
+}
+
+/// A low-cost, non-solving preview for interactive sketch dragging.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchTranslationGeometryPreview {
+    /// Candidate geometry after translating the selected entity's connected group.
+    pub candidate_sketch: Sketch,
+    /// IDs of all entities translated together.
+    pub moved_entity_ids: Vec<Uuid>,
+    /// Direct residual diagnostics evaluated against the displayed candidate.
+    pub residuals: Vec<SketchConstraintResidual>,
+    /// Whether every existing constraint is satisfied without running the nonlinear solver.
+    pub valid: bool,
+}
+
+/// Build a translation ghost without invoking the nonlinear solver.
+///
+/// This is intended for pointer-move frames: it performs a single geometry
+/// translation and one direct evaluation per constraint. The more expensive
+/// solver-backed preview remains the authority at mouse release.
+pub fn preview_sketch_translation_geometry(
+    sketch: &Sketch,
+    entity_id: Uuid,
+    delta_m: [f64; 2],
+) -> Result<SketchTranslationGeometryPreview, SketchSolveError> {
+    let moved_entity_ids = sketch_translation_group(sketch, entity_id)
+        .ok_or(SketchSolveError::TranslationGroupLocked)?;
+    let mut candidate_sketch = sketch.clone();
+    for entity in &mut candidate_sketch.entities {
+        if moved_entity_ids.contains(&entity.id) {
+            *entity = translated_sketch_entity(entity, delta_m)?;
+        }
+    }
+
+    let tolerance = SketchQueryTolerance::default();
+    let residuals = candidate_sketch
+        .constraints
+        .iter()
+        .map(|constraint| evaluate_sketch_constraint(&candidate_sketch, constraint, tolerance))
+        .collect::<Result<Vec<_>, _>>()?;
+    let valid = residuals.iter().all(|residual| residual.satisfied);
+
+    Ok(SketchTranslationGeometryPreview {
+        candidate_sketch,
+        moved_entity_ids,
+        residuals,
+        valid,
+    })
 }
 
 /// Build and validate a translation proposal without mutating the source sketch.
