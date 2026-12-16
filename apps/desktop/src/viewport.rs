@@ -1456,7 +1456,11 @@ fn draw_sketch_constraint_annotations(
         let Some(annotation) = sketch_constraint_annotation(sketch, constraint) else {
             continue;
         };
-        if annotation.anchor_m.iter().any(|coordinate| !coordinate.is_finite()) {
+        if annotation
+            .anchor_m
+            .iter()
+            .any(|coordinate| !coordinate.is_finite())
+        {
             continue;
         }
         let (color, note) = match evaluate_sketch_constraint(sketch, constraint, tolerance) {
