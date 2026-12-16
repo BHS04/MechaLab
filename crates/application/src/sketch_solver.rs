@@ -1132,9 +1132,7 @@ mod tests {
             ))
         ));
         assert_eq!(session.revision(), 0);
-    }
-
-    #[test]
+    }    #[test]
     fn translation_preview_validates_constraints_without_mutating_source() {
         let mut sketch = Sketch::new("Translation preview", None);
         let line = SketchEntity::new(SketchGeometry::LineSegment {
@@ -1190,9 +1188,8 @@ mod tests {
                 entity_id: line_id,
             }));
 
-        let preview =
-            preview_sketch_translation_geometry(&sketch, line_id, [0.02, 0.03])
-                .expect("lightweight translation preview");
+        let preview = preview_sketch_translation_geometry(&sketch, line_id, [0.02, 0.03])
+            .expect("lightweight translation preview");
 
         assert!(preview.valid);
         assert_eq!(preview.moved_entity_ids, vec![line_id]);
