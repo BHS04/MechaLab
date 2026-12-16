@@ -1115,8 +1115,14 @@ fn draw_sketch_placement_preview(
     match preview.kind {
         SketchPreviewKind::Point => {
             painter.circle_stroke(cursor, 5.0, stroke);
-            painter.line_segment([cursor + Vec2::new(-9.0, 0.0), cursor + Vec2::new(9.0, 0.0)], stroke);
-            painter.line_segment([cursor + Vec2::new(0.0, -9.0), cursor + Vec2::new(0.0, 9.0)], stroke);
+            painter.line_segment(
+                [cursor + Vec2::new(-9.0, 0.0), cursor + Vec2::new(9.0, 0.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [cursor + Vec2::new(0.0, -9.0), cursor + Vec2::new(0.0, 9.0)],
+                stroke,
+            );
         }
         SketchPreviewKind::Line => {
             if let Some(anchor) = preview.anchor_m {
@@ -1172,7 +1178,8 @@ fn draw_sketch_placement_preview(
                     let sweep = (end_angle - start_angle).rem_euclid(std::f64::consts::TAU);
                     let radius_m = (start_m[0] - center_m[0]).hypot(start_m[1] - center_m[1]);
                     if radius_m > 1.0e-12 && sweep > 1.0e-12 {
-                        let steps = ((sweep / std::f64::consts::TAU) * 48.0).ceil().max(2.0) as usize;
+                        let steps =
+                            ((sweep / std::f64::consts::TAU) * 48.0).ceil().max(2.0) as usize;
                         let mut previous = screen_point(start_m);
                         for step in 1..=steps {
                             let angle = start_angle + sweep * step as f64 / steps as f64;
@@ -1362,7 +1369,6 @@ impl ComponentWorldTransform {
         })
     }
 }
-
 
 #[derive(Clone, Copy)]
 struct CpuPickTarget {
@@ -1845,7 +1851,8 @@ fn draw_internal(
         );
         let mut preview_coordinates = coordinates.map(|point| {
             if camera.snap_enabled {
-                snap_workplane_coordinates(point, camera.snap_interval_mm / 1_000.0).unwrap_or(point)
+                snap_workplane_coordinates(point, camera.snap_interval_mm / 1_000.0)
+                    .unwrap_or(point)
             } else {
                 point
             }
