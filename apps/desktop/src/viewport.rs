@@ -1767,6 +1767,9 @@ fn draw_internal(
 
     if scratch.sketch_radial_menu_enabled && response.hovered() {
         if ui.input(|input| input.key_pressed(egui::Key::Q)) {
+            scratch.active_workplane_drag_start = None;
+            scratch.pointer_workplane_drag_update = None;
+            scratch.sketch_drag_preview = None;
             scratch.sketch_radial_menu = response.hover_pos().map(|pointer| {
                 let anchor_x = if rect.width() > 290.0 {
                     pointer.x.clamp(rect.left() + 145.0, rect.right() - 145.0)
@@ -2055,7 +2058,10 @@ fn draw_internal(
         0.0
     };
 
-    if camera.sketch_editing && response.drag_started_by(PointerButton::Primary) {
+    if camera.sketch_editing
+        && scratch.sketch_radial_menu.is_none()
+        && response.drag_started_by(PointerButton::Primary)
+    {
         scratch.active_workplane_drag_start = response.interact_pointer_pos().and_then(|pointer| {
             camera_ray_workplane_coordinates(
                 pointer,
@@ -2067,7 +2073,10 @@ fn draw_internal(
             )
         });
     }
-    if camera.sketch_editing && response.dragged_by(PointerButton::Primary) {
+    if camera.sketch_editing
+        && scratch.sketch_radial_menu.is_none()
+        && response.dragged_by(PointerButton::Primary)
+    {
         let end = response.interact_pointer_pos().and_then(|pointer| {
             camera_ray_workplane_coordinates(
                 pointer,
@@ -2088,7 +2097,10 @@ fn draw_internal(
     {
         scratch.sketch_radial_menu = None;
     }
-    if camera.sketch_editing && response.drag_stopped_by(PointerButton::Primary) {
+    if camera.sketch_editing
+        && scratch.sketch_radial_menu.is_none()
+        && response.drag_stopped_by(PointerButton::Primary)
+    {
         let end = response.interact_pointer_pos().and_then(|pointer| {
             camera_ray_workplane_coordinates(
                 pointer,
