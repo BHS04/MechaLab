@@ -12,7 +12,10 @@ use mecha_domain::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::geometry_snap::{SnapCandidate, SnapFeatureKind, SnapFeatureMask};
+use crate::geometry_snap::{
+    SnapCandidate, SnapFeatureKind, SnapFeatureMask, SnapQueryAccumulator, SnapQuerySettings,
+    SnapTriangle,
+};
 use crate::viewport_gpu::{
     GpuMeshInstance, GpuMeshKey, GpuMeshUpload, GpuPickRequest, GpuViewportRenderer,
     ViewportDrawData,
@@ -938,7 +941,7 @@ pub struct ViewportScratch {
     cpu_render_targets: Vec<CpuRenderTarget>,
     cpu_pick_targets: Vec<CpuPickTarget>,
     snap_targets: Vec<CpuRenderTarget>,
-    snap_edges: Vec<SnapEdge>,
+    snap_query: Option<SnapQueryAccumulator>,
     /// One-frame primary-click position projected onto the active workplane.
     pub pointer_workplane_click: Option<[f64; 2]>,
     /// Geometry feature selected under the pointer, converted to active-workplane coordinates.
@@ -986,9 +989,9 @@ impl ViewportScratch {
             self.snap_targets
                 .capacity()
                 .saturating_mul(std::mem::size_of::<CpuRenderTarget>()),
-            self.snap_edges
-                .capacity()
-                .saturating_mul(std::mem::size_of::<SnapEdge>()),
+            self.snap_query
+                .as_ref()
+                .map_or(0, SnapQueryAccumulator::retained_capacity_bytes),
             self.visible_asset_ids
                 .capacity()
                 .saturating_mul(std::mem::size_of::<Uuid>()),
@@ -1031,7 +1034,6 @@ impl ViewportScratch {
         self.cpu_render_targets.clear();
         self.cpu_pick_targets.clear();
         self.snap_targets.clear();
-        self.snap_edges.clear();
         self.pointer_workplane_click = None;
         self.pointer_geometry_snap_click = None;
         self.visible_asset_ids.clear();
@@ -1228,13 +1230,6 @@ impl ComponentWorldTransform {
             normal: to_f32(normal)?,
         })
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct SnapEdge {
-    component_id: Uuid,
-    start: [f64; 3],
-    end: [f64; 3],
 }
 
 type GeometrySnapCandidate = SnapCandidate;
@@ -1767,89 +1762,57 @@ fn draw_internal(
                 center[0] + f64::from(pointer.x - screen_center.x) / f64::from(scale),
                 center[1] - f64::from(pointer.y - screen_center.y) / f64::from(scale),
             ];
-            let mut best_candidate = None;
-            for target in &scratch.snap_targets {
-                let broadphase_radius = camera.snap_tolerance_pixels / f64::from(scale);
-                if pointer_camera[0] < target.camera_bounds.min[0] - broadphase_radius
-                    || pointer_camera[0] > target.camera_bounds.max[0] + broadphase_radius
-                    || pointer_camera[1] < target.camera_bounds.min[1] - broadphase_radius
-                    || pointer_camera[1] > target.camera_bounds.max[1] + broadphase_radius
-                {
-                    continue;
+            let settings = SnapQuerySettings {
+                tolerance_pixels: camera.snap_tolerance_pixels,
+                pixels_per_world_unit: f64::from(scale),
+                features: camera.snap_features,
+                max_edges: 512,
+            };
+            let query_ready = match scratch.snap_query.as_mut() {
+                Some(query) => query.reset(ray_origin, ray_direction, settings),
+                None => {
+                    scratch.snap_query =
+                        SnapQueryAccumulator::new(ray_origin, ray_direction, settings);
+                    scratch.snap_query.is_some()
                 }
-                let Some(component) = project.components.get(target.component_index) else {
-                    continue;
-                };
-                let Some(mesh) = mesh_cache.get(&target.asset_id) else {
-                    continue;
-                };
-                query_mesh_geometry_snap(
-                    GeometrySnapQuery {
-                        mesh,
-                        world_transform: target.world_transform,
-                        component_id: component.id,
-                        ray_origin_world: ray_origin,
-                        ray_direction_world: ray_direction,
-                        pixels_per_unit: scale,
-                        max_distance_pixels: camera.snap_tolerance_pixels,
-                        features: camera.snap_features,
-                    },
-                    &mut scratch.snap_edges,
-                    &mut best_candidate,
-                );
-            }
-            let intersection_tolerance_world = 0.5 / f64::from(scale);
-            if camera.snap_features.intersections {
-                for first in 0..scratch.snap_edges.len() {
-                    for second in (first + 1)..scratch.snap_edges.len() {
-                        let a = scratch.snap_edges[first];
-                        let b = scratch.snap_edges[second];
-                        let direction_a = sub(a.end, a.start);
-                        let direction_b = sub(b.end, b.start);
-                        let cross_length = dot(
-                            cross(direction_a, direction_b),
-                            cross(direction_a, direction_b),
-                        )
-                        .sqrt();
-                        let direction_scale = dot(direction_a, direction_a).sqrt()
-                            * dot(direction_b, direction_b).sqrt();
-                        if direction_scale <= f64::MIN_POSITIVE
-                            || cross_length <= direction_scale * 1.0e-8
-                        {
-                            // Coincident/parallel triangulation edges are not intersections.
-                            continue;
-                        }
-                        let (point_a, point_b) =
-                            closest_points_between_segments(a.start, a.end, b.start, b.end);
-                        let separation = dot(sub(point_a, point_b), sub(point_a, point_b)).sqrt();
-                        let endpoint_tolerance = 1.0e-9;
-                        let near_endpoint = [
-                            dot(sub(point_a, a.start), sub(point_a, a.start)).sqrt(),
-                            dot(sub(point_a, a.end), sub(point_a, a.end)).sqrt(),
-                            dot(sub(point_b, b.start), sub(point_b, b.start)).sqrt(),
-                            dot(sub(point_b, b.end), sub(point_b, b.end)).sqrt(),
-                        ]
-                        .into_iter()
-                        .any(|distance| distance <= endpoint_tolerance);
-                        if separation <= intersection_tolerance_world && !near_endpoint {
-                            let intersection = [
-                                (point_a[0] + point_b[0]) * 0.5,
-                                (point_a[1] + point_b[1]) * 0.5,
-                                (point_a[2] + point_b[2]) * 0.5,
-                            ];
-                            update_geometry_snap_candidate(
-                                &mut best_candidate,
-                                a.component_id,
-                                intersection,
-                                point_to_ray_distance(intersection, ray_origin, ray_direction),
-                                scale,
-                                SnapFeatureKind::Intersection,
-                                camera.snap_tolerance_pixels,
-                            );
-                        }
+            };
+            let best_candidate = if query_ready {
+                let query = scratch
+                    .snap_query
+                    .as_mut()
+                    .expect("a validated geometry snap query is present");
+                for target in &scratch.snap_targets {
+                    let broadphase_radius = camera.snap_tolerance_pixels / f64::from(scale);
+                    if pointer_camera[0] < target.camera_bounds.min[0] - broadphase_radius
+                        || pointer_camera[0] > target.camera_bounds.max[0] + broadphase_radius
+                        || pointer_camera[1] < target.camera_bounds.min[1] - broadphase_radius
+                        || pointer_camera[1] > target.camera_bounds.max[1] + broadphase_radius
+                    {
+                        continue;
                     }
+                    let Some(component) = project.components.get(target.component_index) else {
+                        continue;
+                    };
+                    let Some(mesh) = mesh_cache.get(&target.asset_id) else {
+                        continue;
+                    };
+                    query_mesh_geometry_snap(
+                        GeometrySnapQuery {
+                            mesh,
+                            world_transform: target.world_transform,
+                            component_id: component.id,
+                            ray_origin_world: ray_origin,
+                            ray_direction_world: ray_direction,
+                            pixels_per_unit: scale,
+                            max_distance_pixels: camera.snap_tolerance_pixels,
+                        },
+                        query,
+                    );
                 }
-            }
+                query.finish()
+            } else {
+                None
+            };
             if let Some(candidate) = best_candidate {
                 scratch.pointer_geometry_snap_click =
                     workplane_snap_click(workplane, candidate, f64::from(scale));
@@ -2858,141 +2821,6 @@ fn ray_aabb_intersects_expanded(
     far_depth >= 0.0
 }
 
-fn point_to_ray_distance(point: [f64; 3], ray_origin: [f64; 3], ray_direction: [f64; 3]) -> f64 {
-    let direction_length_squared = dot(ray_direction, ray_direction);
-    if !direction_length_squared.is_finite() || direction_length_squared <= f64::MIN_POSITIVE {
-        return f64::INFINITY;
-    }
-    let offset = sub(point, ray_origin);
-    let parameter = dot(offset, ray_direction) / direction_length_squared;
-    if !parameter.is_finite() || parameter < 0.0 {
-        return f64::INFINITY;
-    }
-    let closest = add(ray_origin, scale(ray_direction, parameter));
-    dot(sub(point, closest), sub(point, closest)).sqrt()
-}
-
-fn closest_point_on_segment_to_ray(
-    start: [f64; 3],
-    end: [f64; 3],
-    ray_origin: [f64; 3],
-    ray_direction: [f64; 3],
-) -> ([f64; 3], f64) {
-    let direction_length = dot(ray_direction, ray_direction).sqrt();
-    if !direction_length.is_finite() || direction_length <= f64::MIN_POSITIVE {
-        return (start, f64::INFINITY);
-    }
-    let direction = scale(ray_direction, 1.0 / direction_length);
-    let edge = sub(end, start);
-    let offset = sub(start, ray_origin);
-    let start_depth = dot(offset, direction);
-    let end_depth = start_depth + dot(edge, direction);
-    if start_depth < 0.0 && end_depth < 0.0 {
-        return (start, f64::INFINITY);
-    }
-
-    // Restrict the segment parameter to the part in front of the ray origin.
-    // This handles edges crossing the ray-origin plane without snapping to
-    // their rearward portion.
-    let min_t = if start_depth < 0.0 {
-        (-start_depth / dot(edge, direction)).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let max_t = if end_depth < 0.0 {
-        (-start_depth / dot(edge, direction)).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    if min_t > max_t {
-        return (start, f64::INFINITY);
-    }
-
-    let projected_edge = sub(edge, scale(direction, dot(edge, direction)));
-    let projected_offset = sub(offset, scale(direction, dot(offset, direction)));
-    let denominator = dot(projected_edge, projected_edge);
-    let t = if denominator > f64::MIN_POSITIVE {
-        (-dot(projected_offset, projected_edge) / denominator).clamp(min_t, max_t)
-    } else {
-        min_t
-    };
-    let point = add(start, scale(edge, t));
-    (point, point_to_ray_distance(point, ray_origin, direction))
-}
-
-fn update_geometry_snap_candidate(
-    best: &mut Option<GeometrySnapCandidate>,
-    component_id: Uuid,
-    world_point: [f64; 3],
-    distance_world: f64,
-    pixels_per_unit: f32,
-    kind: SnapFeatureKind,
-    max_distance_pixels: f64,
-) {
-    let distance_pixels = distance_world * f64::from(pixels_per_unit);
-    if !distance_pixels.is_finite()
-        || distance_pixels > max_distance_pixels
-        || world_point.iter().any(|value| !value.is_finite())
-    {
-        return;
-    }
-    let candidate = GeometrySnapCandidate {
-        component_id,
-        point: world_point,
-        distance_pixels,
-        kind,
-    };
-    let replace = best.is_none_or(|current| candidate.ranks_before(current));
-    if replace {
-        *best = Some(candidate);
-    }
-}
-
-fn closest_points_between_segments(
-    p1: [f64; 3],
-    q1: [f64; 3],
-    p2: [f64; 3],
-    q2: [f64; 3],
-) -> ([f64; 3], [f64; 3]) {
-    let d1 = sub(q1, p1);
-    let d2 = sub(q2, p2);
-    let r = sub(p1, p2);
-    let a = dot(d1, d1);
-    let e = dot(d2, d2);
-    let f = dot(d2, r);
-    let (mut s, mut t);
-    if a <= f64::EPSILON && e <= f64::EPSILON {
-        return (p1, p2);
-    }
-    if a <= f64::EPSILON {
-        s = 0.0;
-        t = (f / e).clamp(0.0, 1.0);
-    } else {
-        let c = dot(d1, r);
-        if e <= f64::EPSILON {
-            t = 0.0;
-            s = (-c / a).clamp(0.0, 1.0);
-        } else {
-            let b = dot(d1, d2);
-            let denominator = a * e - b * b;
-            s = if denominator.abs() > f64::EPSILON {
-                ((b * f - c * e) / denominator).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            t = (b * s + f) / e;
-            if t < 0.0 {
-                t = 0.0;
-                s = (-c / a).clamp(0.0, 1.0);
-            } else if t > 1.0 {
-                t = 1.0;
-                s = ((b - c) / a).clamp(0.0, 1.0);
-            }
-        }
-    }
-    (add(p1, scale(d1, s)), add(p2, scale(d2, t)))
-}
-
 struct GeometrySnapQuery<'a> {
     mesh: &'a ViewportMesh,
     world_transform: ComponentWorldTransform,
@@ -3001,13 +2829,11 @@ struct GeometrySnapQuery<'a> {
     ray_direction_world: [f64; 3],
     pixels_per_unit: f32,
     max_distance_pixels: f64,
-    features: SnapFeatureMask,
 }
 
 fn query_mesh_geometry_snap(
     query: GeometrySnapQuery<'_>,
-    nearby_edges: &mut Vec<SnapEdge>,
-    best: &mut Option<GeometrySnapCandidate>,
+    snap_query: &mut SnapQueryAccumulator,
 ) {
     let GeometrySnapQuery {
         mesh,
@@ -3017,7 +2843,6 @@ fn query_mesh_geometry_snap(
         ray_direction_world,
         pixels_per_unit,
         max_distance_pixels,
-        features,
     } = query;
     if mesh.bvh.nodes.is_empty()
         || !pixels_per_unit.is_finite()
@@ -3082,85 +2907,13 @@ fn query_mesh_geometry_snap(
             let Some(triangle) = mesh.triangles.get(triangle_index as usize) else {
                 continue;
             };
-            let Some(world) = world_transform.transform_triangle(triangle.points) else {
+            let Some(world_points) = world_transform.transform_triangle(triangle.points) else {
                 continue;
             };
-            if features.vertices {
-                for point in world {
-                    update_geometry_snap_candidate(
-                        best,
-                        component_id,
-                        point,
-                        point_to_ray_distance(point, ray_origin_world, ray_direction_world),
-                        pixels_per_unit,
-                        SnapFeatureKind::Vertex,
-                        max_distance_pixels,
-                    );
-                }
-            }
-            for (start, end) in [
-                (world[0], world[1]),
-                (world[1], world[2]),
-                (world[2], world[0]),
-            ] {
-                if features.edges || features.intersections {
-                    let (point, distance) = closest_point_on_segment_to_ray(
-                        start,
-                        end,
-                        ray_origin_world,
-                        ray_direction_world,
-                    );
-                    if features.intersections
-                        && nearby_edges.len() < 512
-                        && distance * f64::from(pixels_per_unit) <= max_distance_pixels
-                    {
-                        nearby_edges.push(SnapEdge {
-                            component_id,
-                            start,
-                            end,
-                        });
-                    }
-                    if features.edges {
-                        update_geometry_snap_candidate(
-                            best,
-                            component_id,
-                            point,
-                            distance,
-                            pixels_per_unit,
-                            SnapFeatureKind::Edge,
-                            max_distance_pixels,
-                        );
-                    }
-                }
-                if features.edge_midpoints {
-                    let midpoint = scale(add(start, end), 0.5);
-                    update_geometry_snap_candidate(
-                        best,
-                        component_id,
-                        midpoint,
-                        point_to_ray_distance(midpoint, ray_origin_world, ray_direction_world),
-                        pixels_per_unit,
-                        SnapFeatureKind::EdgeMidpoint,
-                        max_distance_pixels,
-                    );
-                }
-            }
-            if features.face_centers {
-                let center = [
-                    world[0][0] / 3.0 + world[1][0] / 3.0 + world[2][0] / 3.0,
-                    world[0][1] / 3.0 + world[1][1] / 3.0 + world[2][1] / 3.0,
-                    world[0][2] / 3.0 + world[1][2] / 3.0 + world[2][2] / 3.0,
-                ];
-                update_geometry_snap_candidate(
-                    best,
-                    component_id,
-                    center,
-                    point_to_ray_distance(center, ray_origin_world, ray_direction_world),
-                    pixels_per_unit,
-                    SnapFeatureKind::FaceCenter,
-                    max_distance_pixels,
-                );
-            }
+            snap_query.consider_triangle(SnapTriangle {
+                component_id,
+                points: world_points,
+            });
         }
     }
 }
@@ -5514,102 +5267,6 @@ mod tests {
             [1.0; 3],
             0.5,
         ));
-    }
-
-    #[test]
-    fn geometry_snap_measures_vertex_and_edge_distance_in_screen_plane() {
-        let origin = [0.0, 0.0, 0.0];
-        let direction = [0.0, 0.0, 1.0];
-        assert!(
-            (point_to_ray_distance([0.003, 0.004, 5.0], origin, direction) - 0.005).abs() < 1.0e-12
-        );
-        let (point, distance) =
-            closest_point_on_segment_to_ray([-1.0, 0.02, 4.0], [1.0, 0.02, 4.0], origin, direction);
-        assert!(point[0].abs() < 1.0e-12);
-        assert!((point[1] - 0.02).abs() < 1.0e-12);
-        assert!((point[2] - 4.0).abs() < 1.0e-12);
-        assert!((distance - 0.02).abs() < 1.0e-12);
-
-        assert!(point_to_ray_distance([0.0, 0.0, -4.0], origin, direction).is_infinite());
-        let (_, behind_distance) =
-            closest_point_on_segment_to_ray([-1.0, 0.0, -4.0], [1.0, 0.0, -4.0], origin, direction);
-        assert!(behind_distance.is_infinite());
-
-        let (crossing_point, crossing_distance) =
-            closest_point_on_segment_to_ray([-1.0, 0.0, -2.0], [1.0, 0.0, 2.0], origin, direction);
-        assert!(crossing_distance < 1.0e-12);
-        assert!(crossing_point.iter().all(|value| value.abs() < 1.0e-12));
-    }
-
-    #[test]
-    fn closest_points_between_segments_detects_crossings_and_skew() {
-        let (a, b) = closest_points_between_segments(
-            [-1.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [0.0, 1.0, 0.0],
-        );
-        assert!(dot(sub(a, b), sub(a, b)).sqrt() < 1.0e-12);
-        assert!(a.iter().all(|value| value.abs() < 1.0e-12));
-
-        let (a, b) = closest_points_between_segments(
-            [-1.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, -1.0, 0.1],
-            [0.0, 1.0, 0.1],
-        );
-        assert!((dot(sub(a, b), sub(a, b)).sqrt() - 0.1).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn geometry_snap_candidate_prefers_nearest_then_vertex_priority() {
-        let component_id = Uuid::nil();
-        let mut best = None;
-        update_geometry_snap_candidate(
-            &mut best,
-            component_id,
-            [0.0, 0.0, 0.0],
-            0.004,
-            1_000.0,
-            SnapFeatureKind::Edge,
-            10.0,
-        );
-        update_geometry_snap_candidate(
-            &mut best,
-            component_id,
-            [0.0, 0.0, 0.0],
-            0.004,
-            1_000.0,
-            SnapFeatureKind::Vertex,
-            10.0,
-        );
-        assert_eq!(
-            best.map(|candidate| candidate.kind),
-            Some(SnapFeatureKind::Vertex)
-        );
-        update_geometry_snap_candidate(
-            &mut best,
-            component_id,
-            [0.0, 0.0, 0.0],
-            0.003,
-            1_000.0,
-            SnapFeatureKind::EdgeMidpoint,
-            10.0,
-        );
-        assert_eq!(
-            best.map(|candidate| candidate.kind),
-            Some(SnapFeatureKind::EdgeMidpoint)
-        );
-        update_geometry_snap_candidate(
-            &mut best,
-            component_id,
-            [0.0, 0.0, 0.0],
-            0.006,
-            1_000.0,
-            SnapFeatureKind::FaceCenter,
-            10.0,
-        );
-        assert_eq!(best.map(|candidate| candidate.distance_pixels), Some(4.0));
     }
 
     #[test]
