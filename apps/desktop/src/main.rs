@@ -4157,8 +4157,9 @@ impl MechaLabApp {
             match action {
                 viewport::SketchRadialAction::Select => {
                     self.sketch_viewport_tool = SketchViewportTool::Select;
-                    self.status = "Select tool active. Drag sketch geometry; Q opens the radial menu."
-                        .to_owned();
+                    self.status =
+                        "Select tool active. Drag sketch geometry; Q opens the radial menu."
+                            .to_owned();
                 }
                 viewport::SketchRadialAction::Point => {
                     self.sketch_viewport_tool = SketchViewportTool::Point;
@@ -4212,7 +4213,7 @@ impl MechaLabApp {
                 self.status = selected.map_or_else(
                     || "No sketch entity within the selection tolerance.".to_owned(),
                     |_| {
-                        "Sketch entity selected. Drag to move; Undo restores its geometry."
+                        "Sketch entity selected. Drag to move; Q opens tool options; Undo restores geometry."
                             .to_owned()
                     },
                 );
@@ -4314,8 +4315,7 @@ impl MechaLabApp {
                                 );
                             }
                             Err(error) => {
-                                self.status =
-                                    format!("Could not commit sketch drag: {error}");
+                                self.status = format!("Could not commit sketch drag: {error}");
                             }
                         }
                     }
