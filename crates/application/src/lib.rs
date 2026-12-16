@@ -9,6 +9,7 @@ pub mod geometry_snap;
 pub mod kinematics;
 pub mod reconcile;
 pub mod sketch;
+pub mod sketch_dependency;
 pub mod sketch_solver;
 pub mod workplane;
 
@@ -40,6 +41,9 @@ pub use sketch::{
     SketchResidualUnit, evaluate_sketch_constraint, hit_test_sketch_entities,
     resolve_sketch_point_reference, sketch_drag_translation_delta, sketch_entity_bounds,
     sketch_entity_is_fixed, sketch_translation_group,
+};
+pub use sketch_dependency::{
+    SketchConstraintComponent, SketchDependencyError, partition_sketch_constraints,
 };
 pub use sketch_solver::{
     SketchSessionSolveError, SketchSolveError, SketchSolvePreview, SketchSolveResidual,
