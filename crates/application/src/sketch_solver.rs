@@ -326,20 +326,25 @@ pub fn solve_sketch(
     settings: SketchSolveSettings,
 ) -> Result<SketchSolveResult, SketchSolveError> {
     validate_settings(settings)?;
-    let (mut parameters, blocks) = encode_parameters(sketch);
-    if parameters.iter().any(|value| !value.is_finite()) {
-        return Err(SketchSolveError::NonFiniteParameters);
-    }
+    // Preflight the dense allocation budget using geometry metadata only. Do
+    // not allocate the parameter vector or parameter blocks until both limits
+    // have been checked.
+    let estimated_parameters = estimate_parameter_count(sketch);
     let estimated_equations = estimate_equation_count(sketch);
-    if parameters.len() > settings.maximum_parameters
+    if estimated_parameters > settings.maximum_parameters
         || estimated_equations > settings.maximum_equations
     {
         return Err(SketchSolveError::ResourceLimitExceeded {
-            parameters: parameters.len(),
+            parameters: estimated_parameters,
             equations: estimated_equations,
             maximum_parameters: settings.maximum_parameters,
             maximum_equations: settings.maximum_equations,
         });
+    }
+
+    let (mut parameters, blocks) = encode_parameters(sketch);
+    if parameters.iter().any(|value| !value.is_finite()) {
+        return Err(SketchSolveError::NonFiniteParameters);
     }
 
     if sketch.constraints.is_empty() {
@@ -527,6 +532,18 @@ fn validate_settings(settings: SketchSolveSettings) -> Result<(), SketchSolveErr
         return Err(SketchSolveError::InvalidSettings);
     }
     Ok(())
+}
+
+fn estimate_parameter_count(sketch: &Sketch) -> usize {
+    sketch.entities.iter().fold(0usize, |total, entity| {
+        let count = match entity.geometry {
+            SketchGeometry::Point { .. } => 2,
+            SketchGeometry::LineSegment { .. } => 4,
+            SketchGeometry::Circle { .. } => 3,
+            SketchGeometry::Arc { .. } => 5,
+        };
+        total.saturating_add(count)
+    })
 }
 
 fn estimate_equation_count(sketch: &Sketch) -> usize {
