@@ -1835,18 +1835,26 @@ fn draw_internal(
     }
 
     if camera.sketch_editing && response.drag_started_by(PointerButton::Primary) {
-        scratch.active_workplane_drag_start = response
-            .interact_pointer_pos()
-            .and_then(|pointer| {
-                camera_ray_workplane_coordinates(
-                    pointer, center, scale, screen_center, basis, workplane,
-                )
-            });
+        scratch.active_workplane_drag_start = response.interact_pointer_pos().and_then(|pointer| {
+            camera_ray_workplane_coordinates(
+                pointer,
+                center,
+                scale,
+                screen_center,
+                basis,
+                workplane,
+            )
+        });
     }
     if camera.sketch_editing && response.drag_stopped_by(PointerButton::Primary) {
         let end = response.interact_pointer_pos().and_then(|pointer| {
             camera_ray_workplane_coordinates(
-                pointer, center, scale, screen_center, basis, workplane,
+                pointer,
+                center,
+                scale,
+                screen_center,
+                basis,
+                workplane,
             )
         });
         if let (Some(start), Some(end)) = (scratch.active_workplane_drag_start, end) {
