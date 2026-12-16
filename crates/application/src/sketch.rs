@@ -195,7 +195,7 @@ pub fn sketch_translation_group(sketch: &Sketch, entity_id: Uuid) -> Option<Vec<
         for constraint in &sketch.constraints {
             let ids = constraint_entity_ids(&constraint.definition);
             if ids.contains(&current) {
-                if matches!(constraint.definition, SketchConstraintKind::Fixed { .. }) {
+                if matches!(&constraint.definition, SketchConstraintKind::Fixed { .. }) {
                     return None;
                 }
                 for id in ids {
