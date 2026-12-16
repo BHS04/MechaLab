@@ -11,9 +11,10 @@ use mecha_application::{
 };
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Sketch,
-    SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry, SketchPointReference,
-    Transform,
+    SketchConstraint, SketchConstraintKind, SketchGeometry, SketchPointReference, Transform,
 };
+#[cfg(test)]
+use mecha_domain::SketchEntity;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
