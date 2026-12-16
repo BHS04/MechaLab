@@ -1004,7 +1004,9 @@ pub struct ViewportScratch {
     active_workplane_drag_start: Option<[f64; 2]>,
     /// Whether the Sketch Workbench owns the radial-menu shortcut.
     pub sketch_radial_menu_enabled: bool,
-    /// Construction state used to label the radial-menu toggle.
+    /// Active sketch tool highlighted in the radial menu.
+    pub sketch_active_tool: Option<SketchRadialAction>,
+    /// Construction state used to label and highlight the radial-menu toggle.
     pub sketch_construction_enabled: bool,
     sketch_radial_menu: Option<SketchRadialMenu>,
     /// Persistent pointer-move ghost; cleared by the caller when the gesture ends.
@@ -2951,8 +2953,13 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
             ui.id().with(("sketch-radial-action", index)),
             egui::Sense::click(),
         );
+        let active = scratch.sketch_active_tool == Some(action)
+            || (action == SketchRadialAction::ToggleConstruction
+                && scratch.sketch_construction_enabled);
         let fill = if response.hovered() {
             Color32::from_rgb(65, 105, 135)
+        } else if active {
+            Color32::from_rgb(48, 91, 72)
         } else {
             Color32::from_rgb(39, 49, 62)
         };
