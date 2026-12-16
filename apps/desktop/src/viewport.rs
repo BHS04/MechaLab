@@ -5675,10 +5675,18 @@ mod tests {
 
     #[test]
     fn camera_preset_reset_preserves_cpu_quality_and_performance_overlay() {
+        let snap_features = SnapFeatureMask {
+            vertices: false,
+            edges: true,
+            intersections: false,
+            edge_midpoints: true,
+            face_centers: false,
+        };
         let mut camera = ViewportCamera {
             cpu_preview_quality: CpuPreviewQuality::Fast,
             show_mesh_edges: true,
             show_reference_frames: true,
+            snap_features,
             show_performance_overlay: true,
             ..ViewportCamera::default()
         };
@@ -5691,6 +5699,7 @@ mod tests {
         assert_eq!(camera.cpu_preview_quality, CpuPreviewQuality::Fast);
         assert!(camera.show_mesh_edges);
         assert!(camera.show_reference_frames);
+        assert_eq!(camera.snap_features, snap_features);
         assert!(camera.show_performance_overlay);
         assert_eq!(camera.zoom, 1.0);
         assert_eq!(camera.pan, [0.0, 0.0]);
