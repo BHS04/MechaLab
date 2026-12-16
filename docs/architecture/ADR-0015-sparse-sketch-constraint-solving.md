@@ -1,0 +1,48 @@
+# ADR-0015 — Sparse and partitioned sketch constraint solving
+
+**Status:** Proposed; implementation and numerical validation required.
+
+## Context
+
+The current planar sketch solver uses central finite differences, a dense Jacobian, dense normal equations, and a pivoted dense linear solve. Configurable parameter/equation limits bound resource use, but a small independent sketch entity can still contribute to a global dense system. This is wasteful for ordinary sketches containing several disconnected profiles and becomes a scalability ceiling as sketches grow.
+
+The solver is a CPU-first engineering service. It must remain deterministic, bounded, preview-only until accepted through the revision-checked document command path, and usable without a GPU or external numerical service.
+
+## Decision
+
+Evolve the solver in incremental, measurable stages:
+
+1. **Dependency graph:** derive entity-to-constraint connectivity from each supported constraint kind. Isolated entities and disconnected constraint groups must remain separate. Unknown or future constraint kinds must fail closed into a conservative connected group rather than be incorrectly split.
+2. **Component partitioning:** solve independent connected components independently, using stable entity/constraint ordering. Preserve stable IDs and original sketch ordering when assembling the candidate.
+3. **Local systems:** assemble each component's residual and Jacobian only for parameters it actually touches. Do not allocate a global dense matrix for independent components.
+4. **Rank and diagnostics:** compute rank and redundant-equation counts per component, then aggregate them. Preserve residual identity (constraint ID, component index, unit). A rank deficiency is not automatically a conflict: distinguish redundant equations from unsatisfied/inconsistent residuals.
+5. **Resource budgets:** enforce global and per-component limits before allocating matrices. Bound intermediate allocations and return the existing typed resource-limit error when a configured budget is exceeded.
+6. **Sparse backend only after evidence:** benchmark the partitioned dense implementation first. Introduce a sparse matrix dependency only if measured representative workloads justify its maintenance and memory cost. Keep the public solver API independent of the numerical backend.
+
+## Numerical and behavioral invariants
+
+- SI units and the existing residual scaling/tolerance policy remain authoritative.
+- The source sketch is immutable during preview.
+- The candidate is accepted only through the normal revision-checked application command; undo/redo semantics do not change.
+- Results must be deterministic for identical input and settings, independent of hash-map iteration order.
+- Singular, underconstrained, redundant, inconsistent, stagnated, and resource-limited states must not be collapsed into one generic failure.
+- CPU-only operation is the baseline. GPU acceleration is neither required nor assumed.
+- Existing result fields and serialized project schemas must not change merely to introduce an internal solver optimization.
+
+## Validation plan
+
+Add tests for:
+- two disconnected constrained components solved independently;
+- a constrained component beside an unconstrained entity;
+- duplicate equations inside one component;
+- an inconsistent component beside a solvable component;
+- deterministic results across repeated runs;
+- per-component and aggregate resource limits;
+- preservation of entity order, IDs, and source immutability;
+- stale preview rejection and undo after an accepted solve.
+
+Benchmark representative small, medium, and large sketches on the documented low-end reference machine. Record wall time, peak memory, parameter/equation counts, and component-size distribution. Do not claim a scalability improvement without before/after measurements.
+
+## Rollout
+
+Keep the existing dense implementation as a reference path while the partitioned path is validated. Switch the default only after parity tests cover all currently supported constraint kinds and benchmark evidence shows a real benefit. A future sparse backend must remain optional and must not increase the minimum hardware requirement.
