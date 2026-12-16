@@ -15,6 +15,7 @@ Evolve the solver in incremental, measurable stages:
 ### Progress
 
 - **Stage 1 — dependency graph: implemented.** `mecha-application::partition_sketch_constraints` builds deterministic connected components for every current `SketchConstraintKind`. It preserves source ordering, includes unconstrained singleton entities, and rejects duplicate entity IDs or missing references. Unit tests cover disconnected groups, mixed single-/pair-entity constraints, and missing references.
+- **Stage 1.5 — parameter layout: implemented.** The solver now maps each deterministic dependency component to the exact parameter-vector indices and source constraint indices, including unconstrained singleton entities and interleaved geometry blocks. Duplicate entity identities fail closed. This is index preparation only; it does not yet assemble or solve local residual/Jacobian systems.
 - **Not yet implemented:** component-local residual/Jacobian assembly, local solving, aggregated rank/diagnostics, and performance benchmarks. The existing dense solver remains the only numerical path.
 
 1. **Dependency graph:** derive entity-to-constraint connectivity from each supported constraint kind. Isolated entities and disconnected constraint groups must remain separate. Unknown or future constraint kinds must fail closed into a conservative connected group rather than be incorrectly split.
@@ -49,6 +50,8 @@ must preserve this behavior or prove equivalent diagnostic parity.
 ## Validation plan
 
 Add tests for:
+- component parameter-index layouts preserve source order for interleaved and unconstrained entities;
+- duplicate entity identities are rejected before local index construction;
 - two disconnected constrained components solved independently;
 - a constrained component beside an unconstrained entity;
 - duplicate equations inside one component;
