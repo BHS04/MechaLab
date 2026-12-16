@@ -4067,6 +4067,16 @@ impl MechaLabApp {
         {
             self.viewport_camera.active_workplane = sketch.reference_frame_id;
         }
+        self.viewport_scratch.selected_sketch = if self.show_sketch_workbench {
+            self.sketch_selected_id
+        } else {
+            None
+        };
+        self.viewport_scratch.selected_sketch_entity = if self.show_sketch_workbench {
+            self.sketch_selected_entity_id
+        } else {
+            None
+        };
         self.viewport_scratch.sketch_preview = if self.show_sketch_workbench
             && self.sketch_viewport_tool != SketchViewportTool::Select
         {
