@@ -6953,4 +6953,62 @@ mod tests {
         assert_eq!(points[1], [2.0, 2.0, 3.0]);
         assert_eq!(points[2], [1.0, 3.0, 3.0]);
     }
+
+    #[test]
+    fn geometry_snap_click_projects_coplanar_features_to_workplane_coordinates() {
+        let workplane = WorkplaneFrame::from_axes(
+            [0.2, -0.1, 0.4],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        )
+        .expect("valid tilted workplane");
+        let candidate = SnapCandidate {
+            component_id: Uuid::from_u128(17),
+            point: workplane.point(0.025, -0.04),
+            distance_pixels: 2.5,
+            kind: SnapFeatureKind::Vertex,
+        };
+
+        let click = workplane_snap_click(workplane, candidate, 100.0)
+            .expect("coplanar geometry should be selectable");
+
+        assert!((click.coordinates_m[0] - 0.025).abs() < 1.0e-12);
+        assert!((click.coordinates_m[1] + 0.04).abs() < 1.0e-12);
+        assert_eq!(click.feature_label, "Mesh vertex");
+        assert_eq!(click.distance_pixels, 2.5);
+    }
+
+    #[test]
+    fn geometry_snap_click_rejects_features_outside_workplane_tolerance() {
+        let workplane = WorkplaneFrame::ground_xy();
+        let candidate = SnapCandidate {
+            component_id: Uuid::from_u128(18),
+            point: [0.1, 0.2, 0.02],
+            distance_pixels: 1.0,
+            kind: SnapFeatureKind::Edge,
+        };
+
+        assert!(workplane_snap_click(workplane, candidate, 100.0).is_none());
+    }
+
+    #[test]
+    fn geometry_snap_click_rejects_invalid_pixel_scale() {
+        let candidate = SnapCandidate {
+            component_id: Uuid::from_u128(19),
+            point: [0.1, 0.2, 0.0],
+            distance_pixels: 1.0,
+            kind: SnapFeatureKind::Intersection,
+        };
+
+        assert!(workplane_snap_click(WorkplaneFrame::ground_xy(), candidate, 0.0).is_none());
+        assert!(
+            workplane_snap_click(
+                WorkplaneFrame::ground_xy(),
+                candidate,
+                f64::INFINITY
+            )
+            .is_none()
+        );
+    }
+
 }
