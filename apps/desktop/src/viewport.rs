@@ -954,6 +954,23 @@ pub struct SketchPlacementPreview {
     pub construction: bool,
 }
 
+#[derive(Clone, Copy)]
+struct SketchViewportProjection {
+    workplane: WorkplaneFrame,
+    basis: CameraBasis,
+    center: [f64; 2],
+    scale: f32,
+    screen_center: egui::Pos2,
+}
+
+#[derive(Clone, Copy)]
+struct SketchEntityDrawOptions<'a> {
+    selected_entity: Option<Uuid>,
+    included_entities: Option<&'a [Uuid]>,
+    excluded_entities: Option<&'a [Uuid]>,
+    override_color: Option<Color32>,
+}
+
 /// Cursor actions exposed by the sketch workbench radial menu.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SketchRadialAction {
@@ -1143,16 +1160,22 @@ pub struct WorkplaneSnapClick {
 fn draw_sketch_entities(
     painter: &egui::Painter,
     sketch: &Sketch,
-    selected_entity: Option<Uuid>,
-    included_entities: Option<&[Uuid]>,
-    excluded_entities: Option<&[Uuid]>,
-    override_color: Option<Color32>,
-    workplane: WorkplaneFrame,
-    basis: CameraBasis,
-    center: [f64; 2],
-    scale: f32,
-    screen_center: egui::Pos2,
+    projection: SketchViewportProjection,
+    options: SketchEntityDrawOptions<'_>,
 ) {
+    let SketchViewportProjection {
+        workplane,
+        basis,
+        center,
+        scale,
+        screen_center,
+    } = projection;
+    let SketchEntityDrawOptions {
+        selected_entity,
+        included_entities,
+        excluded_entities,
+        override_color,
+    } = options;
     if !scale.is_finite() || scale <= 0.0 {
         return;
     }
@@ -1247,12 +1270,15 @@ fn draw_sketch_placement_preview(
     painter: &egui::Painter,
     preview: SketchPlacementPreview,
     cursor_m: [f64; 2],
-    workplane: WorkplaneFrame,
-    basis: CameraBasis,
-    center: [f64; 2],
-    scale: f32,
-    screen_center: egui::Pos2,
+    projection: SketchViewportProjection,
 ) {
+    let SketchViewportProjection {
+        workplane,
+        basis,
+        center,
+        scale,
+        screen_center,
+    } = projection;
     if !scale.is_finite() || scale <= 0.0 || cursor_m.iter().any(|value| !value.is_finite()) {
         return;
     }
@@ -2082,17 +2108,16 @@ fn draw_internal(
 
     if response.clicked_by(PointerButton::Primary)
         && let Some(pointer) = response.interact_pointer_pos()
+        && scratch.sketch_radial_menu.is_none()
     {
-        if scratch.sketch_radial_menu.is_none() {
-            scratch.pointer_workplane_click = camera_ray_workplane_coordinates(
-                pointer,
-                center,
-                scale,
-                screen_center,
-                basis,
-                workplane,
-            );
-        }
+        scratch.pointer_workplane_click = camera_ray_workplane_coordinates(
+            pointer,
+            center,
+            scale,
+            screen_center,
+            basis,
+            workplane,
+        );
     }
     if scratch.sketch_radial_menu.is_some()
         && response.clicked_by(PointerButton::Primary)
@@ -2262,19 +2287,25 @@ fn draw_internal(
                 .iter()
                 .find(|sketch| sketch.id == sketch_id)
         {
-            let drag_preview = scratch.sketch_drag_preview.as_ref();
-            draw_sketch_entities(
-                &painter,
-                sketch,
-                scratch.selected_sketch_entity,
-                None,
-                drag_preview.map(|preview| preview.moved_entity_ids.as_slice()),
-                None,
+            let sketch_projection = SketchViewportProjection {
                 workplane,
                 basis,
                 center,
                 scale,
                 screen_center,
+            };
+            let drag_preview = scratch.sketch_drag_preview.as_ref();
+            draw_sketch_entities(
+                &painter,
+                sketch,
+                sketch_projection,
+                SketchEntityDrawOptions {
+                    selected_entity: scratch.selected_sketch_entity,
+                    included_entities: None,
+                    excluded_entities: drag_preview
+                        .map(|preview| preview.moved_entity_ids.as_slice()),
+                    override_color: None,
+                },
             );
             if let Some(preview) = drag_preview {
                 let ghost_color = if preview.valid {
@@ -2285,15 +2316,13 @@ fn draw_internal(
                 draw_sketch_entities(
                     &painter,
                     &preview.candidate_sketch,
-                    None,
-                    Some(&preview.moved_entity_ids),
-                    None,
-                    Some(ghost_color),
-                    workplane,
-                    basis,
-                    center,
-                    scale,
-                    screen_center,
+                    sketch_projection,
+                    SketchEntityDrawOptions {
+                        selected_entity: None,
+                        included_entities: Some(&preview.moved_entity_ids),
+                        excluded_entities: None,
+                        override_color: Some(ghost_color),
+                    },
                 );
                 if let Some((_, cursor_m)) = scratch.pointer_workplane_drag_update {
                     let camera_point =
@@ -2324,11 +2353,13 @@ fn draw_internal(
                 &painter,
                 preview,
                 cursor_m,
-                workplane,
-                basis,
-                center,
-                scale,
-                screen_center,
+                SketchViewportProjection {
+                    workplane,
+                    basis,
+                    center,
+                    scale,
+                    screen_center,
+                },
             );
         }
         painter.text(
@@ -2950,7 +2981,7 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
         let item_rect = egui::Rect::from_center_size(position, Vec2::splat(74.0));
         let response = ui.interact(
             item_rect,
-            ui.id().with(("sketch-radial-action", index)),
+            ui.scope_id().with(("sketch-radial-action", index)),
             egui::Sense::click(),
         );
         let active = scratch.sketch_active_tool == Some(action)
@@ -2995,7 +3026,7 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
     let close_rect = egui::Rect::from_center_size(menu.anchor, Vec2::splat(42.0));
     let close_response = ui.interact(
         close_rect,
-        ui.id().with("sketch-radial-close"),
+        ui.scope_id().with("sketch-radial-close"),
         egui::Sense::click(),
     );
     painter.circle_filled(menu.anchor, 19.0, Color32::from_rgb(76, 83, 94));
@@ -4519,6 +4550,7 @@ mod tests {
     use mecha_domain::ReferenceFrame;
 
     use super::*;
+    use crate::geometry_snap::SnapFeatureKind;
 
     fn reference_machine_metadata() -> [String; 5] {
         #[cfg(target_os = "linux")]
