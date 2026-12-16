@@ -694,6 +694,7 @@ mod tests {
 
         assert!(query_geometry_snap(&mesh, [0.0; 3], [0.0, 0.0, 1.0], settings).is_none());
     }
+
     #[test]
     fn streaming_query_matches_slice_query_across_triangle_batches() {
         let mesh = [
@@ -701,10 +702,8 @@ mod tests {
             triangle([[0.002, 0.0, 2.0], [1.0, 0.0, 2.0], [0.0, 1.0, 2.0]]),
         ];
         let settings = SnapQuerySettings::default();
-        let expected =
-            query_geometry_snap(&mesh, [0.0; 3], [0.0, 0.0, 2.0], settings).unwrap();
-        let mut query =
-            SnapQueryAccumulator::new([0.0; 3], [0.0, 0.0, 2.0], settings).unwrap();
+        let expected = query_geometry_snap(&mesh, [0.0; 3], [0.0, 0.0, 2.0], settings).unwrap();
+        let mut query = SnapQueryAccumulator::new([0.0; 3], [0.0, 0.0, 2.0], settings).unwrap();
         query.consider_triangle(mesh[0]);
         query.consider_triangle(mesh[1]);
 
@@ -732,8 +731,8 @@ mod tests {
 
         let candidate = query.finish().unwrap();
         assert_eq!(candidate.kind, SnapFeatureKind::Intersection);
-        assert!((candidate.point[0]).abs() < 1.0e-12);
-        assert!((candidate.point[1]).abs() < 1.0e-12);
+        assert!((candidate.point[0].abs() < 1.0e-12);
+        assert!((candidate.point[1].abs() < 1.0e-12);
         assert!((candidate.point[2] - 4.0).abs() < 1.0e-12);
     }
 
@@ -776,5 +775,4 @@ mod tests {
         assert!(query.finish().is_none());
         assert_eq!(query.retained_capacity_bytes(), retained_bytes);
     }
-
 }
