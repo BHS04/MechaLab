@@ -10,7 +10,8 @@ use mecha_application::{
     apply_mating_frame_correction, apply_reconciliation_preview_with_lineage,
     apply_session_sketch_solve, build_import_detachment_preview, build_reconciliation_preview,
     hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
-    snap_workplane_coordinates, translated_sketch_entity, validate_project_mating_frames,
+    sketch_entity_is_fixed, snap_workplane_coordinates, translated_sketch_entity,
+    validate_project_mating_frames,
 };
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, ImportEntityKind, ImportIdentityStability, JointType,
@@ -4167,7 +4168,19 @@ impl MechaLabApp {
                 })
                 .cloned();
             let delta_m = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
-            if let Some(entity) = entity {
+            let is_fixed = self
+                .session
+                .document()
+                .sketches
+                .iter()
+                .find(|sketch| sketch.id == sketch_id)
+                .is_some_and(|sketch| {
+                    self.sketch_selected_entity_id
+                        .is_some_and(|entity_id| sketch_entity_is_fixed(sketch, entity_id))
+                });
+            if is_fixed {
+                self.status = "This entity is fixed by a sketch constraint; remove or edit that constraint before moving it.".to_owned();
+            } else if let Some(entity) = entity {
                 let entity_id = entity.id;
                 match translated_sketch_entity(&entity, delta_m) {
                     Ok(translated) => match self.session.execute(
