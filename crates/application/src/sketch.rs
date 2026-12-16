@@ -175,6 +175,89 @@ pub fn translated_sketch_entity(
     Ok(translated)
 }
 
+/// Find the nearest native sketch entity to a workplane point within a tolerance.
+///
+/// Distances are measured in sketch-local metres against analytic geometry,
+/// not tessellated display curves. Invalid points/tolerances and invalid
+/// entities are ignored. Equal-distance ties preserve document entity order.
+#[must_use]
+pub fn hit_test_sketch_entities(
+    sketch: &Sketch,
+    point_m: [f64; 2],
+    tolerance_m: f64,
+) -> Option<Uuid> {
+    if point_m.iter().any(|value| !value.is_finite())
+        || !tolerance_m.is_finite()
+        || tolerance_m <= 0.0
+    {
+        return None;
+    }
+
+    let mut nearest: Option<(Uuid, f64)> = None;
+    for entity in &sketch.entities {
+        if !valid_geometry(&entity.geometry) {
+            continue;
+        }
+        let distance = match &entity.geometry {
+            SketchGeometry::Point { position_m } => distance_2d(point_m, *position_m),
+            SketchGeometry::LineSegment { start_m, end_m } => {
+                distance_to_segment(point_m, *start_m, *end_m)
+            }
+            SketchGeometry::Circle { center_m, radius_m } => {
+                (distance_2d(point_m, *center_m) - radius_m).abs()
+            }
+            SketchGeometry::Arc {
+                center_m,
+                radius_m,
+                start_angle_rad,
+                sweep_angle_rad,
+            } => {
+                let dx = point_m[0] - center_m[0];
+                let dy = point_m[1] - center_m[1];
+                let angle = dy.atan2(dx);
+                if angle_on_sweep(*start_angle_rad, *sweep_angle_rad, angle) {
+                    (dx.hypot(dy) - radius_m).abs()
+                } else {
+                    distance_2d(
+                        point_m,
+                        arc_point(*center_m, *radius_m, *start_angle_rad),
+                    )
+                    .min(distance_2d(
+                        point_m,
+                        arc_point(
+                            *center_m,
+                            *radius_m,
+                            *start_angle_rad + *sweep_angle_rad,
+                        ),
+                    ))
+                }
+            }
+        };
+        if distance <= tolerance_m
+            && nearest.is_none_or(|(_, best_distance)| distance < best_distance)
+        {
+            nearest = Some((entity.id, distance));
+        }
+    }
+    nearest.map(|(entity_id, _)| entity_id)
+}
+
+fn distance_to_segment(point: [f64; 2], start: [f64; 2], end: [f64; 2]) -> f64 {
+    let direction = [end[0] - start[0], end[1] - start[1]];
+    let length_squared = direction[0] * direction[0] + direction[1] * direction[1];
+    let projection = (((point[0] - start[0]) * direction[0]
+        + (point[1] - start[1]) * direction[1])
+        / length_squared)
+        .clamp(0.0, 1.0);
+    distance_2d(
+        point,
+        [
+            start[0] + projection * direction[0],
+            start[1] + projection * direction[1],
+        ],
+    )
+}
+
 /// Compute exact axis-aligned bounds for a native point, line, circle, or arc.
 #[must_use]
 pub fn sketch_entity_bounds(entity: &SketchEntity) -> Option<SketchBounds> {
@@ -587,6 +670,50 @@ mod tests {
 
     fn line(start_m: [f64; 2], end_m: [f64; 2]) -> SketchEntity {
         SketchEntity::new(SketchGeometry::LineSegment { start_m, end_m })
+    }
+
+    #[test]
+    fn analytic_hit_testing_selects_nearest_point_line_circle_and_arc() {
+        let mut sketch = Sketch::new("Hit testing", None);
+        let point = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.0, 0.0],
+        });
+        let point_id = point.id;
+        let line = line([1.0, 0.0], [2.0, 0.0]);
+        let line_id = line.id;
+        let circle = SketchEntity::new(SketchGeometry::Circle {
+            center_m: [4.0, 0.0],
+            radius_m: 1.0,
+        });
+        let circle_id = circle.id;
+        let arc = SketchEntity::new(SketchGeometry::Arc {
+            center_m: [7.0, 0.0],
+            radius_m: 1.0,
+            start_angle_rad: 0.0,
+            sweep_angle_rad: std::f64::consts::FRAC_PI_2,
+        });
+        let arc_id = arc.id;
+        sketch.entities.extend([point, line, circle, arc]);
+
+        assert_eq!(hit_test_sketch_entities(&sketch, [0.01, 0.0], 0.02), Some(point_id));
+        assert_eq!(hit_test_sketch_entities(&sketch, [1.5, 0.01], 0.02), Some(line_id));
+        assert_eq!(hit_test_sketch_entities(&sketch, [5.01, 0.0], 0.02), Some(circle_id));
+        assert_eq!(hit_test_sketch_entities(&sketch, [7.0, 1.01], 0.02), Some(arc_id));
+        assert_eq!(hit_test_sketch_entities(&sketch, [6.0, 0.0], 0.02), None);
+    }
+
+    #[test]
+    fn hit_testing_respects_tolerance_nearest_order_and_invalid_inputs() {
+        let mut sketch = Sketch::new("Hit tolerance", None);
+        let first = line([0.0, 0.0], [1.0, 0.0]);
+        let first_id = first.id;
+        let second = line([0.0, 0.01], [1.0, 0.01]);
+        sketch.entities.extend([first, second]);
+
+        assert_eq!(hit_test_sketch_entities(&sketch, [0.5, 0.004], 0.02), Some(first_id));
+        assert_eq!(hit_test_sketch_entities(&sketch, [0.5, 0.004], 0.001), None);
+        assert_eq!(hit_test_sketch_entities(&sketch, [f64::NAN, 0.0], 1.0), None);
+        assert_eq!(hit_test_sketch_entities(&sketch, [0.0, 0.0], 0.0), None);
     }
 
     #[test]
