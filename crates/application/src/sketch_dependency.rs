@@ -238,6 +238,25 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_constraint_identities_are_rejected() {
+        let mut sketch = Sketch::new("Duplicate constraint identity", None);
+        let entity = point();
+        let entity_id = entity.id;
+        sketch.entities.push(entity);
+        let constraint = SketchConstraint::new(SketchConstraintKind::Fixed {
+            entity_id,
+            reference_geometry: SketchGeometry::Point { position_m: [0.0, 0.0] },
+        });
+        let duplicate_id = constraint.id;
+        sketch.constraints.extend([constraint.clone(), constraint]);
+
+        assert_eq!(
+            partition_sketch_constraints(&sketch),
+            Err(SketchDependencyError::DuplicateConstraint(duplicate_id))
+        );
+    }
+
+    #[test]
     fn missing_references_fail_instead_of_silently_splitting_components() {
         let mut sketch = Sketch::new("Broken reference", None);
         let entity = point();
