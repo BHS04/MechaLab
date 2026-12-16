@@ -1739,9 +1739,21 @@ fn draw_internal(
 
     if scratch.sketch_radial_menu_enabled && response.hovered() {
         if ui.input(|input| input.key_pressed(egui::Key::Q)) {
-            scratch.sketch_radial_menu = response
-                .hover_pos()
-                .map(|anchor| SketchRadialMenu { anchor });
+            scratch.sketch_radial_menu = response.hover_pos().map(|pointer| {
+                let anchor_x = if rect.width() > 290.0 {
+                    pointer.x.clamp(rect.left() + 145.0, rect.right() - 145.0)
+                } else {
+                    rect.center().x
+                };
+                let anchor_y = if rect.height() > 290.0 {
+                    pointer.y.clamp(rect.top() + 145.0, rect.bottom() - 145.0)
+                } else {
+                    rect.center().y
+                };
+                SketchRadialMenu {
+                    anchor: egui::pos2(anchor_x, anchor_y),
+                }
+            });
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             scratch.sketch_radial_menu = None;
@@ -2079,6 +2091,15 @@ fn draw_internal(
                 workplane,
             );
         }
+    }
+    if scratch.sketch_radial_menu.is_some()
+        && response.clicked_by(PointerButton::Primary)
+        && let Some(pointer) = response.interact_pointer_pos()
+        && let Some(menu) = scratch.sketch_radial_menu
+        && pointer.distance_sq(menu.anchor) > 145.0_f32.powi(2)
+    {
+        scratch.sketch_radial_menu = None;
+        scratch.pointer_workplane_click = None;
     }
 
     if let Some(pointer) = response.hover_pos() {
