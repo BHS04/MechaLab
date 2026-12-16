@@ -10,7 +10,7 @@ use mecha_application::{
     apply_mating_frame_correction, apply_reconciliation_preview_with_lineage,
     apply_session_sketch_solve, build_import_detachment_preview, build_reconciliation_preview,
     preview_mating_frame_correction, preview_session_sketch_solve, snap_workplane_coordinates,
-    translated_sketch_entity, validate_project_mating_frames,
+    hit_test_sketch_entities, translated_sketch_entity, validate_project_mating_frames,
 };
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, ImportEntityKind, ImportIdentityStability, JointType,
@@ -4108,11 +4108,31 @@ impl MechaLabApp {
         }
 
         if self.show_sketch_workbench
-            && self.sketch_viewport_tool != SketchViewportTool::Select
             && let Some(coordinates_m) = self.viewport_scratch.pointer_workplane_click.take()
         {
-            let geometry_snap = self.viewport_scratch.pointer_geometry_snap_click.take();
-            self.handle_sketch_viewport_click(coordinates_m, geometry_snap);
+            if self.sketch_viewport_tool == SketchViewportTool::Select {
+                let tolerance_m = self.viewport_scratch.workplane_pick_tolerance_m;
+                let selected = self
+                    .sketch_selected_id
+                    .and_then(|sketch_id| {
+                        self.session
+                            .document()
+                            .sketches
+                            .iter()
+                            .find(|sketch| sketch.id == sketch_id)
+                    })
+                    .and_then(|sketch| {
+                        hit_test_sketch_entities(sketch, coordinates_m, tolerance_m)
+                    });
+                self.sketch_selected_entity_id = selected;
+                self.status = selected.map_or_else(
+                    || "No sketch entity within the selection tolerance.".to_owned(),
+                    |_| "Sketch entity selected. Drag to move; Undo restores its geometry.".to_owned(),
+                );
+            } else {
+                let geometry_snap = self.viewport_scratch.pointer_geometry_snap_click.take();
+                self.handle_sketch_viewport_click(coordinates_m, geometry_snap);
+            }
         }
 
         if self.show_sketch_workbench
