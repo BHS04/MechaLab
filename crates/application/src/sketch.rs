@@ -9,6 +9,7 @@ use mecha_domain::{
     Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry,
     SketchPointAnchor, SketchPointReference,
 };
+use crate::workplane::snap_workplane_coordinates;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -175,6 +176,33 @@ pub fn translated_sketch_entity(
         return Err(SketchQueryError::InvalidTranslation(entity.id));
     }
     Ok(translated)
+}
+
+/// Compute a sketch drag translation, optionally quantized to a physical grid interval.
+///
+/// The grid is applied to the movement delta rather than the cursor's absolute
+/// position, preserving the original mouse-to-geometry offset throughout a drag.
+#[must_use]
+pub fn sketch_drag_translation_delta(
+    start_m: [f64; 2],
+    end_m: [f64; 2],
+    snap_interval_m: Option<f64>,
+) -> Option<[f64; 2]> {
+    if start_m
+        .iter()
+        .chain(end_m.iter())
+        .any(|value| !value.is_finite())
+    {
+        return None;
+    }
+    let delta_m = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
+    if delta_m.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    match snap_interval_m {
+        Some(interval_m) => snap_workplane_coordinates(delta_m, interval_m),
+        None => Some(delta_m),
+    }
 }
 
 /// Return the translation-invariant constraint-connected component containing an entity.
@@ -910,6 +938,27 @@ mod tests {
             None
         );
         assert_eq!(hit_test_sketch_entities(&sketch, [0.0, 0.0], 0.0), None);
+    }
+
+    #[test]
+    fn sketch_drag_translation_delta_supports_free_and_physical_grid_motion() {
+        assert_eq!(
+            sketch_drag_translation_delta([0.013, -0.024], [0.027, -0.040], None),
+            Some([0.014, -0.016])
+        );
+        let snapped =
+            sketch_drag_translation_delta([0.013, -0.024], [0.027, -0.040], Some(0.01))
+                .expect("valid physical snap interval");
+        assert!((snapped[0] - 0.01).abs() < 1.0e-12);
+        assert!((snapped[1] + 0.02).abs() < 1.0e-12);
+        assert_eq!(
+            sketch_drag_translation_delta([0.0, 0.0], [f64::INFINITY, 0.0], Some(0.01)),
+            None
+        );
+        assert_eq!(
+            sketch_drag_translation_delta([0.0, 0.0], [0.02, 0.03], Some(0.0)),
+            None
+        );
     }
 
     #[test]
