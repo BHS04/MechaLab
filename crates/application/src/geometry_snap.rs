@@ -199,7 +199,11 @@ impl SnapQueryAccumulator {
             ray_origin,
             ray_direction: [0.0; 3],
             best: None,
-            edges: Vec::with_capacity(settings.max_edges.min(DEFAULT_EDGE_CAP)),
+            edges: Vec::with_capacity(if settings.features.intersections {
+                settings.max_edges.min(DEFAULT_EDGE_CAP)
+            } else {
+                0
+            }),
         };
         query
             .reset(ray_origin, ray_direction, settings)
@@ -734,6 +738,29 @@ mod tests {
         assert!(candidate.point[0].abs() < 1.0e-12);
         assert!(candidate.point[1].abs() < 1.0e-12);
         assert!((candidate.point[2] - 4.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn queries_without_intersections_do_not_reserve_edge_storage() {
+        let settings = SnapQuerySettings {
+            features: SnapFeatureMask {
+                vertices: true,
+                edges: true,
+                intersections: false,
+                edge_midpoints: false,
+                face_centers: false,
+            },
+            ..SnapQuerySettings::default()
+        };
+        let mut query = SnapQueryAccumulator::new([0.0; 3], [0.0, 0.0, 1.0], settings).unwrap();
+        assert_eq!(query.retained_capacity_bytes(), 0);
+        query.consider_triangle(triangle([
+            [0.0, 0.0, 4.0],
+            [1.0, 0.0, 4.0],
+            [0.0, 1.0, 4.0],
+        ]));
+        assert_eq!(query.finish().unwrap().kind, SnapFeatureKind::Vertex);
+        assert_eq!(query.retained_capacity_bytes(), 0);
     }
 
     #[test]
