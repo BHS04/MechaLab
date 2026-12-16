@@ -2177,6 +2177,21 @@ impl MechaLabApp {
         }
     }
 
+    fn sketch_drag_translation_delta(
+        &self,
+        start_m: [f64; 2],
+        end_m: [f64; 2],
+    ) -> ([f64; 2], bool) {
+        let raw_delta = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
+        if !self.viewport_camera.snap_enabled {
+            return (raw_delta, false);
+        }
+
+        let interval_m = self.viewport_camera.snap_interval_mm / 1_000.0;
+        snap_workplane_coordinates(raw_delta, interval_m)
+            .map_or((raw_delta, false), |delta| (delta, true))
+    }
+
     fn handle_sketch_viewport_click(
         &mut self,
         raw_coordinates_m: [f64; 2],
@@ -4107,6 +4122,7 @@ impl MechaLabApp {
             SketchViewportTool::Arc => viewport::SketchRadialAction::Arc,
         });
         self.viewport_scratch.sketch_construction_enabled = self.sketch_construction;
+        self.viewport_scratch.sketch_grid_snap_enabled = self.viewport_camera.snap_enabled;
         if !self.show_sketch_workbench || self.sketch_viewport_tool != SketchViewportTool::Select {
             self.viewport_scratch.sketch_drag_preview = None;
         }
@@ -4193,6 +4209,17 @@ impl MechaLabApp {
                         "Construction geometry disabled for new entities.".to_owned()
                     };
                 }
+                viewport::SketchRadialAction::ToggleGridSnap => {
+                    self.viewport_camera.snap_enabled = !self.viewport_camera.snap_enabled;
+                    self.status = if self.viewport_camera.snap_enabled {
+                        format!(
+                            "Grid snap enabled for sketch placement and dragging ({:.3} mm).",
+                            self.viewport_camera.snap_interval_mm
+                        )
+                    } else {
+                        "Grid snap disabled; sketch dragging is free-form.".to_owned()
+                    };
+                }
             }
             self.sketch_pending_viewport_point_m = None;
             self.sketch_pending_arc_start_m = None;
@@ -4237,7 +4264,8 @@ impl MechaLabApp {
         {
             self.viewport_scratch.sketch_drag_preview = None;
             let tolerance_m = self.viewport_scratch.workplane_pick_tolerance_m;
-            let delta_m = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
+            let (delta_m, grid_snap_enabled) =
+                self.sketch_drag_translation_delta(start_m, end_m);
             let sketch = self
                 .session
                 .document()
@@ -4265,6 +4293,7 @@ impl MechaLabApp {
                                 valid: preview.valid,
                                 satisfied_constraint_count,
                                 constraint_count,
+                                grid_snap_enabled,
                             });
                     }
                     Err(error) => {
@@ -4284,7 +4313,7 @@ impl MechaLabApp {
         {
             self.viewport_scratch.sketch_drag_preview = None;
             let tolerance_m = self.viewport_scratch.workplane_pick_tolerance_m;
-            let delta_m = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
+            let (delta_m, _) = self.sketch_drag_translation_delta(start_m, end_m);
             let sketch = self
                 .session
                 .document()
