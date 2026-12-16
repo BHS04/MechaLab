@@ -1168,8 +1168,7 @@ fn draw_sketch_entities(
                     .ceil()
                     .max(8.0) as usize;
                 let point_at = |step: usize| {
-                    let angle = *start_angle_rad
-                        + *sweep_angle_rad * step as f64 / steps as f64;
+                    let angle = *start_angle_rad + *sweep_angle_rad * step as f64 / steps as f64;
                     screen_point([
                         center_m[0] + *radius_m * angle.cos(),
                         center_m[1] + *radius_m * angle.sin(),
@@ -2129,7 +2128,10 @@ fn draw_internal(
         }
         if camera.sketch_editing
             && let Some(sketch_id) = scratch.selected_sketch
-            && let Some(sketch) = project.sketches.iter().find(|sketch| sketch.id == sketch_id)
+            && let Some(sketch) = project
+                .sketches
+                .iter()
+                .find(|sketch| sketch.id == sketch_id)
         {
             draw_sketch_entities(
                 &painter,
