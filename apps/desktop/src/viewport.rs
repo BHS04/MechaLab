@@ -2069,14 +2069,16 @@ fn draw_internal(
     if response.clicked_by(PointerButton::Primary)
         && let Some(pointer) = response.interact_pointer_pos()
     {
-        scratch.pointer_workplane_click = camera_ray_workplane_coordinates(
-            pointer,
-            center,
-            scale,
-            screen_center,
-            basis,
-            workplane,
-        );
+        if scratch.sketch_radial_menu.is_none() {
+            scratch.pointer_workplane_click = camera_ray_workplane_coordinates(
+                pointer,
+                center,
+                scale,
+                screen_center,
+                basis,
+                workplane,
+            );
+        }
     }
 
     if let Some(pointer) = response.hover_pos() {
