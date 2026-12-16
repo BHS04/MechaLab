@@ -1151,8 +1151,8 @@ fn draw_sketch_entities(
                 for step in 1..=64 {
                     let angle = std::f64::consts::TAU * step as f64 / 64.0;
                     let next = screen_point([
-                        center_m[0] + radius_m * angle.cos(),
-                        center_m[1] + radius_m * angle.sin(),
+                        center_m[0] + *radius_m * angle.cos(),
+                        center_m[1] + *radius_m * angle.sin(),
                     ]);
                     painter.line_segment([previous, next], stroke);
                     previous = next;
@@ -1168,11 +1168,11 @@ fn draw_sketch_entities(
                     .ceil()
                     .max(8.0) as usize;
                 let point_at = |step: usize| {
-                    let angle = start_angle_rad
-                        + sweep_angle_rad * step as f64 / steps as f64;
+                    let angle = *start_angle_rad
+                        + *sweep_angle_rad * step as f64 / steps as f64;
                     screen_point([
-                        center_m[0] + radius_m * angle.cos(),
-                        center_m[1] + radius_m * angle.sin(),
+                        center_m[0] + *radius_m * angle.cos(),
+                        center_m[1] + *radius_m * angle.sin(),
                     ])
                 };
                 let mut previous = point_at(0);
