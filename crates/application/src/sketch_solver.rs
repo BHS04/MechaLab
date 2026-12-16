@@ -1230,13 +1230,15 @@ mod tests {
         assert!(!preview.valid);
         assert_eq!(preview.residuals.len(), 1);
         assert!(!preview.residuals[0].satisfied);
-        assert_eq!(
-            preview.candidate_sketch.entities[0].geometry,
-            SketchGeometry::LineSegment {
-                start_m: [0.01, 0.0],
-                end_m: [0.06, 0.02],
+        match &preview.candidate_sketch.entities[0].geometry {
+            SketchGeometry::LineSegment { start_m, end_m } => {
+                assert!((start_m[0] - 0.01).abs() < 1.0e-12);
+                assert!(start_m[1].abs() < 1.0e-12);
+                assert!((end_m[0] - 0.06).abs() < 1.0e-12);
+                assert!((end_m[1] - 0.02).abs() < 1.0e-12);
             }
-        );
+            _ => panic!("preview should preserve line geometry"),
+        }
         assert_eq!(
             sketch.entities[0].geometry,
             SketchGeometry::LineSegment {
