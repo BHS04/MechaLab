@@ -4064,6 +4064,24 @@ impl MechaLabApp {
         {
             self.viewport_camera.active_workplane = sketch.reference_frame_id;
         }
+        self.viewport_scratch.sketch_preview = if self.show_sketch_workbench
+            && self.sketch_viewport_tool != SketchViewportTool::Select
+        {
+            Some(viewport::SketchPlacementPreview {
+                kind: match self.sketch_viewport_tool {
+                    SketchViewportTool::Select => unreachable!(),
+                    SketchViewportTool::Point => viewport::SketchPreviewKind::Point,
+                    SketchViewportTool::Line => viewport::SketchPreviewKind::Line,
+                    SketchViewportTool::Circle => viewport::SketchPreviewKind::Circle,
+                    SketchViewportTool::Arc => viewport::SketchPreviewKind::Arc,
+                },
+                anchor_m: self.sketch_pending_viewport_point_m,
+                arc_start_m: self.sketch_pending_arc_start_m,
+                construction: self.sketch_construction,
+            })
+        } else {
+            None
+        };
         self.ensure_viewport_meshes();
         if let Some(gpu) = &self.viewport_gpu {
             viewport::draw_gpu_with_scratch(
