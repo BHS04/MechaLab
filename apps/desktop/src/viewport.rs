@@ -11,7 +11,8 @@ use mecha_application::{
 };
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Sketch,
-    SketchConstraint, SketchConstraintKind, SketchGeometry, SketchPointReference, Transform,
+    SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry, SketchPointReference,
+    Transform,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -1399,19 +1400,16 @@ fn sketch_constraint_annotation(
             radius_m,
         } => {
             let center = sketch_entity_annotation_center(sketch, *entity_id)?;
-            let center = match sketch
+            let entity = sketch
                 .entities
                 .iter()
-                .find(|entity| entity.id == *entity_id)
-            {
-                Some(entity) => match &entity.geometry {
-                    SketchGeometry::Circle { center_m, .. }
-                    | SketchGeometry::Arc { center_m, .. } => {
-                        [2.0 * (center_m[0] + *radius_m), 2.0 * center_m[1]]
-                    }
-                    _ => [2.0 * center[0], 2.0 * center[1]],
-                },
-                None => return None,
+                .find(|entity| entity.id == *entity_id)?;
+            let center = match &entity.geometry {
+                SketchGeometry::Circle { center_m, .. }
+                | SketchGeometry::Arc { center_m, .. } => {
+                    [2.0 * (center_m[0] + *radius_m), 2.0 * center_m[1]]
+                }
+                _ => [2.0 * center[0], 2.0 * center[1]],
             };
             (center, format!("R {:.1} mm", *radius_m * 1_000.0))
         }
