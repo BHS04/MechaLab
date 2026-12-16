@@ -4273,6 +4273,7 @@ impl MechaLabApp {
             && let Some((start_m, end_m)) = self.viewport_scratch.pointer_workplane_drag.take()
             && let Some(sketch_id) = self.sketch_selected_id
         {
+            self.viewport_scratch.sketch_drag_preview = None;
             let tolerance_m = self.viewport_scratch.workplane_pick_tolerance_m;
             let delta_m = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
             let sketch = self
