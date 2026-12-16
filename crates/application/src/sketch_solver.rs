@@ -1366,6 +1366,9 @@ mod tests {
 
         let result = solve_sketch(&sketch, SketchSolveSettings::default())
             .expect("solve duplicate constraints");
+        let repeated = solve_sketch(&sketch, SketchSolveSettings::default())
+            .expect("repeat duplicate-constraint solve");
+        assert_eq!(result, repeated);
 
         assert_eq!(result.status, SketchSolveStatus::SolvedUnderconstrained);
         assert_eq!(result.equation_count, 2);
