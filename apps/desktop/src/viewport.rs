@@ -5,10 +5,13 @@ use std::{
 };
 
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
-use mecha_application::{WorkplaneFrame, snap_workplane_coordinates};
+use mecha_application::{
+    SketchQueryTolerance, SketchResidualUnit, WorkplaneFrame, evaluate_sketch_constraint,
+    resolve_sketch_point_reference, snap_workplane_coordinates,
+};
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Sketch,
-    SketchGeometry, Transform,
+    SketchConstraint, SketchConstraintKind, SketchGeometry, SketchPointReference, Transform,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -981,6 +984,7 @@ pub enum SketchRadialAction {
     Arc,
     ToggleConstruction,
     ToggleGridSnap,
+    ToggleConstraintAnnotations,
 }
 
 /// A non-committed sketch translation shown as a drag ghost.
@@ -1029,6 +1033,8 @@ pub struct ViewportScratch {
     pub sketch_construction_enabled: bool,
     /// Physical grid-snap state used by the sketch radial menu and drag ghost.
     pub sketch_grid_snap_enabled: bool,
+    /// Constraint annotation visibility state for the active sketch.
+    pub sketch_constraints_visible: bool,
     sketch_radial_menu: Option<SketchRadialMenu>,
     /// Persistent pointer-move ghost; cleared by the caller when the gesture ends.
     pub sketch_drag_preview: Option<SketchDragPreview>,
@@ -1267,6 +1273,218 @@ fn draw_sketch_entities(
                 }
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SketchConstraintAnnotation {
+    anchor_m: [f64; 2],
+    label: String,
+}
+
+fn sketch_entity_annotation_center(sketch: &Sketch, entity_id: uuid::Uuid) -> Option<[f64; 2]> {
+    let entity = sketch.entities.iter().find(|entity| entity.id == entity_id)?;
+    match &entity.geometry {
+        SketchGeometry::Point { position_m } => Some(*position_m),
+        SketchGeometry::LineSegment { start_m, end_m } => Some([
+            (start_m[0] + end_m[0]) * 0.5,
+            (start_m[1] + end_m[1]) * 0.5,
+        ]),
+        SketchGeometry::Circle { center_m, .. } | SketchGeometry::Arc { center_m, .. } => {
+            Some(*center_m)
+        }
+    }
+}
+
+fn sketch_constraint_annotation(
+    sketch: &Sketch,
+    constraint: &SketchConstraint,
+) -> Option<SketchConstraintAnnotation> {
+    let annotation = match &constraint.definition {
+        SketchConstraintKind::Coincident { first, second } => {
+            let first = resolve_sketch_point_reference(sketch, *first).ok()?;
+            let second = resolve_sketch_point_reference(sketch, *second).ok()?;
+            ([first[0] + second[0], first[1] + second[1]], "CO".to_owned())
+        }
+        SketchConstraintKind::Horizontal { entity_id } => (
+            scaled_sketch_entity_center(sketch, *entity_id)?,
+            "H".to_owned(),
+        ),
+        SketchConstraintKind::Vertical { entity_id } => (
+            scaled_sketch_entity_center(sketch, *entity_id)?,
+            "V".to_owned(),
+        ),
+        SketchConstraintKind::Parallel {
+            first_entity_id,
+            second_entity_id,
+        } => {
+            let first = sketch_entity_annotation_center(sketch, *first_entity_id)?;
+            let second = sketch_entity_annotation_center(sketch, *second_entity_id)?;
+            ([first[0] + second[0], first[1] + second[1]], "PAR".to_owned())
+        }
+        SketchConstraintKind::Perpendicular {
+            first_entity_id,
+            second_entity_id,
+        } => {
+            let first = sketch_entity_annotation_center(sketch, *first_entity_id)?;
+            let second = sketch_entity_annotation_center(sketch, *second_entity_id)?;
+            ([first[0] + second[0], first[1] + second[1]], "PERP".to_owned())
+        }
+        SketchConstraintKind::Equal {
+            first_entity_id,
+            second_entity_id,
+        } => {
+            let first = sketch_entity_annotation_center(sketch, *first_entity_id)?;
+            let second = sketch_entity_annotation_center(sketch, *second_entity_id)?;
+            ([first[0] + second[0], first[1] + second[1]], "EQ".to_owned())
+        }
+        SketchConstraintKind::Angle {
+            first_entity_id,
+            second_entity_id,
+            angle_rad,
+        } => {
+            let first = sketch_entity_annotation_center(sketch, *first_entity_id)?;
+            let second = sketch_entity_annotation_center(sketch, *second_entity_id)?;
+            (
+                [first[0] + second[0], first[1] + second[1]],
+                format!("{:.1}°", angle_rad.to_degrees()),
+            )
+        }
+        SketchConstraintKind::Distance {
+            first,
+            second,
+            distance_m,
+        } => point_pair_annotation(sketch, *first, *second, format!("D {:.1}", distance_m * 1_000.0))?,
+        SketchConstraintKind::HorizontalDistance {
+            first,
+            second,
+            distance_m,
+        } => point_pair_annotation(
+            sketch,
+            *first,
+            *second,
+            format!("ΔU {:.1}", distance_m * 1_000.0),
+        )?,
+        SketchConstraintKind::VerticalDistance {
+            first,
+            second,
+            distance_m,
+        } => point_pair_annotation(
+            sketch,
+            *first,
+            *second,
+            format!("ΔV {:.1}", distance_m * 1_000.0),
+        )?,
+        SketchConstraintKind::Radius {
+            entity_id,
+            radius_m,
+        } => {
+            let mut center = sketch_entity_annotation_center(sketch, *entity_id)?;
+            if let Some(entity) = sketch.entities.iter().find(|entity| entity.id == *entity_id) {
+                if let SketchGeometry::Circle { center_m, .. }
+                | SketchGeometry::Arc { center_m, .. } = entity.geometry
+                {
+                    center = [center_m[0] + radius_m, center_m[1]];
+                }
+            }
+            (center, format!("R {:.1}", radius_m * 1_000.0))
+        }
+        SketchConstraintKind::Fixed { entity_id, .. } => {
+            (sketch_entity_annotation_center(sketch, *entity_id)?, "FIX".to_owned())
+        }
+    };
+
+    Some(SketchConstraintAnnotation {
+        anchor_m: [annotation.0[0] * 0.5, annotation.0[1] * 0.5],
+        label: annotation.1,
+    })
+}
+
+fn scaled_sketch_entity_center(sketch: &Sketch, entity_id: uuid::Uuid) -> Option<[f64; 2]> {
+    sketch_entity_annotation_center(sketch, entity_id)
+}
+
+fn point_pair_annotation(
+    sketch: &Sketch,
+    first: SketchPointReference,
+    second: SketchPointReference,
+    label: String,
+) -> Option<([f64; 2], String)> {
+    let first = resolve_sketch_point_reference(sketch, first).ok()?;
+    let second = resolve_sketch_point_reference(sketch, second).ok()?;
+    Some(([first[0] + second[0], first[1] + second[1]], label))
+}
+
+fn draw_sketch_constraint_annotations(
+    painter: &egui::Painter,
+    sketch: &Sketch,
+    projection: SketchViewportProjection,
+) {
+    if !projection.scale.is_finite() || projection.scale <= 0.0 {
+        return;
+    }
+    let tolerance = SketchQueryTolerance::default();
+    for (index, constraint) in sketch.constraints.iter().enumerate() {
+        let Some(annotation) = sketch_constraint_annotation(sketch, constraint) else {
+            continue;
+        };
+        let Ok(residual) = evaluate_sketch_constraint(sketch, constraint, tolerance) else {
+            continue;
+        };
+        let color = if residual.satisfied {
+            Color32::from_rgb(105, 225, 155)
+        } else {
+            Color32::from_rgb(255, 145, 95)
+        };
+        let world = projection
+            .workplane
+            .point(annotation.anchor_m[0], annotation.anchor_m[1]);
+        let camera = project_camera_point(world, projection.basis);
+        let anchor = egui::pos2(
+            projection.screen_center.x + (camera[0] - projection.center[0]) as f32
+                * projection.scale,
+            projection.screen_center.y - (camera[1] - projection.center[1]) as f32
+                * projection.scale,
+        );
+        let angle = index as f32 * 2.399_963_1;
+        let offset = Vec2::new(angle.cos(), angle.sin()) * 18.0;
+        let center = anchor + offset;
+        let note = match residual.unit {
+            SketchResidualUnit::Meters => format!("{:.3} mm", residual.value.abs() * 1_000.0),
+            SketchResidualUnit::Radians => format!("{:.2}°", residual.value.abs().to_degrees()),
+            SketchResidualUnit::Dimensionless => format!("{:.3}", residual.value.abs()),
+        };
+        let text = format!("{} · {}", annotation.label, note);
+        let size = painter.text(
+            egui::pos2(-10_000.0, -10_000.0),
+            Align2::LEFT_TOP,
+            &text,
+            FontId::monospace(10.0),
+            color,
+        );
+        let rect = egui::Rect::from_center_size(
+            center,
+            Vec2::new((size.width() + 12.0).max(48.0), 20.0),
+        );
+        painter.line_segment([anchor, center], Stroke::new(0.8, color));
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(4),
+            Color32::from_rgba_unmultiplied(18, 25, 32, 225),
+        );
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(4),
+            Stroke::new(0.8, color),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::monospace(10.0),
+            color,
+        );
     }
 }
 
@@ -2329,6 +2547,13 @@ fn draw_internal(
                     override_color: None,
                 },
             );
+            if scratch.sketch_constraints_visible {
+                draw_sketch_constraint_annotations(
+                    &painter,
+                    drag_preview.map_or(sketch, |preview| &preview.candidate_sketch),
+                    sketch_projection,
+                );
+            }
             if let Some(preview) = drag_preview {
                 let ghost_color = if preview.valid {
                     Color32::from_rgb(75, 225, 155)
@@ -2982,7 +3207,7 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
         return;
     };
 
-    const MENU_ACTIONS: [(SketchRadialAction, &str); 7] = [
+    const MENU_ACTIONS: [(SketchRadialAction, &str); 8] = [
         (SketchRadialAction::Select, "Select"),
         (SketchRadialAction::Point, "Point"),
         (SketchRadialAction::Line, "Line"),
@@ -2990,6 +3215,7 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
         (SketchRadialAction::Arc, "Arc"),
         (SketchRadialAction::ToggleConstruction, "Construction"),
         (SketchRadialAction::ToggleGridSnap, "Grid snap"),
+        (SketchRadialAction::ToggleConstraintAnnotations, "Annotations"),
     ];
     let painter = ui.painter();
     painter.circle_filled(
@@ -3004,9 +3230,9 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
     );
 
     for (index, (action, label)) in MENU_ACTIONS.into_iter().enumerate() {
-        let angle = index as f32 * std::f32::consts::TAU / 7.0 - std::f32::consts::FRAC_PI_2;
-        let position = menu.anchor + Vec2::new(angle.cos(), angle.sin()) * 92.0;
-        let item_rect = egui::Rect::from_center_size(position, Vec2::splat(70.0));
+        let angle = index as f32 * std::f32::consts::TAU / 8.0 - std::f32::consts::FRAC_PI_2;
+        let position = menu.anchor + Vec2::new(angle.cos(), angle.sin()) * 94.0;
+        let item_rect = egui::Rect::from_center_size(position, Vec2::splat(62.0));
         let response = ui.interact(
             item_rect,
             ui.scope_id().with(("sketch-radial-action", index)),
@@ -3015,7 +3241,9 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
         let active = scratch.sketch_active_tool == Some(action)
             || (action == SketchRadialAction::ToggleConstruction
                 && scratch.sketch_construction_enabled)
-            || (action == SketchRadialAction::ToggleGridSnap && scratch.sketch_grid_snap_enabled);
+            || (action == SketchRadialAction::ToggleGridSnap && scratch.sketch_grid_snap_enabled)
+            || (action == SketchRadialAction::ToggleConstraintAnnotations
+                && scratch.sketch_constraints_visible);
         let fill = if response.hovered() {
             Color32::from_rgb(65, 105, 135)
         } else if active {
@@ -3039,6 +3267,10 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
                 "Grid snap\nON"
             }
             SketchRadialAction::ToggleGridSnap => "Grid snap\nOFF",
+            SketchRadialAction::ToggleConstraintAnnotations if scratch.sketch_constraints_visible => {
+                "Annotations\nON"
+            }
+            SketchRadialAction::ToggleConstraintAnnotations => "Annotations\nOFF",
             _ => label,
         };
         painter.text(
