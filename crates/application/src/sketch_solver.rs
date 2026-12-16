@@ -1364,8 +1364,8 @@ mod tests {
                 }));
         }
 
-        let result =
-            solve_sketch(&sketch, SketchSolveSettings::default()).expect("solve duplicate constraints");
+        let result = solve_sketch(&sketch, SketchSolveSettings::default())
+            .expect("solve duplicate constraints");
 
         assert_eq!(result.status, SketchSolveStatus::SolvedUnderconstrained);
         assert_eq!(result.equation_count, 2);
