@@ -7042,5 +7042,4 @@ mod tests {
             workplane_snap_click(WorkplaneFrame::ground_xy(), candidate, f64::INFINITY).is_none()
         );
     }
-
 }
