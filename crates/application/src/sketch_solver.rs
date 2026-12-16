@@ -1348,6 +1348,34 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_constraints_are_reported_as_redundant_equations() {
+        let mut sketch = Sketch::new("Redundant horizontal constraints", None);
+        let line = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0.0, 0.01],
+            end_m: [0.05, 0.03],
+        });
+        let line_id = line.id;
+        sketch.entities.push(line);
+        for _ in 0..2 {
+            sketch
+                .constraints
+                .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                    entity_id: line_id,
+                }));
+        }
+
+        let result =
+            solve_sketch(&sketch, SketchSolveSettings::default()).expect("solve duplicate constraints");
+
+        assert_eq!(result.status, SketchSolveStatus::SolvedUnderconstrained);
+        assert_eq!(result.equation_count, 2);
+        assert_eq!(result.jacobian_rank, 1);
+        assert_eq!(result.redundant_equation_count, 1);
+        assert_eq!(result.remaining_degrees_of_freedom, 3);
+        assert!(result.residuals.iter().all(|residual| residual.satisfied));
+    }
+
+    #[test]
     fn solves_coincident_points_with_one_fixed_point_and_reports_full_rank() {
         let mut sketch = Sketch::new("Coincident points", None);
         let first = SketchEntity::new(SketchGeometry::Point {
