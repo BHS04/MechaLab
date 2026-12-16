@@ -1004,21 +1004,28 @@ fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Option<V
 }
 
 fn numerical_rank(jacobian: &[Vec<f64>], tolerance: f64) -> usize {
+    let maximum = jacobian
+        .iter()
+        .flatten()
+        .map(|value| value.abs())
+        .fold(0.0, f64::max);
+    numerical_rank_with_threshold(jacobian, maximum * tolerance)
+}
+
+/// Compute rank against an absolute threshold shared by every component.
+///
+/// The dense reference solver derives one threshold from the maximum entry in
+/// the complete Jacobian. Component-local rank calculations must reuse that
+/// same threshold; deriving a fresh relative threshold per component changes
+/// the reported global rank when disconnected components have different
+/// numerical scales.
+fn numerical_rank_with_threshold(jacobian: &[Vec<f64>], threshold: f64) -> usize {
     if jacobian.is_empty() || jacobian[0].is_empty() {
         return 0;
     }
     let mut matrix = jacobian.to_vec();
     let rows = matrix.len();
     let columns = matrix[0].len();
-    let maximum = matrix
-        .iter()
-        .flatten()
-        .map(|value| value.abs())
-        .fold(0.0, f64::max);
-    if maximum == 0.0 {
-        return 0;
-    }
-    let threshold = maximum * tolerance;
     let mut pivot_row = 0;
     for column in 0..columns {
         if pivot_row >= rows {
@@ -1449,6 +1456,23 @@ mod tests {
         assert_eq!(result.iterations, 0);
         assert_eq!(result.equation_count, 0);
         assert_eq!(result.remaining_degrees_of_freedom, 0);
+    }
+
+    #[test]
+    fn component_rank_uses_the_global_dense_threshold_across_scales() {
+        // Independent relative thresholds would count both components. The
+        // dense reference system derives one threshold from the full matrix.
+        let large_component = vec![vec![1.0e8]];
+        let small_component = vec![vec![1.0e-4]];
+        let global_threshold = 1.0e8 * 1.0e-8;
+
+        assert_eq!(numerical_rank(&large_component, 1.0e-8), 1);
+        assert_eq!(numerical_rank(&small_component, 1.0e-8), 1);
+        assert_eq!(
+            numerical_rank_with_threshold(&large_component, global_threshold)
+                + numerical_rank_with_threshold(&small_component, global_threshold),
+            1
+        );
     }
 
     #[test]
