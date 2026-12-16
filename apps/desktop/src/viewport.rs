@@ -13,8 +13,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::geometry_snap::{
-    SnapCandidate, SnapFeatureMask, SnapQueryAccumulator, SnapQuerySettings,
-    SnapTriangle,
+    SnapCandidate, SnapFeatureMask, SnapQueryAccumulator, SnapQuerySettings, SnapTriangle,
 };
 use crate::viewport_gpu::{
     GpuMeshInstance, GpuMeshKey, GpuMeshUpload, GpuPickRequest, GpuViewportRenderer,
