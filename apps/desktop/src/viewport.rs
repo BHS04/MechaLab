@@ -980,6 +980,7 @@ pub enum SketchRadialAction {
     Circle,
     Arc,
     ToggleConstruction,
+    ToggleGridSnap,
 }
 
 /// A non-committed sketch translation shown as a drag ghost.
@@ -990,6 +991,7 @@ pub struct SketchDragPreview {
     pub valid: bool,
     pub satisfied_constraint_count: usize,
     pub constraint_count: usize,
+    pub grid_snap_enabled: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1025,6 +1027,8 @@ pub struct ViewportScratch {
     pub sketch_active_tool: Option<SketchRadialAction>,
     /// Construction state used to label and highlight the radial-menu toggle.
     pub sketch_construction_enabled: bool,
+    /// Physical grid-snap state used by the sketch radial menu and drag ghost.
+    pub sketch_grid_snap_enabled: bool,
     sketch_radial_menu: Option<SketchRadialMenu>,
     /// Persistent pointer-move ghost; cleared by the caller when the gesture ends.
     pub sketch_drag_preview: Option<SketchDragPreview>,
@@ -2359,7 +2363,11 @@ fn draw_internal(
                             preview.satisfied_constraint_count,
                             preview.constraint_count,
                             state
-                        ),
+                        ) + if preview.grid_snap_enabled {
+                            " · GRID"
+                        } else {
+                            " · FREE"
+                        },
                         FontId::monospace(11.0),
                         ghost_color,
                     );
@@ -2973,13 +2981,14 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
         return;
     };
 
-    const MENU_ACTIONS: [(SketchRadialAction, &str); 6] = [
+    const MENU_ACTIONS: [(SketchRadialAction, &str); 7] = [
         (SketchRadialAction::Select, "Select"),
         (SketchRadialAction::Point, "Point"),
         (SketchRadialAction::Line, "Line"),
         (SketchRadialAction::Circle, "Circle"),
         (SketchRadialAction::Arc, "Arc"),
         (SketchRadialAction::ToggleConstruction, "Construction"),
+        (SketchRadialAction::ToggleGridSnap, "Grid snap"),
     ];
     let painter = ui.painter();
     painter.circle_filled(
@@ -2994,9 +3003,9 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
     );
 
     for (index, (action, label)) in MENU_ACTIONS.into_iter().enumerate() {
-        let angle = index as f32 * std::f32::consts::TAU / 6.0 - std::f32::consts::FRAC_PI_2;
+        let angle = index as f32 * std::f32::consts::TAU / 7.0 - std::f32::consts::FRAC_PI_2;
         let position = menu.anchor + Vec2::new(angle.cos(), angle.sin()) * 92.0;
-        let item_rect = egui::Rect::from_center_size(position, Vec2::splat(74.0));
+        let item_rect = egui::Rect::from_center_size(position, Vec2::splat(70.0));
         let response = ui.interact(
             item_rect,
             ui.scope_id().with(("sketch-radial-action", index)),
@@ -3004,7 +3013,8 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
         );
         let active = scratch.sketch_active_tool == Some(action)
             || (action == SketchRadialAction::ToggleConstruction
-                && scratch.sketch_construction_enabled);
+                && scratch.sketch_construction_enabled)
+            || (action == SketchRadialAction::ToggleGridSnap && scratch.sketch_grid_snap_enabled);
         let fill = if response.hovered() {
             Color32::from_rgb(65, 105, 135)
         } else if active {
@@ -3019,14 +3029,16 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
             Stroke::new(1.0, Color32::from_gray(115)),
             egui::StrokeKind::Inside,
         );
-        let caption = if action == SketchRadialAction::ToggleConstruction {
-            if scratch.sketch_construction_enabled {
+        let caption = match action {
+            SketchRadialAction::ToggleConstruction if scratch.sketch_construction_enabled => {
                 "Construction\nON"
-            } else {
-                "Construction\nOFF"
             }
-        } else {
-            label
+            SketchRadialAction::ToggleConstruction => "Construction\nOFF",
+            SketchRadialAction::ToggleGridSnap if scratch.sketch_grid_snap_enabled => {
+                "Grid snap\nON"
+            }
+            SketchRadialAction::ToggleGridSnap => "Grid snap\nOFF",
+            _ => label,
         };
         painter.text(
             position,
