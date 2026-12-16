@@ -47,15 +47,15 @@ Achievements:
 - [ ] Rust workspace builds on the Linux reference machine.
 - [ ] Desktop opens with a responsive viewport and project/document panels.
 - [ ] Create, save, close, and reopen a project.
-- [x] Strict historical v1-v5 and current v6 project schemas define stable UUID identity, component parentage, geometry references, assembly bodies/frames/joints, source import identity, original CAD unit contexts, uniform component appearance, SI units, and coordinate/quaternion conventions.
-- [x] Schema v1-v5 documents migrate sequentially to v6 in memory without regenerating existing UUIDs; the source file is rewritten only on save.
+- [x] Strict historical schemas v1-v8 and current schema v9 define stable UUID identity, component parentage, geometry references, assembly bodies/frames/joints, source import identity, original CAD unit contexts, component and per-face appearance, SI units, coordinate/quaternion conventions, and persistent planar sketches.
+- [x] Schema v1-v8 documents migrate sequentially to v9 in memory without regenerating existing UUIDs; the source file is rewritten only on save. The v9 migration adds an empty sketches collection.
 - [x] Initial document commands use revision checks, validate candidate state before commit, support atomic multi-command batches, and provide bounded undo/redo.
 - [x] Desktop component insertion and Undo/Redo use the application command path rather than mutating document records directly.
 - [x] Add the lineage-aware reconciliation apply service and atomic import approval path.
 - [x] Connect the desktop preview to explicit create-new/update-existing lineage selection, source identity policy disclosure, and approval controls.
 - [x] Add a deterministic application-layer detachment preview query with component/dependency counts, explicit desktop checkbox approval, and backend protection for components, geometry, bodies, frames, and joints.
 - [ ] Implement source-complete destructive CAD removal planning separately, with dependency migration/retargeting and explicit delete confirmation; current detachment must never be interpreted as CAD deletion.
-- [ ] Expand the application services with domain queries, change notifications, and transaction participants as geometry, assembly, and simulation operations arrive.
+- [x] Expand application services with renderer-independent geometry snapping, workplane frame/intersection queries, sketch anchor/bounds/constraint residual queries, and revision-checked sketch CRUD/solve operations. Change notifications and external transaction participants remain open.
 - [x] CI runs formatting, Clippy, workspace tests, native OCCT/XCAF STEP and IGES fixture tests, and default/native-feature desktop builds.
 
 **Exit gate:** A saved sample project can be reopened without losing component identity or transforms, with document integrity and lifecycle tests passing.
@@ -75,7 +75,7 @@ Achievements:
 - [x] Cull off-screen GPU instances using conservative projected local-AABB bounds in the orthographic viewport; defer mesh uploads until an instance is visible and apply the 250,000-triangle frame budget to visible instances.
 - [x] Add depth-correct WGPU component picking with an `R32Uint` ID pass, shared scene depth, asynchronous one-pixel readback, generation-based stale-result rejection, latest-click queuing, and CPU fallback when unsupported.
 - [x] Restore the XY ground grid in WGPU rendering with a bounded `LineList` pass that loads scene color/depth, tests `LessEqual` against the scene depth, and never writes depth; keep the CPU grid fallback.
-- [ ] Define persistent B-rep topology selection, add configurable workplane grids, complete clip-volume handling where required, and measure frame/memory baselines on reference CPU/integrated-GPU machines; depth-aware display-mesh outlines and body reference-frame overlays are implemented but are not persistent B-rep topology. See [viewport rendering specification](docs/specifications/VIEWPORT_RENDERING.md).
+- [ ] Define persistent B-rep topology selection, complete construction-plane semantics and clip-volume handling where required, and measure frame/memory baselines on reference CPU/integrated-GPU machines; depth-aware display-mesh outlines, body reference-frame overlays, configurable workplanes, and grid controls are implemented but are not persistent B-rep topology. See [viewport rendering specification](docs/specifications/VIEWPORT_RENDERING.md).
 - [ ] Add DXF, Parasolid, URDF/SDF, and verified native source-application adapters.
 - [x] Preserve STEP and IGES XCAF source hierarchy where present, reusable definitions, distinct occurrence identities, names, local placements, and definition-local mesh geometry through the opt-in native helper; materialize them as parented project components with lineage mappings.
 - [x] Preserve uniform XCAF definition-level surface/generic color as per-component sRGBA display appearance through the opt-in import path and schema v6; Keep/placement-only updates preserve user appearance and geometry replacement is undoable.
@@ -91,7 +91,7 @@ Achievements:
 - [x] Implement project-aware mating-frame coincidence/axis compatibility checks with residuals, configurable tolerances, nested component-transform composition, and read-only desktop reporting.
 - [x] Implement read-only single-joint mating-frame correction previews with revision/tolerance binding, grounded-body protection, and before/after reports for every connected joint.
 - [x] Implement a separate revision-checked, explicitly confirmed mating-frame correction apply command with tamper/stale-preview rejection, nested rigid-subassembly handling, connected-joint impact reporting, and undo.
-- [ ] Build a bounded general position-constraint solver with Jacobian/rank and singularity handling.
+- [x] Build a bounded nonlinear planar sketch solver with damped least-squares iteration, numerical Jacobian/rank and estimated-DOF reporting, residual diagnostics, and revision-bound non-mutating solve previews. Sparse large-sketch solving and robust redundant-constraint classification remain open.
 - [x] Connect persisted body/joint records to nominal planar/spatial mobility analysis and show connectivity/DOF diagnostics in the Assembly Workbench.
 - [ ] Add a driven-motion timeline, velocity/acceleration analysis, and visualize solved motion in a geometry-backed viewport.
 - [x] Add a standalone desktop Kinematics Workbench for four-bar dimensions, input pose, branch selection, nominal mobility, closure diagnostics, and schematic preview.
