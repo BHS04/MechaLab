@@ -1540,12 +1540,14 @@ fn draw_internal(
         let Some(camera_bounds) = component_camera_bounds(mesh, world_transform, basis) else {
             continue;
         };
-        scratch.snap_targets.push(CpuRenderTarget {
-            component_index,
-            asset_id,
-            world_transform,
-            camera_bounds,
-        });
+        if camera.snap_enabled && !camera.snap_features.is_empty() {
+            scratch.snap_targets.push(CpuRenderTarget {
+                component_index,
+                asset_id,
+                world_transform,
+                camera_bounds,
+            });
+        }
 
         if gpu.is_some() {
             if mesh.triangle_count() == 0
@@ -1748,6 +1750,7 @@ fn draw_internal(
             None => "Workplane: parallel view".to_owned(),
         };
         if camera.snap_enabled
+            && !camera.snap_features.is_empty()
             && let Some((ray_origin, ray_direction)) =
                 camera_pick_ray(pointer, center, scale, screen_center, basis)
         {
