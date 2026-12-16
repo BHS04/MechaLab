@@ -8,7 +8,7 @@ use mecha_application::{
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
     ReconciliationTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,
     apply_mating_frame_correction, apply_reconciliation_preview_with_lineage,
-    apply_session_sketch_solve, build_import_detachment_preview, build_reconciliation_preview,
+    apply_session_sketch_solve, build_import_detachment_preview, translated_sketch_entity, build_reconciliation_preview,
     preview_mating_frame_correction, preview_session_sketch_solve, snap_workplane_coordinates,
     validate_project_mating_frames,
 };
@@ -4053,6 +4053,8 @@ impl MechaLabApp {
         }
     }
     fn draw_viewport(&mut self, ui: &mut egui::Ui) {
+        self.viewport_camera.sketch_editing = self.show_sketch_workbench
+            && self.sketch_viewport_tool == SketchViewportTool::Select;
         if self.show_sketch_workbench
             && let Some(sketch_id) = self.sketch_selected_id
             && let Some(sketch) = self
@@ -4110,6 +4112,53 @@ impl MechaLabApp {
         {
             let geometry_snap = self.viewport_scratch.pointer_geometry_snap_click.take();
             self.handle_sketch_viewport_click(coordinates_m, geometry_snap);
+        }
+
+        if self.show_sketch_workbench
+            && self.sketch_viewport_tool == SketchViewportTool::Select
+            && let Some((start_m, end_m)) = self.viewport_scratch.pointer_workplane_drag.take()
+            && let (Some(sketch_id), Some(entity_id)) =
+                (self.sketch_selected_id, self.sketch_selected_entity_id)
+        {
+            let delta_m = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
+            let entity = self
+                .session
+                .document()
+                .sketches
+                .iter()
+                .find(|sketch| sketch.id == sketch_id)
+                .and_then(|sketch| {
+                    sketch.entities.iter().find(|entity| entity.id == entity_id)
+                })
+                .cloned();
+            if let Some(entity) = entity {
+                match translated_sketch_entity(&entity, delta_m) {
+                    Ok(translated) => match self.session.execute(
+                        DocumentCommand::UpdateSketchEntity {
+                            sketch_id,
+                            entity_id,
+                            entity: Box::new(translated),
+                        },
+                        self.session.revision(),
+                    ) {
+                        Ok(receipt) => {
+                            self.pending_sketch_solve_preview = None;
+                            self.status = format!(
+                                "Moved sketch entity by {:.3} mm, {:.3} mm (revision {}).",
+                                delta_m[0] * 1_000.0,
+                                delta_m[1] * 1_000.0,
+                                receipt.revision
+                            );
+                        }
+                        Err(error) => {
+                            self.status = format!("Could not commit sketch drag: {error}");
+                        }
+                    },
+                    Err(error) => {
+                        self.status = format!("Sketch drag rejected: {error}");
+                    }
+                }
+            }
         }
 
         self.viewport_frame_index = self.viewport_frame_index.wrapping_add(1);
