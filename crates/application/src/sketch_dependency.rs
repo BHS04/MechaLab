@@ -25,6 +25,8 @@ pub enum SketchDependencyError {
     DuplicateEntity(Uuid),
     #[error("constraint references missing sketch entity {0}")]
     MissingEntity(Uuid),
+    #[error("sketch contains duplicate constraint identity {0}")]
+    DuplicateConstraint(Uuid),
 }
 
 /// Partition a sketch into independent entity/constraint components.
@@ -40,6 +42,13 @@ pub fn partition_sketch_constraints(
     for (index, entity) in sketch.entities.iter().enumerate() {
         if entity_indices.insert(entity.id, index).is_some() {
             return Err(SketchDependencyError::DuplicateEntity(entity.id));
+        }
+    }
+
+    let mut constraint_ids = HashMap::with_capacity(sketch.constraints.len());
+    for constraint in &sketch.constraints {
+        if constraint_ids.insert(constraint.id, ()).is_some() {
+            return Err(SketchDependencyError::DuplicateConstraint(constraint.id));
         }
     }
 
