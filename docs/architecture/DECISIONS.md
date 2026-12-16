@@ -86,6 +86,12 @@ See [ADR-0011](ADR-0011-geometry-assets-and-import-transactions.md), [Geometry A
 
 Implement backend-independent mobility analysis and planar linkage position solving as deterministic engineering services, separate from physics and any model runtime. See [ADR-0012](ADR-0012-deterministic-kinematics-services.md) and the [kinematics specification](../specifications/KINEMATICS.md).
 
+## ADR-0015 — Sparse and partitioned sketch constraint solving
+
+**Status:** Proposed; implementation and numerical validation required.
+
+Keep sketch solving CPU-first and bounded. Partition independent constraint-connected components before considering a sparse matrix dependency; preserve deterministic ordering, residual identity, preview-only semantics, revision checks, and undo/redo. Validate parity and benchmark on the low-end reference machine before changing the default solver path. See [ADR-0015](ADR-0015-sparse-sketch-constraint-solving.md).
+
 ## Open decisions
 
 - Which Truck operations and STEP cases are sufficiently robust for the first release?
