@@ -204,7 +204,7 @@ pub fn hit_test_sketch_entities(
                 distance_to_segment(point_m, *start_m, *end_m)
             }
             SketchGeometry::Circle { center_m, radius_m } => {
-                (distance_2d(point_m, *center_m) - radius_m).abs()
+                (distance_2d(point_m, *center_m) - *radius_m).abs()
             }
             SketchGeometry::Arc {
                 center_m,
@@ -216,7 +216,7 @@ pub fn hit_test_sketch_entities(
                 let dy = point_m[1] - center_m[1];
                 let angle = dy.atan2(dx);
                 if angle_on_sweep(*start_angle_rad, *sweep_angle_rad, angle) {
-                    (dx.hypot(dy) - radius_m).abs()
+                    (dx.hypot(dy) - *radius_m).abs()
                 } else {
                     distance_2d(
                         point_m,
