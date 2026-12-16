@@ -4151,19 +4151,24 @@ impl MechaLabApp {
         if self.show_sketch_workbench
             && self.sketch_viewport_tool == SketchViewportTool::Select
             && let Some((start_m, end_m)) = self.viewport_scratch.pointer_workplane_drag.take()
-            && let (Some(sketch_id), Some(entity_id)) =
-                (self.sketch_selected_id, self.sketch_selected_entity_id)
+            && let Some(sketch_id) = self.sketch_selected_id
         {
-            let delta_m = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
+            let tolerance_m = self.viewport_scratch.workplane_pick_tolerance_m;
             let entity = self
                 .session
                 .document()
                 .sketches
                 .iter()
                 .find(|sketch| sketch.id == sketch_id)
-                .and_then(|sketch| sketch.entities.iter().find(|entity| entity.id == entity_id))
+                .and_then(|sketch| {
+                    let entity_id = hit_test_sketch_entities(sketch, start_m, tolerance_m)?;
+                    self.sketch_selected_entity_id = Some(entity_id);
+                    sketch.entities.iter().find(|entity| entity.id == entity_id)
+                })
                 .cloned();
+            let delta_m = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
             if let Some(entity) = entity {
+                let entity_id = entity.id;
                 match translated_sketch_entity(&entity, delta_m) {
                     Ok(translated) => match self.session.execute(
                         DocumentCommand::UpdateSketchEntity {
@@ -4190,6 +4195,8 @@ impl MechaLabApp {
                         self.status = format!("Sketch drag rejected: {error}");
                     }
                 }
+            } else {
+                self.status = "Drag started outside sketch geometry.".to_owned();
             }
         }
 
