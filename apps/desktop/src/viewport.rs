@@ -7598,9 +7598,8 @@ mod tests {
         let line_id = line.id;
         sketch.entities.push(line);
 
-        let horizontal = SketchConstraint::new(SketchConstraintKind::Horizontal {
-            entity_id: line_id,
-        });
+        let horizontal =
+            SketchConstraint::new(SketchConstraintKind::Horizontal { entity_id: line_id });
         let horizontal_annotation =
             sketch_constraint_annotation(&sketch, &horizontal).expect("horizontal annotation");
         assert_eq!(horizontal_annotation.label, "H");
