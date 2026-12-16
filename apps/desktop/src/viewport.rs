@@ -1276,7 +1276,7 @@ fn draw_sketch_entities(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct SketchConstraintAnnotation {
     anchor_m: [f64; 2],
     label: String,
@@ -1384,7 +1384,7 @@ fn sketch_constraint_annotation(
                 Some(entity) => match &entity.geometry {
                     SketchGeometry::Circle { center_m, .. }
                     | SketchGeometry::Arc { center_m, .. } => {
-                        [2.0 * (center_m[0] + radius_m), 2.0 * center_m[1]]
+                        [2.0 * (center_m[0] + *radius_m), 2.0 * center_m[1]]
                     }
                     _ => [2.0 * center[0], 2.0 * center[1]],
                 },
@@ -1433,13 +1433,34 @@ fn draw_sketch_constraint_annotations(
         let Some(annotation) = sketch_constraint_annotation(sketch, constraint) else {
             continue;
         };
-        let Ok(residual) = evaluate_sketch_constraint(sketch, constraint, tolerance) else {
-            continue;
-        };
-        let color = if residual.satisfied {
-            Color32::from_rgb(105, 225, 155)
-        } else {
-            Color32::from_rgb(255, 145, 95)
+        let (color, note) = match evaluate_sketch_constraint(sketch, constraint, tolerance) {
+            Ok(residual) if residual.satisfied => {
+                let note = match residual.unit {
+                    SketchResidualUnit::Meters => {
+                        format!("{:.3} mm", residual.value.abs() * 1_000.0)
+                    }
+                    SketchResidualUnit::Radians => {
+                        format!("{:.2}°", residual.value.abs().to_degrees())
+                    }
+                    SketchResidualUnit::Dimensionless => format!("{:.3}", residual.value.abs()),
+                };
+                (Color32::from_rgb(105, 225, 155), note)
+            }
+            Ok(residual) => {
+                let note = match residual.unit {
+                    SketchResidualUnit::Meters => {
+                        format!("Δ {:.3} mm", residual.value.abs() * 1_000.0)
+                    }
+                    SketchResidualUnit::Radians => {
+                        format!("Δ {:.2}°", residual.value.abs().to_degrees())
+                    }
+                    SketchResidualUnit::Dimensionless => {
+                        format!("Δ {:.3}", residual.value.abs())
+                    }
+                };
+                (Color32::from_rgb(255, 145, 95), note)
+            }
+            Err(_) => (Color32::from_rgb(245, 190, 95), "INVALID".to_owned()),
         };
         let world = projection
             .workplane
@@ -1454,11 +1475,6 @@ fn draw_sketch_constraint_annotations(
         let angle = index as f32 * 2.399_963_1;
         let offset = Vec2::new(angle.cos(), angle.sin()) * 18.0;
         let center = anchor + offset;
-        let note = match residual.unit {
-            SketchResidualUnit::Meters => format!("{:.3} mm", residual.value.abs() * 1_000.0),
-            SketchResidualUnit::Radians => format!("{:.2}°", residual.value.abs().to_degrees()),
-            SketchResidualUnit::Dimensionless => format!("{:.3}", residual.value.abs()),
-        };
         let text = format!("{} · {}", annotation.label, note);
         let width = (text.chars().count() as f32 * 6.2 + 12.0).max(48.0);
         let rect = egui::Rect::from_center_size(center, Vec2::new(width, 20.0));
@@ -7542,6 +7558,52 @@ mod tests {
         assert_eq!(points[0], [1.0, 2.0, 3.0]);
         assert_eq!(points[1], [2.0, 2.0, 3.0]);
         assert_eq!(points[2], [1.0, 3.0, 3.0]);
+    }
+
+    #[test]
+    fn sketch_constraint_annotations_resolve_single_and_pair_anchor_positions() {
+        let mut sketch = Sketch::new("Constraint annotations", None);
+        let line = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0.0, 0.0],
+            end_m: [0.05, 0.01],
+        });
+        let line_id = line.id;
+        sketch.entities.push(line);
+
+        let horizontal = SketchConstraint::new(SketchConstraintKind::Horizontal {
+            entity_id: line_id,
+        });
+        let horizontal_annotation =
+            sketch_constraint_annotation(&sketch, &horizontal).expect("horizontal annotation");
+        assert_eq!(horizontal_annotation.label, "H");
+        assert!((horizontal_annotation.anchor_m[0] - 0.025).abs() < 1.0e-12);
+        assert!((horizontal_annotation.anchor_m[1] - 0.005).abs() < 1.0e-12);
+
+        let first = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.0, 0.0],
+        });
+        let second = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.02, 0.01],
+        });
+        let first_id = first.id;
+        let second_id = second.id;
+        sketch.entities.extend([first, second]);
+        let distance = SketchConstraint::new(SketchConstraintKind::Distance {
+            first: SketchPointReference {
+                entity_id: first_id,
+                anchor: mecha_domain::SketchPointAnchor::Point,
+            },
+            second: SketchPointReference {
+                entity_id: second_id,
+                anchor: mecha_domain::SketchPointAnchor::Point,
+            },
+            distance_m: 0.022_360_679_775,
+        });
+        let distance_annotation =
+            sketch_constraint_annotation(&sketch, &distance).expect("distance annotation");
+        assert!(distance_annotation.label.starts_with("D "));
+        assert!((distance_annotation.anchor_m[0] - 0.01).abs() < 1.0e-12);
+        assert!((distance_annotation.anchor_m[1] - 0.005).abs() < 1.0e-12);
     }
 
     #[test]
