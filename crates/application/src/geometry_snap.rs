@@ -171,51 +171,90 @@ struct Edge {
 /// perpendicular to the forward ray; candidates behind its origin are
 /// rejected. Callers should cull input geometry to the relevant visible region
 /// and use a spatial index for large models.
-pub fn query_geometry_snap(
-    triangles: &[SnapTriangle],
+/// Stateful, reusable geometry snap query.
+///
+/// A caller can stream triangles from a BVH, CAD tessellation adapter, or
+/// procedural geometry source without first allocating a complete triangle
+/// list. The accumulator retains its bounded edge buffer across reset calls,
+/// which is useful for CPU-first interactive tools.
+pub struct SnapQueryAccumulator {
+    settings: SnapQuerySettings,
     ray_origin: [f64; 3],
     ray_direction: [f64; 3],
-    settings: SnapQuerySettings,
-) -> Option<SnapCandidate> {
-    if settings.features.is_empty()
-        || ray_origin
-            .iter()
-            .chain(ray_direction.iter())
-            .any(|value| !value.is_finite())
-        || !settings.tolerance_pixels.is_finite()
-        || settings.tolerance_pixels <= 0.0
-        || !settings.pixels_per_world_unit.is_finite()
-        || settings.pixels_per_world_unit <= 0.0
-    {
-        return None;
+    best: Option<SnapCandidate>,
+    edges: Vec<Edge>,
+}
+
+impl SnapQueryAccumulator {
+    /// Create an accumulator for a ray and settings. Invalid inputs are
+    /// rejected rather than silently producing an unbounded or NaN query.
+    #[must_use]
+    pub fn new(
+        ray_origin: [f64; 3],
+        ray_direction: [f64; 3],
+        settings: SnapQuerySettings,
+    ) -> Option<Self> {
+        let mut query = Self {
+            settings,
+            ray_origin,
+            ray_direction: [0.0; 3],
+            best: None,
+            edges: Vec::with_capacity(settings.max_edges.min(DEFAULT_EDGE_CAP)),
+        };
+        query.reset(ray_origin, ray_direction, settings).then_some(query)
     }
 
-    let direction_length = dot(ray_direction, ray_direction).sqrt();
-    if !direction_length.is_finite() || direction_length <= f64::MIN_POSITIVE {
-        return None;
-    }
-    let direction = scale(ray_direction, 1.0 / direction_length);
-    let mut best = None;
-    let mut edges = Vec::with_capacity(settings.max_edges.min(DEFAULT_EDGE_CAP));
+    /// Reconfigure the query while retaining the accumulator edge allocation.
+    /// Returns false when the ray or query settings are invalid.
+    pub fn reset(
+        &mut self,
+        ray_origin: [f64; 3],
+        ray_direction: [f64; 3],
+        settings: SnapQuerySettings,
+    ) -> bool {
+        self.best = None;
+        self.edges.clear();
+        self.settings = settings;
+        self.ray_origin = ray_origin;
 
-    for triangle in triangles {
-        if triangle
-            .points
-            .iter()
-            .flatten()
-            .any(|value| !value.is_finite())
+        if settings.features.is_empty()
+            || ray_origin.iter().chain(ray_direction.iter()).any(|value| !value.is_finite())
+            || !settings.tolerance_pixels.is_finite()
+            || settings.tolerance_pixels <= 0.0
+            || !settings.pixels_per_world_unit.is_finite()
+            || settings.pixels_per_world_unit <= 0.0
         {
-            continue;
+            self.ray_direction = [0.0; 3];
+            return false;
+        }
+
+        let direction_length = dot(ray_direction, ray_direction).sqrt();
+        if !direction_length.is_finite() || direction_length <= f64::MIN_POSITIVE {
+            self.ray_direction = [0.0; 3];
+            return false;
+        }
+        self.ray_direction = scale(ray_direction, 1.0 / direction_length);
+        true
+    }
+
+    /// Add one world-space triangle to the query.
+    ///
+    /// Invalid triangles are ignored. Components may stream triangles in any
+    /// order; deterministic candidate ranking is independent of traversal order.
+    pub fn consider_triangle(&mut self, triangle: SnapTriangle) {
+        if triangle.points.iter().flatten().any(|value| !value.is_finite()) {
+            return;
         }
 
         let world = triangle.points;
+        let settings = self.settings;
         if settings.features.vertices {
             for point in world {
                 update_best(
-                    &mut best,
+                    &mut self.best,
                     triangle.component_id,
                     point,
-                    point_ray_distance(point, ray_origin, direction),
+                    point_ray_distance(point, self.ray_origin, self.ray_direction),
                     SnapFeatureKind::Vertex,
                     settings,
                 );
@@ -227,86 +266,114 @@ pub fn query_geometry_snap(
             (world[1], world[2]),
             (world[2], world[0]),
         ] {
-            let (point, distance_world) = closest_segment_to_ray(start, end, ray_origin, direction);
-
-            if settings.features.edges {
-                update_best(
-                    &mut best,
-                    triangle.component_id,
-                    point,
-                    distance_world,
-                    SnapFeatureKind::Edge,
-                    settings,
-                );
+            if settings.features.edges || settings.features.intersections {
+                let (point, distance_world) =
+                    closest_segment_to_ray(start, end, self.ray_origin, self.ray_direction);
+                if settings.features.edges {
+                    update_best(
+                        &mut self.best,
+                        triangle.component_id,
+                        point,
+                        distance_world,
+                        SnapFeatureKind::Edge,
+                        settings,
+                    );
+                }
+                if settings.features.intersections
+                    && self.edges.len() < settings.max_edges.min(DEFAULT_EDGE_CAP)
+                    && distance_world * settings.pixels_per_world_unit <= settings.tolerance_pixels
+                {
+                    self.edges.push(Edge {
+                        component_id: triangle.component_id,
+                        start,
+                        end,
+                    });
+                }
             }
 
             if settings.features.edge_midpoints {
                 let midpoint = scale(add(start, end), 0.5);
                 update_best(
-                    &mut best,
+                    &mut self.best,
                     triangle.component_id,
                     midpoint,
-                    point_ray_distance(midpoint, ray_origin, direction),
+                    point_ray_distance(midpoint, self.ray_origin, self.ray_direction),
                     SnapFeatureKind::EdgeMidpoint,
                     settings,
                 );
-            }
-
-            if settings.features.intersections
-                && edges.len() < settings.max_edges.min(DEFAULT_EDGE_CAP)
-                && distance_world * settings.pixels_per_world_unit <= settings.tolerance_pixels
-            {
-                edges.push(Edge {
-                    component_id: triangle.component_id,
-                    start,
-                    end,
-                });
             }
         }
 
         if settings.features.face_centers {
             let center = scale(add(add(world[0], world[1]), world[2]), 1.0 / 3.0);
             update_best(
-                &mut best,
+                &mut self.best,
                 triangle.component_id,
                 center,
-                point_ray_distance(center, ray_origin, direction),
+                point_ray_distance(center, self.ray_origin, self.ray_direction),
                 SnapFeatureKind::FaceCenter,
                 settings,
             );
         }
     }
 
-    if settings.features.intersections {
-        let world_tolerance = 0.5 / settings.pixels_per_world_unit;
-        for i in 0..edges.len() {
-            for j in (i + 1)..edges.len() {
-                let a = edges[i];
-                let b = edges[j];
-                if parallel_edges(a, b) || shared_endpoint(a, b) {
-                    continue;
-                }
+    /// Finalize the current query and return its best world-space candidate.
+    /// Calling this method more than once is safe and does not change the result.
+    #[must_use]
+    pub fn finish(&mut self) -> Option<SnapCandidate> {
+        if self.settings.features.intersections {
+            let world_tolerance = 0.5 / self.settings.pixels_per_world_unit;
+            for i in 0..self.edges.len() {
+                for j in (i + 1)..self.edges.len() {
+                    let a = self.edges[i];
+                    let b = self.edges[j];
+                    if parallel_edges(a, b) || shared_endpoint(a, b) {
+                        continue;
+                    }
 
-                let (point_a, point_b) =
-                    closest_points_between_segments(a.start, a.end, b.start, b.end);
-                if distance(point_a, point_b) > world_tolerance {
-                    continue;
-                }
+                    let (point_a, point_b) =
+                        closest_points_between_segments(a.start, a.end, b.start, b.end);
+                    if distance(point_a, point_b) > world_tolerance {
+                        continue;
+                    }
 
-                let point = scale(add(point_a, point_b), 0.5);
-                update_best(
-                    &mut best,
-                    a.component_id,
-                    point,
-                    point_ray_distance(point, ray_origin, direction),
-                    SnapFeatureKind::Intersection,
-                    settings,
-                );
+                    let point = scale(add(point_a, point_b), 0.5);
+                    update_best(
+                        &mut self.best,
+                        a.component_id,
+                        point,
+                        point_ray_distance(point, self.ray_origin, self.ray_direction),
+                        SnapFeatureKind::Intersection,
+                        self.settings,
+                    );
+                }
             }
         }
+        self.best
     }
 
-    best
+    /// Retained heap payload for the bounded edge buffer.
+    #[must_use]
+    pub fn retained_capacity_bytes(&self) -> usize {
+        self.edges.capacity().saturating_mul(std::mem::size_of::<Edge>())
+    }
+}
+
+/// Find the best snap candidate for a slice of world-space triangles.
+///
+/// Convenience wrapper around SnapQueryAccumulator for callers that already
+/// own a triangle slice.
+pub fn query_geometry_snap(
+    triangles: &[SnapTriangle],
+    ray_origin: [f64; 3],
+    ray_direction: [f64; 3],
+    settings: SnapQuerySettings,
+) -> Option<SnapCandidate> {
+    let mut query = SnapQueryAccumulator::new(ray_origin, ray_direction, settings)?;
+    for triangle in triangles {
+        query.consider_triangle(*triangle);
+    }
+    query.finish()
 }
 
 fn update_best(
