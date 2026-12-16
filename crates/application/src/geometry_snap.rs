@@ -78,6 +78,16 @@ impl Default for SnapFeatureMask {
 }
 
 impl SnapFeatureMask {
+    /// Return true when no candidate feature class is enabled.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        !self.vertices
+            && !self.edges
+            && !self.intersections
+            && !self.edge_midpoints
+            && !self.face_centers
+    }
+
     fn includes(self, kind: SnapFeatureKind) -> bool {
         match kind {
             SnapFeatureKind::Vertex => self.vertices,
@@ -167,10 +177,11 @@ pub fn query_geometry_snap(
     ray_direction: [f64; 3],
     settings: SnapQuerySettings,
 ) -> Option<SnapCandidate> {
-    if ray_origin
-        .iter()
-        .chain(ray_direction.iter())
-        .any(|value| !value.is_finite())
+    if settings.features.is_empty()
+        || ray_origin
+            .iter()
+            .chain(ray_direction.iter())
+            .any(|value| !value.is_finite())
         || !settings.tolerance_pixels.is_finite()
         || settings.tolerance_pixels <= 0.0
         || !settings.pixels_per_world_unit.is_finite()
