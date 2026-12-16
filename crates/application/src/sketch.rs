@@ -985,16 +985,16 @@ mod tests {
             ),
             Ok([1.0, 2.0])
         );
-        assert_eq!(
-            resolve_sketch_point_reference(
-                &sketch,
-                SketchPointReference {
-                    entity_id: arc_id,
-                    anchor: SketchPointAnchor::ArcEnd,
-                },
-            ),
-            Ok([0.0, 2.0])
-        );
+        let arc_end = resolve_sketch_point_reference(
+            &sketch,
+            SketchPointReference {
+                entity_id: arc_id,
+                anchor: SketchPointAnchor::ArcEnd,
+            },
+        )
+        .expect("arc end reference");
+        assert!(arc_end[0].abs() < 1.0e-12);
+        assert!((arc_end[1] - 2.0).abs() < 1.0e-12);
     }
 
     #[test]
@@ -1027,7 +1027,7 @@ mod tests {
         let mut sketch = Sketch::new("Residuals", None);
         let horizontal = line([0.0, 0.0], [2.0, 0.1]);
         let horizontal_id = horizontal.id;
-        let vertical = line([0.0, 0.0], [0.0, 3.0]);
+        let vertical = line([0.0, 0.0], [-0.15, 3.0]);
         let vertical_id = vertical.id;
         let circle = SketchEntity::new(SketchGeometry::Circle {
             center_m: [1.0, 1.0],
