@@ -260,12 +260,17 @@ mod tests {
         );
         assert!(
             frame
-                .intersect_ray([0.0, 0.0, -1.0], [0.0, 0.0, 1.0])
+                .intersect_ray([0.0, 0.0, -1.0], [0.0, 0.0, -1.0])
                 .is_none()
         );
         assert!(
             frame
                 .intersect_line([0.0, 0.0, -1.0], [0.0, 0.0, 1.0])
+                .is_some()
+        );
+        assert!(
+            frame
+                .intersect_ray([0.0, 0.0, -1.0], [0.0, 0.0, 1.0])
                 .is_some()
         );
     }
