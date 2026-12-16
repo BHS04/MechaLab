@@ -1405,8 +1405,7 @@ fn sketch_constraint_annotation(
                 .iter()
                 .find(|entity| entity.id == *entity_id)?;
             let center = match &entity.geometry {
-                SketchGeometry::Circle { center_m, .. }
-                | SketchGeometry::Arc { center_m, .. } => {
+                SketchGeometry::Circle { center_m, .. } | SketchGeometry::Arc { center_m, .. } => {
                     [2.0 * (center_m[0] + *radius_m), 2.0 * center_m[1]]
                 }
                 _ => [2.0 * center[0], 2.0 * center[1]],
