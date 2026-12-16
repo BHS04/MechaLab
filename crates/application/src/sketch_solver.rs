@@ -1134,7 +1134,6 @@ mod tests {
         assert_eq!(session.revision(), 0);
     }
 
-
     #[test]
     fn translation_preview_validates_constraints_without_mutating_source() {
         let mut sketch = Sketch::new("Translation preview", None);
@@ -1199,10 +1198,13 @@ mod tests {
         assert_eq!(preview.moved_entity_ids, vec![line_id]);
         assert_eq!(preview.residuals.len(), 1);
         assert!(preview.residuals[0].satisfied);
-        assert_eq!(sketch.entities[0].geometry, SketchGeometry::LineSegment {
-            start_m: [0.0, 0.0],
-            end_m: [0.05, 0.0],
-        });
+        assert_eq!(
+            sketch.entities[0].geometry,
+            SketchGeometry::LineSegment {
+                start_m: [0.0, 0.0],
+                end_m: [0.05, 0.0],
+            }
+        );
     }
 
     #[test]
