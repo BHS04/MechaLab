@@ -2187,12 +2187,10 @@ impl MechaLabApp {
             .viewport_camera
             .snap_enabled
             .then_some(self.viewport_camera.snap_interval_mm / 1_000.0);
-        mecha_application::sketch_drag_translation_delta(
-            start_m,
-            end_m,
-            snap_interval_m,
-        )
-        .map_or((raw_delta, false), |delta| (delta, snap_interval_m.is_some()))
+        mecha_application::sketch_drag_translation_delta(start_m, end_m, snap_interval_m)
+            .map_or((raw_delta, false), |delta| {
+                (delta, snap_interval_m.is_some())
+            })
     }
 
     fn handle_sketch_viewport_click(
@@ -4267,8 +4265,7 @@ impl MechaLabApp {
         {
             self.viewport_scratch.sketch_drag_preview = None;
             let tolerance_m = self.viewport_scratch.workplane_pick_tolerance_m;
-            let (delta_m, grid_snap_enabled) =
-                self.sketch_drag_translation_delta(start_m, end_m);
+            let (delta_m, grid_snap_enabled) = self.sketch_drag_translation_delta(start_m, end_m);
             let sketch = self
                 .session
                 .document()
