@@ -1307,11 +1307,11 @@ fn sketch_constraint_annotation(
             ([first[0] + second[0], first[1] + second[1]], "CO".to_owned())
         }
         SketchConstraintKind::Horizontal { entity_id } => (
-            scaled_sketch_entity_center(sketch, *entity_id)?,
+            doubled_sketch_entity_center(sketch, *entity_id)?,
             "H".to_owned(),
         ),
         SketchConstraintKind::Vertical { entity_id } => (
-            scaled_sketch_entity_center(sketch, *entity_id)?,
+            doubled_sketch_entity_center(sketch, *entity_id)?,
             "V".to_owned(),
         ),
         SketchConstraintKind::Parallel {
@@ -1379,19 +1379,23 @@ fn sketch_constraint_annotation(
             entity_id,
             radius_m,
         } => {
-            let mut center = sketch_entity_annotation_center(sketch, *entity_id)?;
-            if let Some(entity) = sketch.entities.iter().find(|entity| entity.id == *entity_id) {
-                if let SketchGeometry::Circle { center_m, .. }
-                | SketchGeometry::Arc { center_m, .. } = entity.geometry
-                {
-                    center = [center_m[0] + radius_m, center_m[1]];
-                }
-            }
+            let center = sketch_entity_annotation_center(sketch, *entity_id)?;
+            let center = match sketch.entities.iter().find(|entity| entity.id == *entity_id) {
+                Some(entity) => match &entity.geometry {
+                    SketchGeometry::Circle { center_m, .. }
+                    | SketchGeometry::Arc { center_m, .. } => {
+                        [2.0 * (center_m[0] + radius_m), 2.0 * center_m[1]]
+                    }
+                    _ => [2.0 * center[0], 2.0 * center[1]],
+                },
+                None => return None,
+            };
             (center, format!("R {:.1}", radius_m * 1_000.0))
         }
-        SketchConstraintKind::Fixed { entity_id, .. } => {
-            (sketch_entity_annotation_center(sketch, *entity_id)?, "FIX".to_owned())
-        }
+        SketchConstraintKind::Fixed { entity_id, .. } => (
+            doubled_sketch_entity_center(sketch, *entity_id)?,
+            "FIX".to_owned(),
+        )
     };
 
     Some(SketchConstraintAnnotation {
@@ -1400,8 +1404,9 @@ fn sketch_constraint_annotation(
     })
 }
 
-fn scaled_sketch_entity_center(sketch: &Sketch, entity_id: uuid::Uuid) -> Option<[f64; 2]> {
+fn doubled_sketch_entity_center(sketch: &Sketch, entity_id: uuid::Uuid) -> Option<[f64; 2]> {
     sketch_entity_annotation_center(sketch, entity_id)
+        .map(|center| [2.0 * center[0], 2.0 * center[1]])
 }
 
 fn point_pair_annotation(
@@ -1455,17 +1460,8 @@ fn draw_sketch_constraint_annotations(
             SketchResidualUnit::Dimensionless => format!("{:.3}", residual.value.abs()),
         };
         let text = format!("{} · {}", annotation.label, note);
-        let size = painter.text(
-            egui::pos2(-10_000.0, -10_000.0),
-            Align2::LEFT_TOP,
-            &text,
-            FontId::monospace(10.0),
-            color,
-        );
-        let rect = egui::Rect::from_center_size(
-            center,
-            Vec2::new((size.width() + 12.0).max(48.0), 20.0),
-        );
+        let width = (text.chars().count() as f32 * 6.2 + 12.0).max(48.0);
+        let rect = egui::Rect::from_center_size(center, Vec2::new(width, 20.0));
         painter.line_segment([anchor, center], Stroke::new(0.8, color));
         painter.rect_filled(
             rect,
