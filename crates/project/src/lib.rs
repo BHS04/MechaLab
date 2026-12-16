@@ -3097,6 +3097,10 @@ mod tests {
 
         let mut value = serde_json::to_value(&project).expect("serialize schema-v7 fixture");
         value["schema_version"] = Value::from(7);
+        value
+            .as_object_mut()
+            .expect("schema-v7 project object")
+            .remove("sketches");
         let assets = value["geometry_assets"]
             .as_array_mut()
             .expect("geometry asset array");
@@ -3129,7 +3133,12 @@ mod tests {
         project.geometry_assets.push(asset);
         project.schema_version = 7;
 
-        let contents = serde_json::to_string(&project).expect("encode fixture");
+        let mut value = serde_json::to_value(&project).expect("encode fixture");
+        value
+            .as_object_mut()
+            .expect("schema-v7 project object")
+            .remove("sketches");
+        let contents = serde_json::to_string(&value).expect("encode schema-v7 fixture");
         assert!(matches!(
             deserialize_project(&contents),
             Err(ProjectError::InvalidProject(message))
@@ -3150,6 +3159,10 @@ mod tests {
 
         let mut value = serde_json::to_value(&project).expect("serialize schema-v6 fixture");
         value["schema_version"] = Value::from(6);
+        value
+            .as_object_mut()
+            .expect("schema-v6 project object")
+            .remove("sketches");
         let assets = value["geometry_assets"]
             .as_array_mut()
             .expect("geometry asset array");
@@ -3182,7 +3195,12 @@ mod tests {
         project.geometry_assets.push(asset);
         project.schema_version = 6;
 
-        let contents = serde_json::to_string(&project).expect("encode fixture");
+        let mut value = serde_json::to_value(&project).expect("encode fixture");
+        value
+            .as_object_mut()
+            .expect("schema-v6 project object")
+            .remove("sketches");
+        let contents = serde_json::to_string(&value).expect("encode schema-v6 fixture");
         assert!(matches!(
             deserialize_project(&contents),
             Err(ProjectError::InvalidProject(message))
