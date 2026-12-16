@@ -247,7 +247,8 @@ pub fn preview_sketch_translation(
         SketchSolveStatus::SolvedFullyConstrained
             | SketchSolveStatus::SolvedUnderconstrained
             | SketchSolveStatus::NoConstraints
-    ) && solve_result.residuals.iter().all(|residual| residual.satisfied);
+    ) && solve_result.sketch == candidate_sketch
+        && solve_result.residuals.iter().all(|residual| residual.satisfied);
 
     Ok(SketchTranslationPreview {
         candidate_sketch,
@@ -1119,6 +1120,33 @@ mod tests {
             }
             _ => panic!("line geometry should remain a line"),
         }
+    }
+
+    
+    #[test]
+    fn translation_preview_rejects_a_candidate_that_solver_would_need_to_repair() {
+        let mut sketch = Sketch::new("Already inconsistent", None);
+        let line = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0.0, 0.0],
+            end_m: [0.05, 0.02],
+        });
+        let line_id = line.id;
+        sketch.entities.push(line);
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Horizontal { entity_id: line_id },
+        ));
+
+        let preview = preview_sketch_translation(
+            &sketch,
+            line_id,
+            [0.01, 0.0],
+            SketchSolveSettings::default(),
+        )
+        .expect("translation preview should report diagnostics");
+
+        assert!(!preview.valid);
+        assert_ne!(preview.candidate_sketch, preview.solve_result.sketch);
+        assert!(preview.solve_result.residuals.iter().all(|residual| residual.satisfied));
     }
 
     #[test]
