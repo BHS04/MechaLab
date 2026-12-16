@@ -10,7 +10,7 @@ use mecha_application::{
     apply_mating_frame_correction, apply_reconciliation_preview_with_lineage,
     apply_session_sketch_solve, build_import_detachment_preview, build_reconciliation_preview,
     hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
-    sketch_entity_is_fixed, snap_workplane_coordinates, translated_sketch_entity,
+    sketch_translation_group, snap_workplane_coordinates, translated_sketch_entity,
     validate_project_mating_frames,
 };
 use mecha_domain::{
@@ -4184,58 +4184,44 @@ impl MechaLabApp {
             && let Some(sketch_id) = self.sketch_selected_id
         {
             let tolerance_m = self.viewport_scratch.workplane_pick_tolerance_m;
-            let entity = self
-                .session
-                .document()
-                .sketches
-                .iter()
-                .find(|sketch| sketch.id == sketch_id)
-                .and_then(|sketch| {
-                    let entity_id = hit_test_sketch_entities(sketch, start_m, tolerance_m)?;
-                    self.sketch_selected_entity_id = Some(entity_id);
-                    sketch.entities.iter().find(|entity| entity.id == entity_id)
-                })
-                .cloned();
             let delta_m = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
-            let is_fixed = self
-                .session
-                .document()
-                .sketches
-                .iter()
-                .find(|sketch| sketch.id == sketch_id)
-                .is_some_and(|sketch| {
-                    self.sketch_selected_entity_id
-                        .is_some_and(|entity_id| sketch_entity_is_fixed(sketch, entity_id))
-                });
-            if is_fixed {
-                self.status = "This entity is fixed by a sketch constraint; remove or edit that constraint before moving it.".to_owned();
-            } else if let Some(entity) = entity {
-                let entity_id = entity.id;
-                match translated_sketch_entity(&entity, delta_m) {
-                    Ok(translated) => match self.session.execute(
-                        DocumentCommand::UpdateSketchEntity {
-                            sketch_id,
-                            entity_id,
-                            entity: Box::new(translated),
-                        },
-                        self.session.revision(),
-                    ) {
-                        Ok(receipt) => {
-                            self.pending_sketch_solve_preview = None;
-                            self.status = format!(
-                                "Moved sketch entity by {:.3} mm, {:.3} mm (revision {}).",
-                                delta_m[0] * 1_000.0,
-                                delta_m[1] * 1_000.0,
-                                receipt.revision
-                            );
+            let sketch = self.session.document().sketches.iter()
+                .find(|sketch| sketch.id == sketch_id).cloned();
+            let selected_id = sketch.as_ref()
+                .and_then(|sketch| hit_test_sketch_entities(sketch, start_m, tolerance_m));
+            self.sketch_selected_entity_id = selected_id;
+            if let (Some(mut sketch), Some(entity_id)) = (sketch, selected_id) {
+                if let Some(group_ids) = mecha_application::sketch_translation_group(&sketch, entity_id) {
+                    let mut translated = Ok(());
+                    for entity in &mut sketch.entities {
+                        if group_ids.contains(&entity.id) {
+                            match translated_sketch_entity(entity, delta_m) {
+                                Ok(updated) => *entity = updated,
+                                Err(error) => {
+                                    translated = Err(error);
+                                    break;
+                                }
+                            }
                         }
-                        Err(error) => {
-                            self.status = format!("Could not commit sketch drag: {error}");
-                        }
-                    },
-                    Err(error) => {
-                        self.status = format!("Sketch drag rejected: {error}");
                     }
+                    match translated {
+                        Ok(()) => match self.session.execute(
+                            DocumentCommand::UpdateSketch { sketch: Box::new(sketch) },
+                            self.session.revision(),
+                        ) {
+                            Ok(receipt) => {
+                                self.pending_sketch_solve_preview = None;
+                                self.status = format!(
+                                    "Moved {} constraint-connected sketch entities by {:.3} mm, {:.3} mm (revision {}).",
+                                    group_ids.len(), delta_m[0] * 1_000.0, delta_m[1] * 1_000.0, receipt.revision
+                                );
+                            }
+                            Err(error) => self.status = format!("Could not commit sketch drag: {error}"),
+                        },
+                        Err(error) => self.status = format!("Sketch drag rejected: {error}"),
+                    }
+                } else {
+                    self.status = "This entity belongs to a fixed constraint-connected group; edit or remove the Fixed constraint before moving it.".to_owned();
                 }
             } else {
                 self.status = "Drag started outside sketch geometry.".to_owned();
