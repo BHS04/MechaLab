@@ -297,7 +297,10 @@ pub fn preview_sketch_translation(
             | SketchSolveStatus::SolvedUnderconstrained
             | SketchSolveStatus::NoConstraints
     ) && solve_result.sketch == candidate_sketch
-        && solve_result.residuals.iter().all(|residual| residual.satisfied);
+        && solve_result
+            .residuals
+            .iter()
+            .all(|residual| residual.satisfied);
 
     Ok(SketchTranslationPreview {
         candidate_sketch,
@@ -1132,7 +1135,9 @@ mod tests {
             ))
         ));
         assert_eq!(session.revision(), 0);
-    }    #[test]
+    }
+
+    #[test]
     fn translation_preview_validates_constraints_without_mutating_source() {
         let mut sketch = Sketch::new("Translation preview", None);
         let line = SketchEntity::new(SketchGeometry::LineSegment {
@@ -1200,6 +1205,43 @@ mod tests {
             SketchGeometry::LineSegment {
                 start_m: [0.0, 0.0],
                 end_m: [0.05, 0.0],
+            }
+        );
+    }
+
+    #[test]
+    fn lightweight_translation_preview_reports_violated_constraints() {
+        let mut sketch = Sketch::new("Invalid live drag", None);
+        let line = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0.0, 0.0],
+            end_m: [0.05, 0.02],
+        });
+        let line_id = line.id;
+        sketch.entities.push(line);
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: line_id,
+            }));
+
+        let preview = preview_sketch_translation_geometry(&sketch, line_id, [0.01, 0.0])
+            .expect("lightweight translation preview");
+
+        assert!(!preview.valid);
+        assert_eq!(preview.residuals.len(), 1);
+        assert!(!preview.residuals[0].satisfied);
+        assert_eq!(
+            preview.candidate_sketch.entities[0].geometry,
+            SketchGeometry::LineSegment {
+                start_m: [0.01, 0.0],
+                end_m: [0.06, 0.02],
+            }
+        );
+        assert_eq!(
+            sketch.entities[0].geometry,
+            SketchGeometry::LineSegment {
+                start_m: [0.0, 0.0],
+                end_m: [0.05, 0.02],
             }
         );
     }
