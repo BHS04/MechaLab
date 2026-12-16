@@ -2443,6 +2443,7 @@ impl MechaLabApp {
                             "Global XY"
                         });
                     });
+                    ui.weak("Viewport: press Q for the cursor tool wheel; Esc or click outside to close.");
 
                     ui.collapsing("Geometry", |ui| {
                         egui::ScrollArea::vertical()
