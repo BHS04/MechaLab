@@ -326,7 +326,7 @@ pub fn solve_sketch(
         } else {
             damping *= 10.0;
             if damping > settings.maximum_damping {
-                terminal_status = Some(SketchSolveStatus::Inconsistent);
+                terminal_status = Some(SketchSolveStatus::Stagnated);
                 break;
             }
         }
