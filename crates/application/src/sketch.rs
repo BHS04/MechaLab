@@ -180,11 +180,11 @@ pub fn translated_sketch_entity(
 pub fn sketch_entity_is_fixed(sketch: &Sketch, entity_id: Uuid) -> bool {
     sketch.constraints.iter().any(|constraint| {
         matches!(
-            constraint.definition,
+            &constraint.definition,
             SketchConstraintKind::Fixed {
                 entity_id: fixed_entity_id,
                 ..
-            } if fixed_entity_id == entity_id
+            } if *fixed_entity_id == entity_id
         )
     })
 }
