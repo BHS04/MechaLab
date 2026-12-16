@@ -1144,9 +1144,11 @@ mod tests {
         });
         let line_id = line.id;
         sketch.entities.push(line);
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Horizontal { entity_id: line_id },
-        ));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: line_id,
+            }));
         let original = sketch.clone();
 
         let preview = preview_sketch_translation(
@@ -1160,7 +1162,10 @@ mod tests {
         assert!(preview.valid);
         assert_eq!(preview.moved_entity_ids, vec![line_id]);
         assert_eq!(sketch, original);
-        assert_eq!(preview.solve_result.status, SketchSolveStatus::SolvedUnderconstrained);
+        assert_eq!(
+            preview.solve_result.status,
+            SketchSolveStatus::SolvedUnderconstrained
+        );
         match preview.candidate_sketch.entities[0].geometry {
             SketchGeometry::LineSegment { start_m, end_m } => {
                 assert!((start_m[0] - 0.01).abs() < 1.0e-12);
@@ -1171,7 +1176,35 @@ mod tests {
         }
     }
 
-    
+    #[test]
+    fn lightweight_translation_preview_reports_constraints_without_solving() {
+        let mut sketch = Sketch::new("Live drag", None);
+        let line = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0.0, 0.0],
+            end_m: [0.05, 0.0],
+        });
+        let line_id = line.id;
+        sketch.entities.push(line);
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: line_id,
+            }));
+
+        let preview =
+            preview_sketch_translation_geometry(&sketch, line_id, [0.02, 0.03])
+                .expect("lightweight translation preview");
+
+        assert!(preview.valid);
+        assert_eq!(preview.moved_entity_ids, vec![line_id]);
+        assert_eq!(preview.residuals.len(), 1);
+        assert!(preview.residuals[0].satisfied);
+        assert_eq!(sketch.entities[0].geometry, SketchGeometry::LineSegment {
+            start_m: [0.0, 0.0],
+            end_m: [0.05, 0.0],
+        });
+    }
+
     #[test]
     fn translation_preview_rejects_a_candidate_that_solver_would_need_to_repair() {
         let mut sketch = Sketch::new("Already inconsistent", None);
@@ -1181,9 +1214,11 @@ mod tests {
         });
         let line_id = line.id;
         sketch.entities.push(line);
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Horizontal { entity_id: line_id },
-        ));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: line_id,
+            }));
 
         let preview = preview_sketch_translation(
             &sketch,
@@ -1195,7 +1230,13 @@ mod tests {
 
         assert!(!preview.valid);
         assert_ne!(preview.candidate_sketch, preview.solve_result.sketch);
-        assert!(preview.solve_result.residuals.iter().all(|residual| residual.satisfied));
+        assert!(
+            preview
+                .solve_result
+                .residuals
+                .iter()
+                .all(|residual| residual.satisfied)
+        );
     }
 
     #[test]
@@ -1207,12 +1248,12 @@ mod tests {
         let point_id = point.id;
         let reference_geometry = point.geometry.clone();
         sketch.entities.push(point);
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Fixed {
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Fixed {
                 entity_id: point_id,
                 reference_geometry,
-            },
-        ));
+            }));
 
         assert!(matches!(
             preview_sketch_translation(
@@ -1221,6 +1262,10 @@ mod tests {
                 [0.01, 0.0],
                 SketchSolveSettings::default(),
             ),
+            Err(SketchSolveError::TranslationGroupLocked)
+        ));
+        assert!(matches!(
+            preview_sketch_translation_geometry(&sketch, point_id, [0.01, 0.0]),
             Err(SketchSolveError::TranslationGroupLocked)
         ));
     }
