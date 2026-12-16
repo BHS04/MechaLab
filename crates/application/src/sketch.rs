@@ -218,18 +218,12 @@ pub fn hit_test_sketch_entities(
                 if angle_on_sweep(*start_angle_rad, *sweep_angle_rad, angle) {
                     (dx.hypot(dy) - *radius_m).abs()
                 } else {
-                    distance_2d(
-                        point_m,
-                        arc_point(*center_m, *radius_m, *start_angle_rad),
-                    )
-                    .min(distance_2d(
-                        point_m,
-                        arc_point(
-                            *center_m,
-                            *radius_m,
-                            *start_angle_rad + *sweep_angle_rad,
+                    distance_2d(point_m, arc_point(*center_m, *radius_m, *start_angle_rad)).min(
+                        distance_2d(
+                            point_m,
+                            arc_point(*center_m, *radius_m, *start_angle_rad + *sweep_angle_rad),
                         ),
-                    ))
+                    )
                 }
             }
         };
@@ -695,10 +689,22 @@ mod tests {
         let arc_id = arc.id;
         sketch.entities.extend([point, line, circle, arc]);
 
-        assert_eq!(hit_test_sketch_entities(&sketch, [0.01, 0.0], 0.02), Some(point_id));
-        assert_eq!(hit_test_sketch_entities(&sketch, [1.5, 0.01], 0.02), Some(line_id));
-        assert_eq!(hit_test_sketch_entities(&sketch, [5.01, 0.0], 0.02), Some(circle_id));
-        assert_eq!(hit_test_sketch_entities(&sketch, [7.0, 1.01], 0.02), Some(arc_id));
+        assert_eq!(
+            hit_test_sketch_entities(&sketch, [0.01, 0.0], 0.02),
+            Some(point_id)
+        );
+        assert_eq!(
+            hit_test_sketch_entities(&sketch, [1.5, 0.01], 0.02),
+            Some(line_id)
+        );
+        assert_eq!(
+            hit_test_sketch_entities(&sketch, [5.01, 0.0], 0.02),
+            Some(circle_id)
+        );
+        assert_eq!(
+            hit_test_sketch_entities(&sketch, [7.0, 1.01], 0.02),
+            Some(arc_id)
+        );
         assert_eq!(hit_test_sketch_entities(&sketch, [6.0, 0.0], 0.02), None);
     }
 
@@ -710,9 +716,15 @@ mod tests {
         let second = line([0.0, 0.01], [1.0, 0.01]);
         sketch.entities.extend([first, second]);
 
-        assert_eq!(hit_test_sketch_entities(&sketch, [0.5, 0.004], 0.02), Some(first_id));
+        assert_eq!(
+            hit_test_sketch_entities(&sketch, [0.5, 0.004], 0.02),
+            Some(first_id)
+        );
         assert_eq!(hit_test_sketch_entities(&sketch, [0.5, 0.004], 0.001), None);
-        assert_eq!(hit_test_sketch_entities(&sketch, [f64::NAN, 0.0], 1.0), None);
+        assert_eq!(
+            hit_test_sketch_entities(&sketch, [f64::NAN, 0.0], 1.0),
+            None
+        );
         assert_eq!(hit_test_sketch_entities(&sketch, [0.0, 0.0], 0.0), None);
     }
 
