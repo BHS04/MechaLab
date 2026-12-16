@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::geometry_snap::{
-    SnapCandidate, SnapFeatureKind, SnapFeatureMask, SnapQueryAccumulator, SnapQuerySettings,
+    SnapCandidate, SnapFeatureMask, SnapQueryAccumulator, SnapQuerySettings,
     SnapTriangle,
 };
 use crate::viewport_gpu::{
@@ -1232,7 +1232,6 @@ impl ComponentWorldTransform {
     }
 }
 
-type GeometrySnapCandidate = SnapCandidate;
 
 #[derive(Clone, Copy)]
 struct CpuPickTarget {
