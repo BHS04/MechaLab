@@ -175,6 +175,20 @@ pub fn translated_sketch_entity(
     Ok(translated)
 }
 
+/// Return whether a sketch entity is explicitly locked by a fixed constraint.
+#[must_use]
+pub fn sketch_entity_is_fixed(sketch: &Sketch, entity_id: Uuid) -> bool {
+    sketch.constraints.iter().any(|constraint| {
+        matches!(
+            constraint.definition,
+            SketchConstraintKind::Fixed {
+                entity_id: fixed_entity_id,
+                ..
+            } if fixed_entity_id == entity_id
+        )
+    })
+}
+
 /// Find the nearest native sketch entity to a workplane point within a tolerance.
 ///
 /// Distances are measured in sketch-local metres against analytic geometry,
@@ -664,6 +678,32 @@ mod tests {
 
     fn line(start_m: [f64; 2], end_m: [f64; 2]) -> SketchEntity {
         SketchEntity::new(SketchGeometry::LineSegment { start_m, end_m })
+    }
+
+    #[test]
+    fn fixed_constraint_locks_only_its_referenced_entity() {
+        let mut sketch = Sketch::new("Fixed entity", None);
+        let fixed = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.0, 0.0],
+        });
+        let fixed_id = fixed.id;
+        let free = SketchEntity::new(SketchGeometry::Point {
+            position_m: [1.0, 0.0],
+        });
+        let free_id = free.id;
+        sketch.entities.extend([fixed, free]);
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Fixed {
+                entity_id: fixed_id,
+                reference_geometry: SketchGeometry::Point {
+                    position_m: [0.0, 0.0],
+                },
+            },
+        ));
+
+        assert!(sketch_entity_is_fixed(&sketch, fixed_id));
+        assert!(!sketch_entity_is_fixed(&sketch, free_id));
+        assert!(!sketch_entity_is_fixed(&sketch, Uuid::new_v4()));
     }
 
     #[test]
