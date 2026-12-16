@@ -1769,8 +1769,7 @@ fn draw_internal(
             ];
             let mut best_candidate = None;
             for target in &scratch.snap_targets {
-                let broadphase_radius =
-                    camera.snap_tolerance_pixels / f64::from(scale);
+                let broadphase_radius = camera.snap_tolerance_pixels / f64::from(scale);
                 if pointer_camera[0] < target.camera_bounds.min[0] - broadphase_radius
                     || pointer_camera[0] > target.camera_bounds.max[0] + broadphase_radius
                     || pointer_camera[1] < target.camera_bounds.min[1] - broadphase_radius
@@ -1812,8 +1811,8 @@ fn draw_internal(
                             cross(direction_a, direction_b),
                         )
                         .sqrt();
-                        let direction_scale =
-                            dot(direction_a, direction_a).sqrt() * dot(direction_b, direction_b).sqrt();
+                        let direction_scale = dot(direction_a, direction_a).sqrt()
+                            * dot(direction_b, direction_b).sqrt();
                         if direction_scale <= f64::MIN_POSITIVE
                             || cross_length <= direction_scale * 1.0e-8
                         {
@@ -1850,7 +1849,7 @@ fn draw_internal(
                         }
                     }
                 }
-                }
+            }
             if let Some(candidate) = best_candidate {
                 scratch.pointer_geometry_snap_click =
                     workplane_snap_click(workplane, candidate, f64::from(scale));
