@@ -4,6 +4,8 @@
 //! project document or commits a command. Callers must preview and explicitly
 //! apply the proposal through the revision-checked document session.
 
+use std::collections::HashSet;
+
 use crate::sketch::{
     SketchConstraintResidual, SketchQueryError, SketchQueryTolerance, SketchResidualUnit,
     evaluate_sketch_constraint, resolve_sketch_point_reference, sketch_translation_group,
@@ -246,9 +248,10 @@ pub fn preview_sketch_translation_geometry(
 ) -> Result<SketchTranslationGeometryPreview, SketchSolveError> {
     let moved_entity_ids = sketch_translation_group(sketch, entity_id)
         .ok_or(SketchSolveError::TranslationGroupLocked)?;
+    let moved_entity_set: HashSet<_> = moved_entity_ids.iter().copied().collect();
     let mut candidate_sketch = sketch.clone();
     for entity in &mut candidate_sketch.entities {
-        if moved_entity_ids.contains(&entity.id) {
+        if moved_entity_set.contains(&entity.id) {
             *entity = translated_sketch_entity(entity, delta_m)?;
         }
     }
@@ -283,9 +286,10 @@ pub fn preview_sketch_translation(
 ) -> Result<SketchTranslationPreview, SketchSolveError> {
     let moved_entity_ids = sketch_translation_group(sketch, entity_id)
         .ok_or(SketchSolveError::TranslationGroupLocked)?;
+    let moved_entity_set: HashSet<_> = moved_entity_ids.iter().copied().collect();
     let mut candidate_sketch = sketch.clone();
     for entity in &mut candidate_sketch.entities {
-        if moved_entity_ids.contains(&entity.id) {
+        if moved_entity_set.contains(&entity.id) {
             *entity = translated_sketch_entity(entity, delta_m)?;
         }
     }
