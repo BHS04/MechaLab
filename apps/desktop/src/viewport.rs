@@ -2358,16 +2358,17 @@ fn draw_internal(
                         cursor_screen + Vec2::new(14.0, -14.0),
                         Align2::LEFT_BOTTOM,
                         format!(
-                            "{} entities · constraints {}/{} · {}",
+                            "{} entities · constraints {}/{} · {} · {}",
                             preview.moved_entity_ids.len(),
                             preview.satisfied_constraint_count,
                             preview.constraint_count,
-                            state
-                        ) + if preview.grid_snap_enabled {
-                            " · GRID"
-                        } else {
-                            " · FREE"
-                        },
+                            state,
+                            if preview.grid_snap_enabled {
+                                "GRID"
+                            } else {
+                                "FREE"
+                            }
+                        ),
                         FontId::monospace(11.0),
                         ghost_color,
                     );
