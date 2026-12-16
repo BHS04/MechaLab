@@ -2931,6 +2931,35 @@ impl MechaLabApp {
                             "Scaled residual norm: {:.6e}",
                             preview.result.scaled_residual_norm
                         ));
+                        ui.label(format!(
+                            "Maximum scaled residual: {:.6e}",
+                            preview.result.maximum_scaled_residual
+                        ));
+                        ui.collapsing("Equation diagnostics", |ui| {
+                            if preview.result.residuals.is_empty() {
+                                ui.weak("No residual equations were generated.");
+                            } else {
+                                for residual in preview.result.residuals.iter().take(12) {
+                                    let constraint_id = residual.constraint_id.to_string();
+                                    let state = if residual.satisfied { "Satisfied" } else { "Violated" };
+                                    ui.horizontal(|ui| {
+                                        ui.label(format!(
+                                            "{} · {} · {:.6e} {:?}",
+                                            &constraint_id[..8],
+                                            state,
+                                            residual.value,
+                                            residual.unit
+                                        ));
+                                    });
+                                }
+                                if preview.result.residuals.len() > 12 {
+                                    ui.weak(format!(
+                                        "{} more equation(s) hidden.",
+                                        preview.result.residuals.len() - 12
+                                    ));
+                                }
+                            }
+                        });
                         ui.small("The result is a proposal. Accept commits it as one undoable edit.");
                     }
                 }
