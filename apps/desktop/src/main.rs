@@ -203,6 +203,7 @@ struct MechaLabApp {
     sketch_arc_start_deg: f64,
     sketch_arc_sweep_deg: f64,
     sketch_construction: bool,
+    show_sketch_constraint_annotations: bool,
     sketch_viewport_tool: SketchViewportTool,
     sketch_pending_viewport_point_m: Option<[f64; 2]>,
     sketch_pending_arc_start_m: Option<[f64; 2]>,
@@ -291,6 +292,7 @@ impl Default for MechaLabApp {
             sketch_arc_start_deg: 0.0,
             sketch_arc_sweep_deg: 90.0,
             sketch_construction: false,
+            show_sketch_constraint_annotations: true,
             sketch_viewport_tool: SketchViewportTool::Select,
             sketch_pending_viewport_point_m: None,
             sketch_pending_arc_start_m: None,
@@ -2597,6 +2599,11 @@ impl MechaLabApp {
                         );
                     });
                     ui.weak("Grid snap applies to new geometry and entity drag deltas. Press Q to toggle it from the viewport radial menu.");
+                    ui.checkbox(
+                        &mut self.show_sketch_constraint_annotations,
+                        "Constraint annotations",
+                    );
+                    ui.weak("Constraint labels show the current residual; green is satisfied and orange is violated. Press Q to toggle visibility.");
                     ui.checkbox(&mut self.sketch_construction, "Construction geometry");
                     ui.collapsing("Point", |ui| {
                         ui.horizontal(|ui| {
@@ -4135,6 +4142,8 @@ impl MechaLabApp {
         });
         self.viewport_scratch.sketch_construction_enabled = self.sketch_construction;
         self.viewport_scratch.sketch_grid_snap_enabled = self.viewport_camera.snap_enabled;
+        self.viewport_scratch.sketch_constraints_visible =
+            self.show_sketch_constraint_annotations;
         if !self.show_sketch_workbench || self.sketch_viewport_tool != SketchViewportTool::Select {
             self.viewport_scratch.sketch_drag_preview = None;
         }
@@ -4230,6 +4239,15 @@ impl MechaLabApp {
                         )
                     } else {
                         "Grid snap disabled; sketch dragging is free-form.".to_owned()
+                    };
+                }
+                viewport::SketchRadialAction::ToggleConstraintAnnotations => {
+                    self.show_sketch_constraint_annotations =
+                        !self.show_sketch_constraint_annotations;
+                    self.status = if self.show_sketch_constraint_annotations {
+                        "Constraint annotations enabled.".to_owned()
+                    } else {
+                        "Constraint annotations hidden.".to_owned()
                     };
                 }
             }
