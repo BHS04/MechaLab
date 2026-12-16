@@ -9,8 +9,8 @@ use mecha_application::{
     ReconciliationTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,
     apply_mating_frame_correction, apply_reconciliation_preview_with_lineage,
     apply_session_sketch_solve, build_import_detachment_preview, build_reconciliation_preview,
-    preview_mating_frame_correction, preview_session_sketch_solve, snap_workplane_coordinates,
-    hit_test_sketch_entities, translated_sketch_entity, validate_project_mating_frames,
+    hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
+    snap_workplane_coordinates, translated_sketch_entity, validate_project_mating_frames,
 };
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, ImportEntityKind, ImportIdentityStability, JointType,
@@ -4137,7 +4137,10 @@ impl MechaLabApp {
                 self.sketch_selected_entity_id = selected;
                 self.status = selected.map_or_else(
                     || "No sketch entity within the selection tolerance.".to_owned(),
-                    |_| "Sketch entity selected. Drag to move; Undo restores its geometry.".to_owned(),
+                    |_| {
+                        "Sketch entity selected. Drag to move; Undo restores its geometry."
+                            .to_owned()
+                    },
                 );
             } else {
                 let geometry_snap = self.viewport_scratch.pointer_geometry_snap_click.take();
