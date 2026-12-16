@@ -3031,33 +3031,29 @@ impl MechaLabApp {
             }
         }
 
-        if request_solve {
-            if let Some(sketch_id) = self.sketch_selected_id {
-                match preview_session_sketch_solve(
-                    &self.session,
-                    sketch_id,
-                    SketchSolveSettings::default(),
-                ) {
-                    Ok(preview) => {
-                        self.status = format!("Sketch solve preview: {:?}.", preview.result.status);
-                        self.pending_sketch_solve_preview = Some(preview);
-                    }
-                    Err(error) => self.status = format!("Could not solve sketch: {error}"),
+        if request_solve && let Some(sketch_id) = self.sketch_selected_id {
+            match preview_session_sketch_solve(
+                &self.session,
+                sketch_id,
+                SketchSolveSettings::default(),
+            ) {
+                Ok(preview) => {
+                    self.status = format!("Sketch solve preview: {:?}.", preview.result.status);
+                    self.pending_sketch_solve_preview = Some(preview);
                 }
+                Err(error) => self.status = format!("Could not solve sketch: {error}"),
             }
         }
 
-        if accept_solve {
-            if let Some(preview) = self.pending_sketch_solve_preview.take() {
-                match apply_session_sketch_solve(&mut self.session, preview) {
-                    Ok(receipt) => {
-                        self.pending_sketch_solve_preview = None;
-                        self.status =
-                            format!("{} (revision {}).", receipt.command, receipt.revision);
-                    }
-                    Err(error) => {
-                        self.status = format!("Could not accept solve preview: {error}");
-                    }
+        if accept_solve && let Some(preview) = self.pending_sketch_solve_preview.take() {
+            match apply_session_sketch_solve(&mut self.session, preview) {
+                Ok(receipt) => {
+                    self.pending_sketch_solve_preview = None;
+                    self.status =
+                        format!("{} (revision {}).", receipt.command, receipt.revision);
+                }
+                Err(error) => {
+                    self.status = format!("Could not accept solve preview: {error}");
                 }
             }
         }
