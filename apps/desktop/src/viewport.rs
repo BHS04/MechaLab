@@ -966,8 +966,8 @@ struct SketchViewportProjection {
 #[derive(Clone, Copy)]
 struct SketchEntityDrawOptions<'a> {
     selected_entity: Option<Uuid>,
-    included_entities: Option<&'a [Uuid]>,
-    excluded_entities: Option<&'a [Uuid]>,
+    included_entities: Option<&'a HashSet<Uuid>>,
+    excluded_entities: Option<&'a HashSet<Uuid>>,
     override_color: Option<Color32>,
 }
 
@@ -2295,6 +2295,13 @@ fn draw_internal(
                 screen_center,
             };
             let drag_preview = scratch.sketch_drag_preview.as_ref();
+            let moved_entity_ids = drag_preview.map(|preview| {
+                preview
+                    .moved_entity_ids
+                    .iter()
+                    .copied()
+                    .collect::<HashSet<_>>()
+            });
             draw_sketch_entities(
                 &painter,
                 sketch,
@@ -2302,8 +2309,7 @@ fn draw_internal(
                 SketchEntityDrawOptions {
                     selected_entity: scratch.selected_sketch_entity,
                     included_entities: None,
-                    excluded_entities: drag_preview
-                        .map(|preview| preview.moved_entity_ids.as_slice()),
+                    excluded_entities: moved_entity_ids.as_ref(),
                     override_color: None,
                 },
             );
@@ -2319,7 +2325,7 @@ fn draw_internal(
                     sketch_projection,
                     SketchEntityDrawOptions {
                         selected_entity: None,
-                        included_entities: Some(&preview.moved_entity_ids),
+                        included_entities: moved_entity_ids.as_ref(),
                         excluded_entities: None,
                         override_color: Some(ghost_color),
                     },
