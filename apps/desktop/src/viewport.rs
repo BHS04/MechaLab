@@ -968,6 +968,8 @@ pub struct ViewportScratch {
     pub pointer_geometry_snap_click: Option<WorkplaneSnapClick>,
     /// Completed primary-button drag in active-workplane metres.
     pub pointer_workplane_drag: Option<([f64; 2], [f64; 2])>,
+    /// Sketch-space selection tolerance corresponding to an eight-pixel target.
+    pub workplane_pick_tolerance_m: f64,
     active_workplane_drag_start: Option<[f64; 2]>,
     /// Persistent request from the sketch workbench; cleared by the caller when inactive.
     pub sketch_preview: Option<SketchPlacementPreview>,
@@ -1833,6 +1835,12 @@ fn draw_internal(
         camera.pan = camera_pan_to_center_world_point(workplane.origin, center, scale, basis);
         screen_center = rect.center() + Vec2::new(camera.pan[0], camera.pan[1]);
     }
+
+    scratch.workplane_pick_tolerance_m = if scale.is_finite() && scale > 0.0 {
+        8.0 / f64::from(scale)
+    } else {
+        0.0
+    };
 
     if camera.sketch_editing && response.drag_started_by(PointerButton::Primary) {
         scratch.active_workplane_drag_start = response.interact_pointer_pos().and_then(|pointer| {
