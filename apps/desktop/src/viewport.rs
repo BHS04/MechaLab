@@ -1079,9 +1079,7 @@ fn workplane_snap_click(
 
     let offset = sub(candidate.point, workplane.origin);
     let distance_to_plane = dot(offset, workplane.n).abs();
-    if !distance_to_plane.is_finite()
-        || distance_to_plane * pixels_per_world_unit > 1.0
-    {
+    if !distance_to_plane.is_finite() || distance_to_plane * pixels_per_world_unit > 1.0 {
         return None;
     }
 
