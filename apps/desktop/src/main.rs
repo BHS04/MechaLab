@@ -2186,7 +2186,12 @@ impl MechaLabApp {
             return;
         };
         let snap_note = geometry_snap
-            .map(|snap| format!(" · snapped to {} ({:.1} px)", snap.feature_label, snap.distance_pixels))
+            .map(|snap| {
+                format!(
+                    " · snapped to {} ({:.1} px)",
+                    snap.feature_label, snap.distance_pixels
+                )
+            })
             .unwrap_or_default();
         let coordinates_m = if let Some(snap) = geometry_snap {
             snap.coordinates_m
@@ -2287,12 +2292,14 @@ impl MechaLabApp {
                         Some(entity)
                     } else {
                         self.sketch_pending_arc_start_m = Some(coordinates_m);
-                        self.status = format!("Arc start set. Click the arc end point.{}", snap_note);
+                        self.status =
+                            format!("Arc start set. Click the arc end point.{}", snap_note);
                         return;
                     }
                 } else {
                     self.sketch_pending_viewport_point_m = Some(coordinates_m);
-                    self.status = format!("Arc center set. Click the arc start point.{}", snap_note);
+                    self.status =
+                        format!("Arc center set. Click the arc start point.{}", snap_note);
                     return;
                 }
             }
@@ -2311,7 +2318,10 @@ impl MechaLabApp {
                 Ok(receipt) => {
                     self.sketch_selected_entity_id = Some(entity_id);
                     self.pending_sketch_solve_preview = None;
-                    self.status = format!("{}{} (revision {}).", receipt.command, snap_note, receipt.revision);
+                    self.status = format!(
+                        "{}{} (revision {}).",
+                        receipt.command, snap_note, receipt.revision
+                    );
                 }
                 Err(error) => {
                     self.status = format!("Could not create viewport sketch geometry: {error}");
