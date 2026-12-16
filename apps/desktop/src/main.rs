@@ -4098,6 +4098,13 @@ impl MechaLabApp {
             self.viewport_camera.active_workplane = sketch.reference_frame_id;
         }
         self.viewport_scratch.sketch_radial_menu_enabled = self.show_sketch_workbench;
+        self.viewport_scratch.sketch_active_tool = Some(match self.sketch_viewport_tool {
+            SketchViewportTool::Select => viewport::SketchRadialAction::Select,
+            SketchViewportTool::Point => viewport::SketchRadialAction::Point,
+            SketchViewportTool::Line => viewport::SketchRadialAction::Line,
+            SketchViewportTool::Circle => viewport::SketchRadialAction::Circle,
+            SketchViewportTool::Arc => viewport::SketchRadialAction::Arc,
+        });
         self.viewport_scratch.sketch_construction_enabled = self.sketch_construction;
         if !self.show_sketch_workbench || self.sketch_viewport_tool != SketchViewportTool::Select {
             self.viewport_scratch.sketch_drag_preview = None;
