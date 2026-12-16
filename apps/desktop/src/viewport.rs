@@ -1728,7 +1728,8 @@ fn draw_internal(
 
     if scratch.sketch_radial_menu_enabled && response.hovered() {
         if ui.input(|input| input.key_pressed(egui::Key::Q)) {
-            scratch.sketch_radial_menu = response.hover_pos().map(|anchor| SketchRadialMenu { anchor });
+            scratch.sketch_radial_menu =
+                response.hover_pos().map(|anchor| SketchRadialMenu { anchor });
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             scratch.sketch_radial_menu = None;
@@ -2030,13 +2031,10 @@ fn draw_internal(
             ui.ctx().request_repaint();
         }
     }
-    if scratch.sketch_radial_menu_enabled && response.hovered() {
-        if ui.input(|input| input.key_pressed(egui::Key::Q)) {
-            scratch.sketch_radial_menu = response.hover_pos().map(|anchor| SketchRadialMenu { anchor });
-        }
-        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-            scratch.sketch_radial_menu = None;
-        }
+    if scratch.sketch_radial_menu.is_some()
+        && ui.input(|input| input.key_pressed(egui::Key::Escape))
+    {
+        scratch.sketch_radial_menu = None;
     }
     if camera.sketch_editing && response.drag_stopped_by(PointerButton::Primary) {
         let end = response.interact_pointer_pos().and_then(|pointer| {
