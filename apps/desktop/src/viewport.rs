@@ -2831,10 +2831,7 @@ struct GeometrySnapQuery<'a> {
     max_distance_pixels: f64,
 }
 
-fn query_mesh_geometry_snap(
-    query: GeometrySnapQuery<'_>,
-    snap_query: &mut SnapQueryAccumulator,
-) {
+fn query_mesh_geometry_snap(query: GeometrySnapQuery<'_>, snap_query: &mut SnapQueryAccumulator) {
     let GeometrySnapQuery {
         mesh,
         world_transform,
