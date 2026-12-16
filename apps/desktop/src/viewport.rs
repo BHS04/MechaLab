@@ -932,6 +932,24 @@ struct ProjectedTriangle {
     color: Color32,
 }
 
+/// Geometry preview requested by the sketch workbench. It contains only the
+/// committed anchor points; the moving endpoint is evaluated per viewport frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SketchPreviewKind {
+    Point,
+    Line,
+    Circle,
+    Arc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SketchPlacementPreview {
+    pub kind: SketchPreviewKind,
+    pub anchor_m: Option<[f64; 2]>,
+    pub arc_start_m: Option<[f64; 2]>,
+    pub construction: bool,
+}
+
 /// Retained CPU-side viewport working memory. Keep one per desktop viewport so
 /// large projected-triangle and hierarchy-cache allocations are reused across frames.
 #[derive(Default)]
@@ -945,6 +963,8 @@ pub struct ViewportScratch {
     pub pointer_workplane_click: Option<[f64; 2]>,
     /// Geometry feature selected under the pointer, converted to active-workplane coordinates.
     pub pointer_geometry_snap_click: Option<WorkplaneSnapClick>,
+    /// Persistent request from the sketch workbench; cleared by the caller when inactive.
+    pub sketch_preview: Option<SketchPlacementPreview>,
     visible_asset_ids: Vec<Uuid>,
     world_transform_cache: ComponentWorldTransformCache,
     transform_path: Vec<Uuid>,
