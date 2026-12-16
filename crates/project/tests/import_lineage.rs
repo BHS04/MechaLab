@@ -267,7 +267,7 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
 }
 
 #[test]
-fn schema_v4_lineages_migrate_to_v8_with_empty_source_units_appearance_and_analytic_features() {
+fn schema_v4_lineages_migrate_to_v9_with_empty_source_units_appearance_analytic_features_and_sketches() {
     let mut project = project_with_geometry_lineage();
     project.import_lineages[0].source_file_length_units = Vec::new();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
@@ -303,9 +303,9 @@ fn schema_v4_lineages_migrate_to_v8_with_empty_source_units_appearance_and_analy
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode v4 fixture"),
     )
-    .expect("schema v4 should migrate through v5-v7 to v8");
+    .expect("schema v4 should migrate through v5-v9");
 
-    assert_eq!(migrated.schema_version, 8);
+    assert_eq!(migrated.schema_version, 9);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(
@@ -327,7 +327,7 @@ fn schema_v4_lineages_migrate_to_v8_with_empty_source_units_appearance_and_analy
 }
 
 #[test]
-fn schema_v5_components_migrate_through_v6_and_v7_to_v8_without_changing_identity() {
+fn schema_v5_components_migrate_through_v6_to_v9_without_changing_identity() {
     let project = project_with_geometry_lineage();
     let mut value = serde_json::to_value(&project).expect("serialize current schema v8 project");
     value["schema_version"] = serde_json::Value::from(5);
@@ -353,7 +353,7 @@ fn schema_v5_components_migrate_through_v6_and_v7_to_v8_without_changing_identit
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode schema v5 fixture"),
     )
-    .expect("schema v5 should migrate through v6 and v7 to v8");
+    .expect("schema v5 should migrate through v6-v9");
 
     assert_eq!(migrated.schema_version, 8);
     assert_eq!(migrated.project_id, project.project_id);
