@@ -207,7 +207,6 @@ struct RawResidual {
     unit: SketchResidualUnit,
 }
 
-
 /// A non-mutating sketch drag proposal with solver diagnostics.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SketchTranslationPreview {
