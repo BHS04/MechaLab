@@ -7,7 +7,8 @@ use std::{
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Stroke, Vec2};
 use mecha_application::{WorkplaneFrame, snap_workplane_coordinates};
 use mecha_domain::{
-    AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Transform,
+    AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Sketch,
+    SketchGeometry, Transform,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -973,6 +974,10 @@ pub struct ViewportScratch {
     active_workplane_drag_start: Option<[f64; 2]>,
     /// Persistent request from the sketch workbench; cleared by the caller when inactive.
     pub sketch_preview: Option<SketchPlacementPreview>,
+    /// Sketch whose native entities should be drawn in the viewport.
+    pub selected_sketch: Option<Uuid>,
+    /// Entity highlighted as selected in the active sketch.
+    pub selected_sketch_entity: Option<Uuid>,
     visible_asset_ids: Vec<Uuid>,
     world_transform_cache: ComponentWorldTransformCache,
     transform_path: Vec<Uuid>,
@@ -1092,6 +1097,93 @@ pub struct WorkplaneSnapClick {
     pub feature_label: &'static str,
     /// Screen-space distance from the cursor to the selected feature.
     pub distance_pixels: f64,
+}
+
+fn draw_sketch_entities(
+    painter: &egui::Painter,
+    sketch: &Sketch,
+    selected_entity: Option<Uuid>,
+    workplane: WorkplaneFrame,
+    basis: CameraBasis,
+    center: [f64; 2],
+    scale: f32,
+    screen_center: egui::Pos2,
+) {
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let screen_point = |coordinates: [f64; 2]| {
+        let camera = project_camera_point(workplane.point(coordinates[0], coordinates[1]), basis);
+        egui::pos2(
+            screen_center.x + (camera[0] - center[0]) as f32 * scale,
+            screen_center.y - (camera[1] - center[1]) as f32 * scale,
+        )
+    };
+
+    for entity in &sketch.entities {
+        let selected = selected_entity == Some(entity.id);
+        let color = if selected {
+            Color32::from_rgb(255, 220, 90)
+        } else if entity.construction {
+            Color32::from_rgb(220, 155, 85)
+        } else {
+            Color32::from_rgb(100, 205, 225)
+        };
+        let stroke = Stroke::new(if selected { 2.8 } else { 1.7 }, color);
+        match &entity.geometry {
+            SketchGeometry::Point { position_m } => {
+                let point = screen_point(*position_m);
+                painter.circle_filled(point, if selected { 4.5 } else { 3.2 }, color);
+                painter.line_segment(
+                    [point + Vec2::new(-6.0, 0.0), point + Vec2::new(6.0, 0.0)],
+                    stroke,
+                );
+                painter.line_segment(
+                    [point + Vec2::new(0.0, -6.0), point + Vec2::new(0.0, 6.0)],
+                    stroke,
+                );
+            }
+            SketchGeometry::LineSegment { start_m, end_m } => {
+                painter.line_segment([screen_point(*start_m), screen_point(*end_m)], stroke);
+            }
+            SketchGeometry::Circle { center_m, radius_m } => {
+                let mut previous = screen_point([center_m[0] + radius_m, center_m[1]]);
+                for step in 1..=64 {
+                    let angle = std::f64::consts::TAU * step as f64 / 64.0;
+                    let next = screen_point([
+                        center_m[0] + radius_m * angle.cos(),
+                        center_m[1] + radius_m * angle.sin(),
+                    ]);
+                    painter.line_segment([previous, next], stroke);
+                    previous = next;
+                }
+            }
+            SketchGeometry::Arc {
+                center_m,
+                radius_m,
+                start_angle_rad,
+                sweep_angle_rad,
+            } => {
+                let steps = ((sweep_angle_rad.abs() / std::f64::consts::TAU) * 64.0)
+                    .ceil()
+                    .max(8.0) as usize;
+                let point_at = |step: usize| {
+                    let angle = start_angle_rad
+                        + sweep_angle_rad * step as f64 / steps as f64;
+                    screen_point([
+                        center_m[0] + radius_m * angle.cos(),
+                        center_m[1] + radius_m * angle.sin(),
+                    ])
+                };
+                let mut previous = point_at(0);
+                for step in 1..=steps {
+                    let next = point_at(step);
+                    painter.line_segment([previous, next], stroke);
+                    previous = next;
+                }
+            }
+        }
+    }
 }
 
 fn draw_sketch_placement_preview(
@@ -2034,6 +2126,21 @@ fn draw_internal(
                     candidate.distance_pixels
                 ));
             }
+        }
+        if camera.sketch_editing
+            && let Some(sketch_id) = scratch.selected_sketch
+            && let Some(sketch) = project.sketches.iter().find(|sketch| sketch.id == sketch_id)
+        {
+            draw_sketch_entities(
+                &painter,
+                sketch,
+                scratch.selected_sketch_entity,
+                workplane,
+                basis,
+                center,
+                scale,
+                screen_center,
+            );
         }
         if let (Some(preview), Some(cursor_m)) = (scratch.sketch_preview, preview_coordinates) {
             draw_sketch_placement_preview(
