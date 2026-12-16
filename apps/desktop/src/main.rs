@@ -2586,6 +2586,17 @@ impl MechaLabApp {
                         self.sketch_pending_viewport_point_m = None;
                         self.sketch_pending_arc_start_m = None;
                     }
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.viewport_camera.snap_enabled, "Grid snap");
+                        ui.label("Step");
+                        ui.add(
+                            egui::DragValue::new(&mut self.viewport_camera.snap_interval_mm)
+                                .range(0.01..=10_000.0)
+                                .speed(0.5)
+                                .suffix(" mm"),
+                        );
+                    });
+                    ui.weak("Grid snap applies to new geometry and entity drag deltas. Press Q to toggle it from the viewport radial menu.");
                     ui.checkbox(&mut self.sketch_construction, "Construction geometry");
                     ui.collapsing("Point", |ui| {
                         ui.horizontal(|ui| {
