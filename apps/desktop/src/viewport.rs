@@ -9,6 +9,8 @@ use mecha_application::{
     SketchQueryTolerance, SketchResidualUnit, WorkplaneFrame, evaluate_sketch_constraint,
     resolve_sketch_point_reference, snap_workplane_coordinates,
 };
+#[cfg(test)]
+use mecha_domain::SketchEntity;
 use mecha_domain::{
     AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Sketch,
     SketchConstraint, SketchConstraintKind, SketchGeometry, SketchPointReference, Transform,
