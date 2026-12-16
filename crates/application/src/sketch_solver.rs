@@ -728,6 +728,72 @@ fn evaluate_system(
     Ok(residuals)
 }
 
+/// Evaluate only the constraints belonging to one dependency component.
+/// The candidate still uses the complete source sketch so reference resolution
+/// and entity metadata retain exactly the same semantics as the dense path.
+fn evaluate_component_system(
+    source: &Sketch,
+    parameters: &[f64],
+    blocks: &[ParameterBlock],
+    layout: &ComponentParameterLayout,
+) -> Result<Vec<RawResidual>, SketchSolveError> {
+    let candidate = apply_parameters(source, parameters, blocks)?;
+    let mut residuals = Vec::new();
+    for &constraint_index in &layout.constraint_indices {
+        let constraint = candidate
+            .constraints
+            .get(constraint_index)
+            .ok_or(SketchSolveError::UnstableEquationCount)?;
+        let values = constraint_residuals(&candidate, constraint)?;
+        for (component_index, (value, unit)) in values.into_iter().enumerate() {
+            if !value.is_finite() {
+                return Err(SketchSolveError::NonFiniteParameters);
+            }
+            residuals.push(RawResidual {
+                constraint_id: constraint.id,
+                component_index,
+                value,
+                unit,
+            });
+        }
+    }
+    Ok(residuals)
+}
+
+/// Assemble a component-local finite-difference Jacobian. Only the component's
+/// parameter columns are perturbed and only its residual rows are evaluated.
+/// The base vector is already scaled using the same policy as the dense solver.
+fn numerical_component_jacobian(
+    source: &Sketch,
+    parameters: &[f64],
+    blocks: &[ParameterBlock],
+    layout: &ComponentParameterLayout,
+    base: &[f64],
+    settings: SketchSolveSettings,
+) -> Result<Vec<Vec<f64>>, SketchSolveError> {
+    let mut jacobian = vec![vec![0.0; layout.parameter_indices.len()]; base.len()];
+    for (local_column, &parameter_index) in layout.parameter_indices.iter().enumerate() {
+        let step = settings.finite_difference_step
+            * parameters[parameter_index].abs().max(1.0e-4);
+        let mut plus = parameters.to_vec();
+        let mut minus = parameters.to_vec();
+        plus[parameter_index] += step;
+        minus[parameter_index] -= step;
+        let plus_raw = evaluate_component_system(source, &plus, blocks, layout)?;
+        let minus_raw = evaluate_component_system(source, &minus, blocks, layout)?;
+        if plus_raw.len() != base.len() || minus_raw.len() != base.len() {
+            return Err(SketchSolveError::UnstableEquationCount);
+        }
+        let plus_values = scale_residuals(&plus_raw, settings);
+        let minus_values = scale_residuals(&minus_raw, settings);
+        for row in 0..base.len() {
+            jacobian[row][local_column] =
+                (plus_values[row] - minus_values[row]) / (2.0 * step);
+        }
+    }
+    Ok(jacobian)
+}
+
 fn constraint_residuals(
     sketch: &Sketch,
     constraint: &SketchConstraint,
@@ -1584,6 +1650,59 @@ mod tests {
         assert_eq!(layouts[1].parameter_indices, vec![2, 3, 4, 5, 6]);
         assert!(layouts[1].constraint_indices.is_empty());
         assert_eq!(sketch.constraints[0].id, constraint_id);
+    }
+
+    #[test]
+    fn component_local_residuals_and_jacobian_match_dense_rows_and_columns() {
+        let mut sketch = Sketch::new("Component-local evaluation", None);
+        let first = line([0.0, 0.0], [1.0, 0.2]);
+        let second = line([2.0, 0.0], [3.0, 0.0]);
+        let isolated = SketchEntity::new(SketchGeometry::Circle {
+            center_m: [5.0, 1.0],
+            radius_m: 0.5,
+        });
+        let first_id = first.id;
+        let second_id = second.id;
+        sketch.entities.extend([first, isolated, second]);
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Horizontal { entity_id: first_id },
+        ));
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Vertical { entity_id: second_id },
+        ));
+
+        let settings = SketchSolveSettings::default();
+        let (parameters, blocks) = encode_parameters(&sketch);
+        let layouts = build_component_parameter_layout(&sketch, &blocks)
+            .expect("component layouts");
+        assert_eq!(layouts.len(), 3);
+
+        let dense_raw = evaluate_system(&sketch, &parameters, &blocks, settings)
+            .expect("dense residuals");
+        for layout in &layouts {
+            let local_raw = evaluate_component_system(&sketch, &parameters, &blocks, layout)
+                .expect("local residuals");
+            let expected = layout.constraint_indices.iter()
+                .flat_map(|&index| dense_raw.iter().filter(move |residual|
+                    residual.constraint_id == sketch.constraints[index].id))
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(local_raw.len(), expected.len());
+            for (actual, expected) in local_raw.iter().zip(expected) {
+                assert_eq!(actual.constraint_id, expected.constraint_id);
+                assert_eq!(actual.component_index, expected.component_index);
+                assert_eq!(actual.value, expected.value);
+                assert_eq!(actual.unit, expected.unit);
+            }
+            let base = scale_residuals(&local_raw, settings);
+            let jacobian = numerical_component_jacobian(
+                &sketch, &parameters, &blocks, layout, &base, settings,
+            ).expect("component Jacobian");
+            assert_eq!(jacobian.len(), base.len());
+            assert!(jacobian.iter().all(|row| row.len() == layout.parameter_indices.len()));
+        }
+        assert!(layouts[2].constraint_indices.is_empty());
+        assert!(layouts[2].parameter_indices.len() == 3);
     }
 
     #[test]
