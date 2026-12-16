@@ -741,7 +741,7 @@ fn normalized_direction(sketch: &Sketch, id: Uuid) -> Result<[f64; 2], SketchQue
     let delta = [end[0] - start[0], end[1] - start[1]];
     let length = delta[0].hypot(delta[1]);
     if !length.is_finite() || length <= 1.0e-12 {
-        return Err(SketchQueryError::InvalidGeometry(id).into());
+        return Err(SketchQueryError::InvalidGeometry(id));
     }
     Ok([delta[0] / length, delta[1] / length])
 }
@@ -852,8 +852,8 @@ fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Option<V
         rhs.swap(pivot_column, pivot_row);
 
         let pivot = matrix[pivot_column][pivot_column];
-        for column in pivot_column..size {
-            matrix[pivot_column][column] /= pivot;
+        for value in matrix[pivot_column].iter_mut().skip(pivot_column) {
+            *value /= pivot;
         }
         rhs[pivot_column] /= pivot;
 
