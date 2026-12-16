@@ -2250,13 +2250,14 @@ impl MechaLabApp {
                             (coordinates_m[0] - center_m[0]).hypot(coordinates_m[1] - center_m[1]);
                         if radius_m <= 1.0e-12 || end_radius_m <= 1.0e-12 {
                             self.sketch_pending_viewport_point_m = None;
-                            self.status = "Arc start and end must be away from the center.".to_owned();
+                            self.status =
+                                "Arc start and end must be away from the center.".to_owned();
                             return;
                         }
-                        let start_angle_rad = (start_m[1] - center_m[1])
-                            .atan2(start_m[0] - center_m[0]);
-                        let end_angle_rad = (coordinates_m[1] - center_m[1])
-                            .atan2(coordinates_m[0] - center_m[0]);
+                        let start_angle_rad =
+                            (start_m[1] - center_m[1]).atan2(start_m[0] - center_m[0]);
+                        let end_angle_rad =
+                            (coordinates_m[1] - center_m[1]).atan2(coordinates_m[0] - center_m[0]);
                         let sweep_angle_rad =
                             (end_angle_rad - start_angle_rad).rem_euclid(std::f64::consts::TAU);
                         if sweep_angle_rad <= 1.0e-12 {
