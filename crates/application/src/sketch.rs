@@ -942,9 +942,8 @@ mod tests {
 
     #[test]
     fn sketch_drag_translation_delta_supports_free_and_physical_grid_motion() {
-        let free_delta =
-            sketch_drag_translation_delta([0.013, -0.024], [0.027, -0.040], None)
-                .expect("finite free-form drag");
+        let free_delta = sketch_drag_translation_delta([0.013, -0.024], [0.027, -0.040], None)
+            .expect("finite free-form drag");
         assert!((free_delta[0] - 0.014).abs() < 1.0e-12);
         assert!((free_delta[1] + 0.016).abs() < 1.0e-12);
         let snapped = sketch_drag_translation_delta([0.013, -0.024], [0.027, -0.040], Some(0.01))
