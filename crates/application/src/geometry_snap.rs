@@ -731,8 +731,8 @@ mod tests {
 
         let candidate = query.finish().unwrap();
         assert_eq!(candidate.kind, SnapFeatureKind::Intersection);
-        assert!((candidate.point[0].abs() < 1.0e-12);
-        assert!((candidate.point[1].abs() < 1.0e-12);
+        assert!(candidate.point[0].abs() < 1.0e-12);
+        assert!(candidate.point[1].abs() < 1.0e-12);
         assert!((candidate.point[2] - 4.0).abs() < 1.0e-12);
     }
 
