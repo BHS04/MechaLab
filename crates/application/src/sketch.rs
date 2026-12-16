@@ -5,11 +5,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::workplane::snap_workplane_coordinates;
 use mecha_domain::{
     Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry,
     SketchPointAnchor, SketchPointReference,
 };
-use crate::workplane::snap_workplane_coordinates;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -947,9 +947,8 @@ mod tests {
                 .expect("finite free-form drag");
         assert!((free_delta[0] - 0.014).abs() < 1.0e-12);
         assert!((free_delta[1] + 0.016).abs() < 1.0e-12);
-        let snapped =
-            sketch_drag_translation_delta([0.013, -0.024], [0.027, -0.040], Some(0.01))
-                .expect("valid physical snap interval");
+        let snapped = sketch_drag_translation_delta([0.013, -0.024], [0.027, -0.040], Some(0.01))
+            .expect("valid physical snap interval");
         assert!((snapped[0] - 0.01).abs() < 1.0e-12);
         assert!((snapped[1] + 0.02).abs() < 1.0e-12);
         assert_eq!(
