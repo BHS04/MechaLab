@@ -1178,7 +1178,14 @@ fn draw_sketch_entities(
                 Color32::from_rgb(100, 205, 225)
             }
         });
-        let stroke = Stroke::new(if selected || override_color.is_some() { 2.8 } else { 1.7 }, color);
+        let stroke = Stroke::new(
+            if selected || override_color.is_some() {
+                2.8
+            } else {
+                1.7
+            },
+            color,
+        );
         match &entity.geometry {
             SketchGeometry::Point { position_m } => {
                 let point = screen_point(*position_m);
@@ -1594,6 +1601,10 @@ fn draw_internal(
 ) {
     // Preserve capacity across frames, but never retain stale frame data.
     scratch.clear_for_frame();
+    if !scratch.sketch_radial_menu_enabled {
+        scratch.sketch_radial_menu = None;
+        scratch.sketch_drag_preview = None;
+    }
 
     let frame_started = camera.show_performance_overlay.then(Instant::now);
 
@@ -1728,8 +1739,9 @@ fn draw_internal(
 
     if scratch.sketch_radial_menu_enabled && response.hovered() {
         if ui.input(|input| input.key_pressed(egui::Key::Q)) {
-            scratch.sketch_radial_menu =
-                response.hover_pos().map(|anchor| SketchRadialMenu { anchor });
+            scratch.sketch_radial_menu = response
+                .hover_pos()
+                .map(|anchor| SketchRadialMenu { anchor });
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             scratch.sketch_radial_menu = None;
@@ -2908,8 +2920,7 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
     );
 
     for (index, (action, label)) in MENU_ACTIONS.into_iter().enumerate() {
-        let angle = index as f32 * std::f32::consts::TAU / 6.0
-            - std::f32::consts::FRAC_PI_2;
+        let angle = index as f32 * std::f32::consts::TAU / 6.0 - std::f32::consts::FRAC_PI_2;
         let position = menu.anchor + Vec2::new(angle.cos(), angle.sin()) * 92.0;
         let item_rect = egui::Rect::from_center_size(position, Vec2::splat(74.0));
         let response = ui.interact(
