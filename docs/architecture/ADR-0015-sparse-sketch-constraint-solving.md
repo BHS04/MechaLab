@@ -24,6 +24,18 @@ Evolve the solver in incremental, measurable stages:
 5. **Resource budgets:** enforce global and per-component limits before allocating matrices. Bound intermediate allocations and return the existing typed resource-limit error when a configured budget is exceeded.
 6. **Sparse backend only after evidence:** benchmark the partitioned dense implementation first. Introduce a sparse matrix dependency only if measured representative workloads justify its maintenance and memory cost. Keep the public solver API independent of the numerical backend.
 
+## Global rank-threshold parity
+
+The dense reference solver derives one absolute pivot threshold from the maximum
+absolute entry in the complete scaled Jacobian. A component-local implementation
+must compute that global maximum before aggregating component ranks, then apply
+the same absolute threshold to every component. Deriving a separate relative
+threshold per component is not equivalent when disconnected components have
+different numerical scales; it can change reported rank, remaining degrees of
+freedom, and redundant-equation counts. A private threshold-based rank primitive
+and a regression test now capture this requirement. Component-local solving
+must preserve this behavior or prove equivalent diagnostic parity.
+
 ## Numerical and behavioral invariants
 
 - SI units and the existing residual scaling/tolerance policy remain authoritative.
