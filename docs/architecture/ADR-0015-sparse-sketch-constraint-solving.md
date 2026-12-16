@@ -1,6 +1,6 @@
 # ADR-0015 — Sparse and partitioned sketch constraint solving
 
-**Status:** Proposed; implementation and numerical validation required.
+**Status:** In progress; deterministic dependency partitioning implemented, component-local numerical solving and validation pending.
 
 ## Context
 
@@ -11,6 +11,11 @@ The solver is a CPU-first engineering service. It must remain deterministic, bou
 ## Decision
 
 Evolve the solver in incremental, measurable stages:
+
+### Progress
+
+- **Stage 1 — dependency graph: implemented.** `mecha-application::partition_sketch_constraints` builds deterministic connected components for every current `SketchConstraintKind`. It preserves source ordering, includes unconstrained singleton entities, and rejects duplicate entity IDs or missing references. Unit tests cover disconnected groups, mixed single-/pair-entity constraints, and missing references.
+- **Not yet implemented:** component-local residual/Jacobian assembly, local solving, aggregated rank/diagnostics, and performance benchmarks. The existing dense solver remains the only numerical path.
 
 1. **Dependency graph:** derive entity-to-constraint connectivity from each supported constraint kind. Isolated entities and disconnected constraint groups must remain separate. Unknown or future constraint kinds must fail closed into a conservative connected group rather than be incorrectly split.
 2. **Component partitioning:** solve independent connected components independently, using stable entity/constraint ordering. Preserve stable IDs and original sketch ordering when assembling the candidate.
