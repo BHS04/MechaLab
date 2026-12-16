@@ -4,7 +4,9 @@
 //! project document or commits a command. Callers must preview and explicitly
 //! apply the proposal through the revision-checked document session.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+use crate::sketch_dependency::{SketchDependencyError, partition_sketch_constraints};
 
 use crate::sketch::{
     SketchConstraintResidual, SketchQueryError, SketchQueryTolerance, SketchResidualUnit,
@@ -106,6 +108,8 @@ pub enum SketchSolveError {
     NonFiniteParameters,
     #[error("sketch constraint evaluation failed: {0}")]
     Query(#[from] SketchQueryError),
+    #[error("sketch dependency graph is invalid: {0}")]
+    Dependency(#[from] SketchDependencyError),
     #[error("sketch constraint system changed its equation count during evaluation")]
     UnstableEquationCount,
     #[error("selected entity is missing or belongs to a Fixed constraint group")]
@@ -200,6 +204,66 @@ struct ParameterBlock {
     entity_id: Uuid,
     start: usize,
     length: usize,
+}
+
+/// Stable mapping from one dependency component into the source sketch's
+/// flat parameter vector and constraint array.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ComponentParameterLayout {
+    entity_ids: Vec<Uuid>,
+    parameter_indices: Vec<usize>,
+    constraint_indices: Vec<usize>,
+}
+
+/// Build component-local index lists without copying or reordering geometry.
+///
+/// Entity and constraint indices follow the original sketch order. Parameter
+/// indices are expanded from the existing geometry blocks, so mixed geometry
+/// types and interleaved components are handled without assuming contiguity.
+fn build_component_parameter_layout(
+    sketch: &Sketch,
+    blocks: &[ParameterBlock],
+) -> Result<Vec<ComponentParameterLayout>, SketchSolveError> {
+    let components = partition_sketch_constraints(sketch)?;
+    let blocks_by_entity = blocks
+        .iter()
+        .map(|block| (block.entity_id, block))
+        .collect::<HashMap<_, _>>();
+    let constraint_indices = sketch
+        .constraints
+        .iter()
+        .enumerate()
+        .map(|(index, constraint)| (constraint.id, index))
+        .collect::<HashMap<_, _>>();
+
+    components
+        .into_iter()
+        .map(|component| {
+            let mut parameter_indices = Vec::new();
+            for entity_id in &component.entity_ids {
+                let block = blocks_by_entity
+                    .get(entity_id)
+                    .ok_or(SketchSolveError::UnstableEquationCount)?;
+                parameter_indices.extend(block.start..block.start + block.length);
+            }
+            let constraint_indices = component
+                .constraint_ids
+                .iter()
+                .map(|constraint_id| {
+                    constraint_indices
+                        .get(constraint_id)
+                        .copied()
+                        .ok_or(SketchSolveError::UnstableEquationCount)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+
+            Ok(ComponentParameterLayout {
+                entity_ids: component.entity_ids,
+                parameter_indices,
+                constraint_indices,
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -1473,6 +1537,70 @@ mod tests {
                 + numerical_rank_with_threshold(&small_component, global_threshold),
             1
         );
+    }
+
+    #[test]
+    fn component_parameter_layout_preserves_source_indices_and_free_entities() {
+        let mut sketch = Sketch::new("Interleaved components", None);
+        let first = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.0, 0.0],
+        });
+        let isolated = SketchEntity::new(SketchGeometry::Arc {
+            center_m: [0.0, 0.0],
+            radius_m: 0.5,
+            start_angle_rad: 0.0,
+            sweep_angle_rad: 1.0,
+        });
+        let second = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0.0, 0.0],
+            end_m: [1.0, 0.0],
+        });
+        let first_id = first.id;
+        let second_id = second.id;
+        let isolated_id = isolated.id;
+        sketch.entities.extend([first, isolated, second]);
+        let constraint = SketchConstraint::new(SketchConstraintKind::Coincident {
+            first: SketchPointReference {
+                entity_id: first_id,
+                anchor: SketchPointAnchor::Point,
+            },
+            second: SketchPointReference {
+                entity_id: second_id,
+                anchor: SketchPointAnchor::Start,
+            },
+        });
+        let constraint_id = constraint.id;
+        sketch.constraints.push(constraint);
+
+        let (_, blocks) = encode_parameters(&sketch);
+        let layouts = build_component_parameter_layout(&sketch, &blocks)
+            .expect("valid component parameter mapping");
+
+        assert_eq!(layouts.len(), 2);
+        assert_eq!(layouts[0].entity_ids, vec![first_id, second_id]);
+        assert_eq!(layouts[0].parameter_indices, vec![0, 1, 7, 8, 9, 10]);
+        assert_eq!(layouts[0].constraint_indices, vec![0]);
+        assert_eq!(layouts[1].entity_ids, vec![isolated_id]);
+        assert_eq!(layouts[1].parameter_indices, vec![2, 3, 4, 5, 6]);
+        assert!(layouts[1].constraint_indices.is_empty());
+        assert_eq!(sketch.constraints[0].id, constraint_id);
+    }
+
+    #[test]
+    fn component_parameter_layout_rejects_duplicate_entity_ids() {
+        let mut sketch = Sketch::new("Duplicate entity", None);
+        let entity = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.0, 0.0],
+        });
+        sketch.entities.extend([entity.clone(), entity]);
+        let (_, blocks) = encode_parameters(&sketch);
+
+        assert!(matches!(
+            build_component_parameter_layout(&sketch, &blocks),
+            Err(SketchSolveError::Dependency(
+                SketchDependencyError::DuplicateEntity(_)
+            ))
+        ));
     }
 
     #[test]
