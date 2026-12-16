@@ -96,13 +96,14 @@ Required release gates include:
 ### Application-level geometry snapping service
 
 - Promoted the renderer-independent snapping query from the desktop executable into `crates/application/src/geometry_snap.rs` and exported it through `mecha_application`.
-- The application crate now owns `SnapTriangle`, `SnapCandidate`, `SnapFeatureKind`, `SnapFeatureMask`, `SnapQuerySettings`, and `query_geometry_snap`; desktop re-exports are compatibility-only.
+- The application crate now owns `SnapTriangle`, `SnapCandidate`, `SnapFeatureKind`, `SnapFeatureMask`, `SnapQuerySettings`, `SnapQueryAccumulator`, and `query_geometry_snap`; desktop re-exports are compatibility-only.
+- `SnapQueryAccumulator` accepts world-space triangles incrementally, exposes a reusable reset/finalize lifecycle, and retains its capped edge buffer. `query_geometry_snap` remains the convenience API for callers that already have a triangle slice.
 - This makes the same deterministic query available to future sketch, placement, measurement, viewport, and external adapter code without depending on egui or a GPU renderer.
 - Candidate classes include vertices, closest points on edges, edge-edge intersections, edge midpoints, and triangle centers. Feature masks, screen-space tolerance, world-to-screen scale, and a bounded 512-edge intersection budget are configurable.
 - The desktop viewport exposes independent toggles for each candidate class, plus Enable all/Disable all presets. Turning off intersections also avoids collecting and pairing edge candidates, reducing CPU work. The viewport also exposes a configurable cursor tolerance in pixels (1–50 px), independent of physical workplane-grid spacing.
 - An all-disabled feature mask is treated as an empty query: the application service exits before ray validation/allocation, and the desktop viewport skips snap target indexing and BVH traversal entirely.
 - The query rejects invalid numeric input and candidates behind the forward ray origin, and uses deterministic distance/feature/component tie-breaking.
-- The optimized desktop viewport still performs BVH-based per-component broadphase and cross-component edge pairing, but now shares the application candidate type, feature taxonomy, human-readable labels, and deterministic ranking policy. This keeps the hot path spatially bounded without duplicating snap semantics.
+- The desktop viewport performs BVH-based per-component broadphase and streams only nearby world-space triangles into the shared application accumulator. Feature filtering, candidate scoring, deterministic tie-breaking, and cross-component edge pairing now have one implementation. The viewport retains the accumulator between frames to reuse its bounded edge allocation; CPU and GPU renderers share this same snap path.
 - Viewport snap ray distance now rejects points behind the camera ray and limits edge candidates to the forward part of segments crossing the ray-origin plane, matching the application query semantics.
 - The native sketch viewport now consumes the selected geometry candidate on click for points, line endpoints, circle centers/radii, and arc center/start/end placement. A candidate is converted to local workplane coordinates only when it lies within one screen pixel of the active sketch plane; otherwise placement falls back to physical grid snapping or the raw workplane intersection.
 
