@@ -935,6 +935,8 @@ pub struct ViewportScratch {
     snap_edges: Vec<SnapEdge>,
     /// One-frame primary-click position projected onto the active workplane.
     pub pointer_workplane_click: Option<[f64; 2]>,
+    /// Geometry feature selected under the pointer, converted to active-workplane coordinates.
+    pub pointer_geometry_snap_click: Option<WorkplaneSnapClick>,
     visible_asset_ids: Vec<Uuid>,
     world_transform_cache: ComponentWorldTransformCache,
     transform_path: Vec<Uuid>,
@@ -1025,6 +1027,7 @@ impl ViewportScratch {
         self.snap_targets.clear();
         self.snap_edges.clear();
         self.pointer_workplane_click = None;
+        self.pointer_geometry_snap_click = None;
         self.visible_asset_ids.clear();
         self.world_transform_cache.clear();
         self.transform_path.clear();
@@ -1042,6 +1045,51 @@ impl ViewportScratch {
             mesh.indices.clear();
         }
     }
+}
+
+/// A geometry snap that can be consumed by a planar placement tool.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorkplaneSnapClick {
+    /// Candidate projected into the active workplane's local coordinates.
+    pub coordinates_m: [f64; 2],
+    /// Human-readable feature class shown by the viewport.
+    pub feature_label: &'static str,
+    /// Screen-space distance from the cursor to the selected feature.
+    pub distance_pixels: f64,
+}
+
+/// Convert a 3D geometry candidate into a planar placement snap.
+///
+/// Sketch placement accepts only candidates within one screen pixel of the
+/// active workplane. This prevents silently flattening arbitrary 3D geometry
+/// onto a 2D sketch while still tolerating normal floating-point noise.
+fn workplane_snap_click(
+    workplane: WorkplaneFrame,
+    candidate: SnapCandidate,
+    pixels_per_world_unit: f64,
+) -> Option<WorkplaneSnapClick> {
+    if !pixels_per_world_unit.is_finite()
+        || pixels_per_world_unit <= 0.0
+        || !candidate.distance_pixels.is_finite()
+        || candidate.distance_pixels < 0.0
+        || candidate.point.iter().any(|value| !value.is_finite())
+    {
+        return None;
+    }
+
+    let offset = sub(candidate.point, workplane.origin);
+    let distance_to_plane = dot(offset, workplane.n).abs();
+    if !distance_to_plane.is_finite()
+        || distance_to_plane * pixels_per_world_unit > 1.0
+    {
+        return None;
+    }
+
+    Some(WorkplaneSnapClick {
+        coordinates_m: workplane.coordinates_of(candidate.point)?,
+        feature_label: candidate.kind.label(),
+        distance_pixels: candidate.distance_pixels,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1764,6 +1812,8 @@ fn draw_internal(
                 }
             }
             if let Some(candidate) = best_candidate {
+                scratch.pointer_geometry_snap_click =
+                    workplane_snap_click(workplane, candidate, f64::from(scale));
                 let camera_point = project_camera_point(candidate.point, basis);
                 let candidate_screen = egui::pos2(
                     screen_center.x + (camera_point[0] - center[0]) as f32 * scale,
