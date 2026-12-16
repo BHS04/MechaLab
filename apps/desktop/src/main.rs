@@ -10,7 +10,7 @@ use mecha_application::{
     apply_mating_frame_correction, apply_reconciliation_preview_with_lineage,
     apply_session_sketch_solve, build_import_detachment_preview, build_reconciliation_preview,
     hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
-    preview_sketch_translation, snap_workplane_coordinates,
+    preview_sketch_translation, preview_sketch_translation_geometry, snap_workplane_coordinates,
     validate_project_mating_frames,
 };
 use mecha_domain::{
@@ -4097,6 +4097,11 @@ impl MechaLabApp {
         {
             self.viewport_camera.active_workplane = sketch.reference_frame_id;
         }
+        self.viewport_scratch.sketch_radial_menu_enabled = self.show_sketch_workbench;
+        self.viewport_scratch.sketch_construction_enabled = self.sketch_construction;
+        if !self.show_sketch_workbench || self.sketch_viewport_tool != SketchViewportTool::Select {
+            self.viewport_scratch.sketch_drag_preview = None;
+        }
         self.viewport_scratch.selected_sketch = if self.show_sketch_workbench {
             self.sketch_selected_id
         } else {
@@ -4147,6 +4152,45 @@ impl MechaLabApp {
             );
         }
 
+        if let Some(action) = self.viewport_scratch.pointer_sketch_radial_action.take() {
+            self.viewport_scratch.pointer_workplane_click = None;
+            match action {
+                viewport::SketchRadialAction::Select => {
+                    self.sketch_viewport_tool = SketchViewportTool::Select;
+                    self.status = "Select tool active. Drag sketch geometry; Q opens the radial menu."
+                        .to_owned();
+                }
+                viewport::SketchRadialAction::Point => {
+                    self.sketch_viewport_tool = SketchViewportTool::Point;
+                    self.status = "Point tool active.".to_owned();
+                }
+                viewport::SketchRadialAction::Line => {
+                    self.sketch_viewport_tool = SketchViewportTool::Line;
+                    self.status = "Line tool active.".to_owned();
+                }
+                viewport::SketchRadialAction::Circle => {
+                    self.sketch_viewport_tool = SketchViewportTool::Circle;
+                    self.status = "Circle tool active.".to_owned();
+                }
+                viewport::SketchRadialAction::Arc => {
+                    self.sketch_viewport_tool = SketchViewportTool::Arc;
+                    self.status = "Arc tool active.".to_owned();
+                }
+                viewport::SketchRadialAction::ToggleConstruction => {
+                    self.sketch_construction = !self.sketch_construction;
+                    self.status = if self.sketch_construction {
+                        "Construction geometry enabled for new entities.".to_owned()
+                    } else {
+                        "Construction geometry disabled for new entities.".to_owned()
+                    };
+                }
+            }
+            self.sketch_pending_viewport_point_m = None;
+            self.sketch_pending_arc_start_m = None;
+            self.pending_sketch_solve_preview = None;
+            self.viewport_scratch.sketch_drag_preview = None;
+        }
+
         if self.show_sketch_workbench
             && let Some(coordinates_m) = self.viewport_scratch.pointer_workplane_click.take()
         {
@@ -4175,6 +4219,52 @@ impl MechaLabApp {
             } else {
                 let geometry_snap = self.viewport_scratch.pointer_geometry_snap_click.take();
                 self.handle_sketch_viewport_click(coordinates_m, geometry_snap);
+            }
+        }
+
+        if self.show_sketch_workbench
+            && self.sketch_viewport_tool == SketchViewportTool::Select
+            && let Some((start_m, end_m)) = self.viewport_scratch.pointer_workplane_drag_update
+        {
+            self.viewport_scratch.sketch_drag_preview = None;
+            let tolerance_m = self.viewport_scratch.workplane_pick_tolerance_m;
+            let delta_m = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
+            let sketch = self
+                .session
+                .document()
+                .sketches
+                .iter()
+                .find(|sketch| Some(sketch.id) == self.sketch_selected_id)
+                .cloned();
+            let selected_id = sketch
+                .as_ref()
+                .and_then(|sketch| hit_test_sketch_entities(sketch, start_m, tolerance_m));
+            self.sketch_selected_entity_id = selected_id;
+            if let (Some(sketch), Some(entity_id)) = (sketch, selected_id) {
+                match preview_sketch_translation_geometry(&sketch, entity_id, delta_m) {
+                    Ok(preview) => {
+                        let constraint_count = preview.residuals.len();
+                        let satisfied_constraint_count = preview
+                            .residuals
+                            .iter()
+                            .filter(|residual| residual.satisfied)
+                            .count();
+                        self.viewport_scratch.sketch_drag_preview =
+                            Some(viewport::SketchDragPreview {
+                                candidate_sketch: preview.candidate_sketch,
+                                moved_entity_ids: preview.moved_entity_ids,
+                                valid: preview.valid,
+                                satisfied_constraint_count,
+                                constraint_count,
+                            });
+                    }
+                    Err(error) => {
+                        self.viewport_scratch.sketch_drag_preview = None;
+                        self.status = format!("Drag preview blocked: {error}");
+                    }
+                }
+            } else {
+                self.viewport_scratch.sketch_drag_preview = None;
             }
         }
 
