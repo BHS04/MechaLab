@@ -12,7 +12,7 @@ use mecha_domain::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::geometry_snap::{SnapCandidate, SnapFeatureKind};
+use crate::geometry_snap::{SnapCandidate, SnapFeatureKind, SnapFeatureMask};
 use crate::viewport_gpu::{
     GpuMeshInstance, GpuMeshKey, GpuMeshUpload, GpuPickRequest, GpuViewportRenderer,
     ViewportDrawData,
@@ -870,8 +870,10 @@ pub struct ViewportCamera {
     pub active_workplane: Option<Uuid>,
     /// Show or hide the active view-only workplane grid.
     pub show_workplane_grid: bool,
-    /// Enable physical-coordinate snapping for future placement/edit tools.
+    /// Enable physical workplane and geometry snapping for placement/edit tools.
     pub snap_enabled: bool,
+    /// Geometry feature classes considered by viewport snap queries.
+    pub snap_features: SnapFeatureMask,
     /// Physical snap interval in millimetres; independent of viewport zoom.
     pub snap_interval_mm: f64,
     /// Enable on-demand viewport timing and BVH traversal diagnostics.
@@ -907,6 +909,7 @@ impl Default for ViewportCamera {
             active_workplane: None,
             show_workplane_grid: true,
             snap_enabled: false,
+            snap_features: SnapFeatureMask::default(),
             snap_interval_mm: 10.0,
             show_performance_overlay: false,
             performance: ViewportPerformanceStats::default(),
@@ -1391,6 +1394,29 @@ fn draw_internal(
             focus_workplane_requested = true;
         }
         ui.checkbox(&mut camera.snap_enabled, "Snap");
+        ui.menu_button("Snap features", |ui| {
+            ui.checkbox(&mut camera.snap_features.vertices, "Mesh vertices");
+            ui.checkbox(&mut camera.snap_features.edges, "Closest points on edges");
+            ui.checkbox(
+                &mut camera.snap_features.intersections,
+                "Edge intersections",
+            );
+            ui.checkbox(&mut camera.snap_features.edge_midpoints, "Edge midpoints");
+            ui.checkbox(&mut camera.snap_features.face_centers, "Triangle centers");
+            ui.separator();
+            if ui.button("Enable all").clicked() {
+                camera.snap_features = SnapFeatureMask::default();
+            }
+            if ui.button("Disable all").clicked() {
+                camera.snap_features = SnapFeatureMask {
+                    vertices: false,
+                    edges: false,
+                    intersections: false,
+                    edge_midpoints: false,
+                    face_centers: false,
+                };
+            }
+        });
         ui.add(
             egui::DragValue::new(&mut camera.snap_interval_mm)
                 .speed(0.1)
@@ -1754,13 +1780,15 @@ fn draw_internal(
                         ray_direction_world: ray_direction,
                         pixels_per_unit: scale,
                         max_distance_pixels: 10.0,
+                        features: camera.snap_features,
                     },
                     &mut scratch.snap_edges,
                     &mut best_candidate,
                 );
             }
             let intersection_tolerance_world = 0.5 / f64::from(scale);
-            for first in 0..scratch.snap_edges.len() {
+            if camera.snap_features.intersections {
+                for first in 0..scratch.snap_edges.len() {
                 for second in (first + 1)..scratch.snap_edges.len() {
                     let a = scratch.snap_edges[first];
                     let b = scratch.snap_edges[second];
@@ -1808,6 +1836,7 @@ fn draw_internal(
                         );
                     }
                 }
+            }
             }
             if let Some(candidate) = best_candidate {
                 scratch.pointer_geometry_snap_click =
@@ -2960,6 +2989,7 @@ struct GeometrySnapQuery<'a> {
     ray_direction_world: [f64; 3],
     pixels_per_unit: f32,
     max_distance_pixels: f64,
+    features: SnapFeatureMask,
 }
 
 fn query_mesh_geometry_snap(
@@ -2975,6 +3005,7 @@ fn query_mesh_geometry_snap(
         ray_direction_world,
         pixels_per_unit,
         max_distance_pixels,
+        features,
     } = query;
     if mesh.bvh.nodes.is_empty()
         || !pixels_per_unit.is_finite()
@@ -3042,71 +3073,82 @@ fn query_mesh_geometry_snap(
             let Some(world) = world_transform.transform_triangle(triangle.points) else {
                 continue;
             };
-            for point in world {
-                update_geometry_snap_candidate(
-                    best,
-                    component_id,
-                    point,
-                    point_to_ray_distance(point, ray_origin_world, ray_direction_world),
-                    pixels_per_unit,
-                    SnapFeatureKind::Vertex,
-                    max_distance_pixels,
-                );
+            if features.vertices {
+                for point in world {
+                    update_geometry_snap_candidate(
+                        best,
+                        component_id,
+                        point,
+                        point_to_ray_distance(point, ray_origin_world, ray_direction_world),
+                        pixels_per_unit,
+                        SnapFeatureKind::Vertex,
+                        max_distance_pixels,
+                    );
+                }
             }
             for (start, end) in [
                 (world[0], world[1]),
                 (world[1], world[2]),
                 (world[2], world[0]),
             ] {
-                let (point, distance) = closest_point_on_segment_to_ray(
-                    start,
-                    end,
-                    ray_origin_world,
-                    ray_direction_world,
-                );
-                if nearby_edges.len() < 512
-                    && distance * f64::from(pixels_per_unit) <= max_distance_pixels
-                {
-                    nearby_edges.push(SnapEdge {
-                        component_id,
+                if features.edges || features.intersections {
+                    let (point, distance) = closest_point_on_segment_to_ray(
                         start,
                         end,
-                    });
+                        ray_origin_world,
+                        ray_direction_world,
+                    );
+                    if features.intersections
+                        && nearby_edges.len() < 512
+                        && distance * f64::from(pixels_per_unit) <= max_distance_pixels
+                    {
+                        nearby_edges.push(SnapEdge {
+                            component_id,
+                            start,
+                            end,
+                        });
+                    }
+                    if features.edges {
+                        update_geometry_snap_candidate(
+                            best,
+                            component_id,
+                            point,
+                            distance,
+                            pixels_per_unit,
+                            SnapFeatureKind::Edge,
+                            max_distance_pixels,
+                        );
+                    }
                 }
+                if features.edge_midpoints {
+                    let midpoint = scale(add(start, end), 0.5);
+                    update_geometry_snap_candidate(
+                        best,
+                        component_id,
+                        midpoint,
+                        point_to_ray_distance(midpoint, ray_origin_world, ray_direction_world),
+                        pixels_per_unit,
+                        SnapFeatureKind::EdgeMidpoint,
+                        max_distance_pixels,
+                    );
+                }
+            }
+            if features.face_centers {
+                let center = [
+                    world[0][0] / 3.0 + world[1][0] / 3.0 + world[2][0] / 3.0,
+                    world[0][1] / 3.0 + world[1][1] / 3.0 + world[2][1] / 3.0,
+                    world[0][2] / 3.0 + world[1][2] / 3.0 + world[2][2] / 3.0,
+                ];
                 update_geometry_snap_candidate(
                     best,
                     component_id,
-                    point,
-                    distance,
+                    center,
+                    point_to_ray_distance(center, ray_origin_world, ray_direction_world),
                     pixels_per_unit,
-                    SnapFeatureKind::Edge,
-                    max_distance_pixels,
-                );
-                let midpoint = scale(add(start, end), 0.5);
-                update_geometry_snap_candidate(
-                    best,
-                    component_id,
-                    midpoint,
-                    point_to_ray_distance(midpoint, ray_origin_world, ray_direction_world),
-                    pixels_per_unit,
-                    SnapFeatureKind::EdgeMidpoint,
+                    SnapFeatureKind::FaceCenter,
                     max_distance_pixels,
                 );
             }
-            let center = [
-                world[0][0] / 3.0 + world[1][0] / 3.0 + world[2][0] / 3.0,
-                world[0][1] / 3.0 + world[1][1] / 3.0 + world[2][1] / 3.0,
-                world[0][2] / 3.0 + world[1][2] / 3.0 + world[2][2] / 3.0,
-            ];
-            update_geometry_snap_candidate(
-                best,
-                component_id,
-                center,
-                point_to_ray_distance(center, ray_origin_world, ray_direction_world),
-                pixels_per_unit,
-                SnapFeatureKind::FaceCenter,
-                max_distance_pixels,
-            );
         }
     }
 }
