@@ -954,6 +954,32 @@ pub struct SketchPlacementPreview {
     pub construction: bool,
 }
 
+/// Cursor actions exposed by the sketch workbench radial menu.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SketchRadialAction {
+    Select,
+    Point,
+    Line,
+    Circle,
+    Arc,
+    ToggleConstruction,
+}
+
+/// A non-committed sketch translation shown as a drag ghost.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchDragPreview {
+    pub candidate_sketch: Sketch,
+    pub moved_entity_ids: Vec<Uuid>,
+    pub valid: bool,
+    pub satisfied_constraint_count: usize,
+    pub constraint_count: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SketchRadialMenu {
+    anchor: egui::Pos2,
+}
+
 /// Retained CPU-side viewport working memory. Keep one per desktop viewport so
 /// large projected-triangle and hierarchy-cache allocations are reused across frames.
 #[derive(Default)]
@@ -967,11 +993,22 @@ pub struct ViewportScratch {
     pub pointer_workplane_click: Option<[f64; 2]>,
     /// Geometry feature selected under the pointer, converted to active-workplane coordinates.
     pub pointer_geometry_snap_click: Option<WorkplaneSnapClick>,
+    /// Current primary-button drag in active-workplane metres.
+    pub pointer_workplane_drag_update: Option<([f64; 2], [f64; 2])>,
     /// Completed primary-button drag in active-workplane metres.
     pub pointer_workplane_drag: Option<([f64; 2], [f64; 2])>,
+    /// Action selected from the radial sketch menu.
+    pub pointer_sketch_radial_action: Option<SketchRadialAction>,
     /// Sketch-space selection tolerance corresponding to an eight-pixel target.
     pub workplane_pick_tolerance_m: f64,
     active_workplane_drag_start: Option<[f64; 2]>,
+    /// Whether the Sketch Workbench owns the radial-menu shortcut.
+    pub sketch_radial_menu_enabled: bool,
+    /// Construction state used to label the radial-menu toggle.
+    pub sketch_construction_enabled: bool,
+    sketch_radial_menu: Option<SketchRadialMenu>,
+    /// Persistent pointer-move ghost; cleared by the caller when the gesture ends.
+    pub sketch_drag_preview: Option<SketchDragPreview>,
     /// Persistent request from the sketch workbench; cleared by the caller when inactive.
     pub sketch_preview: Option<SketchPlacementPreview>,
     /// Sketch whose native entities should be drawn in the viewport.
@@ -1068,7 +1105,9 @@ impl ViewportScratch {
         self.snap_targets.clear();
         self.pointer_workplane_click = None;
         self.pointer_geometry_snap_click = None;
+        self.pointer_workplane_drag_update = None;
         self.pointer_workplane_drag = None;
+        self.pointer_sketch_radial_action = None;
         self.visible_asset_ids.clear();
         self.world_transform_cache.clear();
         self.transform_path.clear();
@@ -1103,6 +1142,9 @@ fn draw_sketch_entities(
     painter: &egui::Painter,
     sketch: &Sketch,
     selected_entity: Option<Uuid>,
+    included_entities: Option<&[Uuid]>,
+    excluded_entities: Option<&[Uuid]>,
+    override_color: Option<Color32>,
     workplane: WorkplaneFrame,
     basis: CameraBasis,
     center: [f64; 2],
@@ -1121,15 +1163,22 @@ fn draw_sketch_entities(
     };
 
     for entity in &sketch.entities {
-        let selected = selected_entity == Some(entity.id);
-        let color = if selected {
-            Color32::from_rgb(255, 220, 90)
-        } else if entity.construction {
-            Color32::from_rgb(220, 155, 85)
-        } else {
-            Color32::from_rgb(100, 205, 225)
-        };
-        let stroke = Stroke::new(if selected { 2.8 } else { 1.7 }, color);
+        if included_entities.is_some_and(|ids| !ids.contains(&entity.id))
+            || excluded_entities.is_some_and(|ids| ids.contains(&entity.id))
+        {
+            continue;
+        }
+        let selected = selected_entity == Some(entity.id) && override_color.is_none();
+        let color = override_color.unwrap_or_else(|| {
+            if selected {
+                Color32::from_rgb(255, 220, 90)
+            } else if entity.construction {
+                Color32::from_rgb(220, 155, 85)
+            } else {
+                Color32::from_rgb(100, 205, 225)
+            }
+        });
+        let stroke = Stroke::new(if selected || override_color.is_some() { 2.8 } else { 1.7 }, color);
         match &entity.geometry {
             SketchGeometry::Point { position_m } => {
                 let point = screen_point(*position_m);
@@ -1677,6 +1726,15 @@ fn draw_internal(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, egui::CornerRadius::ZERO, Color32::from_gray(22));
 
+    if scratch.sketch_radial_menu_enabled && response.hovered() {
+        if ui.input(|input| input.key_pressed(egui::Key::Q)) {
+            scratch.sketch_radial_menu = response.hover_pos().map(|anchor| SketchRadialMenu { anchor });
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            scratch.sketch_radial_menu = None;
+        }
+    }
+
     if response.dragged_by(PointerButton::Primary) && !camera.sketch_editing {
         let delta = ui.input(|input| input.pointer.delta());
         camera.yaw -= f64::from(delta.x) * 0.008;
@@ -1862,7 +1920,17 @@ fn draw_internal(
     {
         *selected_component = None;
     }
-    if !has_geometry || !bounds_min[0].is_finite() || !bounds_max[0].is_finite() {
+    let interactive_sketch_view = camera.sketch_editing || scratch.sketch_radial_menu_enabled;
+    if !has_geometry && interactive_sketch_view {
+        bounds_min = [-0.5, -0.5];
+        bounds_max = [0.5, 0.5];
+        bounds_depth_min = 0.0;
+        bounds_depth_max = 0.0;
+    }
+    if (!has_geometry && !interactive_sketch_view)
+        || !bounds_min[0].is_finite()
+        || !bounds_max[0].is_finite()
+    {
         scratch.trim_empty_cpu_paint_meshes();
         if response.clicked_by(PointerButton::Primary)
             && let Some(renderer) = gpu
@@ -1900,6 +1968,7 @@ fn draw_internal(
             gpu,
         );
         draw_empty_viewport(&painter, rect, project.components.len(), missing_meshes);
+        draw_sketch_radial_menu(ui, scratch);
         draw_viewport_performance_overlay(&painter, rect, camera, gpu);
         return;
     }
@@ -1945,6 +2014,30 @@ fn draw_internal(
             )
         });
     }
+    if camera.sketch_editing && response.dragged_by(PointerButton::Primary) {
+        let end = response.interact_pointer_pos().and_then(|pointer| {
+            camera_ray_workplane_coordinates(
+                pointer,
+                center,
+                scale,
+                screen_center,
+                basis,
+                workplane,
+            )
+        });
+        if let (Some(start), Some(end)) = (scratch.active_workplane_drag_start, end) {
+            scratch.pointer_workplane_drag_update = Some((start, end));
+            ui.ctx().request_repaint();
+        }
+    }
+    if scratch.sketch_radial_menu_enabled && response.hovered() {
+        if ui.input(|input| input.key_pressed(egui::Key::Q)) {
+            scratch.sketch_radial_menu = response.hover_pos().map(|anchor| SketchRadialMenu { anchor });
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            scratch.sketch_radial_menu = None;
+        }
+    }
     if camera.sketch_editing && response.drag_stopped_by(PointerButton::Primary) {
         let end = response.interact_pointer_pos().and_then(|pointer| {
             camera_ray_workplane_coordinates(
@@ -1959,6 +2052,7 @@ fn draw_internal(
         if let (Some(start), Some(end)) = (scratch.active_workplane_drag_start, end) {
             scratch.pointer_workplane_drag = Some((start, end));
         }
+        scratch.pointer_workplane_drag_update = None;
         scratch.active_workplane_drag_start = None;
     }
 
@@ -2133,16 +2227,62 @@ fn draw_internal(
                 .iter()
                 .find(|sketch| sketch.id == sketch_id)
         {
+            let drag_preview = scratch.sketch_drag_preview.as_ref();
             draw_sketch_entities(
                 &painter,
                 sketch,
                 scratch.selected_sketch_entity,
+                None,
+                drag_preview.map(|preview| preview.moved_entity_ids.as_slice()),
+                None,
                 workplane,
                 basis,
                 center,
                 scale,
                 screen_center,
             );
+            if let Some(preview) = drag_preview {
+                let ghost_color = if preview.valid {
+                    Color32::from_rgb(75, 225, 155)
+                } else {
+                    Color32::from_rgb(245, 105, 95)
+                };
+                draw_sketch_entities(
+                    &painter,
+                    &preview.candidate_sketch,
+                    None,
+                    Some(&preview.moved_entity_ids),
+                    None,
+                    Some(ghost_color),
+                    workplane,
+                    basis,
+                    center,
+                    scale,
+                    screen_center,
+                );
+                if let Some((_, cursor_m)) = scratch.pointer_workplane_drag_update {
+                    let camera_point =
+                        project_camera_point(workplane.point(cursor_m[0], cursor_m[1]), basis);
+                    let cursor_screen = egui::pos2(
+                        screen_center.x + (camera_point[0] - center[0]) as f32 * scale,
+                        screen_center.y - (camera_point[1] - center[1]) as f32 * scale,
+                    );
+                    let state = if preview.valid { "VALID" } else { "BLOCKED" };
+                    painter.text(
+                        cursor_screen + Vec2::new(14.0, -14.0),
+                        Align2::LEFT_BOTTOM,
+                        format!(
+                            "{} entities · constraints {}/{} · {}",
+                            preview.moved_entity_ids.len(),
+                            preview.satisfied_constraint_count,
+                            preview.constraint_count,
+                            state
+                        ),
+                        FontId::monospace(11.0),
+                        ghost_color,
+                    );
+                }
+            }
         }
         if let (Some(preview), Some(cursor_m)) = (scratch.sketch_preview, preview_coordinates) {
             draw_sketch_placement_preview(
@@ -2337,6 +2477,7 @@ fn draw_internal(
             },
             gpu,
         );
+        draw_sketch_radial_menu(ui, scratch);
         draw_viewport_performance_overlay(&painter, rect, camera, gpu);
         return;
     }
@@ -2740,6 +2881,95 @@ fn draw_internal(
         FontId::proportional(11.0),
         Color32::from_gray(145),
     );
+    draw_sketch_radial_menu(ui, scratch);
+}
+
+fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
+    let Some(menu) = scratch.sketch_radial_menu else {
+        return;
+    };
+
+    const MENU_ACTIONS: [(SketchRadialAction, &str); 6] = [
+        (SketchRadialAction::Select, "Select"),
+        (SketchRadialAction::Point, "Point"),
+        (SketchRadialAction::Line, "Line"),
+        (SketchRadialAction::Circle, "Circle"),
+        (SketchRadialAction::Arc, "Arc"),
+        (SketchRadialAction::ToggleConstruction, "Construction"),
+    ];
+    let painter = ui.painter();
+    painter.circle_filled(
+        menu.anchor,
+        137.0,
+        Color32::from_rgba_unmultiplied(17, 22, 29, 232),
+    );
+    painter.circle_stroke(
+        menu.anchor,
+        137.0,
+        Stroke::new(1.2, Color32::from_gray(100)),
+    );
+
+    for (index, (action, label)) in MENU_ACTIONS.into_iter().enumerate() {
+        let angle = index as f32 * std::f32::consts::TAU / 6.0
+            - std::f32::consts::FRAC_PI_2;
+        let position = menu.anchor + Vec2::new(angle.cos(), angle.sin()) * 92.0;
+        let item_rect = egui::Rect::from_center_size(position, Vec2::splat(74.0));
+        let response = ui.interact(
+            item_rect,
+            ui.id().with(("sketch-radial-action", index)),
+            egui::Sense::click(),
+        );
+        let fill = if response.hovered() {
+            Color32::from_rgb(65, 105, 135)
+        } else {
+            Color32::from_rgb(39, 49, 62)
+        };
+        painter.rect_filled(item_rect, egui::CornerRadius::same(13), fill);
+        painter.rect_stroke(
+            item_rect,
+            egui::CornerRadius::same(13),
+            Stroke::new(1.0, Color32::from_gray(115)),
+            egui::StrokeKind::Inside,
+        );
+        let caption = if action == SketchRadialAction::ToggleConstruction {
+            if scratch.sketch_construction_enabled {
+                "Construction\nON"
+            } else {
+                "Construction\nOFF"
+            }
+        } else {
+            label
+        };
+        painter.text(
+            position,
+            Align2::CENTER_CENTER,
+            caption,
+            FontId::proportional(11.5),
+            Color32::from_gray(238),
+        );
+        if response.clicked() {
+            scratch.pointer_sketch_radial_action = Some(action);
+            scratch.sketch_radial_menu = None;
+        }
+    }
+
+    let close_rect = egui::Rect::from_center_size(menu.anchor, Vec2::splat(42.0));
+    let close_response = ui.interact(
+        close_rect,
+        ui.id().with("sketch-radial-close"),
+        egui::Sense::click(),
+    );
+    painter.circle_filled(menu.anchor, 19.0, Color32::from_rgb(76, 83, 94));
+    painter.text(
+        menu.anchor,
+        Align2::CENTER_CENTER,
+        "×",
+        FontId::proportional(20.0),
+        Color32::WHITE,
+    );
+    if close_response.clicked() {
+        scratch.sketch_radial_menu = None;
+    }
 }
 
 fn update_viewport_performance(
