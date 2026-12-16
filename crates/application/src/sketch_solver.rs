@@ -536,7 +536,7 @@ fn validate_settings(settings: SketchSolveSettings) -> Result<(), SketchSolveErr
 
 fn estimate_parameter_count(sketch: &Sketch) -> usize {
     sketch.entities.iter().fold(0usize, |total, entity| {
-        let count = match entity.geometry {
+        let count = match &entity.geometry {
             SketchGeometry::Point { .. } => 2,
             SketchGeometry::LineSegment { .. } => 4,
             SketchGeometry::Circle { .. } => 3,
@@ -1449,6 +1449,32 @@ mod tests {
         assert_eq!(result.iterations, 0);
         assert_eq!(result.equation_count, 0);
         assert_eq!(result.remaining_degrees_of_freedom, 0);
+    }
+
+    #[test]
+    fn parameter_budget_estimate_covers_every_geometry_representation() {
+        let mut sketch = Sketch::new("Parameter budget", None);
+        sketch.entities.extend([
+            SketchEntity::new(SketchGeometry::Point {
+                position_m: [0.0, 0.0],
+            }),
+            SketchEntity::new(SketchGeometry::LineSegment {
+                start_m: [0.0, 0.0],
+                end_m: [1.0, 0.0],
+            }),
+            SketchEntity::new(SketchGeometry::Circle {
+                center_m: [0.0, 0.0],
+                radius_m: 1.0,
+            }),
+            SketchEntity::new(SketchGeometry::Arc {
+                center_m: [0.0, 0.0],
+                radius_m: 1.0,
+                start_angle_rad: 0.0,
+                sweep_angle_rad: 1.0,
+            }),
+        ]);
+
+        assert_eq!(estimate_parameter_count(&sketch), 14);
     }
 
     #[test]
