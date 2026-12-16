@@ -106,6 +106,8 @@ pub enum SketchQueryError {
     InvalidTolerance,
     #[error("fixed constraint {0} does not match the referenced entity geometry")]
     FixedGeometryMismatch(Uuid),
+    #[error("translation for sketch entity {0} is non-finite or outside the supported range")]
+    InvalidTranslation(Uuid),
 }
 
 /// Resolve a persistent entity anchor to an exact sketch-local point.
@@ -121,6 +123,56 @@ pub fn resolve_sketch_point_reference(
         entity_id: entity.id,
         anchor: reference.anchor,
     })
+}
+
+/// Return a translated copy of one native sketch entity.
+///
+/// Translation changes only positional coordinates. Entity identity,
+/// construction status, dimensions, and arc angular parameters are preserved.
+/// The input is never mutated; callers can persist the returned entity through
+/// the revision-checked document command pipeline.
+pub fn translated_sketch_entity(
+    entity: &SketchEntity,
+    delta_m: [f64; 2],
+) -> Result<SketchEntity, SketchQueryError> {
+    if !valid_geometry(&entity.geometry)
+        || delta_m
+            .iter()
+            .any(|value| !value.is_finite() || value.abs() > 1.0e12)
+    {
+        return Err(SketchQueryError::InvalidTranslation(entity.id));
+    }
+
+    let translate = |point: [f64; 2]| [point[0] + delta_m[0], point[1] + delta_m[1]];
+    let mut translated = entity.clone();
+    translated.geometry = match &entity.geometry {
+        SketchGeometry::Point { position_m } => SketchGeometry::Point {
+            position_m: translate(*position_m),
+        },
+        SketchGeometry::LineSegment { start_m, end_m } => SketchGeometry::LineSegment {
+            start_m: translate(*start_m),
+            end_m: translate(*end_m),
+        },
+        SketchGeometry::Circle { center_m, radius_m } => SketchGeometry::Circle {
+            center_m: translate(*center_m),
+            radius_m: *radius_m,
+        },
+        SketchGeometry::Arc {
+            center_m,
+            radius_m,
+            start_angle_rad,
+            sweep_angle_rad,
+        } => SketchGeometry::Arc {
+            center_m: translate(*center_m),
+            radius_m: *radius_m,
+            start_angle_rad: *start_angle_rad,
+            sweep_angle_rad: *sweep_angle_rad,
+        },
+    };
+    if !valid_geometry(&translated.geometry) {
+        return Err(SketchQueryError::InvalidTranslation(entity.id));
+    }
+    Ok(translated)
 }
 
 /// Compute exact axis-aligned bounds for a native point, line, circle, or arc.
@@ -535,6 +587,50 @@ mod tests {
 
     fn line(start_m: [f64; 2], end_m: [f64; 2]) -> SketchEntity {
         SketchEntity::new(SketchGeometry::LineSegment { start_m, end_m })
+    }
+
+    #[test]
+    fn translation_preserves_identity_metadata_and_native_dimensions() {
+        let mut entity = SketchEntity::new(SketchGeometry::Arc {
+            center_m: [1.0, 2.0],
+            radius_m: 0.75,
+            start_angle_rad: 0.25,
+            sweep_angle_rad: -1.5,
+        });
+        entity.construction = true;
+        let translated = translated_sketch_entity(&entity, [0.5, -0.25])
+            .expect("finite translation should succeed");
+
+        assert_eq!(translated.id, entity.id);
+        assert!(translated.construction);
+        assert_eq!(
+            translated.geometry,
+            SketchGeometry::Arc {
+                center_m: [1.5, 1.75],
+                radius_m: 0.75,
+                start_angle_rad: 0.25,
+                sweep_angle_rad: -1.5,
+            }
+        );
+        assert_eq!(entity.geometry, SketchGeometry::Arc {
+            center_m: [1.0, 2.0],
+            radius_m: 0.75,
+            start_angle_rad: 0.25,
+            sweep_angle_rad: -1.5,
+        });
+    }
+
+    #[test]
+    fn translation_rejects_non_finite_and_out_of_range_results() {
+        let entity = line([0.0, 0.0], [1.0, 0.0]);
+        assert_eq!(
+            translated_sketch_entity(&entity, [f64::NAN, 0.0]),
+            Err(SketchQueryError::InvalidTranslation(entity.id))
+        );
+        assert_eq!(
+            translated_sketch_entity(&entity, [1.0e12, 0.0]),
+            Err(SketchQueryError::InvalidTranslation(entity.id))
+        );
     }
 
     #[test]
