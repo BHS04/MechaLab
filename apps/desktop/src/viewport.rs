@@ -870,6 +870,8 @@ pub struct ViewportCamera {
     pub show_reference_frames: bool,
     /// Active view-only workplane; None selects the global XY ground plane.
     pub active_workplane: Option<Uuid>,
+    /// Route primary-pointer drags to sketch editing instead of camera orbit.
+    pub sketch_editing: bool,
     /// Show or hide the active view-only workplane grid.
     pub show_workplane_grid: bool,
     /// Enable physical workplane and geometry snapping for placement/edit tools.
@@ -911,6 +913,7 @@ impl Default for ViewportCamera {
             show_mesh_edges: false,
             show_reference_frames: false,
             active_workplane: None,
+            sketch_editing: false,
             show_workplane_grid: true,
             snap_enabled: false,
             snap_features: SnapFeatureMask::default(),
@@ -963,6 +966,9 @@ pub struct ViewportScratch {
     pub pointer_workplane_click: Option<[f64; 2]>,
     /// Geometry feature selected under the pointer, converted to active-workplane coordinates.
     pub pointer_geometry_snap_click: Option<WorkplaneSnapClick>,
+    /// Completed primary-button drag in active-workplane metres.
+    pub pointer_workplane_drag: Option<([f64; 2], [f64; 2])>,
+    active_workplane_drag_start: Option<[f64; 2]>,
     /// Persistent request from the sketch workbench; cleared by the caller when inactive.
     pub sketch_preview: Option<SketchPlacementPreview>,
     visible_asset_ids: Vec<Uuid>,
@@ -1055,6 +1061,7 @@ impl ViewportScratch {
         self.snap_targets.clear();
         self.pointer_workplane_click = None;
         self.pointer_geometry_snap_click = None;
+        self.pointer_workplane_drag = None;
         self.visible_asset_ids.clear();
         self.world_transform_cache.clear();
         self.transform_path.clear();
@@ -1577,7 +1584,7 @@ fn draw_internal(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, egui::CornerRadius::ZERO, Color32::from_gray(22));
 
-    if response.dragged_by(PointerButton::Primary) {
+    if response.dragged_by(PointerButton::Primary) && !camera.sketch_editing {
         let delta = ui.input(|input| input.pointer.delta());
         camera.yaw -= f64::from(delta.x) * 0.008;
         camera.pitch = (camera.pitch + f64::from(delta.y) * 0.008).clamp(0.08, 1.48);
@@ -1825,6 +1832,27 @@ fn draw_internal(
     if focus_workplane_requested {
         camera.pan = camera_pan_to_center_world_point(workplane.origin, center, scale, basis);
         screen_center = rect.center() + Vec2::new(camera.pan[0], camera.pan[1]);
+    }
+
+    if camera.sketch_editing && response.drag_started_by(PointerButton::Primary) {
+        scratch.active_workplane_drag_start = response
+            .interact_pointer_pos()
+            .and_then(|pointer| {
+                camera_ray_workplane_coordinates(
+                    pointer, center, scale, screen_center, basis, workplane,
+                )
+            });
+    }
+    if camera.sketch_editing && response.drag_stopped_by(PointerButton::Primary) {
+        let end = response.interact_pointer_pos().and_then(|pointer| {
+            camera_ray_workplane_coordinates(
+                pointer, center, scale, screen_center, basis, workplane,
+            )
+        });
+        if let (Some(start), Some(end)) = (scratch.active_workplane_drag_start, end) {
+            scratch.pointer_workplane_drag = Some((start, end));
+        }
+        scratch.active_workplane_drag_start = None;
     }
 
     if response.clicked_by(PointerButton::Primary)
