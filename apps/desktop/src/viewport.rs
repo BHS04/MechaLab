@@ -1085,6 +1085,118 @@ pub struct WorkplaneSnapClick {
     pub distance_pixels: f64,
 }
 
+fn draw_sketch_placement_preview(
+    painter: &egui::Painter,
+    preview: SketchPlacementPreview,
+    cursor_m: [f64; 2],
+    workplane: WorkplaneFrame,
+    basis: CameraBasis,
+    center: [f64; 2],
+    scale: f32,
+    screen_center: egui::Pos2,
+) {
+    if !scale.is_finite() || scale <= 0.0 || cursor_m.iter().any(|value| !value.is_finite()) {
+        return;
+    }
+    let color = if preview.construction {
+        Color32::from_rgb(245, 177, 75)
+    } else {
+        Color32::from_rgb(80, 220, 255)
+    };
+    let screen_point = |coordinates: [f64; 2]| {
+        let camera = project_camera_point(workplane.point(coordinates[0], coordinates[1]), basis);
+        egui::pos2(
+            screen_center.x + (camera[0] - center[0]) as f32 * scale,
+            screen_center.y - (camera[1] - center[1]) as f32 * scale,
+        )
+    };
+    let cursor = screen_point(cursor_m);
+    let stroke = Stroke::new(1.8, color);
+    match preview.kind {
+        SketchPreviewKind::Point => {
+            painter.circle_stroke(cursor, 5.0, stroke);
+            painter.line_segment([cursor + Vec2::new(-9.0, 0.0), cursor + Vec2::new(9.0, 0.0)], stroke);
+            painter.line_segment([cursor + Vec2::new(0.0, -9.0), cursor + Vec2::new(0.0, 9.0)], stroke);
+        }
+        SketchPreviewKind::Line => {
+            if let Some(anchor) = preview.anchor_m {
+                let start = screen_point(anchor);
+                painter.line_segment([start, cursor], stroke);
+                painter.circle_filled(start, 3.0, color);
+                painter.circle_filled(cursor, 3.0, color);
+                let length_mm = (cursor_m[0] - anchor[0]).hypot(cursor_m[1] - anchor[1]) * 1_000.0;
+                painter.text(
+                    start.lerp(cursor, 0.5) + Vec2::new(8.0, -8.0),
+                    Align2::LEFT_BOTTOM,
+                    format!("{length_mm:.3} mm"),
+                    FontId::monospace(11.0),
+                    color,
+                );
+            } else {
+                painter.circle_stroke(cursor, 4.0, stroke);
+            }
+        }
+        SketchPreviewKind::Circle => {
+            if let Some(center_m) = preview.anchor_m {
+                let radius_m = (cursor_m[0] - center_m[0]).hypot(cursor_m[1] - center_m[1]);
+                let center_screen = screen_point(center_m);
+                if radius_m > 1.0e-12 {
+                    let mut previous = screen_point([center_m[0] + radius_m, center_m[1]]);
+                    for step in 1..=48 {
+                        let angle = std::f64::consts::TAU * step as f64 / 48.0;
+                        let next = screen_point([
+                            center_m[0] + radius_m * angle.cos(),
+                            center_m[1] + radius_m * angle.sin(),
+                        ]);
+                        painter.line_segment([previous, next], stroke);
+                        previous = next;
+                    }
+                }
+                painter.circle_filled(center_screen, 3.0, color);
+                painter.text(
+                    cursor + Vec2::new(8.0, -8.0),
+                    Align2::LEFT_BOTTOM,
+                    format!("R {:.3} mm", radius_m * 1_000.0),
+                    FontId::monospace(11.0),
+                    color,
+                );
+            } else {
+                painter.circle_stroke(cursor, 4.0, stroke);
+            }
+        }
+        SketchPreviewKind::Arc => {
+            if let Some(center_m) = preview.anchor_m {
+                if let Some(start_m) = preview.arc_start_m {
+                    let start_angle = (start_m[1] - center_m[1]).atan2(start_m[0] - center_m[0]);
+                    let end_angle = (cursor_m[1] - center_m[1]).atan2(cursor_m[0] - center_m[0]);
+                    let sweep = (end_angle - start_angle).rem_euclid(std::f64::consts::TAU);
+                    let radius_m = (start_m[0] - center_m[0]).hypot(start_m[1] - center_m[1]);
+                    if radius_m > 1.0e-12 && sweep > 1.0e-12 {
+                        let steps = ((sweep / std::f64::consts::TAU) * 48.0).ceil().max(2.0) as usize;
+                        let mut previous = screen_point(start_m);
+                        for step in 1..=steps {
+                            let angle = start_angle + sweep * step as f64 / steps as f64;
+                            let next = screen_point([
+                                center_m[0] + radius_m * angle.cos(),
+                                center_m[1] + radius_m * angle.sin(),
+                            ]);
+                            painter.line_segment([previous, next], stroke);
+                            previous = next;
+                        }
+                    }
+                    painter.circle_filled(screen_point(center_m), 3.0, color);
+                    painter.circle_filled(screen_point(start_m), 3.0, color);
+                    painter.circle_filled(cursor, 3.0, color);
+                } else {
+                    painter.circle_stroke(cursor, 4.0, stroke);
+                }
+            } else {
+                painter.circle_stroke(cursor, 4.0, stroke);
+            }
+        }
+    }
+}
+
 /// Convert a 3D geometry candidate into a planar placement snap.
 ///
 /// Sketch placement accepts only candidates within one screen pixel of the
@@ -1731,6 +1843,13 @@ fn draw_internal(
             basis,
             workplane,
         );
+        let mut preview_coordinates = coordinates.map(|point| {
+            if camera.snap_enabled {
+                snap_workplane_coordinates(point, camera.snap_interval_mm / 1_000.0).unwrap_or(point)
+            } else {
+                point
+            }
+        });
         let mut coordinate_text = match coordinates {
             Some([u, v]) if camera.snap_enabled => {
                 let interval_m = camera.snap_interval_mm / 1_000.0;
@@ -1834,6 +1953,9 @@ fn draw_internal(
             if let Some(candidate) = best_candidate {
                 scratch.pointer_geometry_snap_click =
                     workplane_snap_click(workplane, candidate, f64::from(scale));
+                if let Some(snap) = scratch.pointer_geometry_snap_click {
+                    preview_coordinates = Some(snap.coordinates_m);
+                }
                 let camera_point = project_camera_point(candidate.point, basis);
                 let candidate_screen = egui::pos2(
                     screen_center.x + (camera_point[0] - center[0]) as f32 * scale,
@@ -1861,6 +1983,18 @@ fn draw_internal(
                     candidate.distance_pixels
                 ));
             }
+        }
+        if let (Some(preview), Some(cursor_m)) = (scratch.sketch_preview, preview_coordinates) {
+            draw_sketch_placement_preview(
+                &painter,
+                preview,
+                cursor_m,
+                workplane,
+                basis,
+                center,
+                scale,
+                screen_center,
+            );
         }
         painter.text(
             rect.left_bottom() + Vec2::new(12.0, -12.0),
