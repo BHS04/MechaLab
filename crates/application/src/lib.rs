@@ -37,8 +37,9 @@ pub use reconcile::{
 };
 pub use sketch::{
     SketchBounds, SketchConstraintResidual, SketchQueryError, SketchQueryTolerance,
-    SketchResidualUnit, evaluate_sketch_constraint, hit_test_sketch_entities, sketch_entity_is_fixed,
-    resolve_sketch_point_reference, sketch_entity_bounds,
+    SketchResidualUnit, evaluate_sketch_constraint, hit_test_sketch_entities,
+    resolve_sketch_point_reference, sketch_entity_bounds, sketch_entity_is_fixed,
+    sketch_translation_group,
 };
 pub use sketch_solver::{
     SketchSessionSolveError, SketchSolveError, SketchSolvePreview, SketchSolveResidual,
