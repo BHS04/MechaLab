@@ -1283,13 +1283,15 @@ struct SketchConstraintAnnotation {
 }
 
 fn sketch_entity_annotation_center(sketch: &Sketch, entity_id: uuid::Uuid) -> Option<[f64; 2]> {
-    let entity = sketch.entities.iter().find(|entity| entity.id == entity_id)?;
+    let entity = sketch
+        .entities
+        .iter()
+        .find(|entity| entity.id == entity_id)?;
     match &entity.geometry {
         SketchGeometry::Point { position_m } => Some(*position_m),
-        SketchGeometry::LineSegment { start_m, end_m } => Some([
-            (start_m[0] + end_m[0]) * 0.5,
-            (start_m[1] + end_m[1]) * 0.5,
-        ]),
+        SketchGeometry::LineSegment { start_m, end_m } => {
+            Some([(start_m[0] + end_m[0]) * 0.5, (start_m[1] + end_m[1]) * 0.5])
+        }
         SketchGeometry::Circle { center_m, .. } | SketchGeometry::Arc { center_m, .. } => {
             Some(*center_m)
         }
@@ -1304,7 +1306,10 @@ fn sketch_constraint_annotation(
         SketchConstraintKind::Coincident { first, second } => {
             let first = resolve_sketch_point_reference(sketch, *first).ok()?;
             let second = resolve_sketch_point_reference(sketch, *second).ok()?;
-            ([first[0] + second[0], first[1] + second[1]], "CO".to_owned())
+            (
+                [first[0] + second[0], first[1] + second[1]],
+                "CO".to_owned(),
+            )
         }
         SketchConstraintKind::Horizontal { entity_id } => (
             doubled_sketch_entity_center(sketch, *entity_id)?,
@@ -1320,7 +1325,10 @@ fn sketch_constraint_annotation(
         } => {
             let first = sketch_entity_annotation_center(sketch, *first_entity_id)?;
             let second = sketch_entity_annotation_center(sketch, *second_entity_id)?;
-            ([first[0] + second[0], first[1] + second[1]], "PAR".to_owned())
+            (
+                [first[0] + second[0], first[1] + second[1]],
+                "PAR".to_owned(),
+            )
         }
         SketchConstraintKind::Perpendicular {
             first_entity_id,
@@ -1328,7 +1336,10 @@ fn sketch_constraint_annotation(
         } => {
             let first = sketch_entity_annotation_center(sketch, *first_entity_id)?;
             let second = sketch_entity_annotation_center(sketch, *second_entity_id)?;
-            ([first[0] + second[0], first[1] + second[1]], "PERP".to_owned())
+            (
+                [first[0] + second[0], first[1] + second[1]],
+                "PERP".to_owned(),
+            )
         }
         SketchConstraintKind::Equal {
             first_entity_id,
@@ -1336,7 +1347,10 @@ fn sketch_constraint_annotation(
         } => {
             let first = sketch_entity_annotation_center(sketch, *first_entity_id)?;
             let second = sketch_entity_annotation_center(sketch, *second_entity_id)?;
-            ([first[0] + second[0], first[1] + second[1]], "EQ".to_owned())
+            (
+                [first[0] + second[0], first[1] + second[1]],
+                "EQ".to_owned(),
+            )
         }
         SketchConstraintKind::Angle {
             first_entity_id,
@@ -1354,7 +1368,12 @@ fn sketch_constraint_annotation(
             first,
             second,
             distance_m,
-        } => point_pair_annotation(sketch, *first, *second, format!("D {:.1} mm", *distance_m * 1_000.0))?,
+        } => point_pair_annotation(
+            sketch,
+            *first,
+            *second,
+            format!("D {:.1} mm", *distance_m * 1_000.0),
+        )?,
         SketchConstraintKind::HorizontalDistance {
             first,
             second,
@@ -1380,7 +1399,11 @@ fn sketch_constraint_annotation(
             radius_m,
         } => {
             let center = sketch_entity_annotation_center(sketch, *entity_id)?;
-            let center = match sketch.entities.iter().find(|entity| entity.id == *entity_id) {
+            let center = match sketch
+                .entities
+                .iter()
+                .find(|entity| entity.id == *entity_id)
+            {
                 Some(entity) => match &entity.geometry {
                     SketchGeometry::Circle { center_m, .. }
                     | SketchGeometry::Arc { center_m, .. } => {
@@ -1395,7 +1418,7 @@ fn sketch_constraint_annotation(
         SketchConstraintKind::Fixed { entity_id, .. } => (
             doubled_sketch_entity_center(sketch, *entity_id)?,
             "FIX".to_owned(),
-        )
+        ),
     };
 
     Some(SketchConstraintAnnotation {
@@ -1467,10 +1490,10 @@ fn draw_sketch_constraint_annotations(
             .point(annotation.anchor_m[0], annotation.anchor_m[1]);
         let camera = project_camera_point(world, projection.basis);
         let anchor = egui::pos2(
-            projection.screen_center.x + (camera[0] - projection.center[0]) as f32
-                * projection.scale,
-            projection.screen_center.y - (camera[1] - projection.center[1]) as f32
-                * projection.scale,
+            projection.screen_center.x
+                + (camera[0] - projection.center[0]) as f32 * projection.scale,
+            projection.screen_center.y
+                - (camera[1] - projection.center[1]) as f32 * projection.scale,
         );
         let angle = index as f32 * 2.399_963_1;
         let offset = Vec2::new(angle.cos(), angle.sin()) * 18.0;
@@ -3227,7 +3250,10 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
         (SketchRadialAction::Arc, "Arc"),
         (SketchRadialAction::ToggleConstruction, "Construction"),
         (SketchRadialAction::ToggleGridSnap, "Grid snap"),
-        (SketchRadialAction::ToggleConstraintAnnotations, "Annotations"),
+        (
+            SketchRadialAction::ToggleConstraintAnnotations,
+            "Annotations",
+        ),
     ];
     let painter = ui.painter();
     painter.circle_filled(
@@ -3279,7 +3305,9 @@ fn draw_sketch_radial_menu(ui: &mut egui::Ui, scratch: &mut ViewportScratch) {
                 "Grid snap\nON"
             }
             SketchRadialAction::ToggleGridSnap => "Grid snap\nOFF",
-            SketchRadialAction::ToggleConstraintAnnotations if scratch.sketch_constraints_visible => {
+            SketchRadialAction::ToggleConstraintAnnotations
+                if scratch.sketch_constraints_visible =>
+            {
                 "Annotations\nON"
             }
             SketchRadialAction::ToggleConstraintAnnotations => "Annotations\nOFF",
