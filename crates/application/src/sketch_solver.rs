@@ -4,7 +4,10 @@
 //! project document or commits a command. Callers must preview and explicitly
 //! apply the proposal through the revision-checked document session.
 
-use crate::sketch::{SketchQueryError, SketchResidualUnit, resolve_sketch_point_reference};
+use crate::sketch::{
+    SketchQueryError, SketchResidualUnit, resolve_sketch_point_reference,
+    sketch_translation_group, translated_sketch_entity,
+};
 use crate::{CommandReceipt, DocumentCommand, DocumentSession, SessionError};
 use mecha_domain::{Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry};
 use thiserror::Error;
@@ -102,6 +105,8 @@ pub enum SketchSolveError {
     Query(#[from] SketchQueryError),
     #[error("sketch constraint system changed its equation count during evaluation")]
     UnstableEquationCount,
+    #[error("selected entity is missing or belongs to a Fixed constraint group")]
+    TranslationGroupLocked,
     #[error(
         "sketch solve resource limit exceeded: {parameters} parameters and {equations} equations (limits {maximum_parameters} and {maximum_equations})"
     )]
@@ -200,6 +205,57 @@ struct RawResidual {
     component_index: usize,
     value: f64,
     unit: SketchResidualUnit,
+}
+
+
+/// A non-mutating sketch drag proposal with solver diagnostics.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchTranslationPreview {
+    /// Candidate geometry after translating the selected entity's connected group.
+    pub candidate_sketch: Sketch,
+    /// IDs of all entities translated together.
+    pub moved_entity_ids: Vec<Uuid>,
+    /// Constraint evaluation for the candidate state.
+    pub solve_result: SketchSolveResult,
+    /// Whether the candidate passed the solver's convergence and residual checks.
+    pub valid: bool,
+}
+
+/// Build and validate a translation proposal without mutating the source sketch.
+///
+/// The complete constraint-connected component is translated by the same delta.
+/// A proposal is valid only when all constraints converge to their configured
+/// tolerances. The solver result is diagnostic; the candidate geometry (not a
+/// numerically adjusted solver copy) is what the caller may commit.
+pub fn preview_sketch_translation(
+    sketch: &Sketch,
+    entity_id: Uuid,
+    delta_m: [f64; 2],
+    settings: SketchSolveSettings,
+) -> Result<SketchTranslationPreview, SketchSolveError> {
+    let moved_entity_ids = sketch_translation_group(sketch, entity_id)
+        .ok_or(SketchSolveError::TranslationGroupLocked)?;
+    let mut candidate_sketch = sketch.clone();
+    for entity in &mut candidate_sketch.entities {
+        if moved_entity_ids.contains(&entity.id) {
+            *entity = translated_sketch_entity(entity, delta_m)?;
+        }
+    }
+
+    let solve_result = solve_sketch(&candidate_sketch, settings)?;
+    let valid = matches!(
+        solve_result.status,
+        SketchSolveStatus::SolvedFullyConstrained
+            | SketchSolveStatus::SolvedUnderconstrained
+            | SketchSolveStatus::NoConstraints
+    ) && solve_result.residuals.iter().all(|residual| residual.satisfied);
+
+    Ok(SketchTranslationPreview {
+        candidate_sketch,
+        moved_entity_ids,
+        solve_result,
+        valid,
+    })
 }
 
 /// Solve the sketch from its current geometry using damped Gauss–Newton
@@ -1027,6 +1083,70 @@ mod tests {
             ))
         ));
         assert_eq!(session.revision(), 0);
+    }
+
+
+    #[test]
+    fn translation_preview_validates_constraints_without_mutating_source() {
+        let mut sketch = Sketch::new("Translation preview", None);
+        let line = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0.0, 0.0],
+            end_m: [0.05, 0.0],
+        });
+        let line_id = line.id;
+        sketch.entities.push(line);
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Horizontal { entity_id: line_id },
+        ));
+        let original = sketch.clone();
+
+        let preview = preview_sketch_translation(
+            &sketch,
+            line_id,
+            [0.01, 0.02],
+            SketchSolveSettings::default(),
+        )
+        .expect("translation preview");
+
+        assert!(preview.valid);
+        assert_eq!(preview.moved_entity_ids, vec![line_id]);
+        assert_eq!(sketch, original);
+        assert_eq!(preview.solve_result.status, SketchSolveStatus::SolvedUnderconstrained);
+        match preview.candidate_sketch.entities[0].geometry {
+            SketchGeometry::LineSegment { start_m, end_m } => {
+                assert!((start_m[0] - 0.01).abs() < 1.0e-12);
+                assert!((start_m[1] - 0.02).abs() < 1.0e-12);
+                assert!((end_m[1] - 0.02).abs() < 1.0e-12);
+            }
+            _ => panic!("line geometry should remain a line"),
+        }
+    }
+
+    #[test]
+    fn translation_preview_rejects_fixed_constraint_group() {
+        let mut sketch = Sketch::new("Fixed translation", None);
+        let point = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.0, 0.0],
+        });
+        let point_id = point.id;
+        let reference_geometry = point.geometry.clone();
+        sketch.entities.push(point);
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Fixed {
+                entity_id: point_id,
+                reference_geometry,
+            },
+        ));
+
+        assert!(matches!(
+            preview_sketch_translation(
+                &sketch,
+                point_id,
+                [0.01, 0.0],
+                SketchSolveSettings::default(),
+            ),
+            Err(SketchSolveError::TranslationGroupLocked)
+        ));
     }
 
     #[test]
