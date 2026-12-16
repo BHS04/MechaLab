@@ -1354,7 +1354,7 @@ fn sketch_constraint_annotation(
             first,
             second,
             distance_m,
-        } => point_pair_annotation(sketch, *first, *second, format!("D {:.1}", distance_m * 1_000.0))?,
+        } => point_pair_annotation(sketch, *first, *second, format!("D {:.1}", *distance_m * 1_000.0))?,
         SketchConstraintKind::HorizontalDistance {
             first,
             second,
@@ -1363,7 +1363,7 @@ fn sketch_constraint_annotation(
             sketch,
             *first,
             *second,
-            format!("ΔU {:.1}", distance_m * 1_000.0),
+            format!("ΔU {:.1}", *distance_m * 1_000.0),
         )?,
         SketchConstraintKind::VerticalDistance {
             first,
@@ -1373,7 +1373,7 @@ fn sketch_constraint_annotation(
             sketch,
             *first,
             *second,
-            format!("ΔV {:.1}", distance_m * 1_000.0),
+            format!("ΔV {:.1}", *distance_m * 1_000.0),
         )?,
         SketchConstraintKind::Radius {
             entity_id,
@@ -1390,7 +1390,7 @@ fn sketch_constraint_annotation(
                 },
                 None => return None,
             };
-            (center, format!("R {:.1}", radius_m * 1_000.0))
+            (center, format!("R {:.1}", *radius_m * 1_000.0))
         }
         SketchConstraintKind::Fixed { entity_id, .. } => (
             doubled_sketch_entity_center(sketch, *entity_id)?,
@@ -2559,13 +2559,6 @@ fn draw_internal(
                     override_color: None,
                 },
             );
-            if scratch.sketch_constraints_visible {
-                draw_sketch_constraint_annotations(
-                    &painter,
-                    drag_preview.map_or(sketch, |preview| &preview.candidate_sketch),
-                    sketch_projection,
-                );
-            }
             if let Some(preview) = drag_preview {
                 let ghost_color = if preview.valid {
                     Color32::from_rgb(75, 225, 155)
@@ -2610,6 +2603,13 @@ fn draw_internal(
                         ghost_color,
                     );
                 }
+            }
+            if scratch.sketch_constraints_visible {
+                draw_sketch_constraint_annotations(
+                    &painter,
+                    drag_preview.map_or(sketch, |preview| &preview.candidate_sketch),
+                    sketch_projection,
+                );
             }
         }
         if let (Some(preview), Some(cursor_m)) = (scratch.sketch_preview, preview_coordinates) {
