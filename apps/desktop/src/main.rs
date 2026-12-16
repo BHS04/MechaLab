@@ -4142,8 +4142,7 @@ impl MechaLabApp {
         });
         self.viewport_scratch.sketch_construction_enabled = self.sketch_construction;
         self.viewport_scratch.sketch_grid_snap_enabled = self.viewport_camera.snap_enabled;
-        self.viewport_scratch.sketch_constraints_visible =
-            self.show_sketch_constraint_annotations;
+        self.viewport_scratch.sketch_constraints_visible = self.show_sketch_constraint_annotations;
         if !self.show_sketch_workbench || self.sketch_viewport_tool != SketchViewportTool::Select {
             self.viewport_scratch.sketch_drag_preview = None;
         }
