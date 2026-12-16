@@ -355,7 +355,7 @@ fn schema_v5_components_migrate_through_v6_to_v9_without_changing_identity() {
     )
     .expect("schema v5 should migrate through v6-v9");
 
-    assert_eq!(migrated.schema_version, 8);
+    assert_eq!(migrated.schema_version, 9);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(migrated.components[0].appearance, None);
