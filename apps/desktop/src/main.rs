@@ -4223,7 +4223,8 @@ impl MechaLabApp {
                                 );
                             }
                             Err(error) => {
-                                self.status = format!("Could not commit sketch drag: {error}")
+                                self.status =
+                                    format!("Could not commit sketch drag: {error}");
                             }
                         }
                     }
@@ -4239,8 +4240,6 @@ impl MechaLabApp {
                         self.status = format!("Sketch drag preview failed: {error}");
                     }
                 }
-            } else {
-                self.status = "Drag started outside sketch geometry.".to_owned();
             } else {
                 self.status = "Drag started outside sketch geometry.".to_owned();
             }
