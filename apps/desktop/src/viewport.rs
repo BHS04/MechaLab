@@ -5695,11 +5695,13 @@ mod tests {
             edge_midpoints: true,
             face_centers: false,
         };
+        let snap_tolerance_pixels = 22.5;
         let mut camera = ViewportCamera {
             cpu_preview_quality: CpuPreviewQuality::Fast,
             show_mesh_edges: true,
             show_reference_frames: true,
             snap_features,
+            snap_tolerance_pixels,
             show_performance_overlay: true,
             ..ViewportCamera::default()
         };
@@ -5713,6 +5715,7 @@ mod tests {
         assert!(camera.show_mesh_edges);
         assert!(camera.show_reference_frames);
         assert_eq!(camera.snap_features, snap_features);
+        assert_eq!(camera.snap_tolerance_pixels, snap_tolerance_pixels);
         assert!(camera.show_performance_overlay);
         assert_eq!(camera.zoom, 1.0);
         assert_eq!(camera.pan, [0.0, 0.0]);
