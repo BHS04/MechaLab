@@ -201,7 +201,9 @@ impl SnapQueryAccumulator {
             best: None,
             edges: Vec::with_capacity(settings.max_edges.min(DEFAULT_EDGE_CAP)),
         };
-        query.reset(ray_origin, ray_direction, settings).then_some(query)
+        query
+            .reset(ray_origin, ray_direction, settings)
+            .then_some(query)
     }
 
     /// Reconfigure the query while retaining the accumulator edge allocation.
@@ -218,7 +220,10 @@ impl SnapQueryAccumulator {
         self.ray_origin = ray_origin;
 
         if settings.features.is_empty()
-            || ray_origin.iter().chain(ray_direction.iter()).any(|value| !value.is_finite())
+            || ray_origin
+                .iter()
+                .chain(ray_direction.iter())
+                .any(|value| !value.is_finite())
             || !settings.tolerance_pixels.is_finite()
             || settings.tolerance_pixels <= 0.0
             || !settings.pixels_per_world_unit.is_finite()
@@ -242,7 +247,12 @@ impl SnapQueryAccumulator {
     /// Invalid triangles are ignored. Components may stream triangles in any
     /// order; deterministic candidate ranking is independent of traversal order.
     pub fn consider_triangle(&mut self, triangle: SnapTriangle) {
-        if triangle.points.iter().flatten().any(|value| !value.is_finite()) {
+        if triangle
+            .points
+            .iter()
+            .flatten()
+            .any(|value| !value.is_finite())
+        {
             return;
         }
 
@@ -355,7 +365,9 @@ impl SnapQueryAccumulator {
     /// Retained heap payload for the bounded edge buffer.
     #[must_use]
     pub fn retained_capacity_bytes(&self) -> usize {
-        self.edges.capacity().saturating_mul(std::mem::size_of::<Edge>())
+        self.edges
+            .capacity()
+            .saturating_mul(std::mem::size_of::<Edge>())
     }
 }
 
