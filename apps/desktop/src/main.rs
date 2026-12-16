@@ -2669,7 +2669,7 @@ impl MechaLabApp {
 
                     ui.separator();
                     ui.heading("Selected entity");
-                    ui.weak("Select an entity in the list, then drag in the viewport to move it. Undo restores the previous geometry.");
+                    ui.weak("Click an entity in the viewport to select it, or drag it directly to move it. Fixed geometry is locked; Undo restores the previous geometry.");
                     let selected_entity = self
                         .sketch_selected_entity_id
                         .and_then(|id| sketch.entities.iter().find(|entity| entity.id == id));
