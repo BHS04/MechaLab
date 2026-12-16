@@ -272,6 +272,10 @@ fn schema_v4_lineages_migrate_to_v8_with_empty_source_units_appearance_and_analy
     project.import_lineages[0].source_file_length_units = Vec::new();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
     value["schema_version"] = serde_json::Value::from(4);
+    value
+        .as_object_mut()
+        .expect("schema-v4 project object")
+        .remove("sketches");
     for component in value["components"].as_array_mut().expect("component list") {
         component
             .as_object_mut()
@@ -327,6 +331,10 @@ fn schema_v5_components_migrate_through_v6_and_v7_to_v8_without_changing_identit
     let project = project_with_geometry_lineage();
     let mut value = serde_json::to_value(&project).expect("serialize current schema v8 project");
     value["schema_version"] = serde_json::Value::from(5);
+    value
+        .as_object_mut()
+        .expect("schema-v5 project object")
+        .remove("sketches");
     for component in value["components"].as_array_mut().expect("component list") {
         component
             .as_object_mut()
@@ -393,6 +401,10 @@ fn schema_v5_rejects_appearance_fields_from_a_future_schema() {
     let project = project_with_lineage();
     let mut value = serde_json::to_value(&project).expect("serialize schema v6 project");
     value["schema_version"] = serde_json::Value::from(5);
+    value
+        .as_object_mut()
+        .expect("schema-v5 project object")
+        .remove("sketches");
     value["components"][0]["appearance"] = serde_json::json!({
         "base_color_srgba": [1.0, 0.0, 0.0, 1.0]
     });
@@ -487,6 +499,10 @@ fn schema_v4_migration_rejects_unexpected_v5_unit_metadata() {
     let project = project_with_lineage();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
     value["schema_version"] = serde_json::Value::from(4);
+    value
+        .as_object_mut()
+        .expect("schema-v4 project object")
+        .remove("sketches");
     assert!(matches!(
         mecha_project::deserialize_project(
             &serde_json::to_string(&value).expect("encode invalid v4 fixture")
