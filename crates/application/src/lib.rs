@@ -19,8 +19,8 @@ pub use geometry_query::{
     query_project_cylindrical_features,
 };
 pub use geometry_snap::{
-    SnapCandidate, SnapFeatureKind, SnapFeatureMask, SnapQuerySettings, SnapTriangle,
-    query_geometry_snap,
+    SnapCandidate, SnapFeatureKind, SnapFeatureMask, SnapQueryAccumulator, SnapQuerySettings,
+    SnapTriangle, query_geometry_snap,
 };
 pub use kinematics::{
     MatingFrameCorrectionApplyError, MatingFrameCorrectionError, MatingFrameCorrectionJointImpact,
@@ -1554,7 +1554,7 @@ mod tests {
     use super::*;
     use mecha_domain::{
         GeometryFormat, ImportEntityKind, ImportIdentityMapping, ImportIdentityStability,
-        LengthUnit, UpAxis,
+        LengthUnit, SketchConstraintKind, UpAxis,
     };
 
     fn new_session() -> DocumentSession {
