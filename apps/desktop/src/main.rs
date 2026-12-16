@@ -2176,12 +2176,21 @@ impl MechaLabApp {
         }
     }
 
-    fn handle_sketch_viewport_click(&mut self, raw_coordinates_m: [f64; 2]) {
+    fn handle_sketch_viewport_click(
+        &mut self,
+        raw_coordinates_m: [f64; 2],
+        geometry_snap: Option<viewport::WorkplaneSnapClick>,
+    ) {
         let Some(sketch_id) = self.sketch_selected_id else {
             self.status = "Create or select a sketch before drawing in the viewport.".to_owned();
             return;
         };
-        let coordinates_m = if self.viewport_camera.snap_enabled {
+        let snap_note = geometry_snap
+            .map(|snap| format!(" · snapped to {} ({:.1} px)", snap.feature_label, snap.distance_pixels))
+            .unwrap_or_default();
+        let coordinates_m = if let Some(snap) = geometry_snap {
+            snap.coordinates_m
+        } else if self.viewport_camera.snap_enabled {
             let interval_m = self.viewport_camera.snap_interval_mm / 1_000.0;
             snap_workplane_coordinates(raw_coordinates_m, interval_m).unwrap_or(raw_coordinates_m)
         } else {
@@ -2213,9 +2222,10 @@ impl MechaLabApp {
                 } else {
                     self.sketch_pending_viewport_point_m = Some(coordinates_m);
                     self.status = format!(
-                        "Line start set at ({:.3}, {:.3}) mm. Click the end point.",
+                        "Line start set at ({:.3}, {:.3}) mm. Click the end point.{}",
                         coordinates_m[0] * 1_000.0,
-                        coordinates_m[1] * 1_000.0
+                        coordinates_m[1] * 1_000.0,
+                        snap_note
                     );
                     return;
                 }
@@ -2235,9 +2245,10 @@ impl MechaLabApp {
                 } else {
                     self.sketch_pending_viewport_point_m = Some(coordinates_m);
                     self.status = format!(
-                        "Circle center set at ({:.3}, {:.3}) mm. Click a point on the circumference.",
+                        "Circle center set at ({:.3}, {:.3}) mm. Click a point on the circumference.{}",
                         coordinates_m[0] * 1_000.0,
-                        coordinates_m[1] * 1_000.0
+                        coordinates_m[1] * 1_000.0,
+                        snap_note
                     );
                     return;
                 }
@@ -2276,12 +2287,12 @@ impl MechaLabApp {
                         Some(entity)
                     } else {
                         self.sketch_pending_arc_start_m = Some(coordinates_m);
-                        self.status = "Arc start set. Click the arc end point.".to_owned();
+                        self.status = format!("Arc start set. Click the arc end point.{}", snap_note);
                         return;
                     }
                 } else {
                     self.sketch_pending_viewport_point_m = Some(coordinates_m);
-                    self.status = "Arc center set. Click the arc start point.".to_owned();
+                    self.status = format!("Arc center set. Click the arc start point.{}", snap_note);
                     return;
                 }
             }
@@ -2300,7 +2311,7 @@ impl MechaLabApp {
                 Ok(receipt) => {
                     self.sketch_selected_entity_id = Some(entity_id);
                     self.pending_sketch_solve_preview = None;
-                    self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
+                    self.status = format!("{}{} (revision {}).", receipt.command, snap_note, receipt.revision);
                 }
                 Err(error) => {
                     self.status = format!("Could not create viewport sketch geometry: {error}");
@@ -4074,7 +4085,8 @@ impl MechaLabApp {
             && self.sketch_viewport_tool != SketchViewportTool::Select
             && let Some(coordinates_m) = self.viewport_scratch.pointer_workplane_click.take()
         {
-            self.handle_sketch_viewport_click(coordinates_m);
+            let geometry_snap = self.viewport_scratch.pointer_geometry_snap_click.take();
+            self.handle_sketch_viewport_click(coordinates_m, geometry_snap);
         }
 
         self.viewport_frame_index = self.viewport_frame_index.wrapping_add(1);
