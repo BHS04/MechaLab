@@ -1682,11 +1682,13 @@ mod tests {
         for layout in &layouts {
             let local_raw = evaluate_component_system(&sketch, &parameters, &blocks, layout)
                 .expect("local residuals");
-            let expected = layout.constraint_indices.iter()
-                .flat_map(|&index| dense_raw.iter().filter(move |residual|
-                    residual.constraint_id == sketch.constraints[index].id))
-                .copied()
-                .collect::<Vec<_>>();
+            let mut expected = Vec::new();
+            for &index in &layout.constraint_indices {
+                let constraint_id = sketch.constraints[index].id;
+                expected.extend(dense_raw.iter()
+                    .filter(|residual| residual.constraint_id == constraint_id)
+                    .copied());
+            }
             assert_eq!(local_raw.len(), expected.len());
             for (actual, expected) in local_raw.iter().zip(expected) {
                 assert_eq!(actual.constraint_id, expected.constraint_id);
@@ -1701,8 +1703,8 @@ mod tests {
             assert_eq!(jacobian.len(), base.len());
             assert!(jacobian.iter().all(|row| row.len() == layout.parameter_indices.len()));
         }
-        assert!(layouts[2].constraint_indices.is_empty());
-        assert!(layouts[2].parameter_indices.len() == 3);
+        assert!(layouts[1].constraint_indices.is_empty());
+        assert_eq!(layouts[1].parameter_indices.len(), 3);
     }
 
     #[test]
