@@ -682,4 +682,87 @@ mod tests {
 
         assert!(query_geometry_snap(&mesh, [0.0; 3], [0.0, 0.0, 1.0], settings).is_none());
     }
+    #[test]
+    fn streaming_query_matches_slice_query_across_triangle_batches() {
+        let mesh = [
+            triangle([[0.0, 0.0, 4.0], [1.0, 0.0, 4.0], [0.0, 1.0, 4.0]]),
+            triangle([[0.002, 0.0, 2.0], [1.0, 0.0, 2.0], [0.0, 1.0, 2.0]]),
+        ];
+        let settings = SnapQuerySettings::default();
+        let expected =
+            query_geometry_snap(&mesh, [0.0; 3], [0.0, 0.0, 2.0], settings).unwrap();
+        let mut query =
+            SnapQueryAccumulator::new([0.0; 3], [0.0, 0.0, 2.0], settings).unwrap();
+        query.consider_triangle(mesh[0]);
+        query.consider_triangle(mesh[1]);
+
+        assert_eq!(query.finish(), Some(expected));
+    }
+
+    #[test]
+    fn streaming_query_detects_cross_component_edge_intersections() {
+        let mut second = triangle([[0.0, -1.0, 4.0], [0.0, 1.0, 4.0], [1.0, 0.0, 4.0]]);
+        second.component_id = Uuid::from_u128(8);
+        let first = triangle([[-1.0, 0.0, 4.0], [1.0, 0.0, 4.0], [0.0, 1.0, 4.0]]);
+        let settings = SnapQuerySettings {
+            features: SnapFeatureMask {
+                vertices: false,
+                edges: false,
+                intersections: true,
+                edge_midpoints: false,
+                face_centers: false,
+            },
+            ..SnapQuerySettings::default()
+        };
+        let mut query = SnapQueryAccumulator::new([0.0; 3], [0.0, 0.0, 1.0], settings).unwrap();
+        query.consider_triangle(first);
+        query.consider_triangle(second);
+
+        let candidate = query.finish().unwrap();
+        assert_eq!(candidate.kind, SnapFeatureKind::Intersection);
+        assert!((candidate.point[0]).abs() < 1.0e-12);
+        assert!((candidate.point[1]).abs() < 1.0e-12);
+        assert!((candidate.point[2] - 4.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn reset_clears_candidates_and_retains_bounded_edge_storage() {
+        let settings = SnapQuerySettings {
+            features: SnapFeatureMask {
+                vertices: false,
+                edges: false,
+                intersections: true,
+                edge_midpoints: false,
+                face_centers: false,
+            },
+            ..SnapQuerySettings::default()
+        };
+        let mut query = SnapQueryAccumulator::new([0.0; 3], [0.0, 0.0, 1.0], settings).unwrap();
+        query.consider_triangle(triangle([
+            [-1.0, 0.0, 4.0],
+            [1.0, 0.0, 4.0],
+            [0.0, 1.0, 4.0],
+        ]));
+        let retained_bytes = query.retained_capacity_bytes();
+        assert!(retained_bytes > 0);
+
+        let empty_features = SnapFeatureMask {
+            vertices: false,
+            edges: false,
+            intersections: false,
+            edge_midpoints: false,
+            face_centers: false,
+        };
+        assert!(!query.reset(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            SnapQuerySettings {
+                features: empty_features,
+                ..settings
+            }
+        ));
+        assert!(query.finish().is_none());
+        assert_eq!(query.retained_capacity_bytes(), retained_bytes);
+    }
+
 }
