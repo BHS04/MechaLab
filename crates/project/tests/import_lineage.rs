@@ -267,7 +267,7 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
 }
 
 #[test]
-fn schema_v4_lineages_migrate_to_v9_with_empty_source_units_appearance_analytic_features_and_sketches() {
+fn schema_v4_lineages_migrate_to_v9_without_inventing_metadata() {
     let mut project = project_with_geometry_lineage();
     project.import_lineages[0].source_file_length_units = Vec::new();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
