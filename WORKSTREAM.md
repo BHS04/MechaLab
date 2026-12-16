@@ -99,6 +99,7 @@ Required release gates include:
 - The application crate now owns `SnapTriangle`, `SnapCandidate`, `SnapFeatureKind`, `SnapFeatureMask`, `SnapQuerySettings`, and `query_geometry_snap`; desktop re-exports are compatibility-only.
 - This makes the same deterministic query available to future sketch, placement, measurement, viewport, and external adapter code without depending on egui or a GPU renderer.
 - Candidate classes include vertices, closest points on edges, edge-edge intersections, edge midpoints, and triangle centers. Feature masks, screen-space tolerance, world-to-screen scale, and a bounded 512-edge intersection budget are configurable.
+- The desktop viewport exposes independent toggles for each candidate class, plus Enable all/Disable all presets. Turning off intersections also avoids collecting and pairing edge candidates, reducing CPU work.
 - The query rejects invalid numeric input and candidates behind the forward ray origin, and uses deterministic distance/feature/component tie-breaking.
 - The optimized desktop viewport still performs BVH-based per-component broadphase and cross-component edge pairing, but now shares the application candidate type, feature taxonomy, human-readable labels, and deterministic ranking policy. This keeps the hot path spatially bounded without duplicating snap semantics.
 - Viewport snap ray distance now rejects points behind the camera ray and limits edge candidates to the forward part of segments crossing the ray-origin plane, matching the application query semantics.
