@@ -612,12 +612,15 @@ mod tests {
                 sweep_angle_rad: -1.5,
             }
         );
-        assert_eq!(entity.geometry, SketchGeometry::Arc {
-            center_m: [1.0, 2.0],
-            radius_m: 0.75,
-            start_angle_rad: 0.25,
-            sweep_angle_rad: -1.5,
-        });
+        assert_eq!(
+            entity.geometry,
+            SketchGeometry::Arc {
+                center_m: [1.0, 2.0],
+                radius_m: 0.75,
+                start_angle_rad: 0.25,
+                sweep_angle_rad: -1.5,
+            }
+        );
     }
 
     #[test]
