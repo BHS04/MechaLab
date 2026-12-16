@@ -175,7 +175,6 @@ pub fn translated_sketch_entity(
     Ok(translated)
 }
 
-
 /// Return the translation-invariant constraint-connected component containing an entity.
 ///
 /// Every non-fixed sketch relation is invariant under a common XY translation.
@@ -210,10 +209,12 @@ pub fn sketch_translation_group(sketch: &Sketch, entity_id: Uuid) -> Option<Vec<
     }
 
     Some(
-        sketch.entities.iter()
+        sketch
+            .entities
+            .iter()
             .filter(|entity| connected.contains(&entity.id))
             .map(|entity| entity.id)
-            .collect()
+            .collect(),
     )
 }
 
@@ -229,12 +230,23 @@ fn constraint_entity_ids(definition: &SketchConstraintKind) -> Vec<Uuid> {
         | SketchConstraintKind::Vertical { entity_id }
         | SketchConstraintKind::Radius { entity_id, .. }
         | SketchConstraintKind::Fixed { entity_id, .. } => vec![*entity_id],
-        SketchConstraintKind::Parallel { first_entity_id, second_entity_id }
-        | SketchConstraintKind::Perpendicular { first_entity_id, second_entity_id }
-        | SketchConstraintKind::Equal { first_entity_id, second_entity_id }
-        | SketchConstraintKind::Angle { first_entity_id, second_entity_id, .. } => {
-            vec![*first_entity_id, *second_entity_id]
+        SketchConstraintKind::Parallel {
+            first_entity_id,
+            second_entity_id,
         }
+        | SketchConstraintKind::Perpendicular {
+            first_entity_id,
+            second_entity_id,
+        }
+        | SketchConstraintKind::Equal {
+            first_entity_id,
+            second_entity_id,
+        }
+        | SketchConstraintKind::Angle {
+            first_entity_id,
+            second_entity_id,
+            ..
+        } => vec![*first_entity_id, *second_entity_id],
     }
 }
 
@@ -769,7 +781,6 @@ mod tests {
         assert!(!sketch_entity_is_fixed(&sketch, Uuid::new_v4()));
     }
 
-    
     #[test]
     fn translation_group_moves_connected_entities_and_rejects_fixed_components() {
         let mut sketch = Sketch::new("Connected drag", None);
@@ -780,12 +791,18 @@ mod tests {
         let isolated = line([5.0, 0.0], [6.0, 0.0]);
         let isolated_id = isolated.id;
         sketch.entities.extend([first, second, isolated]);
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Coincident {
-                first: SketchPointReference { entity_id: first_id, anchor: SketchPointAnchor::End },
-                second: SketchPointReference { entity_id: second_id, anchor: SketchPointAnchor::Start },
-            },
-        ));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Coincident {
+                first: SketchPointReference {
+                    entity_id: first_id,
+                    anchor: SketchPointAnchor::End,
+                },
+                second: SketchPointReference {
+                    entity_id: second_id,
+                    anchor: SketchPointAnchor::Start,
+                },
+            }));
 
         assert_eq!(
             sketch_translation_group(&sketch, first_id),
@@ -796,13 +813,15 @@ mod tests {
             Some(vec![isolated_id])
         );
 
-        sketch.constraints.push(SketchConstraint::new(SketchConstraintKind::Fixed {
-            entity_id: second_id,
-            reference_geometry: SketchGeometry::LineSegment {
-                start_m: [1.0, 0.0],
-                end_m: [2.0, 0.0],
-            },
-        }));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Fixed {
+                entity_id: second_id,
+                reference_geometry: SketchGeometry::LineSegment {
+                    start_m: [1.0, 0.0],
+                    end_m: [2.0, 0.0],
+                },
+            }));
         assert_eq!(sketch_translation_group(&sketch, first_id), None);
     }
 
