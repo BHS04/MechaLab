@@ -6954,12 +6954,9 @@ mod tests {
 
     #[test]
     fn geometry_snap_click_projects_coplanar_features_to_workplane_coordinates() {
-        let workplane = WorkplaneFrame::from_axes(
-            [0.2, -0.1, 0.4],
-            [0.0, 1.0, 0.0],
-            [-1.0, 0.0, 0.0],
-        )
-        .expect("valid tilted workplane");
+        let workplane =
+            WorkplaneFrame::from_axes([0.2, -0.1, 0.4], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0])
+                .expect("valid tilted workplane");
         let candidate = SnapCandidate {
             component_id: Uuid::from_u128(17),
             point: workplane.point(0.025, -0.04),
@@ -7000,12 +6997,7 @@ mod tests {
 
         assert!(workplane_snap_click(WorkplaneFrame::ground_xy(), candidate, 0.0).is_none());
         assert!(
-            workplane_snap_click(
-                WorkplaneFrame::ground_xy(),
-                candidate,
-                f64::INFINITY
-            )
-            .is_none()
+            workplane_snap_click(WorkplaneFrame::ground_xy(), candidate, f64::INFINITY).is_none()
         );
     }
 
