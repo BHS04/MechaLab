@@ -505,6 +505,30 @@ mod tests {
     }
 
     #[test]
+    fn empty_feature_mask_skips_geometry_query() {
+        let mask = SnapFeatureMask {
+            vertices: false,
+            edges: false,
+            intersections: false,
+            edge_midpoints: false,
+            face_centers: false,
+        };
+        assert!(mask.is_empty());
+        assert!(!SnapFeatureMask::default().is_empty());
+
+        let mesh = [triangle([
+            [0.0, 0.0, 4.0],
+            [1.0, 0.0, 4.0],
+            [0.0, 1.0, 4.0],
+        ])];
+        let settings = SnapQuerySettings {
+            features: mask,
+            ..SnapQuerySettings::default()
+        };
+        assert!(query_geometry_snap(&mesh, [0.0; 3], [0.0, 0.0, 1.0], settings).is_none());
+    }
+
+    #[test]
     fn query_does_not_snap_to_geometry_behind_the_ray_origin() {
         let mesh = [triangle([
             [0.0, 0.0, -2.0],
