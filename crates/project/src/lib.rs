@@ -839,8 +839,13 @@ fn migrate_v10_value(mut value: Value) -> Result<Value, ProjectError> {
         "components", "geometry_assets", "bodies", "reference_frames", "joints",
         "import_lineages", "sketches",
     ];
-    if object.keys().any(|key| !PROJECT_FIELDS_V10.contains(&key.as_str())) {
-        return Err(ProjectError::InvalidProject("schema v10 contains an unknown field".to_owned()));
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS_V10.contains(&key.as_str()))
+    {
+        return Err(ProjectError::InvalidProject(
+            "schema v10 contains an unknown field".to_owned(),
+        ));
     }
     object.insert("extrude_features".to_owned(), Value::Array(Vec::new()));
     object.insert("schema_version".to_owned(), Value::from(11));
@@ -1399,7 +1404,11 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         let mut selected_ids = HashSet::new();
         for entity_id in &feature.profile_entity_ids {
             if !selected_ids.insert(*entity_id)
-                || !sketch.entities.iter().any(|entity| entity.id == *entity_id)
+                || !sketch.entities.iter().any(|entity| {
+                    entity.id == *entity_id
+                        && !entity.construction
+                        && !matches!(entity.geometry, SketchGeometry::Point { .. })
+                })
             {
                 return Err(ProjectError::InvalidProject(format!(
                     "extrude feature {} has duplicate or missing profile entity {}",
@@ -1438,7 +1447,13 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             ExtrudeFeatureState::UpToDate
                 if feature.result_geometry_asset_id.is_none()
                     || feature.input_fingerprint_sha256.is_none()
-                    || feature.evaluator_version.is_none() =>
+                    || feature.evaluator_version.is_none()
+                    || feature
+                        .result_geometry_asset_id
+                        .and_then(|asset_id| {
+                            project.geometry_assets.iter().find(|asset| asset.id == asset_id)
+                        })
+                        .is_none_or(|asset| asset.brep_sha256.is_none()) =>
             {
                 return Err(ProjectError::InvalidProject(format!(
                     "up-to-date extrude feature {} is missing its result or evaluation fingerprint",
@@ -3394,7 +3409,10 @@ mod tests {
             .as_object_mut()
             .expect("schema-v7 project object")
             .remove("sketches");
-        value.as_object_mut().expect("project object").remove("extrude_features");
+        value
+            .as_object_mut()
+            .expect("project object")
+            .remove("extrude_features");
         let assets = value["geometry_assets"]
             .as_array_mut()
             .expect("geometry asset array");
@@ -3505,7 +3523,6 @@ mod tests {
         ));
     }
 
-
     #[test]
     fn schema_v10_migrates_to_v11_with_empty_extrude_history() {
         let mut legacy = serde_json::to_value(ProjectDocument::new("Legacy schema ten"))
@@ -3529,7 +3546,10 @@ mod tests {
         project.geometry_assets.push(asset);
         let mut legacy = serde_json::to_value(project).expect("serialize current project");
         legacy["schema_version"] = Value::from(9);
-        legacy.as_object_mut().expect("schema-v9 project object").remove("extrude_features");
+        legacy
+            .as_object_mut()
+            .expect("schema-v9 project object")
+            .remove("extrude_features");
         let asset = legacy["geometry_assets"][0]
             .as_object_mut()
             .expect("asset object");
