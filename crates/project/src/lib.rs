@@ -751,10 +751,12 @@ fn migrate_v8_value(mut value: Value) -> Result<Value, ProjectError> {
 
 /// Upgrade a strict schema-v9 manifest with optional native BREP object metadata.
 fn migrate_v9_value(mut value: Value) -> Result<Value, ProjectError> {
-    let object = value.as_object_mut().ok_or_else(|| {
-        ProjectError::InvalidProject("project root must be an object".to_owned())
-    })?;
-    let version = object.get("schema_version").and_then(Value::as_u64)
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
         .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
     if version != 9 {
         return Err(ProjectError::UnsupportedSchema {
@@ -763,12 +765,26 @@ fn migrate_v9_value(mut value: Value) -> Result<Value, ProjectError> {
         });
     }
     const PROJECT_FIELDS_V9: &[&str] = &[
-        "format", "schema_version", "project_id", "name", "created_at_unix_ms",
-        "components", "geometry_assets", "bodies", "reference_frames", "joints",
-        "import_lineages", "sketches",
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+        "import_lineages",
+        "sketches",
     ];
-    if object.keys().any(|key| !PROJECT_FIELDS_V9.contains(&key.as_str())) {
-        return Err(ProjectError::InvalidProject("schema v9 contains an unknown field".to_owned()));
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS_V9.contains(&key.as_str()))
+    {
+        return Err(ProjectError::InvalidProject(
+            "schema v9 contains an unknown field".to_owned(),
+        ));
     }
     const ASSET_FIELDS_V9: &[&str] = &[
         "id", "name", "source_file_name", "source_format", "source_sha256",
@@ -782,8 +798,13 @@ fn migrate_v9_value(mut value: Value) -> Result<Value, ProjectError> {
         let asset = asset.as_object_mut().ok_or_else(|| {
             ProjectError::InvalidProject("schema v9 geometry asset must be an object".to_owned())
         })?;
-        if asset.keys().any(|key| !ASSET_FIELDS_V9.contains(&key.as_str())) {
-            return Err(ProjectError::InvalidProject("schema v9 geometry asset contains an unknown field".to_owned()));
+        if asset
+            .keys()
+            .any(|key| !ASSET_FIELDS_V9.contains(&key.as_str()))
+        {
+            return Err(ProjectError::InvalidProject(
+                "schema v9 geometry asset contains an unknown field".to_owned(),
+            ));
         }
         asset.insert("brep_sha256".to_owned(), Value::Null);
         asset.insert("brep_byte_length".to_owned(), Value::Null);
@@ -831,7 +852,11 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
             });
         }
     };
-    let value = if version < 10 { migrate_v9_value(value)? } else { value };
+    let value = if version < 10 {
+        migrate_v9_value(value)?
+    } else {
+        value
+    };
     let project: ProjectDocument = serde_json::from_value(value)?;
     validate_project(&project)?;
     Ok(project)
@@ -1117,17 +1142,25 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             && asset.brep_kernel_version.is_none();
         if !brep_metadata_present && !brep_metadata_absent {
             return Err(ProjectError::InvalidProject(format!(
-                "asset {} has incomplete native BREP metadata", asset.id
+                "asset {} has incomplete native BREP metadata",
+                asset.id
             )));
         }
         if let (Some(digest), Some(byte_length), Some(format), Some(kernel_version)) = (
-            &asset.brep_sha256, asset.brep_byte_length, &asset.brep_format, &asset.brep_kernel_version
+            &asset.brep_sha256,
+            asset.brep_byte_length,
+            &asset.brep_format,
+            &asset.brep_kernel_version,
         ) {
-            if !is_sha256(digest) || byte_length == 0 || format != "occt-brep-v1"
-                || kernel_version.trim().is_empty() || kernel_version.len() > 128
+            if !is_sha256(digest)
+                || byte_length == 0
+                || format != "occt-brep-v1"
+                || kernel_version.trim().is_empty()
+                || kernel_version.len() > 128
             {
                 return Err(ProjectError::InvalidProject(format!(
-                    "asset {} has invalid native BREP metadata", asset.id
+                    "asset {} has invalid native BREP metadata",
+                    asset.id
                 )));
             }
         }
@@ -2326,12 +2359,18 @@ pub fn save_project_with_assets_from_checked(
                         )?;
                     }
                 }
-                if let (Some(digest), Some(byte_length)) = (&asset.brep_sha256, asset.brep_byte_length) {
+                if let (Some(digest), Some(byte_length)) =
+                    (&asset.brep_sha256, asset.brep_byte_length)
+                {
                     let destination = object_path(&store, digest);
                     if !destination.exists() {
                         copy_object_for_transaction(
-                            &store, &source_store, digest, byte_length,
-                            &journal_file, &mut journal,
+                            &store,
+                            &source_store,
+                            digest,
+                            byte_length,
+                            &journal_file,
+                            &mut journal,
                         )?;
                     }
                 }
@@ -2846,7 +2885,6 @@ pub fn load_project_geometry_mesh(
     Ok((asset, object))
 }
 
-
 /// Lazily load and verify a native BREP object referenced by a geometry asset.
 /// The serialized BREP is kept separate from the display mesh and is never
 /// silently reconstructed from tessellation when absent.
@@ -2858,8 +2896,12 @@ pub fn load_project_geometry_brep(
     recover_project_transactions_locked(path)?;
     let project = load_manifest_without_recovery(path)?;
     validate_project(&project)?;
-    let asset = project.geometry_assets.iter().find(|asset| asset.id == asset_id)
-        .cloned().ok_or(ProjectError::GeometryAssetNotFound(asset_id))?;
+    let asset = project
+        .geometry_assets
+        .iter()
+        .find(|asset| asset.id == asset_id)
+        .cloned()
+        .ok_or(ProjectError::GeometryAssetNotFound(asset_id))?;
     let (digest, byte_length) = match (&asset.brep_sha256, asset.brep_byte_length) {
         (Some(digest), Some(byte_length)) => (digest, byte_length),
         _ => return Err(ProjectError::GeometryBrepNotFound(asset_id)),
@@ -3325,19 +3367,27 @@ mod tests {
         ));
     }
 
-
     #[test]
     fn schema_v9_migrates_geometry_assets_without_inventing_native_brep() {
         let (asset, _) = asset_fixture();
         let mut project = ProjectDocument::new("Legacy schema nine");
         project.components.push(Component::imported_part(
-            "Part", asset.id, Transform::identity()
+            "Part",
+            asset.id,
+            Transform::identity(),
         ));
         project.geometry_assets.push(asset);
         let mut legacy = serde_json::to_value(project).expect("serialize current project");
         legacy["schema_version"] = Value::from(9);
-        let asset = legacy["geometry_assets"][0].as_object_mut().expect("asset object");
-        for field in ["brep_sha256", "brep_byte_length", "brep_format", "brep_kernel_version"] {
+        let asset = legacy["geometry_assets"][0]
+            .as_object_mut()
+            .expect("asset object");
+        for field in [
+            "brep_sha256",
+            "brep_byte_length",
+            "brep_format",
+            "brep_kernel_version",
+        ] {
             asset.remove(field);
         }
         let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v9");
@@ -3424,7 +3474,6 @@ mod tests {
         cleanup_project(&path);
     }
 
-
     #[test]
     fn native_brep_sidecar_round_trip_is_lazy_and_hash_verified() {
         let path = temp_path();
@@ -3437,7 +3486,9 @@ mod tests {
         asset.brep_kernel_version = Some("OCCT-test-fixture".to_owned());
         objects.push(brep.clone());
         project.components.push(Component::imported_part(
-            "Native solid", asset.id, Transform::identity()
+            "Native solid",
+            asset.id,
+            Transform::identity(),
         ));
         project.geometry_assets.push(asset.clone());
 
@@ -3470,7 +3521,9 @@ mod tests {
         let mut project = ProjectDocument::new("Mesh-only asset");
         let (asset, objects) = asset_fixture();
         project.components.push(Component::imported_part(
-            "Mesh only", asset.id, Transform::identity()
+            "Mesh only",
+            asset.id,
+            Transform::identity(),
         ));
         project.geometry_assets.push(asset.clone());
         save_project_with_assets(&path, &project, &objects).expect("save mesh-only project");
