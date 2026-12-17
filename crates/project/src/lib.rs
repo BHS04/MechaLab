@@ -792,8 +792,12 @@ fn migrate_v9_value(mut value: Value) -> Result<Value, ProjectError> {
         "index_count", "source_unit", "source_up_axis", "importer", "importer_version",
         "warnings", "face_appearances", "cylindrical_features",
     ];
-    let assets = object.get_mut("geometry_assets").and_then(Value::as_array_mut)
-        .ok_or_else(|| ProjectError::InvalidProject("schema v9 geometry_assets must be an array".to_owned()))?;
+    let assets = object
+        .get_mut("geometry_assets")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| {
+            ProjectError::InvalidProject("schema v9 geometry_assets must be an array".to_owned())
+        })?;
     for asset in assets {
         let asset = asset.as_object_mut().ok_or_else(|| {
             ProjectError::InvalidProject("schema v9 geometry asset must be an object".to_owned())
