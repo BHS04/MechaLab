@@ -8,3 +8,6 @@ description = "Backend-neutral geometry kernel contract for MechaLab"
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
