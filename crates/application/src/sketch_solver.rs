@@ -1082,6 +1082,7 @@ fn numerical_jacobian(
 #[derive(Clone, Debug, PartialEq)]
 struct ComponentLinearSystem {
     parameter_indices: Vec<usize>,
+    jacobian: Vec<Vec<f64>>,
     normal: Vec<Vec<f64>>,
     gradient: Vec<f64>,
     objective: f64,
@@ -1106,6 +1107,7 @@ fn build_component_linear_systems(
                 component_normal_equations(&jacobian, &scaled, layout.parameter_indices.len())?;
             Ok(ComponentLinearSystem {
                 parameter_indices: layout.parameter_indices.clone(),
+                jacobian,
                 normal,
                 gradient,
                 objective: squared_norm(&scaled),
@@ -1989,6 +1991,24 @@ mod tests {
         assert_eq!(systems.len(), layouts.len());
         for system in &systems {
             let indices = &system.parameter_indices;
+            let expected_rows = layouts
+                .iter()
+                .find(|layout| layout.parameter_indices == *indices)
+                .expect("matching component layout")
+                .constraint_indices
+                .iter()
+                .flat_map(|constraint_index| {
+                    let constraint_id = sketch.constraints[*constraint_index].id;
+                    dense_raw
+                        .iter()
+                        .filter(move |residual| residual.constraint_id == constraint_id)
+                })
+                .count();
+            assert_eq!(system.jacobian.len(), expected_rows);
+            assert!(system
+                .jacobian
+                .iter()
+                .all(|row| row.len() == indices.len()));
             for (local_row, &global_row) in indices.iter().enumerate() {
                 assert!((system.gradient[local_row] - dense_gradient[global_row]).abs() < 1.0e-8);
                 for (local_column, &global_column) in indices.iter().enumerate() {
