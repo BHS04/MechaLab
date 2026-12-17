@@ -39,6 +39,13 @@ it checks the backend's declared BooleanDifference capability, validates both in
 solids, runs Difference into an isolated result, and validates the result before it can
 be published. A backend without the capability fails explicitly.
 
+The first evaluator slice currently assumes the sketch's local XY plane and
+positive sketch-normal direction, with the pocket and target sharing the same
+reference frame. Arbitrary face-attached sketch offsets, rotated sketch planes,
+and reversed cut direction are not yet represented by the sketch/geometry request
+contract. These are explicit follow-on requirements before Pocket is presented as
+a general-purpose face-selection tool.
+
 Truck's Boolean Difference implementation is already available behind the
 `truck-boolean` feature. Its upstream algorithm has documented limitations for
 tangent/coincident face intersections. Those cases must surface as failed recomputes;
