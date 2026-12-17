@@ -3523,6 +3523,60 @@ mod tests {
         ));
     }
 
+
+    #[test]
+    fn persistent_extrude_feature_roundtrips_and_up_to_date_requires_native_brep() {
+        use mecha_domain::{
+            ExtrudeFeature, ExtrudeFeatureState, Sketch, SketchEntity, SketchGeometry,
+        };
+
+        let (mut asset, _) = asset_fixture();
+        let mut sketch = Sketch::new("Feature profile", None);
+        let points = [[0.0, 0.0], [0.03, 0.0], [0.03, 0.02], [0.0, 0.02]];
+        for index in 0..4 {
+            sketch.entities.push(SketchEntity::new(SketchGeometry::LineSegment {
+                start_m: points[index],
+                end_m: points[(index + 1) % 4],
+            }));
+        }
+        let profile_ids = sketch.entities.iter().map(|entity| entity.id).collect::<Vec<_>>();
+        let mut feature = ExtrudeFeature::new(
+            "Persistent plate",
+            sketch.id,
+            None,
+            profile_ids,
+            "a".repeat(64),
+            0.01,
+        );
+        feature.state = ExtrudeFeatureState::UpToDate;
+        feature.result_geometry_asset_id = Some(asset.id);
+        feature.input_fingerprint_sha256 = Some("b".repeat(64));
+        feature.evaluator_version = Some("mechalab-occt-prism-v1".to_owned());
+
+        let mut project = ProjectDocument::new("Feature persistence");
+        project.sketches.push(sketch);
+        project.geometry_assets.push(asset.clone());
+        project.extrude_features.push(feature.clone());
+
+        assert!(
+            validate_project(&project).is_err(),
+            "an up-to-date feature must not point at a mesh-only asset"
+        );
+
+        let brep = AssetObject::from_bytes(b"native-brep-fixture".to_vec());
+        asset.brep_sha256 = Some(brep.sha256);
+        asset.brep_byte_length = Some(brep.bytes.len() as u64);
+        asset.brep_format = Some("occt-brep-v1".to_owned());
+        asset.brep_kernel_version = Some("OCCT-test".to_owned());
+        project.geometry_assets[0] = asset;
+        validate_project(&project).expect("feature with a native BREP result validates");
+
+        let encoded = serde_json::to_string(&project).expect("serialize feature document");
+        let decoded = deserialize_project(&encoded).expect("reload feature document");
+        assert_eq!(decoded.extrude_features, vec![feature]);
+        assert_eq!(decoded.sketches.len(), 1);
+    }
+
     #[test]
     fn schema_v10_migrates_to_v11_with_empty_extrude_history() {
         let mut legacy = serde_json::to_value(ProjectDocument::new("Legacy schema ten"))
