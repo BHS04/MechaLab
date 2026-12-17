@@ -1845,6 +1845,104 @@ mod tests {
         assert_eq!(edited.evaluator_version, previous.evaluator_version);
     }
 
+
+    #[test]
+    fn editing_source_sketch_invalidates_dependent_feature_and_undo_restores_state() {
+        let mut session = new_session();
+        let mut sketch = Sketch::new("Extrusion profile", None);
+        let points = [[0.0, 0.0], [0.04, 0.0], [0.04, 0.03], [0.0, 0.03]];
+        for index in 0..4 {
+            sketch.entities.push(mecha_domain::SketchEntity::new(
+                mecha_domain::SketchGeometry::LineSegment {
+                    start_m: points[index],
+                    end_m: points[(index + 1) % 4],
+                },
+            ));
+        }
+        let feature = create_extrude_feature(
+            &sketch,
+            "Base plate extrusion",
+            0.012,
+            SketchProfileTolerance::default(),
+        )
+        .expect("valid source profile");
+        let feature_id = feature.id;
+        let sketch_id = sketch.id;
+        let mut feature = feature;
+        feature.state = ExtrudeFeatureState::Failed;
+        feature.last_error = Some("previous evaluation failed".to_owned());
+
+        session
+            .execute(
+                DocumentCommand::AddSketch {
+                    sketch: Box::new(sketch.clone()),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("add source sketch");
+        session
+            .execute(
+                DocumentCommand::AddExtrudeFeature {
+                    feature: Box::new(feature.clone()),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("add dependent feature");
+
+        let mut edited_sketch = sketch.clone();
+        if let mecha_domain::SketchGeometry::LineSegment { end_m, .. } =
+            &mut edited_sketch.entities[0].geometry
+        {
+            *end_m = [0.05, 0.0];
+        }
+        if let mecha_domain::SketchGeometry::LineSegment { start_m, .. } =
+            &mut edited_sketch.entities[1].geometry
+        {
+            *start_m = [0.05, 0.0];
+        }
+        session
+            .execute(
+                DocumentCommand::UpdateSketch {
+                    sketch: Box::new(edited_sketch),
+                },
+                session.revision(),
+            )
+            .expect("edit source sketch");
+
+        let updated = session
+            .document()
+            .extrude_features
+            .iter()
+            .find(|item| item.id == feature_id)
+            .expect("dependent feature remains");
+        assert_eq!(updated.state, ExtrudeFeatureState::NeedsRecompute);
+        assert!(updated.last_error.is_none());
+
+        session
+            .undo(session.revision())
+            .expect("undo sketch and feature invalidation");
+        assert_eq!(
+            session.document().extrude_features[0].state,
+            ExtrudeFeatureState::Failed
+        );
+        assert_eq!(
+            session.document().extrude_features[0].last_error.as_deref(),
+            Some("previous evaluation failed")
+        );
+        assert_eq!(session.document().sketches[0], sketch);
+
+        session
+            .redo(session.revision())
+            .expect("redo sketch and feature invalidation");
+        assert_eq!(
+            session.document().extrude_features[0].state,
+            ExtrudeFeatureState::NeedsRecompute
+        );
+        assert_eq!(session.document().sketches[0].id, sketch_id);
+    }
+
     #[test]
     fn extrude_feature_records_are_persistent_and_undoable() {
         let mut session = new_session();
