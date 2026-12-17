@@ -2542,10 +2542,9 @@ mod tests {
         let final_systems =
             build_component_linear_systems(&sketch, &parameters, &blocks, &layouts, settings)
                 .expect("final component systems");
-        let aggregate_rank: usize =
-            component_system_ranks(&final_systems, settings.rank_tolerance)
-                .into_iter()
-                .sum();
+        let aggregate_rank: usize = component_system_ranks(&final_systems, settings.rank_tolerance)
+            .into_iter()
+            .sum();
         let final_scaled = scale_residuals(&partitioned_residuals, settings);
         let satisfied_count = partitioned_residuals
             .iter()
