@@ -1605,15 +1605,22 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             )));
         }
         if let ExtrudeOperation::Pocket { target_feature_id } = feature.operation {
-            if target_feature_id == feature.id
-                || !project
-                    .extrude_features
-                    .iter()
-                    .any(|candidate| candidate.id == target_feature_id)
-            {
+            let target_feature = project
+                .extrude_features
+                .iter()
+                .find(|candidate| candidate.id == target_feature_id);
+            if target_feature_id == feature.id || target_feature.is_none() {
                 return Err(ProjectError::InvalidProject(format!(
                     "pocket feature {} references a missing or self-referential target feature {}",
                     feature.id, target_feature_id
+                )));
+            }
+            if target_feature.is_some_and(|target| {
+                target.source_reference_frame_id != feature.source_reference_frame_id
+            }) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "pocket feature {} and its target must share a reference frame",
+                    feature.id
                 )));
             }
         }
