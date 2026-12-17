@@ -309,4 +309,45 @@ mod tests {
         )
         .is_err());
     }
+
+    #[test]
+    fn builds_a_valid_kernel_cutter_request_from_the_persistent_sketch_profile() {
+        let mut sketch = Sketch::new("Pocket profile", None);
+        let corners = [
+            [0.0, 0.0],
+            [0.02, 0.0],
+            [0.02, 0.01],
+            [0.0, 0.01],
+        ];
+        for (start_m, end_m) in corners
+            .iter()
+            .copied()
+            .zip(corners.iter().copied().cycle().skip(1))
+            .take(corners.len())
+        {
+            sketch.entities.push(SketchEntity::new(
+                SketchGeometry::LineSegment { start_m, end_m },
+            ));
+        }
+        let analysis = analyze_sketch_profiles(
+            &sketch,
+            SketchProfileTolerance::default(),
+        )
+        .expect("analyze profile");
+
+        let request = pocket_cutter_request(
+            &sketch,
+            &analysis,
+            0.006,
+            SketchProfileTolerance::default(),
+        )
+        .expect("valid cutter request");
+
+        request.validate().expect("kernel contract validation");
+        assert_eq!(request.distance_m, 0.006);
+        assert_eq!(request.direction_unit, [0.0, 0.0, 1.0]);
+        assert_eq!(request.outer_boundary.segments.len(), 4);
+        assert!(request.hole_boundaries.is_empty());
+    }
+
 }
