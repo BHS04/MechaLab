@@ -1860,8 +1860,8 @@ mod tests {
         let mut sketch = Sketch::new("Self-intersecting star", None);
         let points: Vec<[f64; 2]> = (0..5)
             .map(|index| {
-                let angle = -std::f64::consts::FRAC_PI_2
-                    + index as f64 * std::f64::consts::TAU / 5.0;
+                let angle =
+                    -std::f64::consts::FRAC_PI_2 + index as f64 * std::f64::consts::TAU / 5.0;
                 [angle.cos(), angle.sin()]
             })
             .collect();
@@ -1880,18 +1880,18 @@ mod tests {
                 ..
             }
         )));
-        assert!(result.loops.iter().all(|profile_loop| {
-            profile_loop.role == ProfileLoopRole::Unclassified
-        }));
+        assert!(
+            result
+                .loops
+                .iter()
+                .all(|profile_loop| { profile_loop.role == ProfileLoopRole::Unclassified })
+        );
     }
 
     #[test]
     fn nested_rectangles_classify_outer_boundary_and_hole() {
         let mut sketch = Sketch::new("Outer and hole", None);
-        for (minimum, maximum) in [
-            ([0.0, 0.0], [10.0, 10.0]),
-            ([2.0, 2.0], [8.0, 8.0]),
-        ] {
+        for (minimum, maximum) in [([0.0, 0.0], [10.0, 10.0]), ([2.0, 2.0], [8.0, 8.0])] {
             let points = [
                 minimum,
                 [maximum[0], minimum[1]],
@@ -1899,7 +1899,9 @@ mod tests {
                 [minimum[0], maximum[1]],
             ];
             for index in 0..4 {
-                sketch.entities.push(line(points[index], points[(index + 1) % 4]));
+                sketch
+                    .entities
+                    .push(line(points[index], points[(index + 1) % 4]));
             }
         }
 
@@ -1920,17 +1922,25 @@ mod tests {
         assert_eq!(outer.nesting_depth, 0);
         assert_eq!(hole.role, ProfileLoopRole::Hole);
         assert_eq!(hole.nesting_depth, 1);
-        assert_eq!(hole.parent_loop_index, result.loops.iter().position(|item| std::ptr::eq(item, outer)));
+        assert_eq!(
+            hole.parent_loop_index,
+            result
+                .loops
+                .iter()
+                .position(|item| std::ptr::eq(item, outer))
+        );
     }
 
     #[test]
     fn three_nested_circles_classify_outer_hole_and_island() {
         let mut sketch = Sketch::new("Nested circles", None);
         for radius_m in [3.0, 2.0, 1.0] {
-            sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-                center_m: [0.0, 0.0],
-                radius_m,
-            }));
+            sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::Circle {
+                    center_m: [0.0, 0.0],
+                    radius_m,
+                }));
         }
 
         let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
@@ -1941,8 +1951,7 @@ mod tests {
                 .loops
                 .iter()
                 .find(|profile_loop| {
-                    (profile_loop.signed_area_m2.abs()
-                        - std::f64::consts::PI * radius * radius)
+                    (profile_loop.signed_area_m2.abs() - std::f64::consts::PI * radius * radius)
                         .abs()
                         < 1.0e-8
                 })
@@ -1957,10 +1966,7 @@ mod tests {
     #[test]
     fn overlapping_closed_loops_report_loop_intersection() {
         let mut sketch = Sketch::new("Overlapping rectangles", None);
-        for (minimum, maximum) in [
-            ([0.0, 0.0], [2.0, 2.0]),
-            ([1.0, 1.0], [3.0, 3.0]),
-        ] {
+        for (minimum, maximum) in [([0.0, 0.0], [2.0, 2.0]), ([1.0, 1.0], [3.0, 3.0])] {
             let points = [
                 minimum,
                 [maximum[0], minimum[1]],
@@ -1968,7 +1974,9 @@ mod tests {
                 [minimum[0], maximum[1]],
             ];
             for index in 0..4 {
-                sketch.entities.push(line(points[index], points[(index + 1) % 4]));
+                sketch
+                    .entities
+                    .push(line(points[index], points[(index + 1) % 4]));
             }
         }
 
@@ -1987,10 +1995,12 @@ mod tests {
     fn tangent_circles_are_not_misclassified_as_disjoint_regions() {
         let mut sketch = Sketch::new("Tangent circles", None);
         for center_m in [[0.0, 0.0], [2.0, 0.0]] {
-            sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-                center_m,
-                radius_m: 1.0,
-            }));
+            sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::Circle {
+                    center_m,
+                    radius_m: 1.0,
+                }));
         }
 
         let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
@@ -2008,10 +2018,12 @@ mod tests {
     fn coincident_circles_report_overlapping_boundaries() {
         let mut sketch = Sketch::new("Coincident circles", None);
         for _ in 0..2 {
-            sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-                center_m: [0.0, 0.0],
-                radius_m: 1.0,
-            }));
+            sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::Circle {
+                    center_m: [0.0, 0.0],
+                    radius_m: 1.0,
+                }));
         }
 
         let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
@@ -2028,10 +2040,12 @@ mod tests {
     fn disjoint_loops_are_both_outer_boundaries() {
         let mut sketch = Sketch::new("Separate circles", None);
         for center_m in [[0.0, 0.0], [4.0, 0.0]] {
-            sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-                center_m,
-                radius_m: 1.0,
-            }));
+            sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::Circle {
+                    center_m,
+                    radius_m: 1.0,
+                }));
         }
 
         let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
