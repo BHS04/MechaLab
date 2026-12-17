@@ -3374,6 +3374,7 @@ mod tests {
                         "brep_sha256",
                         "brep_byte_length",
                         "brep_format",
+                        "brep_kernel_id",
                         "brep_kernel_version",
                     ] {
                         object.remove(field);
@@ -3782,7 +3783,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_v11_requires_the_extrude_feature_history_field() {
+    fn schema_v12_requires_the_extrude_feature_history_field() {
         let mut value = serde_json::to_value(ProjectDocument::new("Missing feature history"))
             .expect("serialize current project");
         value
@@ -3791,7 +3792,7 @@ mod tests {
             .remove("extrude_features");
         assert!(
             deserialize_project(&value.to_string()).is_err(),
-            "schema v11 must not silently invent a missing feature-history field"
+            "schema v12 must not silently invent a missing feature-history field"
         );
     }
 
@@ -3864,6 +3865,7 @@ mod tests {
             "brep_sha256",
             "brep_byte_length",
             "brep_format",
+            "brep_kernel_id",
             "brep_kernel_version",
         ] {
             asset.remove(field);
