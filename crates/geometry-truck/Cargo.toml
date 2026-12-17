@@ -1,0 +1,14 @@
+[package]
+name = "mecha-geometry-truck"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Truck CAD-kernel adapter for MechaLab's backend-neutral geometry API"
+
+[dependencies]
+mecha-geometry = { path = "../geometry" }
+serde_json.workspace = true
+thiserror.workspace = true
+truck-modeling = "=0.6.0"
+truck-shapeops = { version = "=0.4.0", default-features = false }
+truck-meshalgo = { version = "=0.4.0", default-features = false, features = ["tessellation"] }
