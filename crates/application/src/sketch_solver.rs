@@ -1976,6 +1976,37 @@ mod tests {
         for (index, value) in candidate.iter().enumerate() {
             assert!((*value - (parameters[index] + dense_step[index])).abs() < 1.0e-8);
         }
+
+        // The partitioned proposal must be judged against the same complete
+        // residual vector as the dense solver, not by summing stale local
+        // linearization objectives from the pre-step state.
+        let candidate_sketch =
+            apply_parameters(&sketch, &candidate, &blocks).expect("candidate sketch");
+        let dense_candidate = evaluate_system(
+            &candidate_sketch,
+            &candidate,
+            &blocks,
+            settings,
+        )
+        .expect("dense candidate residuals");
+        let dense_candidate_objective = squared_norm(&scale_residuals(&dense_candidate, settings));
+        let component_candidate_objective = layouts
+            .iter()
+            .map(|layout| {
+                let raw = evaluate_component_system(
+                    &candidate_sketch,
+                    &candidate,
+                    &blocks,
+                    layout,
+                )
+                .expect("component candidate residuals");
+                squared_norm(&scale_residuals(&raw, settings))
+            })
+            .sum::<f64>();
+        assert!(
+            (component_candidate_objective - dense_candidate_objective).abs() < 1.0e-12,
+            "component candidate objective must match the complete dense objective"
+        );
     }
 
     #[test]
