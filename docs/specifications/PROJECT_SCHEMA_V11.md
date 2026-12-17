@@ -9,7 +9,7 @@ Schema v11 adds persistent extrusion design-intent records to the schema-v10 pro
 
 ## Project field
 
-extrude_features is an array of ExtrudeFeature records. Schema v10 migration adds an empty array and preserves all existing project, sketch, component, and geometry-asset identities.
+extrude_features is a required array of ExtrudeFeature records. Schema v10 migration adds an empty array and preserves all existing project, sketch, component, and geometry-asset identities. A schema-v11 manifest that omits the field is rejected.
 
 ## ExtrudeFeature fields
 
