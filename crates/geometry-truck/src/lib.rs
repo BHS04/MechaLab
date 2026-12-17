@@ -482,11 +482,13 @@ mod tests {
         };
         let solid = kernel.create_extrusion(&request).unwrap();
         assert!(kernel.validate_shape(&solid).unwrap().is_valid);
-        assert!(!kernel
-            .tessellate(&solid, tessellation_options())
-            .unwrap()
-            .indices
-            .is_empty());
+        assert!(
+            !kernel
+                .tessellate(&solid, tessellation_options())
+                .unwrap()
+                .indices
+                .is_empty()
+        );
     }
 
     #[test]
@@ -503,26 +505,33 @@ mod tests {
         });
         let solid = kernel.create_extrusion(&request).unwrap();
         assert!(kernel.validate_shape(&solid).unwrap().is_valid);
-        assert!(solid
-            .downcast_ref::<TruckSolid>()
-            .unwrap()
-            .boundaries()[0]
-            .iter()
-            .any(|face| face.boundaries().len() == 2));
+        assert!(
+            solid.downcast_ref::<TruckSolid>().unwrap().boundaries()[0]
+                .iter()
+                .any(|face| face.boundaries().len() == 2)
+        );
     }
 
     #[cfg(feature = "boolean-ops")]
     #[test]
     fn boolean_union_intersection_and_difference_use_truck_shapeops() {
         let kernel = TruckKernel::new();
-        let first = BackendShape::new(kernel.backend_id.clone(), unit_cube_at(Vector3::new(0.0, 0.0, 0.0)));
-        let second = BackendShape::new(kernel.backend_id.clone(), unit_cube_at(Vector3::new(0.2, 0.2, 0.2)));
+        let first = BackendShape::new(
+            kernel.backend_id.clone(),
+            unit_cube_at(Vector3::new(0.0, 0.0, 0.0)),
+        );
+        let second = BackendShape::new(
+            kernel.backend_id.clone(),
+            unit_cube_at(Vector3::new(0.2, 0.2, 0.2)),
+        );
         for operation in [
             BooleanOperation::Union,
             BooleanOperation::Intersection,
             BooleanOperation::Difference,
         ] {
-            let result = kernel.boolean_operation(operation, &first, &second).unwrap();
+            let result = kernel
+                .boolean_operation(operation, &first, &second)
+                .unwrap();
             assert!(kernel.validate_shape(&result).unwrap().is_valid);
         }
     }
@@ -530,10 +539,7 @@ mod tests {
     #[test]
     fn non_truck_shape_handles_are_rejected() {
         let kernel = TruckKernel::new();
-        let foreign = BackendShape::new(
-            BackendId::new("occt").unwrap(),
-            (),
-        );
+        let foreign = BackendShape::new(BackendId::new("occt").unwrap(), ());
         assert!(matches!(
             kernel.validate_shape(&foreign),
             Err(KernelError::BackendMismatch { .. })
