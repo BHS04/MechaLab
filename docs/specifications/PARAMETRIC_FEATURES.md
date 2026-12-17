@@ -34,7 +34,7 @@ sketch remain unchanged.
 
 The application factory `create_pocket_feature` validates the sketch profile and
 creates deterministic feature intent. Project validation rejects missing/self targets
-and cyclic feature dependency chains. `subtract_pocket_volume` is the kernel boundary:
+and cyclic feature dependency chains. `evaluate_pocket` resolves the persistent sketch profile into analytic cutter geometry, verifies the stored profile signature and matching target/sketch reference frame, requires an up-to-date upstream solid, and runs the cutter through the selected kernel. `subtract_pocket_volume` is the lower-level kernel boundary:
 it checks the backend's declared BooleanDifference capability, validates both input
 solids, runs Difference into an isolated result, and validates the result before it can
 be published. A backend without the capability fails explicitly.
