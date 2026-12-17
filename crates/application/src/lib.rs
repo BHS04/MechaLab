@@ -65,7 +65,7 @@ pub use sketch_solver::{
 pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordinates};
 
 use mecha_domain::{
-    AssemblyBody, AssemblyJoint, Component, GeometryAsset, ImportEntityKind, ImportLineage,
+    AssemblyBody, AssemblyJoint, Component, ExtrudeFeature, GeometryAsset, ImportEntityKind, ImportLineage,
     ProjectDocument, ReferenceFrame, Sketch, SketchConstraint, SketchEntity, Transform,
 };
 use mecha_project::{ProjectError, validate_project};
@@ -189,6 +189,19 @@ pub enum DocumentCommand {
         sketch_id: Uuid,
         constraint_id: Uuid,
     },
+    /// Add a persistent extrusion feature, preserving its insertion index for undo.
+    AddExtrudeFeature {
+        feature: Box<ExtrudeFeature>,
+        index: Option<usize>,
+    },
+    /// Replace a persistent extrusion feature while preserving its identity.
+    UpdateExtrudeFeature {
+        feature: Box<ExtrudeFeature>,
+    },
+    /// Remove a persistent extrusion feature while retaining it for undo.
+    RemoveExtrudeFeature {
+        feature_id: Uuid,
+    },
     /// Register an approved source-import lineage as part of the same undoable
     /// transaction as the imported component/asset records.
     AddImportLineage {
@@ -232,6 +245,9 @@ impl DocumentCommand {
             Self::AddSketchConstraint { .. } => "Add sketch constraint",
             Self::UpdateSketchConstraint { .. } => "Edit sketch constraint",
             Self::RemoveSketchConstraint { .. } => "Remove sketch constraint",
+            Self::AddExtrudeFeature { .. } => "Create extrude feature",
+            Self::UpdateExtrudeFeature { .. } => "Edit extrude feature",
+            Self::RemoveExtrudeFeature { .. } => "Remove extrude feature",
             Self::AddImportLineage { .. } => "Register import lineage",
             Self::UpdateImportLineage { .. } => "Update import lineage",
             Self::RemoveImportLineage { .. } => "Detach import lineage",
@@ -872,6 +888,19 @@ fn sketch_affected_ids(sketch: &Sketch) -> Vec<Uuid> {
     ids
 }
 
+fn extrude_feature_affected_ids(feature: &ExtrudeFeature) -> Vec<Uuid> {
+    let mut ids = vec![feature.id, feature.source_sketch_id];
+    for id in feature.profile_entity_ids.iter().copied()
+        .chain(feature.source_reference_frame_id)
+        .chain(feature.result_geometry_asset_id)
+    {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 fn import_lineage_affected_ids(lineage: &ImportLineage) -> Vec<Uuid> {
     let mut ids = vec![lineage.id];
     for mapping in &lineage.mappings {
@@ -1496,6 +1525,59 @@ fn apply_command(
                     index: Some(index),
                 },
                 affected_ids: vec![*sketch_id, *constraint_id],
+            })
+        }
+        DocumentCommand::AddExtrudeFeature { feature, index } => {
+            let mut feature = (**feature).clone();
+            feature.name = normalize_name(&feature.name, "extrude feature")?;
+            let insertion_index = index.unwrap_or(document.extrude_features.len());
+            if insertion_index > document.extrude_features.len() {
+                return Err(ProjectError::InvalidProject(format!(
+                    "extrude feature insertion index {insertion_index} is outside the feature list (length {})",
+                    document.extrude_features.len()
+                )).into());
+            }
+            let affected_ids = extrude_feature_affected_ids(&feature);
+            let feature_id = feature.id;
+            document.extrude_features.insert(insertion_index, feature);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveExtrudeFeature { feature_id },
+                affected_ids,
+            })
+        }
+        DocumentCommand::UpdateExtrudeFeature { feature } => {
+            let mut feature = (**feature).clone();
+            feature.name = normalize_name(&feature.name, "extrude feature")?;
+            let index = document.extrude_features.iter()
+                .position(|existing| existing.id == feature.id)
+                .ok_or_else(|| ProjectError::InvalidProject(format!(
+                    "extrude feature {} does not exist", feature.id
+                )))?;
+            let previous = std::mem::replace(&mut document.extrude_features[index], feature.clone());
+            let mut affected_ids = extrude_feature_affected_ids(&previous);
+            for id in extrude_feature_affected_ids(&feature) {
+                if !affected_ids.contains(&id) {
+                    affected_ids.push(id);
+                }
+            }
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::UpdateExtrudeFeature { feature: Box::new(previous) },
+                affected_ids,
+            })
+        }
+        DocumentCommand::RemoveExtrudeFeature { feature_id } => {
+            let index = document.extrude_features.iter()
+                .position(|feature| feature.id == *feature_id)
+                .ok_or_else(|| ProjectError::InvalidProject(format!(
+                    "extrude feature {feature_id} does not exist"
+                )))?;
+            let feature = document.extrude_features.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddExtrudeFeature {
+                    feature: Box::new(feature.clone()),
+                    index: Some(index),
+                },
+                affected_ids: extrude_feature_affected_ids(&feature),
             })
         }
         DocumentCommand::AddImportLineage { lineage, index } => {
