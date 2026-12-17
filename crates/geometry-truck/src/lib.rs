@@ -434,7 +434,10 @@ mod tests {
         let kernel = TruckKernel::new();
         kernel.descriptor().validate().unwrap();
         assert_eq!(
-            kernel.descriptor().backend_version.contains("truck-shapeops"),
+            kernel
+                .descriptor()
+                .backend_version
+                .contains("truck-shapeops"),
             cfg!(feature = "boolean-ops")
         );
         assert!(kernel.descriptor().supports(KernelCapability::Extrusion));
