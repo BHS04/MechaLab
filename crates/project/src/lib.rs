@@ -281,7 +281,9 @@ fn migrate_v1_value(mut value: Value) -> Result<Value, ProjectError> {
     let version = object
         .get("schema_version")
         .and_then(Value::as_u64)
-        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+        .ok_or_else(|| {
+            ProjectError::InvalidProject("missing numeric schema_version".to_owned())
+        })?;
     if version != 1 {
         return Err(ProjectError::UnsupportedSchema {
             found: u32::try_from(version).unwrap_or(u32::MAX),
@@ -835,9 +837,18 @@ fn migrate_v10_value(mut value: Value) -> Result<Value, ProjectError> {
         });
     }
     const PROJECT_FIELDS_V10: &[&str] = &[
-        "format", "schema_version", "project_id", "name", "created_at_unix_ms",
-        "components", "geometry_assets", "bodies", "reference_frames", "joints",
-        "import_lineages", "sketches",
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+        "import_lineages",
+        "sketches",
     ];
     if object
         .keys()
@@ -3544,7 +3555,6 @@ mod tests {
         ));
     }
 
-
     #[test]
     fn persistent_extrude_feature_roundtrips_and_up_to_date_requires_native_brep() {
         use mecha_domain::{
@@ -3555,12 +3565,18 @@ mod tests {
         let mut sketch = Sketch::new("Feature profile", None);
         let points = [[0.0, 0.0], [0.03, 0.0], [0.03, 0.02], [0.0, 0.02]];
         for index in 0..4 {
-            sketch.entities.push(SketchEntity::new(SketchGeometry::LineSegment {
-                start_m: points[index],
-                end_m: points[(index + 1) % 4],
-            }));
+            sketch.entities.push(SketchEntity::new(
+                SketchGeometry::LineSegment {
+                    start_m: points[index],
+                    end_m: points[(index + 1) % 4],
+                },
+            ));
         }
-        let profile_ids = sketch.entities.iter().map(|entity| entity.id).collect::<Vec<_>>();
+        let profile_ids = sketch
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect::<Vec<_>>();
         let mut feature = ExtrudeFeature::new(
             "Persistent plate",
             sketch.id,
@@ -3603,7 +3619,10 @@ mod tests {
         let mut legacy = serde_json::to_value(ProjectDocument::new("Legacy schema ten"))
             .expect("serialize current project");
         legacy["schema_version"] = Value::from(10);
-        legacy.as_object_mut().expect("project object").remove("extrude_features");
+        legacy
+            .as_object_mut()
+            .expect("project object")
+            .remove("extrude_features");
         let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v10");
         assert_eq!(migrated.schema_version, 11);
         assert!(migrated.extrude_features.is_empty());
