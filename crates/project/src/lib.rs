@@ -3321,6 +3321,27 @@ mod tests {
         ));
     }
 
+
+    #[test]
+    fn schema_v9_migrates_geometry_assets_without_inventing_native_brep() {
+        let (asset, _) = asset_fixture();
+        let mut project = ProjectDocument::new("Legacy schema nine");
+        project.components.push(Component::imported_part(
+            "Part", asset.id, Transform::identity()
+        ));
+        project.geometry_assets.push(asset);
+        let mut legacy = serde_json::to_value(project).expect("serialize current project");
+        legacy["schema_version"] = Value::from(9);
+        let asset = legacy["geometry_assets"][0].as_object_mut().expect("asset object");
+        for field in ["brep_sha256", "brep_byte_length", "brep_format", "brep_kernel_version"] {
+            asset.remove(field);
+        }
+        let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v9");
+        assert_eq!(migrated.schema_version, 10);
+        assert!(migrated.geometry_assets[0].brep_sha256.is_none());
+        assert!(migrated.geometry_assets[0].brep_byte_length.is_none());
+    }
+
     #[test]
     fn v2_unknown_field_is_rejected() {
         let json = r#"{"format":"mechalab-project","schema_version":2,"project_id":"00000000-0000-4000-8000-000000000001","name":"Legacy","created_at_unix_ms":1,"components":[],"geometry_assets":[],"bodies":[],"reference_frames":[],"joints":[],"future":true}"#;
