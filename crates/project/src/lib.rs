@@ -1,9 +1,9 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset, ImportEntityKind,
-    PROJECT_FORMAT, ProjectDocument, SketchConstraintKind, SketchGeometry, SketchPointAnchor,
-    SketchPointReference, Transform,
+    CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset,
+    ImportEntityKind, PROJECT_FORMAT, ProjectDocument, SketchConstraintKind, SketchGeometry,
+    SketchPointAnchor, SketchPointReference, Transform,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1000,11 +1000,24 @@ fn migrate_v12_value(mut value: Value) -> Result<Value, ProjectError> {
     }
 
     const PROJECT_FIELDS_V12: &[&str] = &[
-        "format", "schema_version", "project_id", "name", "created_at_unix_ms",
-        "components", "geometry_assets", "bodies", "reference_frames", "joints",
-        "import_lineages", "sketches", "extrude_features",
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+        "import_lineages",
+        "sketches",
+        "extrude_features",
     ];
-    if object.keys().any(|key| !PROJECT_FIELDS_V12.contains(&key.as_str())) {
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS_V12.contains(&key.as_str()))
+    {
         return Err(ProjectError::InvalidProject(
             "schema v12 contains an unknown field".to_owned(),
         ));
@@ -1013,9 +1026,9 @@ fn migrate_v12_value(mut value: Value) -> Result<Value, ProjectError> {
     let features = object
         .get("extrude_features")
         .and_then(Value::as_array)
-        .ok_or_else(|| ProjectError::InvalidProject(
-            "schema v12 extrude_features must be an array".to_owned()
-        ))?;
+        .ok_or_else(|| {
+            ProjectError::InvalidProject("schema v12 extrude_features must be an array".to_owned())
+        })?;
     for feature in features {
         let operation = feature
             .as_object()
@@ -1593,7 +1606,10 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         }
         if let ExtrudeOperation::Pocket { target_feature_id } = feature.operation {
             if target_feature_id == feature.id
-                || !project.extrude_features.iter().any(|candidate| candidate.id == target_feature_id)
+                || !project
+                    .extrude_features
+                    .iter()
+                    .any(|candidate| candidate.id == target_feature_id)
             {
                 return Err(ProjectError::InvalidProject(format!(
                     "pocket feature {} references a missing or self-referential target feature {}",
@@ -1703,7 +1719,11 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                     current_id
                 )));
             }
-            let Some(current) = project.extrude_features.iter().find(|item| item.id == current_id) else {
+            let Some(current) = project
+                .extrude_features
+                .iter()
+                .find(|item| item.id == current_id)
+            else {
                 break;
             };
             match current.operation {
