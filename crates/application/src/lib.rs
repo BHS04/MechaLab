@@ -975,6 +975,11 @@ fn invalidate_dependent_pocket_features(
                 .iter_mut()
                 .find(|feature| feature.id == dependent_id)
             {
+                for id in extrude_feature_affected_ids(feature) {
+                    if !affected.contains(&id) {
+                        affected.push(id);
+                    }
+                }
                 feature.state = if feature.result_geometry_asset_id.is_some() {
                     ExtrudeFeatureState::Stale
                 } else {
@@ -982,7 +987,6 @@ fn invalidate_dependent_pocket_features(
                 };
                 feature.last_error = None;
             }
-            affected.push(dependent_id);
             frontier.push(dependent_id);
         }
     }
