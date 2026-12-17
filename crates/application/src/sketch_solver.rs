@@ -2441,15 +2441,25 @@ mod tests {
     }
 
     #[test]
-    fn partitioned_iteration_loop_matches_dense_solver_on_constrained_component() {
-        let mut sketch = Sketch::new("Partitioned loop parity", None);
-        let entity = line([0.0, 0.0], [1.0, 0.2]);
-        let entity_id = entity.id;
-        sketch.entities.push(entity);
+    fn partitioned_iteration_loop_matches_dense_solver_on_disconnected_components() {
+        let mut sketch = Sketch::new("Partitioned disconnected loop parity", None);
+        let first_line = line([0.0, 0.0], [1.0, 0.2]);
+        let first_line_id = first_line.id;
+        let second_line = line([2.0, -1.0], [2.8, -0.45]);
+        let second_line_id = second_line.id;
+        sketch.entities.push(first_line);
+        sketch.entities.push(second_line);
+        // Deliberately reverse constraint order relative to entity order. The
+        // component layout must retain source identities without cross-wiring.
         sketch
             .constraints
             .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
-                entity_id,
+                entity_id: second_line_id,
+            }));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: first_line_id,
             }));
 
         let settings = SketchSolveSettings::default();
