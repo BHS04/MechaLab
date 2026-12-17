@@ -1587,6 +1587,11 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         .iter()
         .map(|sketch| (sketch.id, sketch))
         .collect();
+    let extrude_features_by_id: HashMap<Uuid, &mecha_domain::ExtrudeFeature> = project
+        .extrude_features
+        .iter()
+        .map(|feature| (feature.id, feature))
+        .collect();
     for feature in &project.extrude_features {
         validate_name(&feature.name, "extrude feature")?;
         insert_id(&mut ids, feature.id)?;
@@ -1605,10 +1610,7 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             )));
         }
         if let ExtrudeOperation::Pocket { target_feature_id } = feature.operation {
-            let target_feature = project
-                .extrude_features
-                .iter()
-                .find(|candidate| candidate.id == target_feature_id);
+            let target_feature = extrude_features_by_id.get(&target_feature_id).copied();
             if target_feature_id == feature.id || target_feature.is_none() {
                 return Err(ProjectError::InvalidProject(format!(
                     "pocket feature {} references a missing or self-referential target feature {}",
@@ -1715,22 +1717,24 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
     }
 
     // Pocket operations form a single-parent feature dependency chain.
-    // Reject cycles before any evaluator can attempt recomputation.
+    // Resolve each node at most once so validation remains linear in feature count.
+    let mut completed_features = HashSet::with_capacity(project.extrude_features.len());
     for feature in &project.extrude_features {
-        let mut visited = HashSet::new();
+        let mut path = Vec::new();
+        let mut path_features = HashSet::new();
         let mut current_id = feature.id;
         loop {
-            if !visited.insert(current_id) {
+            if completed_features.contains(&current_id) {
+                break;
+            }
+            if !path_features.insert(current_id) {
                 return Err(ProjectError::InvalidProject(format!(
                     "parametric feature dependency cycle contains {}",
                     current_id
                 )));
             }
-            let Some(current) = project
-                .extrude_features
-                .iter()
-                .find(|item| item.id == current_id)
-            else {
+            path.push(current_id);
+            let Some(current) = extrude_features_by_id.get(&current_id) else {
                 break;
             };
             match current.operation {
@@ -1738,6 +1742,7 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 ExtrudeOperation::Pocket { target_feature_id } => current_id = target_feature_id,
             }
         }
+        completed_features.extend(path);
     }
 
     for joint in &project.joints {
