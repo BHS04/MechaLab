@@ -908,14 +908,50 @@ fn extrude_definition_changed(previous: &ExtrudeFeature, next: &ExtrudeFeature) 
         || previous.operation != next.operation
 }
 
-fn invalidate_extrude_feature(feature: &mut ExtrudeFeature, reference_frame_id: Option<Uuid>) {
-    feature.source_reference_frame_id = reference_frame_id;
-    feature.state = if feature.result_geometry_asset_id.is_some() {
-        ExtrudeFeatureState::Stale
+fn profile_entity_references_valid(sketch: &Sketch, feature: &ExtrudeFeature) -> bool {
+    feature.profile_entity_ids.iter().all(|entity_id| {
+        sketch.entities.iter().any(|entity| {
+            entity.id == *entity_id
+                && !entity.construction
+                && !matches!(&entity.geometry, mecha_domain::SketchGeometry::Point { .. })
+        })
+    })
+}
+
+fn invalidate_extrude_feature(feature: &mut ExtrudeFeature, sketch: &Sketch) {
+    feature.source_reference_frame_id = sketch.reference_frame_id;
+    if !profile_entity_references_valid(sketch, feature) {
+        feature.state = ExtrudeFeatureState::Failed;
+        feature.last_error = Some(
+            "selected profile entity was removed or is no longer boundary geometry; reselect the profile"
+                .to_owned(),
+        );
     } else {
-        ExtrudeFeatureState::NeedsRecompute
+        feature.state = if feature.result_geometry_asset_id.is_some() {
+            ExtrudeFeatureState::Stale
+        } else {
+            ExtrudeFeatureState::NeedsRecompute
+        };
+        feature.last_error = None;
+    }
+}
+
+fn invalidate_features_for_sketch(document: &mut ProjectDocument, sketch_id: Uuid) {
+    let Some(sketch) = document
+        .sketches
+        .iter()
+        .find(|sketch| sketch.id == sketch_id)
+        .cloned()
+    else {
+        return;
     };
-    feature.last_error = None;
+    for feature in document
+        .extrude_features
+        .iter_mut()
+        .filter(|feature| feature.source_sketch_id == sketch_id)
+    {
+        invalidate_extrude_feature(feature, &sketch);
+    }
 }
 
 fn invalidate_extrude_feature_after_definition_edit(
@@ -1410,7 +1446,7 @@ fn apply_command(
                     .iter_mut()
                     .filter(|feature| feature.source_sketch_id == sketch.id)
                 {
-                    invalidate_extrude_feature(feature, sketch.reference_frame_id);
+                    invalidate_extrude_feature(feature, &sketch);
                 }
             }
             let mut affected_ids = sketch_affected_ids(&previous);
@@ -1520,6 +1556,7 @@ fn apply_command(
             let entity = (**entity).clone();
             let entity_id = entity.id;
             insert_sketch_record(&mut sketch.entities, entity, *index, *sketch_id, "entity")?;
+            invalidate_features_for_sketch(document, *sketch_id);
             Ok(AppliedCommand {
                 inverse: DocumentCommand::RemoveSketchEntity {
                     sketch_id: *sketch_id,
@@ -1550,6 +1587,7 @@ fn apply_command(
                     ))
                 })?;
             let previous = std::mem::replace(&mut sketch.entities[index], (**entity).clone());
+            invalidate_features_for_sketch(document, *sketch_id);
             Ok(AppliedCommand {
                 inverse: DocumentCommand::UpdateSketchEntity {
                     sketch_id: *sketch_id,
@@ -1574,6 +1612,7 @@ fn apply_command(
                     ))
                 })?;
             let entity = sketch.entities.remove(index);
+            invalidate_features_for_sketch(document, *sketch_id);
             Ok(AppliedCommand {
                 inverse: DocumentCommand::AddSketchEntity {
                     sketch_id: *sketch_id,
@@ -1695,7 +1734,21 @@ fn apply_command(
                     ))
                 })?;
             let previous = document.extrude_features[index].clone();
-            invalidate_extrude_feature_after_definition_edit(&previous, &mut feature);
+            if extrude_definition_changed(&previous, &feature) {
+                invalidate_extrude_feature_after_definition_edit(&previous, &mut feature);
+                if let Some(sketch) = document
+                    .sketches
+                    .iter()
+                    .find(|sketch| sketch.id == feature.source_sketch_id)
+                    && !profile_entity_references_valid(sketch, &feature)
+                {
+                    feature.state = ExtrudeFeatureState::Failed;
+                    feature.last_error = Some(
+                        "selected profile entity is missing or is no longer boundary geometry; reselect the profile"
+                            .to_owned(),
+                    );
+                }
+            }
             let previous =
                 std::mem::replace(&mut document.extrude_features[index], feature.clone());
             let mut affected_ids = extrude_feature_affected_ids(&previous);
