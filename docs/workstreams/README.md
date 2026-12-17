@@ -6,7 +6,8 @@ All workstream branches are separate areas of responsibility, not separate produ
 
 | Branch | Area | Primary achievement | Depends on |
 |---|---|---|---|
-| `work/desktop-foundation` | Desktop and project core | A launchable desktop app that creates and reopens projects | Phase 0 decisions |\n| `work/cad-profile-topology` | CAD profile topology | Preflight closed analytic sketch wires for future solid features | Desktop foundation and persistent sketch model |
+| `work/desktop-foundation` | Desktop and project core | A launchable desktop app that creates and reopens projects | Phase 0 decisions |
+| `work/cad-profile-topology` | CAD profile topology | Preflight closed analytic sketch wires for future solid features | Desktop foundation and persistent sketch model |
 | `work/mcp-integration` | Optional MCP integration | Independent external automation clients can access supported MechaLab capabilities | Stable application services and mature domain operations |
 | `work/plugin-platform` | Plugin architecture and CI | A tested capability registry, manifest validation, and build/test gates | Desktop/core contracts |
 | `work/cad-geometry` | Geometry and CAD backends | STEP/mesh import, display mesh pipeline, and kernel proof-of-concept | Project asset model |
@@ -21,11 +22,12 @@ A branch is owned by the contributor explicitly assigned through GitHub. Until c
 ## Merge order
 
 1. `work/desktop-foundation`
-2. `work/plugin-platform` (can be prototyped in parallel, but agree on core interfaces)
-3. `work/cad-geometry`
-4. `work/assembly-kinematics`
-5. `work/simulation-runtime`
-6. `work/engineering-integrations`
+2. `work/cad-profile-topology` (depends on the desktop sketch and document contracts)
+3. `work/plugin-platform` (can be prototyped in parallel, but agree on core interfaces)
+4. `work/cad-geometry`
+5. `work/assembly-kinematics`
+6. `work/simulation-runtime`
+7. `work/engineering-integrations`
 
 The optional `work/mcp-integration` branch has no required position in the core engineering merge order. It may be considered only after the relevant application services and engineering-domain operations are stable. MCP implementation is downstream optional integration, not a read-only phase that gates or precedes CAD, assembly, simulation, or integrations.
 
