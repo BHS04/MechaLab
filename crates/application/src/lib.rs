@@ -5,6 +5,8 @@
 //! writer for one open project document.
 
 pub use mecha_geometry as geometry;
+#[cfg(feature = "truck-kernel")]
+pub use mecha_geometry_truck::TruckKernel;
 
 pub mod extrude_feature;
 pub mod geometry_query;
