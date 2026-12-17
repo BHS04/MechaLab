@@ -70,6 +70,21 @@ jobs:
       - name: Test desktop viewport, camera, and WGSL contracts
         run: cargo test -p mechalab-desktop --bin mechalab viewport
 
+      - name: Test Truck kernel adapter
+        run: cargo test -p mecha-geometry-truck
+
+      - name: Lint Truck Boolean adapter
+        run: cargo clippy -p mecha-geometry-truck --all-targets --features boolean-ops -- -D warnings
+
+      - name: Test Truck Boolean adapter
+        run: cargo test -p mecha-geometry-truck --features boolean-ops
+
+      - name: Check desktop with Truck kernel
+        run: cargo check -p mechalab-desktop --features truck-kernel
+
+      - name: Check desktop with Truck Boolean operations
+        run: cargo check -p mechalab-desktop --features truck-boolean
+
       - name: Check desktop with native STEP XCAF helper
         run: cargo check -p mechalab-desktop --features step-xcaf-native-helper
 
