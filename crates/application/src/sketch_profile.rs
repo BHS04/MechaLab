@@ -601,9 +601,7 @@ fn analyze_region_topology(
 
     // Sweep in U; the Y interval check removes most remaining candidate pairs.
     curves.sort_by(|first, second| {
-        first
-            .bounds
-            .minimum_m[0]
+        first.bounds.minimum_m[0]
             .total_cmp(&second.bounds.minimum_m[0])
             .then_with(|| first.bounds.minimum_m[1].total_cmp(&second.bounds.minimum_m[1]))
             .then_with(|| first.loop_index.cmp(&second.loop_index))
@@ -634,7 +632,13 @@ fn analyze_region_topology(
                 if first.loop_index == second.loop_index {
                     if is_expected_adjacent_endpoint(first, second, &curves, tolerance_m)
                         && intersection.kind != ProfileIntersectionKind::Overlap
-                        && is_expected_joint(first, second, intersection.point_m, &curves, tolerance_m)
+                        && is_expected_joint(
+                            first,
+                            second,
+                            intersection.point_m,
+                            &curves,
+                            tolerance_m,
+                        )
                     {
                         continue;
                     }
@@ -818,9 +822,7 @@ fn curve_point(curve: BoundaryCurve, parameter: f64) -> [f64; 2] {
 
 fn curve_tangent(curve: BoundaryCurve, parameter: f64) -> [f64; 2] {
     match curve {
-        BoundaryCurve::Line { start_m, end_m } => {
-            [end_m[0] - start_m[0], end_m[1] - start_m[1]]
-        }
+        BoundaryCurve::Line { start_m, end_m } => [end_m[0] - start_m[0], end_m[1] - start_m[1]],
         BoundaryCurve::Arc {
             radius_m,
             start_angle_rad,
@@ -863,12 +865,12 @@ fn arc_parameter_for_angle(
     angle_rad: f64,
 ) -> Option<f64> {
     if sweep_angle_rad > 0.0 {
-        let parameter = (angle_rad - start_angle_rad).rem_euclid(std::f64::consts::TAU)
-            / sweep_angle_rad;
+        let parameter =
+            (angle_rad - start_angle_rad).rem_euclid(std::f64::consts::TAU) / sweep_angle_rad;
         (parameter <= 1.0 + TOPOLOGY_ANGLE_EPSILON).then_some(parameter.min(1.0))
     } else if sweep_angle_rad < 0.0 {
-        let parameter = (start_angle_rad - angle_rad).rem_euclid(std::f64::consts::TAU)
-            / -sweep_angle_rad;
+        let parameter =
+            (start_angle_rad - angle_rad).rem_euclid(std::f64::consts::TAU) / -sweep_angle_rad;
         (parameter <= 1.0 + TOPOLOGY_ANGLE_EPSILON).then_some(parameter.min(1.0))
     } else {
         None
@@ -980,10 +982,8 @@ fn intersect_line_line(
     }
     let t = t.clamp(0.0, 1.0);
     let point_m = [p[0] + r[0] * t, p[1] + r[1] * t];
-    let endpoint = t <= t_tolerance
-        || t >= 1.0 - t_tolerance
-        || u <= u_tolerance
-        || u >= 1.0 - u_tolerance;
+    let endpoint =
+        t <= t_tolerance || t >= 1.0 - t_tolerance || u <= u_tolerance || u >= 1.0 - u_tolerance;
     vec![CurveIntersection {
         point_m,
         kind: if endpoint {
@@ -1116,15 +1116,16 @@ fn intersect_arc_arc(
         for point_m in candidates {
             if !point_on_arc(point_m, first, tolerance_m)
                 || !point_on_arc(point_m, second, tolerance_m)
-                || shared.iter().any(|point| distance(*point, point_m) <= tolerance_m)
+                || shared
+                    .iter()
+                    .any(|point| distance(*point, point_m) <= tolerance_m)
             {
                 continue;
             }
-            let first_angle =
-                (point_m[1] - first_center[1]).atan2(point_m[0] - first_center[0]);
-            let second_angle =
-                (point_m[1] - second_center[1]).atan2(point_m[0] - second_center[0]);
-            let first_t = arc_parameter_for_angle(first_start, first_sweep, first_angle).unwrap_or(0.0);
+            let first_angle = (point_m[1] - first_center[1]).atan2(point_m[0] - first_center[0]);
+            let second_angle = (point_m[1] - second_center[1]).atan2(point_m[0] - second_center[0]);
+            let first_t =
+                arc_parameter_for_angle(first_start, first_sweep, first_angle).unwrap_or(0.0);
             let second_t =
                 arc_parameter_for_angle(second_start, second_sweep, second_angle).unwrap_or(0.0);
             if first_t > TOPOLOGY_ANGLE_EPSILON
@@ -1162,8 +1163,7 @@ fn intersect_arc_arc(
         + center_distance * center_distance)
         / (2.0 * center_distance);
     let height_squared = first_radius * first_radius - along * along;
-    let height_tolerance =
-        tolerance_m * (first_radius + second_radius).max(tolerance_m) * 2.0;
+    let height_tolerance = tolerance_m * (first_radius + second_radius).max(tolerance_m) * 2.0;
     if height_squared < -height_tolerance {
         return Vec::new();
     }
@@ -1189,14 +1189,11 @@ fn intersect_arc_arc(
     points
         .into_iter()
         .filter(|point| {
-            point_on_arc(*point, first, tolerance_m)
-                && point_on_arc(*point, second, tolerance_m)
+            point_on_arc(*point, first, tolerance_m) && point_on_arc(*point, second, tolerance_m)
         })
         .map(|point_m| {
-            let first_angle =
-                (point_m[1] - first_center[1]).atan2(point_m[0] - first_center[0]);
-            let second_angle =
-                (point_m[1] - second_center[1]).atan2(point_m[0] - second_center[0]);
+            let first_angle = (point_m[1] - first_center[1]).atan2(point_m[0] - first_center[0]);
+            let second_angle = (point_m[1] - second_center[1]).atan2(point_m[0] - second_center[0]);
             let first_t =
                 arc_parameter_for_angle(first_start, first_sweep, first_angle).unwrap_or(0.5);
             let second_t =
@@ -1295,8 +1292,7 @@ fn classify_nested_loops(
         let mut best_parent: Option<(usize, f64)> = None;
         for candidate_index in 0..analysis.loops.len() {
             if candidate_index == child_index
-                || areas[candidate_index]
-                    <= areas[child_index] + tolerance_m * tolerance_m
+                || areas[candidate_index] <= areas[child_index] + tolerance_m * tolerance_m
             {
                 continue;
             }
@@ -1416,10 +1412,7 @@ fn loop_interior_sample(
             if offset <= tolerance_m * 1.01 {
                 break;
             }
-            let candidate = [
-                point[0] + inward[0] * offset,
-                point[1] + inward[1] * offset,
-            ];
+            let candidate = [point[0] + inward[0] * offset, point[1] + inward[1] * offset];
             if point_in_loop(candidate, &curves, tolerance_m * 0.25) {
                 return Some(candidate);
             }
@@ -1433,11 +1426,7 @@ fn loop_interior_sample(
     point_in_loop(center, &curves, tolerance_m).then_some(center)
 }
 
-fn point_in_loop(
-    point_m: [f64; 2],
-    curves: &[BoundaryCurve],
-    tolerance_m: f64,
-) -> bool {
+fn point_in_loop(point_m: [f64; 2], curves: &[BoundaryCurve], tolerance_m: f64) -> bool {
     let mut winding_number = 0_i32;
     for curve in curves {
         match *curve {
