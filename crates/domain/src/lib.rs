@@ -5,11 +5,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 10;
+pub const CURRENT_SCHEMA_VERSION: u32 = 11;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph; schema v9 adds native planar sketches,
-/// and schema v10 adds optional persistent native BREP objects.
+/// schema v10 adds optional persistent native BREP objects, and schema v11 adds parametric extrude features.
 /// Earlier schema migrations remain deterministic and preserve stable IDs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +36,9 @@ pub struct ProjectDocument {
     /// global XY plane. Added in schema v9.
     #[serde(default)]
     pub sketches: Vec<Sketch>,
+    /// Persistent feature-history records. Added in schema v11.
+    #[serde(default)]
+    pub extrude_features: Vec<ExtrudeFeature>,
 }
 
 impl ProjectDocument {
@@ -67,6 +70,7 @@ impl ProjectDocument {
             joints: Vec::new(),
             import_lineages: Vec::new(),
             sketches: Vec::new(),
+            extrude_features: Vec::new(),
         }
     }
 }
@@ -471,6 +475,88 @@ impl Sketch {
             constraints: Vec::new(),
         }
     }
+}
+
+
+/// Persistent extrusion design intent. The resulting native BREP is an immutable
+/// geometry asset; the feature record remains the editable source of truth.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtrudeFeature {
+    pub id: Uuid,
+    pub name: String,
+    pub source_sketch_id: Uuid,
+    /// Captured from the source sketch so the feature's placement dependency is explicit.
+    #[serde(default)]
+    pub source_reference_frame_id: Option<Uuid>,
+    /// Stable source entity IDs participating in the selected closed profile.
+    /// The profile signature additionally captures deterministic loop ordering/orientation.
+    pub profile_entity_ids: Vec<Uuid>,
+    pub profile_signature_sha256: String,
+    /// Extrusion length in SI metres. Positive values extend along the sketch normal.
+    pub distance_m: f64,
+    pub direction: ExtrudeDirection,
+    pub operation: ExtrudeOperation,
+    pub state: ExtrudeFeatureState,
+    /// Last successfully generated native solid, retained when a later recompute fails.
+    #[serde(default)]
+    pub result_geometry_asset_id: Option<Uuid>,
+    #[serde(default)]
+    pub input_fingerprint_sha256: Option<String>,
+    #[serde(default)]
+    pub evaluator_version: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+impl ExtrudeFeature {
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        source_sketch_id: Uuid,
+        source_reference_frame_id: Option<Uuid>,
+        profile_entity_ids: Vec<Uuid>,
+        profile_signature_sha256: impl Into<String>,
+        distance_m: f64,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            source_sketch_id,
+            source_reference_frame_id,
+            profile_entity_ids,
+            profile_signature_sha256: profile_signature_sha256.into(),
+            distance_m,
+            direction: ExtrudeDirection::SketchNormalPositive,
+            operation: ExtrudeOperation::NewSolid,
+            state: ExtrudeFeatureState::NeedsRecompute,
+            result_geometry_asset_id: None,
+            input_fingerprint_sha256: None,
+            evaluator_version: None,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtrudeDirection {
+    SketchNormalPositive,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtrudeOperation {
+    NewSolid,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtrudeFeatureState {
+    NeedsRecompute,
+    UpToDate,
+    Stale,
+    Failed,
 }
 
 /// One persistent sketch primitive. Coordinates and radii are in metres.
