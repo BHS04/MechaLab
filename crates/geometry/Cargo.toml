@@ -1,0 +1,10 @@
+[package]
+name = "mecha-geometry"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Backend-neutral geometry kernel contract for MechaLab"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
