@@ -12,13 +12,13 @@ Use Rust for the core and begin as a modular monolith with strict crate boundari
 
 ## ADR-0002 — Hybrid CAD kernel
 
-**Status:** Provisional; proof-of-concept required.
+**Status:** Geometry API boundary accepted; backend selection remains provisional.
 
-Evaluate Truck as the Rust-native geometry backend and OCCT as an optional mature backend. Keep both behind a geometry API. Do not load two kernels unnecessarily or exchange backend-native objects directly.
+Evaluate Truck as the Rust-native geometry backend and OCCT as an optional mature backend. Both must sit behind the `mecha-geometry` contract. Persist backend ID, serialization format, and backend version separately. Keep backend-native shape handles process-local and opaque; never put kernel-native Rust/C++ objects in the domain model or project manifest. Do not load two kernels unnecessarily or exchange backend-native objects directly.
 
-**Required evidence:** Representative STEP import/export, primitive/boolean operations, shape validity, tessellation quality, memory, performance, and licensing review on the reference machine.
+**Required evidence:** Representative STEP import/export, profile extrusion, Boolean operations, shape validity, analytic-curve support, tessellation quality, memory, performance, and licensing review on the low-end reference machine. A backend is not selected merely because it compiles or can create a simple prism.
 
-References: [Truck](https://github.com/ricosjp/truck), [OCCT documentation and license](https://occt3d.com/dev/doc/overview/html/).
+References: [Truck](https://github.com/ricosjp/truck), [OCCT documentation and license](https://occt3d.com/dev/doc/overview/html/), [Geometry Kernel Contract](ADR-0016-geometry-kernel-contract.md).
 
 ## ADR-0003 — Plugin execution modes
 
