@@ -1466,15 +1466,12 @@ fn point_in_loop(point_m: [f64; 2], curves: &[BoundaryCurve], tolerance_m: f64) 
                     // Match the half-open segment rule: include a low endpoint
                     // and exclude a high endpoint. A full-turn arc is a single
                     // closed edge, so its coincident start/end is counted once.
-                    let full_turn =
-                        (sweep_angle_rad.abs() - std::f64::consts::TAU).abs()
-                            <= TOPOLOGY_ANGLE_EPSILON;
+                    let full_turn = (sweep_angle_rad.abs() - std::f64::consts::TAU).abs()
+                        <= TOPOLOGY_ANGLE_EPSILON;
                     if !full_turn {
                         let at_start = parameter <= TOPOLOGY_ANGLE_EPSILON;
                         let at_end = parameter >= 1.0 - TOPOLOGY_ANGLE_EPSILON;
-                        if (at_start && derivative_y < 0.0)
-                            || (at_end && derivative_y > 0.0)
-                        {
+                        if (at_start && derivative_y < 0.0) || (at_end && derivative_y > 0.0) {
                             continue;
                         }
                     }
