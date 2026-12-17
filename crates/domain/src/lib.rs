@@ -11,8 +11,9 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 13;
 /// and a rigid-body assembly graph; schema v9 adds native planar sketches,
 /// Schema v10 adds optional persistent native BREP objects; schema v11 adds
 /// persistent parametric extrusion feature records; schema v12 records the
-/// owning kernel independently from the native BREP serialization format.
-/// Earlier schema migrations remain deterministic and preserve stable IDs.
+/// owning kernel independently from the native BREP serialization format;
+/// schema v13 enables persistent Pocket Boolean operations. Earlier schema
+/// migrations remain deterministic and preserve stable IDs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectDocument {
