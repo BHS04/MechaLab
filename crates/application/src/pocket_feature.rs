@@ -68,11 +68,8 @@ pub fn subtract_pocket_volume(
         }
     }
 
-    let result = kernel.boolean_operation(
-        BooleanOperation::Difference,
-        target_solid,
-        cutter_solid,
-    )?;
+    let result =
+        kernel.boolean_operation(BooleanOperation::Difference, target_solid, cutter_solid)?;
     let validation = kernel.validate_shape(&result)?;
     validation.validate()?;
     if !validation.is_valid || validation.solid_count != 1 {
@@ -256,21 +253,19 @@ mod tests {
     #[test]
     fn creates_persistent_pocket_intent_without_mutating_source_sketch() {
         let mut sketch = Sketch::new("Pocket profile", None);
-        let corners = [
-            [0.0, 0.0],
-            [0.02, 0.0],
-            [0.02, 0.01],
-            [0.0, 0.01],
-        ];
+        let corners = [[0.0, 0.0], [0.02, 0.0], [0.02, 0.01], [0.0, 0.01]];
         for (start_m, end_m) in corners
             .iter()
             .copied()
             .zip(corners.iter().copied().cycle().skip(1))
             .take(corners.len())
         {
-            sketch.entities.push(SketchEntity::new(
-                SketchGeometry::LineSegment { start_m, end_m },
-            ));
+            sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::LineSegment {
+                    start_m,
+                    end_m,
+                }));
         }
         let original = sketch.clone();
         let target = Uuid::new_v4();
@@ -300,14 +295,16 @@ mod tests {
     #[test]
     fn rejects_invalid_pocket_depth() {
         let sketch = Sketch::new("Empty", None);
-        assert!(create_pocket_feature(
-            &sketch,
-            "Invalid pocket",
-            f64::NAN,
-            Uuid::new_v4(),
-            SketchProfileTolerance::default(),
-        )
-        .is_err());
+        assert!(
+            create_pocket_feature(
+                &sketch,
+                "Invalid pocket",
+                f64::NAN,
+                Uuid::new_v4(),
+                SketchProfileTolerance::default(),
+            )
+            .is_err()
+        );
     }
 
     #[test]
