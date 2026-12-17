@@ -748,7 +748,6 @@ fn migrate_v8_value(mut value: Value) -> Result<Value, ProjectError> {
     Ok(value)
 }
 
-
 /// Upgrade a strict schema-v9 manifest with optional native BREP object metadata.
 fn migrate_v9_value(mut value: Value) -> Result<Value, ProjectError> {
     let object = value
