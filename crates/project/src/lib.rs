@@ -1,7 +1,7 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, GeometryAsset, ImportEntityKind,
+    CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset, ImportEntityKind,
     PROJECT_FORMAT, ProjectDocument, SketchConstraintKind, SketchGeometry, SketchPointAnchor,
     SketchPointReference, Transform,
 };
@@ -1535,6 +1535,16 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 feature.id
             )));
         }
+        if let ExtrudeOperation::Pocket { target_feature_id } = feature.operation {
+            if target_feature_id == feature.id
+                || !project.extrude_features.iter().any(|candidate| candidate.id == target_feature_id)
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "pocket feature {} references a missing or self-referential target feature {}",
+                    feature.id, target_feature_id
+                )));
+            }
+        }
         if feature.profile_entity_ids.len() < 3
             || feature.profile_entity_ids.len() > MAX_SKETCH_RECORDS
             || !is_sha256(&feature.profile_signature_sha256)
@@ -1622,6 +1632,28 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 )));
             }
             _ => {}
+        }
+    }
+
+    // Pocket operations form a single-parent feature dependency chain.
+    // Reject cycles before any evaluator can attempt recomputation.
+    for feature in &project.extrude_features {
+        let mut visited = HashSet::new();
+        let mut current_id = feature.id;
+        loop {
+            if !visited.insert(current_id) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "parametric feature dependency cycle contains {}",
+                    current_id
+                )));
+            }
+            let Some(current) = project.extrude_features.iter().find(|item| item.id == current_id) else {
+                break;
+            };
+            match current.operation {
+                ExtrudeOperation::NewSolid => break,
+                ExtrudeOperation::Pocket { target_feature_id } => current_id = target_feature_id,
+            }
         }
     }
 
