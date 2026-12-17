@@ -5,9 +5,9 @@
 //! display meshes are generated separately through Truck's tessellator.
 
 use mecha_geometry::{
-    BackendId, BackendShape, BooleanOperation, ExtrudeRequest, GeometryKernel,
-    KernelCapability, KernelDescriptor, KernelError, SerializedShape, ShapeValidation,
-    TessellationOptions, TriangleMesh,
+    BackendId, BackendShape, BooleanOperation, ExtrudeRequest, GeometryKernel, KernelCapability,
+    KernelDescriptor, KernelError, SerializedShape, ShapeValidation, TessellationOptions,
+    TriangleMesh,
 };
 use truck_meshalgo::tessellation::{MeshableShape, MeshedShape};
 use truck_modeling::{Curve, Face, Point3, Solid, Surface, Vector3, Vertex, Wire, builder};
@@ -233,24 +233,16 @@ impl GeometryKernel for TruckKernel {
             let left = self.truck_shape(left)?;
             let right = self.truck_shape(right)?;
             let result = match operation {
-                BooleanOperation::Union => truck_shapeops::or(
-                    left,
-                    right,
-                    TRUCK_BOOLEAN_TOLERANCE_M,
-                ),
-                BooleanOperation::Intersection => truck_shapeops::and(
-                    left,
-                    right,
-                    TRUCK_BOOLEAN_TOLERANCE_M,
-                ),
+                BooleanOperation::Union => {
+                    truck_shapeops::or(left, right, TRUCK_BOOLEAN_TOLERANCE_M)
+                }
+                BooleanOperation::Intersection => {
+                    truck_shapeops::and(left, right, TRUCK_BOOLEAN_TOLERANCE_M)
+                }
                 BooleanOperation::Difference => {
                     let mut complement = right.clone();
                     complement.not();
-                    truck_shapeops::and(
-                        left,
-                        &complement,
-                        TRUCK_BOOLEAN_TOLERANCE_M,
-                    )
+                    truck_shapeops::and(left, &complement, TRUCK_BOOLEAN_TOLERANCE_M)
                 }
             }
             .ok_or_else(|| {
@@ -440,7 +432,9 @@ mod tests {
         kernel.descriptor().validate().unwrap();
         assert!(kernel.descriptor().supports(KernelCapability::Extrusion));
         assert_eq!(
-            kernel.descriptor().supports(KernelCapability::BooleanDifference),
+            kernel
+                .descriptor()
+                .supports(KernelCapability::BooleanDifference),
             cfg!(feature = "boolean-ops")
         );
     }
@@ -454,8 +448,16 @@ mod tests {
         let mesh = kernel.tessellate(&solid, tessellation_options()).unwrap();
         assert!(!mesh.indices.is_empty());
         assert_eq!(mesh.indices.len() % 3, 0);
-        let minimum_z = mesh.positions_m.iter().map(|point| point[2]).fold(f32::INFINITY, f32::min);
-        let maximum_z = mesh.positions_m.iter().map(|point| point[2]).fold(f32::NEG_INFINITY, f32::max);
+        let minimum_z = mesh
+            .positions_m
+            .iter()
+            .map(|point| point[2])
+            .fold(f32::INFINITY, f32::min);
+        let maximum_z = mesh
+            .positions_m
+            .iter()
+            .map(|point| point[2])
+            .fold(f32::NEG_INFINITY, f32::max);
         assert!((maximum_z - minimum_z - 0.5).abs() < 1.0e-4);
 
         let serialized = kernel.serialize_shape(&solid).unwrap();
