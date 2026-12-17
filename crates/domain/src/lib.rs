@@ -478,7 +478,6 @@ impl Sketch {
     }
 }
 
-
 /// Persistent extrusion design intent. The resulting native BREP is an immutable
 /// geometry asset; the feature record remains the editable source of truth.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
