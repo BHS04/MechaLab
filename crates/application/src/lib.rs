@@ -1996,6 +1996,72 @@ mod tests {
         assert_eq!(session.document().sketches[0].id, sketch_id);
     }
 
+
+    #[test]
+    fn removing_a_selected_profile_entity_marks_feature_failed_until_profile_is_restored() {
+        let mut session = new_session();
+        let mut sketch = Sketch::new("Profile with removable edge", None);
+        let points = [[0.0, 0.0], [0.04, 0.0], [0.04, 0.03], [0.0, 0.03]];
+        for index in 0..4 {
+            sketch.entities.push(mecha_domain::SketchEntity::new(
+                mecha_domain::SketchGeometry::LineSegment {
+                    start_m: points[index],
+                    end_m: points[(index + 1) % 4],
+                },
+            ));
+        }
+        let sketch_id = sketch.id;
+        let removed_entity_id = sketch.entities[0].id;
+        let feature = create_extrude_feature(
+            &sketch,
+            "Profile extrusion",
+            0.01,
+            SketchProfileTolerance::default(),
+        )
+        .expect("valid profile");
+        session
+            .execute(
+                DocumentCommand::AddSketch {
+                    sketch: Box::new(sketch),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("add sketch");
+        session
+            .execute(
+                DocumentCommand::AddExtrudeFeature {
+                    feature: Box::new(feature.clone()),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("add feature");
+
+        session
+            .execute(
+                DocumentCommand::RemoveSketchEntity {
+                    sketch_id,
+                    entity_id: removed_entity_id,
+                },
+                session.revision(),
+            )
+            .expect("remove selected profile edge");
+        let broken = &session.document().extrude_features[0];
+        assert_eq!(broken.state, ExtrudeFeatureState::Failed);
+        assert!(broken.last_error.as_deref().is_some_and(|error| error.contains("reselect")));
+
+        session
+            .undo(session.revision())
+            .expect("restore selected profile edge");
+        assert_eq!(
+            session.document().extrude_features[0].state,
+            ExtrudeFeatureState::NeedsRecompute
+        );
+        assert!(session.document().extrude_features[0].last_error.is_none());
+        assert_eq!(session.document().sketches[0].entities.len(), 4);
+    }
+
     #[test]
     fn extrude_feature_records_are_persistent_and_undoable() {
         let mut session = new_session();
