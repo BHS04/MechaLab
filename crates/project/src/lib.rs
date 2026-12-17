@@ -247,6 +247,18 @@ fn is_sha256(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
 }
 
+fn is_kernel_identifier(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 96
+        && bytes[0].is_ascii_lowercase()
+        && bytes.iter().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || b"._-".contains(byte)
+        })
+}
+
 fn validate_transform(transform: &Transform, context: &str) -> Result<(), ProjectError> {
     let finite = transform
         .position_m
@@ -873,7 +885,107 @@ fn migrate_v10_value(mut value: Value) -> Result<Value, ProjectError> {
     Ok(value)
 }
 
-/// Parse schema v1-v11 data and return a current schema-v11 in-memory project.
+/// Upgrade a strict schema-v11 manifest by recording the owner of any
+/// already-persisted native BREP. Schema v11 only allowed OCCT BREP payloads,
+/// so this migration can identify the legacy backend without guessing.
+fn migrate_v11_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 11 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    const PROJECT_FIELDS_V11: &[&str] = &[
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+        "import_lineages",
+        "sketches",
+        "extrude_features",
+    ];
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS_V11.contains(&key.as_str()))
+    {
+        return Err(ProjectError::InvalidProject(
+            "schema v11 contains an unknown field".to_owned(),
+        ));
+    }
+    if !object.contains_key("extrude_features") {
+        return Err(ProjectError::InvalidProject(
+            "schema v11 is missing required extrude_features".to_owned(),
+        ));
+    }
+    const ASSET_FIELDS_V11: &[&str] = &[
+        "id",
+        "name",
+        "source_file_name",
+        "source_format",
+        "source_sha256",
+        "source_byte_length",
+        "mesh_sha256",
+        "mesh_byte_length",
+        "brep_sha256",
+        "brep_byte_length",
+        "brep_format",
+        "brep_kernel_id",
+        "brep_kernel_version",
+        "vertex_count",
+        "index_count",
+        "source_unit",
+        "source_up_axis",
+        "importer",
+        "importer_version",
+        "warnings",
+        "face_appearances",
+        "cylindrical_features",
+    ];
+    let assets = object
+        .get_mut("geometry_assets")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| {
+            ProjectError::InvalidProject("schema v11 geometry_assets must be an array".to_owned())
+        })?;
+    for asset in assets {
+        let asset = asset.as_object_mut().ok_or_else(|| {
+            ProjectError::InvalidProject("schema v11 geometry asset must be an object".to_owned())
+        })?;
+        if asset
+            .keys()
+            .any(|key| !ASSET_FIELDS_V11.contains(&key.as_str()))
+        {
+            return Err(ProjectError::InvalidProject(
+                "schema v11 geometry asset contains an unknown field".to_owned(),
+            ));
+        }
+        let backend_id = match asset.get("brep_format") {
+            Some(Value::String(format)) if format == "occt-brep-v1" => {
+                Value::String("occt".to_owned())
+            }
+            Some(Value::Null) | None => Value::Null,
+            _ => Value::Null,
+        };
+        asset.insert("brep_kernel_id".to_owned(), backend_id);
+    }
+    object.insert("schema_version".to_owned(), Value::from(12));
+    Ok(value)
+}
+
+/// Parse schema v1-v12 data and return a current schema-v12 in-memory project.
 pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
     let value: Value = serde_json::from_str(contents)?;
     let version = value
@@ -904,6 +1016,7 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         9 => value,
         10 => value,
         11 => value,
+        12 => value,
         other => {
             return Err(ProjectError::UnsupportedSchema {
                 found: u32::try_from(other).unwrap_or(u32::MAX),
@@ -918,6 +1031,11 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
     };
     let value = if version < 11 {
         migrate_v10_value(value)?
+    } else {
+        value
+    };
+    let value = if version < 12 {
+        migrate_v11_value(value)?
     } else {
         value
     };
@@ -1198,10 +1316,12 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         }
         let brep_metadata_present = asset.brep_sha256.is_some()
             && asset.brep_byte_length.is_some()
+            && asset.brep_kernel_id.is_some()
             && asset.brep_format.is_some()
             && asset.brep_kernel_version.is_some();
         let brep_metadata_absent = asset.brep_sha256.is_none()
             && asset.brep_byte_length.is_none()
+            && asset.brep_kernel_id.is_none()
             && asset.brep_format.is_none()
             && asset.brep_kernel_version.is_none();
         if !brep_metadata_present && !brep_metadata_absent {
@@ -1210,14 +1330,16 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 asset.id
             )));
         }
-        if let (Some(digest), Some(byte_length), Some(format), Some(kernel_version)) = (
+        if let (Some(digest), Some(byte_length), Some(kernel_id), Some(format), Some(kernel_version)) = (
             &asset.brep_sha256,
             asset.brep_byte_length,
+            &asset.brep_kernel_id,
             &asset.brep_format,
             &asset.brep_kernel_version,
         ) && (!is_sha256(digest)
             || byte_length == 0
-            || format != "occt-brep-v1"
+            || !is_kernel_identifier(kernel_id)
+            || !is_kernel_identifier(format)
             || kernel_version.trim().is_empty()
             || kernel_version.len() > 128)
         {
@@ -3283,6 +3405,7 @@ mod tests {
             brep_sha256: None,
             brep_byte_length: None,
             brep_format: None,
+            brep_kernel_id: None,
             brep_kernel_version: None,
             vertex_count: 3,
             index_count: 3,
@@ -3476,7 +3599,7 @@ mod tests {
 
         let contents = serde_json::to_string(&value).expect("encode schema-v7 manifest");
         let migrated = deserialize_project(&contents).expect("migrate schema v7");
-        assert_eq!(migrated.schema_version, 11);
+        assert_eq!(migrated.schema_version, 12);
         assert_eq!(migrated.geometry_assets[0].id, asset_id);
         assert_eq!(migrated.geometry_assets[0].source_sha256, source_hash);
         assert_eq!(migrated.geometry_assets[0].mesh_sha256, mesh_hash);
@@ -3641,6 +3764,7 @@ mod tests {
         asset.brep_sha256 = Some(brep.sha256);
         asset.brep_byte_length = Some(brep.bytes.len() as u64);
         asset.brep_format = Some("occt-brep-v1".to_owned());
+        asset.brep_kernel_id = Some("occt".to_owned());
         asset.brep_kernel_version = Some("OCCT-test".to_owned());
         project.geometry_assets[0] = asset;
         validate_project(&project).expect("feature with a native BREP result validates");
@@ -3673,7 +3797,39 @@ mod tests {
     }
 
     #[test]
-    fn schema_v10_migrates_to_v11_with_empty_extrude_history() {
+    fn schema_v11_migrates_occt_brep_metadata_to_backend_neutral_identity() {
+        let (mut asset, _) = asset_fixture();
+        let brep = AssetObject::from_bytes(b"legacy occt brep".to_vec());
+        asset.brep_sha256 = Some(brep.sha256);
+        asset.brep_byte_length = Some(brep.bytes.len() as u64);
+        asset.brep_format = Some("occt-brep-v1".to_owned());
+        asset.brep_kernel_version = Some("OCCT-legacy".to_owned());
+        let mut project = ProjectDocument::new("Legacy schema eleven");
+        project.components.push(Component::imported_part(
+            "Part",
+            asset.id,
+            Transform::identity(),
+        ));
+        project.geometry_assets.push(asset);
+        let mut legacy = serde_json::to_value(project).expect("serialize project");
+        legacy["schema_version"] = Value::from(11);
+        for asset in legacy["geometry_assets"].as_array_mut().unwrap() {
+            asset.as_object_mut().unwrap().remove("brep_kernel_id");
+        }
+        let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v11");
+        assert_eq!(migrated.schema_version, 12);
+        assert_eq!(
+            migrated.geometry_assets[0].brep_kernel_id.as_deref(),
+            Some("occt")
+        );
+        assert_eq!(
+            migrated.geometry_assets[0].brep_format.as_deref(),
+            Some("occt-brep-v1")
+        );
+    }
+
+    #[test]
+    fn schema_v10_migrates_to_v12_with_empty_extrude_history() {
         let mut legacy = serde_json::to_value(ProjectDocument::new("Legacy schema ten"))
             .expect("serialize current project");
         legacy["schema_version"] = Value::from(10);
