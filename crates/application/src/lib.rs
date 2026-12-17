@@ -4,6 +4,7 @@
 //! than mutating project records directly. A session is the single in-memory
 //! writer for one open project document.
 
+pub mod extrude_feature;
 pub mod geometry_query;
 pub mod geometry_snap;
 pub mod kinematics;
@@ -17,6 +18,7 @@ pub mod sketch_profile;
 pub mod sketch_solver;
 pub mod workplane;
 
+pub use extrude_feature::{ExtrudeFeatureCreateError, create_extrude_feature};
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
     CylindricalFeatureQuery, CylindricalFeatureSkipReason, GeometryQueryError,
