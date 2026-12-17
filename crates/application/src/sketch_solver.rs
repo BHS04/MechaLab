@@ -2147,6 +2147,48 @@ mod tests {
     }
 
     #[test]
+    fn dense_solver_rejects_equation_budget_before_solving() {
+        let mut sketch = Sketch::new("Equation budget", None);
+        let first = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.0, 0.0],
+        });
+        let second = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.1, 0.0],
+        });
+        let first_id = first.id;
+        let second_id = second.id;
+        sketch.entities.extend([first, second]);
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Coincident {
+                first: SketchPointReference {
+                    entity_id: first_id,
+                    anchor: SketchPointAnchor::Point,
+                },
+                second: SketchPointReference {
+                    entity_id: second_id,
+                    anchor: SketchPointAnchor::Point,
+                },
+            }));
+
+        assert!(matches!(
+            solve_sketch(
+                &sketch,
+                SketchSolveSettings {
+                    maximum_equations: 1,
+                    ..SketchSolveSettings::default()
+                }
+            ),
+            Err(SketchSolveError::ResourceLimitExceeded {
+                parameters: 4,
+                equations: 2,
+                maximum_equations: 1,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn invalid_iteration_limit_is_rejected() {
         let sketch = Sketch::new("Invalid settings", None);
         assert_eq!(
