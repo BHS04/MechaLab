@@ -1927,12 +1927,14 @@ mod tests {
         let mut session = new_session();
         let mut sketch = Sketch::new("Extrusion profile", None);
         let points = [[0.0, 0.0], [0.04, 0.0], [0.04, 0.03], [0.0, 0.03]];
-        for index in 0..4 {
+        for (start_m, end_m) in points
+            .iter()
+            .copied()
+            .zip(points.iter().copied().cycle().skip(1))
+            .take(points.len())
+        {
             sketch.entities.push(mecha_domain::SketchEntity::new(
-                mecha_domain::SketchGeometry::LineSegment {
-                    start_m: points[index],
-                    end_m: points[(index + 1) % 4],
-                },
+                mecha_domain::SketchGeometry::LineSegment { start_m, end_m },
             ));
         }
         let feature = create_extrude_feature(
@@ -2024,12 +2026,14 @@ mod tests {
         let mut session = new_session();
         let mut sketch = Sketch::new("Profile with removable edge", None);
         let points = [[0.0, 0.0], [0.04, 0.0], [0.04, 0.03], [0.0, 0.03]];
-        for index in 0..4 {
+        for (start_m, end_m) in points
+            .iter()
+            .copied()
+            .zip(points.iter().copied().cycle().skip(1))
+            .take(points.len())
+        {
             sketch.entities.push(mecha_domain::SketchEntity::new(
-                mecha_domain::SketchGeometry::LineSegment {
-                    start_m: points[index],
-                    end_m: points[(index + 1) % 4],
-                },
+                mecha_domain::SketchGeometry::LineSegment { start_m, end_m },
             ));
         }
         let sketch_id = sketch.id;
@@ -2094,12 +2098,14 @@ mod tests {
         let mut session = new_session();
         let mut sketch = Sketch::new("Extrusion profile", None);
         let points = [[0.0, 0.0], [0.04, 0.0], [0.04, 0.03], [0.0, 0.03]];
-        for index in 0..4 {
+        for (start_m, end_m) in points
+            .iter()
+            .copied()
+            .zip(points.iter().copied().cycle().skip(1))
+            .take(points.len())
+        {
             sketch.entities.push(mecha_domain::SketchEntity::new(
-                mecha_domain::SketchGeometry::LineSegment {
-                    start_m: points[index],
-                    end_m: points[(index + 1) % 4],
-                },
+                mecha_domain::SketchGeometry::LineSegment { start_m, end_m },
             ));
         }
         let sketch_id = sketch.id;
