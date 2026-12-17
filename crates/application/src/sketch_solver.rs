@@ -1264,6 +1264,10 @@ mod tests {
     use super::*;
     use mecha_domain::{SketchPointAnchor, SketchPointReference};
 
+    fn line(start_m: [f64; 2], end_m: [f64; 2]) -> SketchEntity {
+        SketchEntity::new(SketchGeometry::LineSegment { start_m, end_m })
+    }
+
     fn session_with_horizontal_sketch() -> (DocumentSession, Uuid) {
         let mut project = mecha_domain::ProjectDocument::new("Sketch solver session");
         let mut sketch = Sketch::new("Profile", None);
