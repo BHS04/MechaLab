@@ -1179,6 +1179,12 @@ fn normal_equations(jacobian: &[Vec<f64>], residuals: &[f64]) -> (Vec<Vec<f64>>,
 /// regularization policy as the dense reference implementation.
 #[cfg(test)]
 fn solve_component_step(system: &ComponentLinearSystem, damping: f64) -> Option<Vec<f64>> {
+    // An unconstrained singleton has parameters but no residual rows. It is a
+    // valid zero-step component, not a singular system that should force every
+    // other component to retry with larger global damping.
+    if system.jacobian.is_empty() && system.gradient.iter().all(|value| *value == 0.0) {
+        return Some(vec![0.0; system.gradient.len()]);
+    }
     if !damping.is_finite()
         || damping <= 0.0
         || system.normal.len() != system.gradient.len()
