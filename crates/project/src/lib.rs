@@ -3506,8 +3506,8 @@ mod tests {
         assert_eq!(loaded_brep.bytes, brep.bytes);
 
         let object_path = object_path(&asset_store_path(&path), &brep.sha256);
-        fs::write(&object_path, b"tampered native BREP fixture")
-            .expect("tamper native BREP object");
+        fs::write(&object_path, vec![b'x'; brep.bytes.len()])
+            .expect("tamper native BREP object with same-length content");
         assert!(matches!(
             load_project_geometry_brep(&path, asset.id),
             Err(ProjectError::AssetHashMismatch { .. })
