@@ -620,15 +620,16 @@ fn analyze_region_topology(
             if second.bounds.minimum_m[0] > first.bounds.maximum_m[0] + tolerance_m {
                 break;
             }
-            if !bounds_overlap(first.bounds, second.bounds, tolerance_m) {
-                continue;
-            }
-
+            // Count every curve pair inspected by the sweep, including pairs
+            // rejected by the second-axis bounds test.
             intersection_tests = intersection_tests.saturating_add(1);
             if intersection_tests > MAX_PROFILE_INTERSECTION_TESTS {
                 return Err(SketchProfileError::IntersectionBudgetExceeded {
                     limit: MAX_PROFILE_INTERSECTION_TESTS,
                 });
+            }
+            if !bounds_overlap(first.bounds, second.bounds, tolerance_m) {
+                continue;
             }
 
             for intersection in intersect_curves(first.curve, second.curve, tolerance_m) {
@@ -1299,6 +1300,12 @@ fn classify_nested_loops(
         };
         let mut best_parent: Option<(usize, f64)> = None;
         for candidate_index in 0..analysis.loops.len() {
+            containment_steps = containment_steps.saturating_add(1);
+            if containment_steps > MAX_PROFILE_CONTAINMENT_STEPS {
+                return Err(SketchProfileError::ContainmentBudgetExceeded {
+                    limit: MAX_PROFILE_CONTAINMENT_STEPS,
+                });
+            }
             if candidate_index == child_index
                 || areas[candidate_index] <= areas[child_index] + tolerance_m * tolerance_m
             {
@@ -1322,21 +1329,35 @@ fn classify_nested_loops(
         parents[child_index] = best_parent.map(|(index, _)| index);
     }
 
-    for loop_index in 0..analysis.loops.len() {
-        let mut depth = 0_usize;
-        let mut current = parents[loop_index];
-        let mut guard = 0_usize;
-        while let Some(parent_index) = current {
-            depth += 1;
-            guard += 1;
-            if guard > analysis.loops.len() {
-                parents[loop_index] = None;
-                depth = 0;
+    // Resolve parent depths once and reuse them for every descendant. Parent
+    // areas strictly increase, so this chain walk cannot contain a cycle.
+    let mut resolved_depths = vec![None; analysis.loops.len()];
+    for start_index in 0..analysis.loops.len() {
+        let mut path = Vec::new();
+        let mut current = Some(start_index);
+        let mut base_depth = 0_usize;
+
+        while let Some(loop_index) = current {
+            if let Some(depth) = resolved_depths[loop_index] {
+                base_depth = depth;
                 break;
             }
-            current = parents[parent_index];
+            path.push(loop_index);
+            current = parents[loop_index];
         }
 
+        for loop_index in path.into_iter().rev() {
+            base_depth = if parents[loop_index].is_some() {
+                base_depth.saturating_add(1)
+            } else {
+                0
+            };
+            resolved_depths[loop_index] = Some(base_depth);
+        }
+    }
+
+    for loop_index in 0..analysis.loops.len() {
+        let depth = resolved_depths[loop_index].unwrap_or(0);
         let profile_loop = &mut analysis.loops[loop_index];
         profile_loop.parent_loop_index = parents[loop_index];
         profile_loop.nesting_depth = depth;
@@ -2150,6 +2171,42 @@ mod tests {
                 && profile_loop.parent_loop_index.is_none()
                 && profile_loop.nesting_depth == 0
         }));
+    }
+
+    #[test]
+    fn intersection_sweep_comparison_budget_is_enforced() {
+        let mut sketch = Sketch::new("Disjoint vertically stacked circles", None);
+        for index in 0..1_002 {
+            sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
+                center_m: [0.0, index as f64 * 3.0],
+                radius_m: 1.0,
+            }));
+        }
+
+        assert_eq!(
+            analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()),
+            Err(SketchProfileError::IntersectionBudgetExceeded {
+                limit: MAX_PROFILE_INTERSECTION_TESTS,
+            })
+        );
+    }
+
+    #[test]
+    fn nested_loop_parent_candidate_budget_is_enforced() {
+        let mut sketch = Sketch::new("Many separated circles", None);
+        for index in 0..2_500 {
+            sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
+                center_m: [index as f64 * 3.0, 0.0],
+                radius_m: 1.0,
+            }));
+        }
+
+        assert_eq!(
+            analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()),
+            Err(SketchProfileError::ContainmentBudgetExceeded {
+                limit: MAX_PROFILE_CONTAINMENT_STEPS,
+            })
+        );
     }
 
     #[test]
