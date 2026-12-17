@@ -831,7 +831,6 @@ fn migrate_v9_value(mut value: Value) -> Result<Value, ProjectError> {
     Ok(value)
 }
 
-
 /// Upgrade a strict schema-v10 manifest with an initially empty feature history.
 fn migrate_v10_value(mut value: Value) -> Result<Value, ProjectError> {
     let object = value
