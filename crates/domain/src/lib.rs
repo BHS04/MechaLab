@@ -551,7 +551,11 @@ pub enum ExtrudeDirection {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtrudeOperation {
+    /// Create a new independent solid from the sketch profile.
     NewSolid,
+    /// Remove the extruded sketch volume from the result of an upstream feature.
+    /// The target is a persistent feature ID, never a transient kernel handle.
+    Pocket { target_feature_id: Uuid },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
