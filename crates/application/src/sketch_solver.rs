@@ -2447,10 +2447,23 @@ mod tests {
         let first_line_id = first_line.id;
         let second_line = line([2.0, -1.0], [2.8, -0.45]);
         let second_line_id = second_line.id;
+        let circle = SketchEntity::new(SketchGeometry::Circle {
+            center_m: [4.0, 2.0],
+            radius_m: 0.3,
+        });
+        let circle_id = circle.id;
         sketch.entities.push(first_line);
         sketch.entities.push(second_line);
-        // Deliberately reverse constraint order relative to entity order. The
-        // component layout must retain source identities without cross-wiring.
+        sketch.entities.push(circle);
+        // Deliberately reverse constraint order relative to entity order and
+        // mix line-orientation and circle-dimension components. The component
+        // layout must preserve identity and heterogeneous parameter widths.
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Radius {
+                entity_id: circle_id,
+                radius_m: 0.5,
+            }));
         sketch
             .constraints
             .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
