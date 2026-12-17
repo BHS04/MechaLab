@@ -92,8 +92,6 @@ pub enum PocketEvaluationError {
     TargetNotReady,
     #[error("the source sketch profile changed; recompute or reselect the pocket profile")]
     ProfileChanged,
-    #[error("pocket profile contains an unsupported nested material island")]
-    NestedIslandUnsupported,
 }
 
 /// Evaluate one pocket against an already-resolved upstream feature result.
@@ -137,13 +135,6 @@ pub fn evaluate_pocket(
     }
 
     let analysis = analyze_sketch_profiles(sketch, tolerance)?;
-    if analysis
-        .loops
-        .iter()
-        .any(|profile_loop| profile_loop.role == ProfileLoopRole::Island)
-    {
-        return Err(PocketEvaluationError::NestedIslandUnsupported);
-    }
     let request = pocket_cutter_request(sketch, &analysis, feature.distance_m, tolerance)?;
     let cutter_solid = kernel.create_extrusion(&request)?;
     Ok(subtract_pocket_volume(kernel, target_solid, &cutter_solid)?)
