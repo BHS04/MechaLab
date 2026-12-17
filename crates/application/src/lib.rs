@@ -67,9 +67,9 @@ pub use sketch_solver::{
 pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordinates};
 
 use mecha_domain::{
-    AssemblyBody, AssemblyJoint, Component, ExtrudeFeature, GeometryAsset, ImportEntityKind,
-    ImportLineage, ProjectDocument, ReferenceFrame, Sketch, SketchConstraint, SketchEntity,
-    Transform,
+    AssemblyBody, AssemblyJoint, Component, ExtrudeFeature, ExtrudeFeatureState, GeometryAsset,
+    ImportEntityKind, ImportLineage, ProjectDocument, ReferenceFrame, Sketch, SketchConstraint,
+    SketchEntity, Transform,
 };
 use mecha_project::{ProjectError, validate_project};
 use std::collections::HashSet;
@@ -153,6 +153,12 @@ pub enum DocumentCommand {
     /// Replace a sketch document as one atomic, undoable edit.
     UpdateSketch {
         sketch: Box<Sketch>,
+    },
+    /// Internal inverse for an UpdateSketch operation; restores both the source
+    /// sketch and the exact prior dependent-feature states in one history step.
+    RestoreSketchAndFeatures {
+        sketch: Box<Sketch>,
+        features: Vec<ExtrudeFeature>,
     },
     /// Remove a sketch while retaining its complete record for undo.
     RemoveSketch {
@@ -241,6 +247,7 @@ impl DocumentCommand {
             Self::RemoveAssemblyJoint { .. } => "Remove assembly joint",
             Self::AddSketch { .. } => "Create sketch",
             Self::UpdateSketch { .. } => "Edit sketch",
+            Self::RestoreSketchAndFeatures { .. } => "Restore sketch and dependent features",
             Self::RemoveSketch { .. } => "Remove sketch",
             Self::AddSketchEntity { .. } => "Add sketch entity",
             Self::UpdateSketchEntity { .. } => "Edit sketch entity",
@@ -891,6 +898,26 @@ fn sketch_affected_ids(sketch: &Sketch) -> Vec<Uuid> {
     ids
 }
 
+fn extrude_definition_changed(previous: &ExtrudeFeature, next: &ExtrudeFeature) -> bool {
+    previous.source_sketch_id != next.source_sketch_id
+        || previous.source_reference_frame_id != next.source_reference_frame_id
+        || previous.profile_entity_ids != next.profile_entity_ids
+        || previous.profile_signature_sha256 != next.profile_signature_sha256
+        || previous.distance_m != next.distance_m
+        || previous.direction != next.direction
+        || previous.operation != next.operation
+}
+
+fn invalidate_extrude_feature(feature: &mut ExtrudeFeature, reference_frame_id: Option<Uuid>) {
+    feature.source_reference_frame_id = reference_frame_id;
+    feature.state = if feature.result_geometry_asset_id.is_some() {
+        ExtrudeFeatureState::Stale
+    } else {
+        ExtrudeFeatureState::NeedsRecompute
+    };
+    feature.last_error = None;
+}
+
 fn extrude_feature_affected_ids(feature: &ExtrudeFeature) -> Vec<Uuid> {
     let mut ids = vec![feature.id, feature.source_sketch_id];
     for id in feature.profile_entity_ids.iter().copied()
@@ -1349,15 +1376,104 @@ fn apply_command(
                     ProjectError::InvalidProject(format!("sketch {} does not exist", sketch.id))
                 })?;
             let previous = std::mem::replace(&mut document.sketches[index], sketch.clone());
+            let geometry_changed = previous.entities != sketch.entities
+                || previous.reference_frame_id != sketch.reference_frame_id;
+            let previous_features = if geometry_changed {
+                document
+                    .extrude_features
+                    .iter()
+                    .filter(|feature| feature.source_sketch_id == sketch.id)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            if geometry_changed {
+                for feature in document
+                    .extrude_features
+                    .iter_mut()
+                    .filter(|feature| feature.source_sketch_id == sketch.id)
+                {
+                    invalidate_extrude_feature(feature, sketch.reference_frame_id);
+                }
+            }
             let mut affected_ids = sketch_affected_ids(&previous);
-            for id in sketch_affected_ids(&sketch) {
+            for id in sketch_affected_ids(&sketch)
+                .into_iter()
+                .chain(previous_features.iter().flat_map(extrude_feature_affected_ids))
+            {
                 if !affected_ids.contains(&id) {
                     affected_ids.push(id);
                 }
             }
             Ok(AppliedCommand {
-                inverse: DocumentCommand::UpdateSketch {
+                inverse: DocumentCommand::RestoreSketchAndFeatures {
                     sketch: Box::new(previous),
+                    features: previous_features,
+                },
+                affected_ids,
+            })
+        }
+        DocumentCommand::RestoreSketchAndFeatures { sketch, features } => {
+            let sketch = (**sketch).clone();
+            let index = document
+                .sketches
+                .iter()
+                .position(|existing| existing.id == sketch.id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "sketch {} does not exist",
+                        sketch.id
+                    ))
+                })?;
+            let previous_sketch =
+                std::mem::replace(&mut document.sketches[index], sketch.clone());
+            let current_features = document
+                .extrude_features
+                .iter()
+                .filter(|feature| feature.source_sketch_id == sketch.id)
+                .cloned()
+                .collect::<Vec<_>>();
+            if current_features.len() != features.len() {
+                return Err(ProjectError::InvalidProject(format!(
+                    "sketch {} dependent feature set changed before history restoration",
+                    sketch.id
+                ))
+                .into());
+            }
+            for restored in features {
+                let feature_index = document
+                    .extrude_features
+                    .iter()
+                    .position(|feature| feature.id == restored.id)
+                    .ok_or_else(|| {
+                        ProjectError::InvalidProject(format!(
+                            "dependent extrude feature {} is missing during history restoration",
+                            restored.id
+                        ))
+                    })?;
+                if document.extrude_features[feature_index].source_sketch_id != sketch.id {
+                    return Err(ProjectError::InvalidProject(format!(
+                        "extrude feature {} no longer depends on sketch {}",
+                        restored.id, sketch.id
+                    ))
+                    .into());
+                }
+                document.extrude_features[feature_index] = restored.clone();
+            }
+            let mut affected_ids = sketch_affected_ids(&previous_sketch);
+            for id in sketch_affected_ids(&sketch)
+                .into_iter()
+                .chain(current_features.iter().flat_map(extrude_feature_affected_ids))
+            {
+                if !affected_ids.contains(&id) {
+                    affected_ids.push(id);
+                }
+            }
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RestoreSketchAndFeatures {
+                    sketch: Box::new(previous_sketch),
+                    features: current_features,
                 },
                 affected_ids,
             })
@@ -1562,6 +1678,20 @@ fn apply_command(
                         feature.id
                     ))
                 })?;
+            let previous = document.extrude_features[index].clone();
+            if extrude_definition_changed(&previous, &feature)
+                && feature.state == ExtrudeFeatureState::UpToDate
+            {
+                feature.result_geometry_asset_id = previous.result_geometry_asset_id;
+                feature.input_fingerprint_sha256 = previous.input_fingerprint_sha256.clone();
+                feature.evaluator_version = previous.evaluator_version.clone();
+                feature.state = if feature.result_geometry_asset_id.is_some() {
+                    ExtrudeFeatureState::Stale
+                } else {
+                    ExtrudeFeatureState::NeedsRecompute
+                };
+                feature.last_error = None;
+            }
             let previous =
                 std::mem::replace(&mut document.extrude_features[index], feature.clone());
             let mut affected_ids = extrude_feature_affected_ids(&previous);
