@@ -3394,6 +3394,7 @@ mod tests {
             .as_object_mut()
             .expect("schema-v7 project object")
             .remove("sketches");
+        value.as_object_mut().expect("project object").remove("extrude_features");
         let assets = value["geometry_assets"]
             .as_array_mut()
             .expect("geometry asset array");
@@ -3406,7 +3407,7 @@ mod tests {
 
         let contents = serde_json::to_string(&value).expect("encode schema-v7 manifest");
         let migrated = deserialize_project(&contents).expect("migrate schema v7");
-        assert_eq!(migrated.schema_version, 9);
+        assert_eq!(migrated.schema_version, 11);
         assert_eq!(migrated.geometry_assets[0].id, asset_id);
         assert_eq!(migrated.geometry_assets[0].source_sha256, source_hash);
         assert_eq!(migrated.geometry_assets[0].mesh_sha256, mesh_hash);
@@ -3431,6 +3432,7 @@ mod tests {
             .as_object_mut()
             .expect("schema-v7 project object")
             .remove("sketches");
+        value.as_object_mut().expect("project object").remove("extrude_features");
         let contents = serde_json::to_string(&value).expect("encode schema-v7 fixture");
         assert!(matches!(
             deserialize_project(&contents),
@@ -3456,6 +3458,7 @@ mod tests {
             .as_object_mut()
             .expect("schema-v6 project object")
             .remove("sketches");
+        value.as_object_mut().expect("project object").remove("extrude_features");
         let assets = value["geometry_assets"]
             .as_array_mut()
             .expect("geometry asset array");
@@ -3467,7 +3470,7 @@ mod tests {
 
         let contents = serde_json::to_string(&value).expect("encode schema-v6 manifest");
         let migrated = deserialize_project(&contents).expect("migrate schema v6");
-        assert_eq!(migrated.schema_version, 9);
+        assert_eq!(migrated.schema_version, 11);
         assert_eq!(migrated.project_id, project.project_id);
         assert_eq!(migrated.components[0].id, component_id);
         assert_eq!(migrated.components[0].geometry_asset_id, Some(asset_id));
@@ -3493,6 +3496,7 @@ mod tests {
             .as_object_mut()
             .expect("schema-v6 project object")
             .remove("sketches");
+        value.as_object_mut().expect("project object").remove("extrude_features");
         let contents = serde_json::to_string(&value).expect("encode schema-v6 fixture");
         assert!(matches!(
             deserialize_project(&contents),
@@ -3525,6 +3529,7 @@ mod tests {
         project.geometry_assets.push(asset);
         let mut legacy = serde_json::to_value(project).expect("serialize current project");
         legacy["schema_version"] = Value::from(9);
+        legacy.as_object_mut().expect("schema-v9 project object").remove("extrude_features");
         let asset = legacy["geometry_assets"][0]
             .as_object_mut()
             .expect("asset object");
@@ -4285,10 +4290,11 @@ mod tests {
             .as_object_mut()
             .expect("project object")
             .remove("sketches");
+        value.as_object_mut().expect("project object").remove("extrude_features");
         let contents = serde_json::to_string(&value).expect("encode schema-v8 manifest");
 
         let migrated = deserialize_project(&contents).expect("migrate schema v8");
-        assert_eq!(migrated.schema_version, 9);
+        assert_eq!(migrated.schema_version, 11);
         assert_eq!(migrated.project_id, project_id);
         assert!(migrated.sketches.is_empty());
     }
