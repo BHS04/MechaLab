@@ -1,9 +1,9 @@
-# Workstream: Desktop Foundation
+# Workstream: Desktop Foundation + CAD Profile Topology
 
-**Branch:** `work/desktop-foundation`  
+**Foundation branch:** `work/desktop-foundation`  
 **Priority:** P0 — foundational  
-**Current branch:** `work/desktop-foundation`  
-**Status:** A substantial desktop/CAD foundation is implemented on this branch. This is not yet a release-ready parametric CAD system. Component-level depth-correct selection is implemented through WGPU integer-ID picking or a cached BVH CPU picker; remaining gates include reference-machine measurements, deeper viewport overlays, end-to-end desktop lifecycle validation, and additional transaction/recovery hardening.
+**Active branch:** `work/cad-profile-topology`  
+**Status:** This branch inherits the substantial desktop/CAD foundation from `work/desktop-foundation` and adds an initial analytic sketch-profile preflight with a workbench action. It is not yet a release-ready parametric CAD system. Component-level depth-correct selection is implemented through WGPU integer-ID picking or a cached BVH CPU picker; remaining gates include profile self-intersection/hole analysis, a real B-rep backend, reference-machine measurements, deeper viewport overlays, lifecycle validation, and transaction/recovery hardening.
 
 ## Mission and boundaries
 
@@ -130,7 +130,7 @@ Required release gates include:
 - Added renderer-independent analytic queries for entity anchors, exact bounds of lines/circles/arcs, and scalar constraint residuals with explicit metres/radians/dimensionless units and caller-defined tolerances. A fixed constraint captures its reference geometry rather than acting as an ungrounded boolean.
 - Added a bounded CPU nonlinear solver using damped Gauss–Newton/Levenberg–Marquardt, central finite-difference Jacobians, and a pivoted dense linear solve. It returns a proposed sketch only; it never mutates the document. Reports per-equation residuals, units, satisfied state, Jacobian-rank/DOF estimates, dependent-equation count, iteration count, and explicit solved-underconstrained / solved-fully-constrained / stagnated / iteration-limit / no-constraints status.
 - Dense solve resources are explicitly bounded (default 128 geometry parameters, 512 scalar equations, 40 iterations; hard upper limits are enforced). This is intended for small-to-medium planar sketches. Large sketches need sparse Jacobian assembly/solving; numerical-rank estimates depend on tolerances and are not a proof of global constraint uniqueness.
-- **Not yet complete:** no interactive sketch editor UI, sparse industrial-scale solver, branch/solution management, robust redundant-constraint classification, DXF profile import/export, or feature-history/recompute graph yet.
+- **Not yet complete:** sparse industrial-scale solver, branch/solution management, robust redundant-constraint classification, DXF profile import/export, and feature-history/recompute graph.
 
 
 ### First native Sketch Workbench and viewport authoring
@@ -143,4 +143,11 @@ Required release gates include:
 - Geometry snap clicks use the same CPU-side BVH candidate path in both renderer modes. Coplanar candidate coordinates take precedence over the physical grid so exact model features are not rounded away; off-plane candidates are rejected rather than silently flattened into a sketch.
 - Constraint authoring includes horizontal, vertical, fixed geometry, coincident point anchors, point-to-point distance, parallel, perpendicular, equal-length, angular, and radius constraints. Entity A/B and anchor selectors drive pair relations. Existing constraints can be inspected and removed; entities can be removed when no remaining constraint references them.
 - Solver proposal is surfaced in the workbench with residual norm, equation count, iteration count, Jacobian rank/estimated DOF, and explicit accept action. Acceptance remains revision-checked and undoable.
-- **Not yet complete:** interactive drag-to-edit, arc mouse placement, entity/constraint multi-selection, coincident/distance/angle constraint authoring UI, dimension labels and glyphs in the viewport, constraint diagnostics visualization, sketch visibility/solver isolation in the 3D scene, and a full property/constraint inspector. Current placement uses clicks rather than live rubber-band previews.
+- **Still in progress:** entity/constraint multi-selection, richer dimension labels and glyphs, constraint diagnostics visualization, sketch visibility/solver isolation in the 3D scene, a full property/constraint inspector, and live rubber-band previews for multi-click arc/line tools. Pointer drag-to-edit already previews the move and commits the constraint-aware result through a revision-checked, undoable sketch update.
+
+
+## CAD profile topology phase
+
+The active branch adds the first kernel-independent sketch profile service and workbench diagnostic action. See [docs/workstreams/CAD_PROFILE_TOPOLOGY.md](docs/workstreams/CAD_PROFILE_TOPOLOGY.md) for its scope and gates and [docs/specifications/SKETCH_PROFILES.md](docs/specifications/SKETCH_PROFILES.md) for the API contract.
+
+This phase detects structurally closed analytic wires and reports open, branched, invalid, or degenerate boundaries. It does not create B-rep faces or solids, classify holes, detect self-intersections, or enable extrusion/revolve. A closed-wire result must never be presented as a solid-validity guarantee.
