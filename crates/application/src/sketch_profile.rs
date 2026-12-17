@@ -32,6 +32,24 @@ pub enum ProfileLoopOrientation {
     Clockwise,
 }
 
+/// Topological role of a non-intersecting closed loop under the even/odd rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProfileLoopRole {
+    OuterBoundary,
+    Hole,
+    Island,
+    Unclassified,
+}
+
+/// Geometric relationship found while comparing two analytic profile curves.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProfileIntersectionKind {
+    Crossing,
+    Tangent,
+    EndpointTouch,
+    Overlap,
+}
+
 /// A sketch entity used by a profile wire, with its traversal direction.
 ///
 /// reversed == false follows the entity's native parameter direction.
@@ -47,6 +65,9 @@ pub struct OrientedProfileEdge {
 pub struct SketchProfileLoop {
     pub edges: Vec<OrientedProfileEdge>,
     pub signed_area_m2: f64,
+    pub role: ProfileLoopRole,
+    pub parent_loop_index: Option<usize>,
+    pub nesting_depth: usize,
 }
 
 impl SketchProfileLoop {
@@ -79,6 +100,24 @@ pub enum SketchProfileDiagnostic {
     DegenerateLoop {
         entity_ids: Vec<Uuid>,
     },
+    SelfIntersection {
+        loop_index: usize,
+        first_entity_id: Uuid,
+        second_entity_id: Uuid,
+        point_m: [f64; 2],
+        kind: ProfileIntersectionKind,
+    },
+    LoopIntersection {
+        first_loop_index: usize,
+        second_loop_index: usize,
+        first_entity_id: Uuid,
+        second_entity_id: Uuid,
+        point_m: [f64; 2],
+        kind: ProfileIntersectionKind,
+    },
+    UnclassifiableLoop {
+        loop_index: usize,
+    },
 }
 
 /// Result of inspecting all non-construction sketch boundaries.
@@ -103,6 +142,23 @@ impl SketchProfileAnalysis {
     pub fn closed_wire_count(&self) -> usize {
         self.loops.len()
     }
+
+    #[must_use]
+    pub fn has_valid_region_topology(&self) -> bool {
+        !self.loops.is_empty()
+            && self.diagnostics.is_empty()
+            && self.loops.iter().all(|profile_loop| {
+                profile_loop.role != ProfileLoopRole::Unclassified
+            })
+    }
+
+    #[must_use]
+    pub fn hole_count(&self) -> usize {
+        self.loops
+            .iter()
+            .filter(|profile_loop| profile_loop.role == ProfileLoopRole::Hole)
+            .count()
+    }
 }
 
 #[derive(Debug, Error, PartialEq)]
@@ -113,6 +169,8 @@ pub enum SketchProfileError {
         "profile endpoint coordinate is outside the supported spatial-index range for entity {entity_id}"
     )]
     EndpointIndexOutOfRange { entity_id: Uuid },
+    #[error("profile topology analysis exceeded the {limit} analytic intersection-test budget")]
+    IntersectionBudgetExceeded { limit: usize },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -243,6 +301,9 @@ pub fn analyze_sketch_profiles(
                         reversed: false,
                     }],
                     signed_area_m2: area,
+                    role: ProfileLoopRole::Unclassified,
+                    parent_loop_index: None,
+                    nesting_depth: 0,
                 });
             }
             SketchGeometry::Arc {
@@ -304,6 +365,9 @@ pub fn analyze_sketch_profiles(
                                 reversed: false,
                             }],
                             signed_area_m2: area,
+                            role: ProfileLoopRole::Unclassified,
+                            parent_loop_index: None,
+                            nesting_depth: 0,
                         });
                     }
                     continue;
@@ -448,6 +512,9 @@ pub fn analyze_sketch_profiles(
                 analysis.loops.push(SketchProfileLoop {
                     edges: profile_loop,
                     signed_area_m2: area,
+                    role: ProfileLoopRole::Unclassified,
+                    parent_loop_index: None,
+                    nesting_depth: 0,
                 });
             }
         } else {
@@ -468,6 +535,7 @@ pub fn analyze_sketch_profiles(
             .min()
             .unwrap_or_else(Uuid::nil)
     });
+    analyze_region_topology(sketch, &mut analysis, tolerance_m)?;
     Ok(analysis)
 }
 
