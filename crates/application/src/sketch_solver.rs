@@ -1989,26 +1989,35 @@ mod tests {
             build_component_linear_systems(&sketch, &parameters, &blocks, &layouts, settings)
                 .expect("component linear systems");
         assert_eq!(systems.len(), layouts.len());
-        for system in &systems {
+        for (system, layout) in systems.iter().zip(&layouts) {
             let indices = &system.parameter_indices;
-            let expected_rows = layouts
-                .iter()
-                .find(|layout| layout.parameter_indices == *indices)
-                .expect("matching component layout")
+            let expected_rows = layout
                 .constraint_indices
                 .iter()
                 .flat_map(|constraint_index| {
                     let constraint_id = sketch.constraints[*constraint_index].id;
                     dense_raw
                         .iter()
-                        .filter(move |residual| residual.constraint_id == constraint_id)
+                        .enumerate()
+                        .filter(move |(_, residual)| residual.constraint_id == constraint_id)
+                        .map(|(row_index, _)| row_index)
                 })
-                .count();
-            assert_eq!(system.jacobian.len(), expected_rows);
+                .collect::<Vec<_>>();
+            assert_eq!(system.jacobian.len(), expected_rows.len());
             assert!(system
                 .jacobian
                 .iter()
                 .all(|row| row.len() == indices.len()));
+            for (local_row, &dense_row) in expected_rows.iter().enumerate() {
+                for (local_column, &global_column) in indices.iter().enumerate() {
+                    assert!(
+                        (system.jacobian[local_row][local_column]
+                            - dense_jacobian[dense_row][global_column])
+                            .abs()
+                            < 1.0e-8
+                    );
+                }
+            }
             for (local_row, &global_row) in indices.iter().enumerate() {
                 assert!((system.gradient[local_row] - dense_gradient[global_row]).abs() < 1.0e-8);
                 for (local_column, &global_column) in indices.iter().enumerate() {
