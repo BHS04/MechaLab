@@ -1202,6 +1202,92 @@ fn solve_component_step(system: &ComponentLinearSystem, damping: f64) -> Option<
 /// A singular local system rejects the proposal so the caller can increase the
 /// same global damping value, matching the dense solver's retry policy.
 #[cfg(test)]
+#[cfg(test)]
+#[derive(Clone, Debug)]
+struct PartitionedIterationOutcome {
+    candidate_parameters: Option<Vec<f64>>,
+    candidate_residuals: Vec<RawResidual>,
+    candidate_objective: f64,
+    damping: f64,
+    step_norm: f64,
+    accepted: bool,
+    singular: bool,
+    stagnated: bool,
+}
+
+/// Execute one test-only partitioned LM iteration while preserving the dense
+/// solver's global acceptance rule and shared damping schedule.
+#[cfg(test)]
+fn partitioned_iteration(
+    source: &Sketch,
+    parameters: &[f64],
+    blocks: &[ParameterBlock],
+    layouts: &[ComponentParameterLayout],
+    settings: SketchSolveSettings,
+    damping: f64,
+) -> Result<PartitionedIterationOutcome, SketchSolveError> {
+    let current_raw = evaluate_system(source, parameters, blocks, settings)?;
+    let equation_count = current_raw.len();
+    let current_objective = squared_norm(&scale_residuals(&current_raw, settings));
+    let systems =
+        build_component_linear_systems(source, parameters, blocks, layouts, settings)?;
+    let Some(candidate_parameters) = component_step_candidate(parameters, &systems, damping)? else {
+        return Ok(PartitionedIterationOutcome {
+            candidate_parameters: None,
+            candidate_residuals: Vec::new(),
+            candidate_objective: current_objective,
+            damping: damping * 10.0,
+            step_norm: 0.0,
+            accepted: false,
+            singular: true,
+            stagnated: false,
+        });
+    };
+
+    let step = candidate_parameters
+        .iter()
+        .zip(parameters)
+        .map(|(candidate, current)| candidate - current)
+        .collect::<Vec<_>>();
+    let step_norm = euclidean_norm(&step);
+    let parameter_norm = euclidean_norm(parameters).max(1.0);
+    if step_norm <= settings.step_tolerance * parameter_norm {
+        return Ok(PartitionedIterationOutcome {
+            candidate_parameters: Some(candidate_parameters),
+            candidate_residuals: Vec::new(),
+            candidate_objective: current_objective,
+            damping,
+            step_norm,
+            accepted: false,
+            singular: false,
+            stagnated: true,
+        });
+    }
+
+    let candidate_residuals =
+        evaluate_system(source, &candidate_parameters, blocks, settings)?;
+    if candidate_residuals.len() != equation_count {
+        return Err(SketchSolveError::UnstableEquationCount);
+    }
+    let candidate_objective =
+        squared_norm(&scale_residuals(&candidate_residuals, settings));
+    let accepted = candidate_objective < current_objective;
+    Ok(PartitionedIterationOutcome {
+        candidate_parameters: Some(candidate_parameters),
+        candidate_residuals,
+        candidate_objective,
+        damping: if accepted {
+            (damping * 0.3).max(1.0e-12)
+        } else {
+            damping * 10.0
+        },
+        step_norm,
+        accepted,
+        singular: false,
+        stagnated: false,
+    })
+}
+
 fn component_step_candidate(
     parameters: &[f64],
     systems: &[ComponentLinearSystem],
