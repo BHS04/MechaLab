@@ -2,7 +2,7 @@
 
 **A professional, modular desktop engineering environment for mechatronics design, integration, simulation, and validation.**
 
-> Status: Active engineering prototype. The desktop, project lifecycle, assembly/kinematics, viewport, sketch/profile analysis, and an initial OCCT solid proof exist; parametric feature history and recomputation are still under development.
+> Status: Active engineering prototype. The desktop, project lifecycle, assembly/kinematics, viewport, sketch/profile analysis, native BREP persistence, and persistent extrusion feature records exist; deterministic recomputation remains under development.
 
 ## Vision
 
@@ -79,7 +79,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Repository and architecture baseline | Initialized |
 | Desktop shell and project lifecycle | Native dialogs, schema migrations through v10, persistent import lineage, revisioned commands, undo/redo, content-addressed source/mesh/BREP sidecars, manifest-last recovery, interchange import workers, assembly/joint workbench, and four-bar kinematics |
 | 3D viewport and geometry import | CPU/WGPU mesh viewport with depth-correct selection and bounded CPU picking; OBJ/STL/glTF/GLB and optional STEP/XCAF import are implemented. The initial OCCT prism proof produces transient native BREP; schema v10 now persists/reloads BREP separately from display meshes |
-| Parametric CAD authoring | Initial polygonal sketch-to-OCCT prism proof; native BREP sidecar persistence/reload added in schema v10. Persistent ExtrudeFeature records, dependency graph, and recomputation are next |
+| Parametric CAD authoring | Initial polygonal sketch-to-OCCT prism proof; native BREP sidecar persistence/reload added in schema v10. schema v11 persists ExtrudeFeature intent and undoable feature commands; dependency graph and deterministic recomputation are next |
 | Assembly and kinematic solver | V2 persisted bodies, reference frames, six ideal joint types, Assembly Workbench, nominal mobility analysis, and four-bar solver; no general 3D constraint solver or driven-motion timeline yet |
 | Rigid-body physics | Not started |
 | Motor and actuator models | Not started |
