@@ -35,12 +35,12 @@ The first evaluator supports one-sided, positive sketch-normal, new-solid extrus
 
 - Feature IDs share the project-wide UUID namespace.
 - The source sketch must exist; its captured reference-frame ID must match the sketch.
-- At least three unique profile entity IDs must exist in the source sketch.
+- At least three unique profile entity IDs must be stored. For non-failed features they must resolve to non-construction boundary entities; failed features may retain missing selections with a diagnostic so the user can repair the profile.
 - Profile signature and optional input fingerprint must be lowercase SHA-256 digests.
 - Distance must be finite, positive, and within the project coordinate bound.
 - A result geometry asset, when present, must exist in the manifest.
 - Up-to-date features require a result asset, input fingerprint, and evaluator version.
-- Failed features require a diagnostic. A previous result asset may remain referenced while stale/failed so the last valid solid is not discarded.
+- Failed features require a diagnostic. A previous result asset may remain referenced while stale/failed so the last valid solid is not discarded. Missing profile entities are permitted only while Failed.
 - Feature and sketch edits use application commands; a sketch referenced by a feature cannot be removed.
 
 ## Migration
