@@ -5,11 +5,20 @@
 //! signatures, undo/redo commands, and result-asset lifecycle on one shared
 //! feature path rather than creating a parallel feature subsystem.
 
-use mecha_domain::{ExtrudeFeature, ExtrudeOperation, Sketch};
-use mecha_geometry::{BackendShape, BooleanOperation, GeometryKernel, KernelCapability, KernelError};
+use mecha_domain::{
+    ExtrudeFeature, ExtrudeFeatureState, ExtrudeOperation, Sketch, SketchGeometry,
+};
+use mecha_geometry::{
+    BackendShape, BooleanOperation, ExtrudeRequest, GeometryKernel, KernelCapability, KernelError,
+    ProfileLoop2d, ProfileSegment2d,
+};
+use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{ExtrudeFeatureCreateError, SketchProfileTolerance, create_extrude_feature};
+use crate::{
+    ExtrudeFeatureCreateError, ProfileLoopOrientation, ProfileLoopRole, SketchProfileAnalysis,
+    SketchProfileTolerance, analyze_sketch_profiles, create_extrude_feature,
+};
 
 /// Create a pocket feature that removes the sketch-normal extrusion from an
 /// upstream feature's result. The target must exist in the owning project;
@@ -72,6 +81,169 @@ pub fn subtract_pocket_volume(
         ));
     }
     Ok(result)
+}
+
+#[derive(Debug, Error)]
+pub enum PocketEvaluationError {
+    #[error(transparent)]
+    FeatureCreation(#[from] ExtrudeFeatureCreateError),
+    #[error(transparent)]
+    Kernel(#[from] KernelError),
+    #[error("pocket feature, source sketch, or target feature references do not agree")]
+    InvalidFeatureReferences,
+    #[error("pocket target must have an up-to-date solid result")]
+    TargetNotReady,
+    #[error("the source sketch profile changed; recompute or reselect the pocket profile")]
+    ProfileChanged,
+    #[error("pocket profile contains an unsupported nested material island")]
+    NestedIslandUnsupported,
+}
+
+/// Evaluate one pocket against an already-resolved upstream feature result.
+///
+/// The caller resolves the target feature's immutable B-rep asset on the
+/// geometry worker. This function rebuilds the cutter from the current sketch,
+/// verifies the stored profile signature and shared reference frame, then
+/// returns an isolated Boolean Difference result. It never mutates the project.
+pub fn evaluate_pocket(
+    kernel: &dyn GeometryKernel,
+    sketch: &Sketch,
+    feature: &ExtrudeFeature,
+    target_feature: &ExtrudeFeature,
+    target_solid: &BackendShape,
+    tolerance: SketchProfileTolerance,
+) -> Result<BackendShape, PocketEvaluationError> {
+    let target_feature_id = match feature.operation {
+        ExtrudeOperation::Pocket { target_feature_id } => target_feature_id,
+        ExtrudeOperation::NewSolid => return Err(PocketEvaluationError::InvalidFeatureReferences),
+    };
+    if feature.source_sketch_id != sketch.id
+        || feature.source_reference_frame_id != sketch.reference_frame_id
+        || target_feature_id != target_feature.id
+        || target_feature.id == feature.id
+        || feature.source_reference_frame_id != target_feature.source_reference_frame_id
+    {
+        return Err(PocketEvaluationError::InvalidFeatureReferences);
+    }
+    if target_feature.state != ExtrudeFeatureState::UpToDate
+        || target_feature.result_geometry_asset_id.is_none()
+    {
+        return Err(PocketEvaluationError::TargetNotReady);
+    }
+
+    let current_definition =
+        create_extrude_feature(sketch, feature.name.clone(), feature.distance_m, tolerance)?;
+    if current_definition.profile_entity_ids != feature.profile_entity_ids
+        || current_definition.profile_signature_sha256 != feature.profile_signature_sha256
+    {
+        return Err(PocketEvaluationError::ProfileChanged);
+    }
+
+    let analysis = analyze_sketch_profiles(sketch, tolerance)?;
+    if analysis
+        .loops
+        .iter()
+        .any(|profile_loop| profile_loop.role == ProfileLoopRole::Island)
+    {
+        return Err(PocketEvaluationError::NestedIslandUnsupported);
+    }
+    let request = pocket_cutter_request(sketch, &analysis, feature.distance_m, tolerance)?;
+    let cutter_solid = kernel.create_extrusion(&request)?;
+    Ok(subtract_pocket_volume(kernel, target_solid, &cutter_solid)?)
+}
+
+fn pocket_cutter_request(
+    sketch: &Sketch,
+    analysis: &SketchProfileAnalysis,
+    depth_m: f64,
+    tolerance: SketchProfileTolerance,
+) -> Result<ExtrudeRequest, KernelError> {
+    let outer = analysis
+        .loops
+        .iter()
+        .find(|profile_loop| profile_loop.role == ProfileLoopRole::OuterBoundary)
+        .ok_or_else(|| KernelError::InvalidRequest("pocket has no outer profile".to_owned()))?;
+    let outer_boundary = profile_loop_to_kernel(sketch, outer)?;
+    let mut hole_boundaries = Vec::new();
+    for profile_loop in analysis
+        .loops
+        .iter()
+        .filter(|profile_loop| profile_loop.role == ProfileLoopRole::Hole)
+    {
+        hole_boundaries.push(profile_loop_to_kernel(sketch, profile_loop)?);
+    }
+    let request = ExtrudeRequest {
+        outer_boundary,
+        hole_boundaries,
+        direction_unit: [0.0, 0.0, 1.0],
+        distance_m: depth_m,
+        linear_tolerance_m: tolerance.linear_m,
+    };
+    request.validate()?;
+    Ok(request)
+}
+
+fn profile_loop_to_kernel(
+    sketch: &Sketch,
+    profile_loop: &crate::SketchProfileLoop,
+) -> Result<ProfileLoop2d, KernelError> {
+    let mut segments = Vec::with_capacity(profile_loop.edges.len());
+    for edge in &profile_loop.edges {
+        let entity = sketch
+            .entities
+            .iter()
+            .find(|entity| entity.id == edge.entity_id)
+            .ok_or_else(|| KernelError::InvalidRequest(
+                "pocket profile references a missing sketch entity".to_owned(),
+            ))?;
+        let segment = match &entity.geometry {
+            SketchGeometry::LineSegment { start_m, end_m } => {
+                let (start_m, end_m) = if edge.reversed {
+                    (*end_m, *start_m)
+                } else {
+                    (*start_m, *end_m)
+                };
+                ProfileSegment2d::Line { start_m, end_m }
+            }
+            SketchGeometry::Arc {
+                center_m,
+                radius_m,
+                start_angle_rad,
+                sweep_angle_rad,
+            } => {
+                let (start_angle_rad, sweep_angle_rad) = if edge.reversed {
+                    (start_angle_rad + sweep_angle_rad, -*sweep_angle_rad)
+                } else {
+                    (*start_angle_rad, *sweep_angle_rad)
+                };
+                ProfileSegment2d::CircularArc {
+                    center_m: *center_m,
+                    radius_m: *radius_m,
+                    start_angle_rad,
+                    sweep_angle_rad,
+                }
+            }
+            SketchGeometry::Circle { center_m, radius_m } => {
+                let sweep_angle_rad = match profile_loop.orientation() {
+                    ProfileLoopOrientation::CounterClockwise => std::f64::consts::TAU,
+                    ProfileLoopOrientation::Clockwise => -std::f64::consts::TAU,
+                };
+                ProfileSegment2d::CircularArc {
+                    center_m: *center_m,
+                    radius_m: *radius_m,
+                    start_angle_rad: 0.0,
+                    sweep_angle_rad,
+                }
+            }
+            SketchGeometry::Point { .. } => {
+                return Err(KernelError::InvalidRequest(
+                    "pocket profile cannot contain point geometry".to_owned(),
+                ));
+            }
+        };
+        segments.push(segment);
+    }
+    Ok(ProfileLoop2d { segments })
 }
 
 #[cfg(test)]
