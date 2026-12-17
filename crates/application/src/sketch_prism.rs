@@ -321,10 +321,8 @@ mod tests {
         ));
         project.geometry_assets.push(asset.clone());
 
-        let path = std::env::temp_dir().join(format!(
-            "mechalab-brep-roundtrip-{}.json",
-            Uuid::new_v4()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("mechalab-brep-roundtrip-{}.json", Uuid::new_v4()));
         save_project_with_assets(&path, &project, &[source, mesh, brep.clone()])
             .expect("persist project and native BREP");
 
