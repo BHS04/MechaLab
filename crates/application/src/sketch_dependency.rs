@@ -216,20 +216,20 @@ mod tests {
             .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
                 entity_id: ids[0],
             }));
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Parallel {
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Parallel {
                 first_entity_id: ids[0],
                 second_entity_id: ids[1],
-            },
-        ));
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Fixed {
+            }));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Fixed {
                 entity_id: ids[2],
                 reference_geometry: SketchGeometry::Point {
                     position_m: [0.0, 0.0],
                 },
-            },
-        ));
+            }));
 
         let components =
             partition_sketch_constraints(&sketch).expect("valid dependency graph");
