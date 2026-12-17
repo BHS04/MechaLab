@@ -918,6 +918,26 @@ fn invalidate_extrude_feature(feature: &mut ExtrudeFeature, reference_frame_id: 
     feature.last_error = None;
 }
 
+fn invalidate_extrude_feature_after_definition_edit(
+    previous: &ExtrudeFeature,
+    next: &mut ExtrudeFeature,
+) {
+    if !extrude_definition_changed(previous, next) {
+        return;
+    }
+    // Keep the last successful solid and its provenance visible until a
+    // separate evaluation transaction publishes a replacement result.
+    next.result_geometry_asset_id = previous.result_geometry_asset_id;
+    next.input_fingerprint_sha256 = previous.input_fingerprint_sha256.clone();
+    next.evaluator_version = previous.evaluator_version.clone();
+    next.state = if next.result_geometry_asset_id.is_some() {
+        ExtrudeFeatureState::Stale
+    } else {
+        ExtrudeFeatureState::NeedsRecompute
+    };
+    next.last_error = None;
+}
+
 fn extrude_feature_affected_ids(feature: &ExtrudeFeature) -> Vec<Uuid> {
     let mut ids = vec![feature.id, feature.source_sketch_id];
     for id in feature.profile_entity_ids.iter().copied()
@@ -1675,17 +1695,7 @@ fn apply_command(
                     ))
                 })?;
             let previous = document.extrude_features[index].clone();
-            if extrude_definition_changed(&previous, &feature) {
-                feature.result_geometry_asset_id = previous.result_geometry_asset_id;
-                feature.input_fingerprint_sha256 = previous.input_fingerprint_sha256.clone();
-                feature.evaluator_version = previous.evaluator_version.clone();
-                feature.state = if feature.result_geometry_asset_id.is_some() {
-                    ExtrudeFeatureState::Stale
-                } else {
-                    ExtrudeFeatureState::NeedsRecompute
-                };
-                feature.last_error = None;
-            }
+            invalidate_extrude_feature_after_definition_edit(&previous, &mut feature);
             let previous =
                 std::mem::replace(&mut document.extrude_features[index], feature.clone());
             let mut affected_ids = extrude_feature_affected_ids(&previous);
@@ -1797,6 +1807,42 @@ mod tests {
     fn new_session() -> DocumentSession {
         DocumentSession::new_clean(ProjectDocument::new("Rover"))
             .expect("fresh project should be valid")
+    }
+
+
+    #[test]
+    fn editing_up_to_date_extrude_parameters_preserves_last_valid_result_as_stale() {
+        let mut previous = ExtrudeFeature::new(
+            "Extrusion",
+            Uuid::new_v4(),
+            None,
+            vec![Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()],
+            "a".repeat(64),
+            0.01,
+        );
+        previous.state = ExtrudeFeatureState::UpToDate;
+        previous.result_geometry_asset_id = Some(Uuid::new_v4());
+        previous.input_fingerprint_sha256 = Some("b".repeat(64));
+        previous.evaluator_version = Some("occt-prism-v1".to_owned());
+
+        let mut edited = previous.clone();
+        edited.distance_m = 0.02;
+        edited.result_geometry_asset_id = None;
+        edited.input_fingerprint_sha256 = None;
+        edited.evaluator_version = None;
+
+        invalidate_extrude_feature_after_definition_edit(&previous, &mut edited);
+
+        assert_eq!(edited.state, ExtrudeFeatureState::Stale);
+        assert_eq!(
+            edited.result_geometry_asset_id,
+            previous.result_geometry_asset_id
+        );
+        assert_eq!(
+            edited.input_fingerprint_sha256,
+            previous.input_fingerprint_sha256
+        );
+        assert_eq!(edited.evaluator_version, previous.evaluator_version);
     }
 
     #[test]
