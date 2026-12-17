@@ -1,8 +1,8 @@
 //! Backend-neutral geometry kernel contract.
- //!
- //! This crate deliberately contains no CAD kernel implementation. It defines
- //! the owned data crossing the application/backend boundary and keeps native
- //! kernel objects opaque and transient.
+//!
+//! This crate deliberately contains no CAD kernel implementation. It defines
+//! the owned data crossing the application/backend boundary and keeps native
+//! kernel objects opaque and transient.
 
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -103,8 +103,10 @@ impl KernelDescriptor {
     }
 }
 
-/// Opaque, process-local shape handle. Its inner value is owned by one backend
-/// and must never enter a project manifest or cross an FFI boundary.
+/// Opaque, process-local, worker-confined shape handle. Its inner value is
+/// owned by one backend and must never enter a project manifest or cross an
+/// FFI boundary. It is deliberately not required to be Send or Sync: native
+/// CAD libraries may have thread-affine or non-thread-safe object handles.
 pub struct BackendShape {
     backend_id: BackendId,
     inner: Box<dyn Any>,
@@ -416,8 +418,10 @@ impl ShapeValidation {
     }
 }
 
-/// Object-safe adapter boundary. Implementations own all native topology and
-/// must reject shape handles created by another backend.
+/// Object-safe, worker-confined adapter boundary. Implementations own all
+/// native topology and must reject shape handles created by another backend.
+ /// A kernel instance and its BackendShape values stay on the worker that owns
+ /// them; only owned neutral results and serialized bytes cross worker queues.
 pub trait GeometryKernel {
     fn descriptor(&self) -> &KernelDescriptor;
 
