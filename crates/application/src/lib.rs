@@ -986,7 +986,10 @@ fn invalidate_extrude_feature_after_definition_edit(
 
 fn extrude_feature_affected_ids(feature: &ExtrudeFeature) -> Vec<Uuid> {
     let mut ids = vec![feature.id, feature.source_sketch_id];
-    for id in feature.profile_entity_ids.iter().copied()
+    for id in feature
+        .profile_entity_ids
+        .iter()
+        .copied()
         .chain(feature.source_reference_frame_id)
         .chain(feature.result_geometry_asset_id)
     {
@@ -1460,10 +1463,11 @@ fn apply_command(
                 }
             }
             let mut affected_ids = sketch_affected_ids(&previous);
-            for id in sketch_affected_ids(&sketch)
-                .into_iter()
-                .chain(previous_features.iter().flat_map(extrude_feature_affected_ids))
-            {
+            for id in sketch_affected_ids(&sketch).into_iter().chain(
+                previous_features
+                    .iter()
+                    .flat_map(extrude_feature_affected_ids),
+            ) {
                 if !affected_ids.contains(&id) {
                     affected_ids.push(id);
                 }
@@ -1483,13 +1487,9 @@ fn apply_command(
                 .iter()
                 .position(|existing| existing.id == sketch.id)
                 .ok_or_else(|| {
-                    ProjectError::InvalidProject(format!(
-                        "sketch {} does not exist",
-                        sketch.id
-                    ))
+                    ProjectError::InvalidProject(format!("sketch {} does not exist", sketch.id))
                 })?;
-            let previous_sketch =
-                std::mem::replace(&mut document.sketches[index], sketch.clone());
+            let previous_sketch = std::mem::replace(&mut document.sketches[index], sketch.clone());
             let current_features = document
                 .extrude_features
                 .iter()
@@ -1524,10 +1524,11 @@ fn apply_command(
                 document.extrude_features[feature_index] = restored.clone();
             }
             let mut affected_ids = sketch_affected_ids(&previous_sketch);
-            for id in sketch_affected_ids(&sketch)
-                .into_iter()
-                .chain(current_features.iter().flat_map(extrude_feature_affected_ids))
-            {
+            for id in sketch_affected_ids(&sketch).into_iter().chain(
+                current_features
+                    .iter()
+                    .flat_map(extrude_feature_affected_ids),
+            ) {
                 if !affected_ids.contains(&id) {
                     affected_ids.push(id);
                 }
@@ -1783,7 +1784,9 @@ fn apply_command(
                 }
             }
             Ok(AppliedCommand {
-                inverse: DocumentCommand::UpdateExtrudeFeature { feature: Box::new(previous) },
+                inverse: DocumentCommand::UpdateExtrudeFeature {
+                    feature: Box::new(previous),
+                },
                 affected_ids,
             })
         }
@@ -2071,7 +2074,12 @@ mod tests {
             .expect("remove selected profile edge");
         let broken = &session.document().extrude_features[0];
         assert_eq!(broken.state, ExtrudeFeatureState::Failed);
-        assert!(broken.last_error.as_deref().is_some_and(|error| error.contains("reselect")));
+        assert!(
+            broken
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("reselect"))
+        );
 
         session
             .undo(session.revision())
@@ -2105,14 +2113,15 @@ mod tests {
             SketchProfileTolerance::default(),
         )
         .expect("derive persistent feature from valid sketch profile");
-        session.execute(
-            DocumentCommand::AddSketch {
-                sketch: Box::new(sketch),
-                index: None,
-            },
-            session.revision(),
-        )
-        .expect("add source sketch");
+        session
+            .execute(
+                DocumentCommand::AddSketch {
+                    sketch: Box::new(sketch),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("add source sketch");
         let feature_id = feature.id;
         session.execute(
             DocumentCommand::AddExtrudeFeature {
