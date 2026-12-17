@@ -105,7 +105,7 @@ enum ProjectTaskResult {
     GeometryDecoded {
         asset_id: Uuid,
         requested_mesh_sha256: String,
-        result: Result<(GeometryAsset, viewport::ViewportMesh), String>,
+        result: Box<Result<(GeometryAsset, viewport::ViewportMesh), String>>,
     },
 }
 
@@ -1687,7 +1687,7 @@ impl MechaLabApp {
                         0
                     };
 
-                    match result {
+                    match *result {
                         Ok((asset, mesh)) => {
                             let referenced_by_component = self
                                 .session
@@ -4222,7 +4222,7 @@ impl MechaLabApp {
                         let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
                             asset_id,
                             requested_mesh_sha256,
-                            result,
+                            result: Box::new(result),
                         });
                     });
                 if let Err(error) = spawn_result {
@@ -4258,7 +4258,7 @@ impl MechaLabApp {
                     let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
                         asset_id,
                         requested_mesh_sha256,
-                        result,
+                        result: Box::new(result),
                     });
                 });
             if let Err(error) = spawn_result {
