@@ -951,6 +951,12 @@ fn invalidate_dependent_pocket_features(
     document: &mut ProjectDocument,
     upstream_feature_id: Uuid,
 ) -> Vec<Uuid> {
+    let feature_index_by_id: HashMap<Uuid, usize> = document
+        .extrude_features
+        .iter()
+        .enumerate()
+        .map(|(index, feature)| (feature.id, index))
+        .collect();
     let mut dependents_by_target: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     for feature in &document.extrude_features {
         if let mecha_domain::ExtrudeOperation::Pocket { target_feature_id } = feature.operation {
@@ -963,6 +969,7 @@ fn invalidate_dependent_pocket_features(
 
     let mut frontier = vec![upstream_feature_id];
     let mut affected = HashSet::new();
+    let mut affected_id_set = HashSet::new();
     let mut affected_ids = Vec::new();
     while let Some(upstream_id) = frontier.pop() {
         let Some(dependents) = dependents_by_target.get(&upstream_id) else {
@@ -972,13 +979,10 @@ fn invalidate_dependent_pocket_features(
             if !affected.insert(dependent_id) {
                 continue;
             }
-            if let Some(feature) = document
-                .extrude_features
-                .iter_mut()
-                .find(|feature| feature.id == dependent_id)
-            {
+            if let Some(index) = feature_index_by_id.get(&dependent_id).copied() {
+                let feature = &mut document.extrude_features[index];
                 for id in extrude_feature_affected_ids(feature) {
-                    if !affected_ids.contains(&id) {
+                    if affected_id_set.insert(id) {
                         affected_ids.push(id);
                     }
                 }
