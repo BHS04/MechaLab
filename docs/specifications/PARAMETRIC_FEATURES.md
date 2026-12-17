@@ -1,7 +1,7 @@
 # Parametric Feature System
 
-**Workstream:** work/cad-parametric-features  
-**Current milestone:** Persistent ExtrudeFeature records and undoable feature commands (schema v11).  
+**Workstream:** work/cad-pocket-feature  
+**Current milestone:** Persistent sketch-extrusion and pocket operations with validated kernel Boolean Difference (schema v13).  
 **Principle:** A parametric feature is the source of design intent; a B-rep is a derived, verifiable result. Neither is a substitute for the other.
 
 ## Current vertical slice
