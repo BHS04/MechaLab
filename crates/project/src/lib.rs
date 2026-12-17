@@ -4462,6 +4462,7 @@ mod tests {
             brep_sha256: Some(brep_object.sha256.clone()),
             brep_byte_length: Some(brep_object.bytes.len() as u64),
             brep_format: Some("occt-brep-v1".to_owned()),
+            brep_kernel_id: Some("occt".to_owned()),
             brep_kernel_version: Some("OCCT-test-fixture".to_owned()),
             vertex_count: 3,
             index_count: 3,
