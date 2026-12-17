@@ -2153,6 +2153,27 @@ mod tests {
     }
 
     #[test]
+    fn containment_query_stops_at_its_work_budget() {
+        let mut steps = MAX_PROFILE_CONTAINMENT_STEPS;
+        let curves = [BoundaryCurve::Line {
+            start_m: [0.0, 0.0],
+            end_m: [1.0, 0.0],
+        }];
+
+        assert_eq!(
+            point_in_loop(
+                [0.5, 0.5],
+                &curves,
+                SketchProfileTolerance::default().linear_m,
+                &mut steps,
+            ),
+            Err(SketchProfileError::ContainmentBudgetExceeded {
+                limit: MAX_PROFILE_CONTAINMENT_STEPS,
+            })
+        );
+    }
+
+    #[test]
     fn analysis_requires_at_least_one_closed_wire() {
         let sketch = Sketch::new("Empty", None);
         let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
