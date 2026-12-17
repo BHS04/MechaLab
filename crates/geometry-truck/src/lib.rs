@@ -14,8 +14,11 @@ use truck_modeling::{Curve, Face, Point3, Solid, Surface, Vector3, Vertex, Wire,
 
 const TRUCK_BACKEND_ID: &str = "truck";
 const TRUCK_SHAPE_FORMAT: &str = "truck-solid-json-v1";
+#[cfg(feature = "boolean-ops")]
 const TRUCK_BACKEND_VERSION: &str =
     "truck-modeling/0.6.0;truck-shapeops/0.4.0;truck-meshalgo/0.4.0";
+#[cfg(not(feature = "boolean-ops"))]
+const TRUCK_BACKEND_VERSION: &str = "truck-modeling/0.6.0;truck-meshalgo/0.4.0";
 #[cfg(feature = "boolean-ops")]
 const TRUCK_BOOLEAN_TOLERANCE_M: f64 = 1.0e-6;
 
@@ -430,6 +433,10 @@ mod tests {
     fn truck_descriptor_declares_implemented_capabilities() {
         let kernel = TruckKernel::new();
         kernel.descriptor().validate().unwrap();
+        assert_eq!(
+            kernel.descriptor().backend_version.contains("truck-shapeops"),
+            cfg!(feature = "boolean-ops")
+        );
         assert!(kernel.descriptor().supports(KernelCapability::Extrusion));
         assert_eq!(
             kernel
