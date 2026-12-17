@@ -1019,8 +1019,7 @@ fn intersect_line_arc(
         return Vec::new();
     }
     let discriminant = b * b - 4.0 * a * c;
-    let discriminant_tolerance =
-        8.0 * tolerance_m * radius_m.max(tolerance_m) * a;
+    let discriminant_tolerance = 8.0 * tolerance_m * radius_m.max(tolerance_m) * a;
     if discriminant < -discriminant_tolerance {
         return Vec::new();
     }
@@ -1127,10 +1126,10 @@ fn intersect_arc_arc(
                 arc_parameter_for_angle(first_start, first_sweep, first_angle).unwrap_or(0.0);
             let second_t =
                 arc_parameter_for_angle(second_start, second_sweep, second_angle).unwrap_or(0.0);
-            let first_is_interior = first_t > TOPOLOGY_ANGLE_EPSILON
-                && first_t < 1.0 - TOPOLOGY_ANGLE_EPSILON;
-            let second_is_interior = second_t > TOPOLOGY_ANGLE_EPSILON
-                && second_t < 1.0 - TOPOLOGY_ANGLE_EPSILON;
+            let first_is_interior =
+                first_t > TOPOLOGY_ANGLE_EPSILON && first_t < 1.0 - TOPOLOGY_ANGLE_EPSILON;
+            let second_is_interior =
+                second_t > TOPOLOGY_ANGLE_EPSILON && second_t < 1.0 - TOPOLOGY_ANGLE_EPSILON;
             if first_is_interior || second_is_interior {
                 interior_overlap = true;
             }
@@ -1853,7 +1852,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn star_polygon_reports_analytic_self_intersections() {
         let mut sketch = Sketch::new("Self-intersecting star", None);
@@ -2038,46 +2036,44 @@ mod tests {
     #[test]
     fn line_arc_and_arc_arc_crossings_are_reported() {
         let mut line_arc_sketch = Sketch::new("Line and circle crossing", None);
-        let points = [
-            [-1.0, -0.5],
-            [1.0, -0.5],
-            [1.0, 0.5],
-            [-1.0, 0.5],
-        ];
+        let points = [[-1.0, -0.5], [1.0, -0.5], [1.0, 0.5], [-1.0, 0.5]];
         for index in 0..4 {
             line_arc_sketch
                 .entities
                 .push(line(points[index], points[(index + 1) % 4]));
         }
-        line_arc_sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-            center_m: [0.0, 0.0],
-            radius_m: 1.0,
-        }));
-        let line_arc_result = analyze_sketch_profiles(
-            &line_arc_sketch,
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
-        assert!(line_arc_result.diagnostics.iter().any(|diagnostic| matches!(
-            diagnostic,
-            SketchProfileDiagnostic::LoopIntersection {
-                kind: ProfileIntersectionKind::Crossing,
-                ..
-            }
-        )));
+        line_arc_sketch
+            .entities
+            .push(SketchEntity::new(SketchGeometry::Circle {
+                center_m: [0.0, 0.0],
+                radius_m: 1.0,
+            }));
+        let line_arc_result =
+            analyze_sketch_profiles(&line_arc_sketch, SketchProfileTolerance::default()).unwrap();
+        assert!(
+            line_arc_result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| matches!(
+                    diagnostic,
+                    SketchProfileDiagnostic::LoopIntersection {
+                        kind: ProfileIntersectionKind::Crossing,
+                        ..
+                    }
+                ))
+        );
 
         let mut arc_arc_sketch = Sketch::new("Crossing circles", None);
         for center_m in [[0.0, 0.0], [1.0, 0.0]] {
-            arc_arc_sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-                center_m,
-                radius_m: 1.0,
-            }));
+            arc_arc_sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::Circle {
+                    center_m,
+                    radius_m: 1.0,
+                }));
         }
-        let arc_arc_result = analyze_sketch_profiles(
-            &arc_arc_sketch,
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let arc_arc_result =
+            analyze_sketch_profiles(&arc_arc_sketch, SketchProfileTolerance::default()).unwrap();
         assert!(arc_arc_result.diagnostics.iter().any(|diagnostic| matches!(
             diagnostic,
             SketchProfileDiagnostic::LoopIntersection {
