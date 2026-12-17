@@ -47,8 +47,9 @@ pub use sketch_dependency::{
     SketchConstraintComponent, SketchDependencyError, partition_sketch_constraints,
 };
 pub use sketch_profile::{
-    OrientedProfileEdge, ProfileLoopOrientation, SketchProfileAnalysis, SketchProfileDiagnostic,
-    SketchProfileError, SketchProfileLoop, SketchProfileTolerance, analyze_sketch_profiles,
+    OrientedProfileEdge, ProfileIntersectionKind, ProfileLoopOrientation, ProfileLoopRole,
+    SketchProfileAnalysis, SketchProfileDiagnostic, SketchProfileError, SketchProfileLoop,
+    SketchProfileTolerance, analyze_sketch_profiles,
 };
 pub use sketch_solver::{
     SketchSessionSolveError, SketchSolveError, SketchSolvePreview, SketchSolveResidual,

@@ -6,7 +6,8 @@ use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
     MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
-    ReconciliationTolerance, SketchProfileAnalysis, SketchProfileDiagnostic,
+    ProfileIntersectionKind, ProfileLoopRole, ReconciliationTolerance,
+    SketchProfileAnalysis, SketchProfileDiagnostic,
     SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,
     analyze_sketch_profiles, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
@@ -2483,12 +2484,31 @@ impl MechaLabApp {
                     if let Some(analysis) = current_profile_analysis {
                         ui.collapsing("Profile preflight result", |ui| {
                             ui.label(format!("{} closed wire(s)", analysis.closed_wire_count()));
+                            for (index, profile_loop) in analysis.loops.iter().enumerate() {
+                                let parent = profile_loop
+                                    .parent_loop_index
+                                    .map(|parent_index| format!(" · parent loop {}", parent_index + 1))
+                                    .unwrap_or_default();
+                                ui.label(format!(
+                                    "Loop {}: {:?} · depth {} · area {:.3} mm²{}",
+                                    index + 1,
+                                    profile_loop.role,
+                                    profile_loop.nesting_depth,
+                                    profile_loop.signed_area_m2 * 1_000_000.0,
+                                    parent
+                                ));
+                            }
                             if analysis.has_closed_wires() {
                                 ui.colored_label(
                                     Color32::GREEN,
                                     "All inspected boundaries are structurally closed.",
                                 );
-                                ui.weak("This is not a self-intersection, hole, or solid-validity check.");
+                                if analysis.has_valid_region_topology() {
+                                    ui.weak(format!("{} hole(s) classified; no boundary intersections found.", analysis.hole_count()));
+                                } else {
+                                    ui.weak("Region topology is not valid; inspect the diagnostics before creating solid features.");
+                                }
+                                ui.weak("This is not a B-rep face or solid validity check.");
                             } else {
                                 ui.colored_label(
                                     Color32::YELLOW,
@@ -2526,6 +2546,46 @@ impl MechaLabApp {
                                         ui.label(format!(
                                             "Degenerate loop involving {} entities.",
                                             entity_ids.len()
+                                        ));
+                                    }
+                                    SketchProfileDiagnostic::SelfIntersection {
+                                        loop_index,
+                                        point_m,
+                                        kind,
+                                        ..
+                                    } => {
+                                        ui.colored_label(
+                                            Color32::YELLOW,
+                                            format!(
+                                                "Self-intersection in loop {} ({kind:?}) at ({:.3}, {:.3}) mm.",
+                                                loop_index + 1,
+                                                point_m[0] * 1_000.0,
+                                                point_m[1] * 1_000.0
+                                            ),
+                                        );
+                                    }
+                                    SketchProfileDiagnostic::LoopIntersection {
+                                        first_loop_index,
+                                        second_loop_index,
+                                        point_m,
+                                        kind,
+                                        ..
+                                    } => {
+                                        ui.colored_label(
+                                            Color32::YELLOW,
+                                            format!(
+                                                "Loops {} and {} intersect ({kind:?}) at ({:.3}, {:.3}) mm.",
+                                                first_loop_index + 1,
+                                                second_loop_index + 1,
+                                                point_m[0] * 1_000.0,
+                                                point_m[1] * 1_000.0
+                                            ),
+                                        );
+                                    }
+                                    SketchProfileDiagnostic::UnclassifiableLoop { loop_index } => {
+                                        ui.label(format!(
+                                            "Could not find a stable interior sample for loop {}.",
+                                            loop_index + 1
                                         ));
                                     }
                                 }
