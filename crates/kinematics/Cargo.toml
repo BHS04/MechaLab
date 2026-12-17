@@ -1,0 +1,10 @@
+[package]
+name = "mecha-kinematics"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Deterministic assembly mobility analysis and planar mechanism solvers for MechaLab"
+
+[dependencies]
+thiserror.workspace = true
+uuid.workspace = true

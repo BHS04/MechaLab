@@ -1,97 +1,51 @@
 # Project and Interchange File Formats
 
-## 1. Native project format
+## 1. Current native project format
 
-Working proposal: `.mechalab` project package.
+MechaLab uses a UTF-8 JSON manifest with the `.json` extension and the `mechalab-project` format identifier. The current schema is v6.
 
-For the first version, prefer a directory with a clear manifest and external assets. A ZIP/container form may be added later after atomic save, recovery, and large-project behavior are designed.
+- [Schema v1](PROJECT_SCHEMA_V1.md) is the historical strict flat-component contract.
+- [Schema v2](PROJECT_SCHEMA_V2.md) added geometry metadata/references, rigid bodies, body-local reference frames, and assembly joints.
+- [Schema v3](PROJECT_SCHEMA_V3.md) added source-import lineage and occurrence-to-definition mappings.
+- [Schema v4](PROJECT_SCHEMA_V4.md) added parent-component hierarchy.
+- [Schema v5](PROJECT_SCHEMA_V5.md) preserved original CAD-file length-unit contexts.
+- [Schema v6](PROJECT_SCHEMA_V6.md) added optional uniform sRGBA component appearance.
 
-Illustrative layout:
+Schema v1-v5 files load through deterministic sequential in-memory migrations. Project/component UUIDs, hierarchy, geometry references, and transforms are preserved; the source file is not rewritten until a successful save writes v6. Unknown fields and unsupported future schema versions are rejected.
 
-```text
-robot-project.mechalab/
-├── project.json
-├── documents/
-│   ├── assembly.json
-│   ├── components.json
-│   ├── connections.json
-│   └── simulation.json
-├── assets/
-│   ├── geometry/
-│   ├── meshes/
-│   ├── pcb/
-│   └── textures/
-├── integrations/
-│   ├── mechasim.json
-│   └── agribot.json
-├── results/
-│   └── run-index.json
-└── cache/                 # disposable; never required to reopen the project
-```
+Geometry source/mesh bytes are stored in a sibling directory formed by appending `.assets` to the manifest path. For example, `Rover.json` uses `Rover.json.assets/sha256/<prefix>/<digest>`. See [Geometry Asset Lifecycle](GEOMETRY_ASSETS.md) for the storage layout, transaction journal, recovery, writer arbitration, and sidecar collection contract.
 
-The directory names are proposals. Final names must be established by the schema implementation.
+A project save uses a manifest fingerprint captured when the desktop opens or last saves the project. A stale desktop session cannot silently overwrite a newer manifest. Save As records the selected destination's current state and rejects it if another process changes that destination before commit.
 
-## 2. Format responsibilities
+## 2. Interchange import
 
-| Format | Role |
-|---|---|
-| JSON | Versioned project and domain documents |
-| TOML | Plugin manifests and developer configuration |
-| STEP | Neutral CAD solid/surface exchange |
-| IGES | Legacy geometry exchange where needed |
-| STL | Mesh import/export, not editable B-rep |
-| GLB/glTF | Rendering and game/robot asset exchange |
-| KiCad native files | Source PCB/schematic design where available |
-| KiCad netlist | Connectivity import |
-| Gerber/drill files | Manufacturing output and board fabrication data, not a substitute for the schematic/netlist |
-| URDF | Robot link/joint description |
-| SDF | Simulation/world/robot description where supported by the consumer |
-| Protobuf | Versioned IPC messages |
-| FMI FMU | Optional external simulation model package |
+The desktop `Import model` action currently supports:
 
-Do not assume one format contains all engineering information. For example, STEP carries geometry but not complete PCB electrical connectivity.
+| Format | Availability | Main use |
+|---|---|---|
+| STEP (.step, .stp) | Optional Linux `step-xcaf-native-helper` feature with Open CASCADE/XCAF; older `step-import` route is flattened geometry-only | CAD solids, reusable definitions, assembly hierarchy, placed occurrences |
+| IGES (.igs, .iges) | Optional Linux `step-xcaf-native-helper` feature with Open CASCADE/XCAF | IGES curves/surfaces/solids and available XCAF assembly structure, tessellated for display |
+| OBJ (.obj) | Default build | Object/group triangle meshes |
+| STL (.stl) | Default build | Triangle mesh exchange |
+| glTF (.gltf) | Default build | Scene mesh exchange |
+| GLB (.glb) | Default build | Binary glTF mesh exchange |
 
-## 3. Asset integrity
+The native STEP/IGES route retains XCAF definition identity, distinct occurrence identity, names, parent relationships, local placements, and repeated uses of shared definition geometry. It preserves uniform definition-level sRGBA appearance on component instances. It does not currently import editable B-rep/parametric feature history, source mates/constraints, per-face/edge colors, layer-derived appearance, SHUO occurrence overrides, textures, or full material semantics.
 
-Every asset should have:
-- Stable asset ID.
-- Relative project path.
-- Media/format type.
-- Content hash.
-- Unit and coordinate metadata when applicable.
-- Source application and source version where known.
-- Import warnings and conversion history.
+The importer preserves original source bytes and creates normalized triangle meshes as separate content-addressed assets. Source-file unit contexts are stored as provenance separately from the OCCT transferred document unit. The latter determines the scale used to convert definition-local mesh coordinates and local occurrence translations into meters exactly once. See [Geometry Import Formats](IMPORT_FORMATS.md) and [STEP/XCAF Helper Bridge](STEP_XCAF_HELPER_BRIDGE.md) for format-specific fidelity, resource limits, build instructions, and acceptance gates.
 
-Use content hashes to deduplicate immutable assets. Do not store absolute machine-specific paths in a portable project.
+The current importers do not produce editable B-rep or parametric feature history. STEP is preferred when the source application can export solid geometry, but the first MechaLab result is still a triangle mesh. IGES may include curves and surfaces that are not closed solids; those records are retained only where the current tessellation path can produce usable display geometry, with diagnostics for unsupported or empty records.
 
-## 4. Persistence and transactions
+## 3. Not supported directly yet
 
-Saving must be atomic where practical:
-1. Write updated documents and assets to temporary paths.
-2. Validate references and hashes.
-3. Flush and close files.
-4. Replace the manifest/index last.
-5. Retain a recovery or backup path if a save fails.
+DXF, 3MF, native FreeCAD documents, native SolidWorks part/assembly files, Autodesk Inventor native files, Fusion native projects, and proprietary cloud project formats are not directly supported by this slice.
 
-A project should reopen even when disposable caches are deleted.
+For native CAD documents, export STEP from the source application when solid geometry is required. Export OBJ, STL, or glTF/GLB when a triangle-mesh visual representation is sufficient. DXF is a 2D exchange format and needs a separate sketch/profile importer.
 
-## 5. Database policy
+Do not rename an unsupported file extension to make it appear supported.
 
-SQLite may be used for search indexes, component catalogs, run metadata, and telemetry indexes. Large CAD geometry assets should remain external files by default.
+## 4. Future formats and packages
 
-The native project must not require a running database server.
+Potential later work includes DXF/profile, 3MF, native application adapters, a directory-native `.mechalab` package or ZIP container, per-face/material/texture handling, editable B-rep exchange, source mates/constraints, parser sandboxing, and broader cross-version/vendor CAD fixture coverage.
 
-## 6. Schema compatibility
-
-Every persistent document includes a schema version. Migrations are explicit and tested. Unknown future versions are rejected safely rather than silently rewritten.
-
-## 7. Coordinate and unit metadata
-
-Canonical project convention:
-- SI units internally.
-- Right-handed, Z-up world.
-- Explicit source units.
-- Explicit transforms and quaternion order.
-- Explicit mesh scale and origin.
-
-Never infer unit scale solely from a model's bounding-box size if source metadata is absent.
+Each importer must explicitly declare what source semantics it preserves and what it drops. A supported filename extension is not evidence that all source semantics have been retained.
