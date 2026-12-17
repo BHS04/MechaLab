@@ -159,4 +159,7 @@ This phase detects structurally closed analytic wires and reports open, branched
 - OCCT polygonal sketch-prism proof builds a kernel-validated solid with holes; returned BREP bytes are still transient at the application preview boundary.
 - Project schema v10 persists native BREP bytes as independent content-addressed sidecar objects and verifies them on load.
 - Lazy BREP reload, explicit missing-BREP diagnostics, schema-v9 migration, Save As copying, and corruption tests are included.
-- Persistent ExtrudeFeature records, deterministic dependency recomputation, and solid-operation undo/redo remain the next implementation gates.
+- Schema v11 persists ExtrudeFeature design intent with ordered profile entity IDs and a deterministic profile signature.
+- Revision-checked add/update/remove commands use inverse-command history for feature undo/redo; source sketches cannot be removed while referenced.
+- A kernel-independent feature factory validates the selected profile and creates a stable signature without mutating the sketch or fabricating BREP.
+- Persistent feature records are not yet evaluated into native geometry; deterministic dependency recomputation and atomic result publication remain the next implementation gates.
