@@ -942,6 +942,48 @@ fn invalidate_extrude_feature(feature: &mut ExtrudeFeature, sketch: &Sketch) {
     }
 }
 
+/// Mark every pocket downstream of a changed feature stale without
+/// discarding its last successful result. The returned IDs are included in the
+/// command receipt so viewport and inspector consumers refresh deterministically.
+fn invalidate_dependent_pocket_features(
+    document: &mut ProjectDocument,
+    upstream_feature_id: Uuid,
+) -> Vec<Uuid> {
+    let mut frontier = vec![upstream_feature_id];
+    let mut affected = Vec::new();
+    while let Some(upstream_id) = frontier.pop() {
+        let dependents: Vec<Uuid> = document
+            .extrude_features
+            .iter()
+            .filter_map(|feature| match feature.operation {
+                mecha_domain::ExtrudeOperation::Pocket { target_feature_id }
+                    if target_feature_id == upstream_id => Some(feature.id),
+                _ => None,
+            })
+            .collect();
+        for dependent_id in dependents {
+            if affected.contains(&dependent_id) {
+                continue;
+            }
+            if let Some(feature) = document
+                .extrude_features
+                .iter_mut()
+                .find(|feature| feature.id == dependent_id)
+            {
+                feature.state = if feature.result_geometry_asset_id.is_some() {
+                    ExtrudeFeatureState::Stale
+                } else {
+                    ExtrudeFeatureState::NeedsRecompute
+                };
+                feature.last_error = None;
+            }
+            affected.push(dependent_id);
+            frontier.push(dependent_id);
+        }
+    }
+    affected
+}
+
 fn invalidate_features_for_sketch(document: &mut ProjectDocument, sketch_id: Uuid) -> Vec<Uuid> {
     let Some(sketch) = document
         .sketches
@@ -952,17 +994,26 @@ fn invalidate_features_for_sketch(document: &mut ProjectDocument, sketch_id: Uui
         return Vec::new();
     };
     let mut affected_ids = Vec::new();
+    let mut invalidated_feature_ids = Vec::new();
     for feature in document
         .extrude_features
         .iter_mut()
         .filter(|feature| feature.source_sketch_id == sketch_id)
     {
+        invalidated_feature_ids.push(feature.id);
         for id in extrude_feature_affected_ids(feature) {
             if !affected_ids.contains(&id) {
                 affected_ids.push(id);
             }
         }
         invalidate_extrude_feature(feature, &sketch);
+    }
+    for feature_id in invalidated_feature_ids {
+        for id in invalidate_dependent_pocket_features(document, feature_id) {
+            if !affected_ids.contains(&id) {
+                affected_ids.push(id);
+            }
+        }
     }
     affected_ids
 }
@@ -1763,7 +1814,8 @@ fn apply_command(
                     ))
                 })?;
             let previous = document.extrude_features[index].clone();
-            if extrude_definition_changed(&previous, &feature) {
+            let definition_changed = extrude_definition_changed(&previous, &feature);
+            if definition_changed {
                 invalidate_extrude_feature_after_definition_edit(&previous, &mut feature);
                 if let Some(sketch) = document
                     .sketches
@@ -1784,6 +1836,13 @@ fn apply_command(
             for id in extrude_feature_affected_ids(&feature) {
                 if !affected_ids.contains(&id) {
                     affected_ids.push(id);
+                }
+            }
+            if definition_changed {
+                for id in invalidate_dependent_pocket_features(document, feature.id) {
+                    if !affected_ids.contains(&id) {
+                        affected_ids.push(id);
+                    }
                 }
             }
             Ok(AppliedCommand {
