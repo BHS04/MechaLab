@@ -2033,6 +2033,11 @@ mod tests {
             build_component_linear_systems(&sketch, &parameters, &blocks, &layouts, settings)
                 .expect("component linear systems");
         assert_eq!(systems.len(), layouts.len());
+        let component_objective = systems.iter().map(|system| system.objective).sum::<f64>();
+        assert!(
+            (component_objective - squared_norm(&dense_scaled)).abs() < 1.0e-12,
+            "component objectives must sum to the dense global objective"
+        );
         let component_ranks = component_system_ranks(&systems, settings.rank_tolerance);
         assert_eq!(
             component_ranks.iter().sum::<usize>(),
