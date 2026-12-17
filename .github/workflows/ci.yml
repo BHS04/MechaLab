@@ -62,7 +62,7 @@ jobs:
         run: cargo test -p mecha-import --features step-xcaf-protocol-poc
 
       - name: Build and exercise native STEP XCAF helper
-        run: cargo test -p mecha-import --features step-xcaf-native-helper bundled_native_helper_
+        run: cargo test -p mecha-import --features occt-solid-poc bundled_native_helper_
 
       - name: Check desktop binary
         run: cargo check -p mechalab-desktop
@@ -72,6 +72,9 @@ jobs:
 
       - name: Check desktop with native STEP XCAF helper
         run: cargo check -p mechalab-desktop --features step-xcaf-native-helper
+
+      - name: Check desktop with OCCT solid proof of concept
+        run: cargo check -p mechalab-desktop --features occt-solid-poc
 
   archlinux-native-occt:
     name: Native OCCT import on Arch Linux
@@ -93,5 +96,5 @@ jobs:
               pacman -Syu --noconfirm --needed git rustup openssl opencascade
               rustup toolchain install stable --profile minimal
               rustup default stable
-              cargo test -p mecha-import --features step-xcaf-native-helper bundled_native_helper_
+              cargo test -p mecha-import --features occt-solid-poc bundled_native_helper_
             '
