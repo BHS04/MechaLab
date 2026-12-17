@@ -11,6 +11,7 @@ step-import = ["dep:tridi-step"]
 step-assembly-poc = ["dep:stepq"]
 step-xcaf-protocol-poc = ["dep:serde", "dep:serde_json"]
 step-xcaf-native-helper = ["step-xcaf-protocol-poc"]
+occt-solid-poc = ["step-xcaf-native-helper"]
 
 [dependencies]
 gltf.workspace = true
@@ -24,6 +25,7 @@ sha2.workspace = true
 stl_io.workspace = true
 thiserror.workspace = true
 tobj.workspace = true
+uuid.workspace = true
 tridi-step = { workspace = true, optional = true }
 stepq = { workspace = true, optional = true }
 

@@ -12,6 +12,12 @@ pub use threemf::import_3mf_file;
 #[cfg(feature = "step-xcaf-protocol-poc")]
 pub mod step_xcaf_protocol;
 
+#[cfg(feature = "occt-solid-poc")]
+mod occt_solid;
+
+#[cfg(feature = "occt-solid-poc")]
+pub use occt_solid::{OcctPrismError, OcctPrismRequest, OcctPrismResult, create_prism_with_occt};
+
 pub use assembly::{
     AssemblyValidationError, ImportedAssembly, ImportedCylindricalFeature, ImportedDefinition,
     ImportedDefinitionKind, ImportedOccurrence,
