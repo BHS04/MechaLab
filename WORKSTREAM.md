@@ -161,6 +161,6 @@ This phase detects structurally closed analytic wires and reports open, branched
 - Lazy BREP reload, explicit missing-BREP diagnostics, schema-v9 migration, Save As copying, and corruption tests are included.
 - Schema v11 persists ExtrudeFeature design intent with ordered profile entity IDs and a deterministic profile signature.
 - Revision-checked add/update/remove commands use inverse-command history for feature undo/redo; source sketches cannot be removed while referenced.
-- Sketch and granular entity edits invalidate dependent features; deleted/invalid selected profile entities move the feature to Failed with a repair diagnostic. Sketch undo restores the previous feature states and last-valid result references.
+- Sketch and granular entity edits invalidate dependent features; deleted/invalid selected profile entities move the feature to Failed with a repair diagnostic. Undoing a full-sketch update restores its exact prior feature snapshots; granular entity undo conservatively revalidates and leaves the feature stale/needs-recompute rather than falsely marking it current.
 - A kernel-independent feature factory validates the selected profile and creates a stable signature without mutating the sketch or fabricating BREP.
 - Persistent feature records are not yet evaluated into native geometry; deterministic dependency recomputation and atomic result publication remain the next implementation gates.
