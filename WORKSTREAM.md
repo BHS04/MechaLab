@@ -3,7 +3,7 @@
 **Foundation branch:** `work/desktop-foundation`  
 **Priority:** P0 — foundational  
 **Active branch:** `work/cad-parametric-features`  
-**Status:** This branch inherits the desktop, viewport, import, assembly, kinematics, and sketch/profile foundations and adds schema v10 native B-rep asset persistence/reload. The OCCT prism remains an initial polygonal proof; persistent feature records and recomputation are not yet implemented.
+**Status:** This branch inherits the desktop, viewport, import, assembly, kinematics, and sketch/profile foundations; schema v10 adds native B-rep persistence and schema v11 adds persistent ExtrudeFeature records with revision-checked undoable commands. The OCCT prism remains an initial polygonal proof; deterministic recomputation and dependency scheduling are not yet implemented.
 
 ## Mission and boundaries
 
@@ -15,8 +15,10 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 - Rust workspace with domain, project, application, import, kinematics, and desktop crates.
 - Native egui/eframe desktop shell, native Open/Save/Save As dialogs, dirty-document protection, background file I/O, component browser/properties, and Undo/Redo.
 - Revision-checked application commands, candidate validation before commit, atomic command batches, inverse-command undo/redo, immutable snapshots, and logical savepoints.
-- Strict project schemas with sequential in-memory migrations. Current branch schema is v10; it preserves stable project/component/asset/body/frame/joint/lineage identities.
-- Content-addressed source, display-mesh, and optional native B-rep sidecars, digest/length verification, manifest-last save, Save As copying, writer locks, recovery journal, optimistic manifest checks, and conservative sidecar garbage collection.\n- Schema v10 adds all-or-none B-rep digest, byte length, serialization format, and kernel-version metadata; lazy B-rep reload verifies exact bytes.
+- Strict project schemas with sequential in-memory migrations. Current branch schema is v11; it preserves stable project/component/asset/body/frame/joint/lineage identities.
+- Content-addressed source, display-mesh, and optional native B-rep sidecars, digest/length verification, manifest-last save, Save As copying, writer locks, recovery journal, optimistic manifest checks, and conservative sidecar garbage collection.
+- Schema v10 adds all-or-none B-rep digest, byte length, serialization format, and kernel-version metadata; lazy B-rep reload verifies exact bytes.
+- Schema v11 persists extrusion intent: source sketch/frame, selected profile entity IDs/signature, SI distance, direction/operation, state, last valid result asset, input fingerprint, evaluator version, and diagnostics.
 
 ### CAD import and interoperability
 - Default OBJ, STL, glTF, GLB, and 3MF import paths with explicit unit/axis handling and validated resource limits.
