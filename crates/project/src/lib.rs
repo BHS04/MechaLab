@@ -3655,7 +3655,6 @@ mod tests {
         cleanup_project(&path);
     }
 
-
     #[test]
     fn schema_v11_requires_the_extrude_feature_history_field() {
         let mut value = serde_json::to_value(ProjectDocument::new("Missing feature history"))
