@@ -147,9 +147,10 @@ impl SketchProfileAnalysis {
     pub fn has_valid_region_topology(&self) -> bool {
         !self.loops.is_empty()
             && self.diagnostics.is_empty()
-            && self.loops.iter().all(|profile_loop| {
-                profile_loop.role != ProfileLoopRole::Unclassified
-            })
+            && self
+                .loops
+                .iter()
+                .all(|profile_loop| profile_loop.role != ProfileLoopRole::Unclassified)
     }
 
     #[must_use]
@@ -1247,6 +1248,10 @@ fn is_expected_joint(
         .iter()
         .filter(|curve| curve.loop_index == first.loop_index)
         .count();
+    if count == 2 {
+        return distance(curve_point(first.curve, 0.0), point_m) <= tolerance_m
+            || distance(curve_point(first.curve, 1.0), point_m) <= tolerance_m;
+    }
     let expected = if first.edge_index + 1 == second.edge_index {
         curve_point(first.curve, 1.0)
     } else if second.edge_index + 1 == first.edge_index {
