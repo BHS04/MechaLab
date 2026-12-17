@@ -1982,24 +1982,14 @@ mod tests {
         // linearization objectives from the pre-step state.
         let candidate_sketch =
             apply_parameters(&sketch, &candidate, &blocks).expect("candidate sketch");
-        let dense_candidate = evaluate_system(
-            &candidate_sketch,
-            &candidate,
-            &blocks,
-            settings,
-        )
-        .expect("dense candidate residuals");
+        let dense_candidate = evaluate_system(&candidate_sketch, &candidate, &blocks, settings)
+            .expect("dense candidate residuals");
         let dense_candidate_objective = squared_norm(&scale_residuals(&dense_candidate, settings));
         let component_candidate_objective = layouts
             .iter()
             .map(|layout| {
-                let raw = evaluate_component_system(
-                    &candidate_sketch,
-                    &candidate,
-                    &blocks,
-                    layout,
-                )
-                .expect("component candidate residuals");
+                let raw = evaluate_component_system(&candidate_sketch, &candidate, &blocks, layout)
+                    .expect("component candidate residuals");
                 squared_norm(&scale_residuals(&raw, settings))
             })
             .sum::<f64>();
