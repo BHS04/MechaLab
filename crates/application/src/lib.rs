@@ -1677,8 +1677,6 @@ mod tests {
 
     #[test]
     fn extrude_feature_records_are_persistent_and_undoable() {
-        use mecha_domain::ExtrudeFeature;
-
         let mut session = new_session();
         let mut sketch = Sketch::new("Extrusion profile", None);
         let points = [[0.0, 0.0], [0.04, 0.0], [0.04, 0.03], [0.0, 0.03]];
@@ -1691,11 +1689,13 @@ mod tests {
             ));
         }
         let sketch_id = sketch.id;
-        let profile_entity_ids = sketch
-            .entities
-            .iter()
-            .map(|entity| entity.id)
-            .collect::<Vec<_>>();
+        let feature = create_extrude_feature(
+            &sketch,
+            "Base plate extrusion",
+            0.012,
+            SketchProfileTolerance::default(),
+        )
+        .expect("derive persistent feature from valid sketch profile");
         session.execute(
             DocumentCommand::AddSketch {
                 sketch: Box::new(sketch),
@@ -1704,15 +1704,6 @@ mod tests {
             session.revision(),
         )
         .expect("add source sketch");
-
-        let feature = ExtrudeFeature::new(
-            "Base plate extrusion",
-            sketch_id,
-            None,
-            profile_entity_ids,
-            "a".repeat(64),
-            0.012,
-        );
         let feature_id = feature.id;
         session.execute(
             DocumentCommand::AddExtrudeFeature {
