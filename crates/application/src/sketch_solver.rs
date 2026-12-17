@@ -273,7 +273,7 @@ fn build_component_parameter_layout(
         .collect()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct RawResidual {
     constraint_id: Uuid,
     component_index: usize,
