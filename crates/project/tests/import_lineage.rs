@@ -70,6 +70,11 @@ fn project_with_geometry_lineage() -> ProjectDocument {
         source_byte_length: 1024,
         mesh_sha256: "b".repeat(64),
         mesh_byte_length: 72,
+        brep_sha256: None,
+        brep_byte_length: None,
+        brep_kernel_id: None,
+        brep_format: None,
+        brep_kernel_version: None,
         vertex_count: 3,
         index_count: 3,
         source_unit: LengthUnit::Millimeter,
@@ -244,6 +249,11 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
         source_byte_length: 1,
         mesh_sha256: "b".repeat(64),
         mesh_byte_length: 1,
+        brep_sha256: None,
+        brep_byte_length: None,
+        brep_kernel_id: None,
+        brep_format: None,
+        brep_kernel_version: None,
         vertex_count: 3,
         index_count: 3,
         source_unit: LengthUnit::Millimeter,
@@ -267,7 +277,7 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
 }
 
 #[test]
-fn schema_v4_lineages_migrate_to_v9_without_inventing_metadata() {
+fn schema_v4_lineages_migrate_to_v12_without_inventing_metadata() {
     let mut project = project_with_geometry_lineage();
     project.import_lineages[0].source_file_length_units = Vec::new();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
@@ -299,13 +309,22 @@ fn schema_v4_lineages_migrate_to_v9_without_inventing_metadata() {
         let asset = asset.as_object_mut().expect("geometry asset object");
         asset.remove("cylindrical_features");
         asset.remove("face_appearances");
+        for field in [
+            "brep_sha256",
+            "brep_byte_length",
+            "brep_kernel_id",
+            "brep_format",
+            "brep_kernel_version",
+        ] {
+            asset.remove(field);
+        }
     }
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode v4 fixture"),
     )
-    .expect("schema v4 should migrate through v5-v9");
+    .expect("schema v4 should migrate through v5-v12");
 
-    assert_eq!(migrated.schema_version, 9);
+    assert_eq!(migrated.schema_version, 12);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(
@@ -327,7 +346,7 @@ fn schema_v4_lineages_migrate_to_v9_without_inventing_metadata() {
 }
 
 #[test]
-fn schema_v5_components_migrate_through_v6_to_v9_without_changing_identity() {
+fn schema_v5_components_migrate_through_v6_to_v12_without_changing_identity() {
     let project = project_with_geometry_lineage();
     let mut value = serde_json::to_value(&project).expect("serialize current schema v8 project");
     value["schema_version"] = serde_json::Value::from(5);
@@ -349,13 +368,22 @@ fn schema_v5_components_migrate_through_v6_to_v9_without_changing_identity() {
         let asset = asset.as_object_mut().expect("geometry asset object");
         asset.remove("cylindrical_features");
         asset.remove("face_appearances");
+        for field in [
+            "brep_sha256",
+            "brep_byte_length",
+            "brep_kernel_id",
+            "brep_format",
+            "brep_kernel_version",
+        ] {
+            asset.remove(field);
+        }
     }
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode schema v5 fixture"),
     )
-    .expect("schema v5 should migrate through v6-v9");
+    .expect("schema v5 should migrate through v6-v12");
 
-    assert_eq!(migrated.schema_version, 9);
+    assert_eq!(migrated.schema_version, 12);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(migrated.components[0].appearance, None);
