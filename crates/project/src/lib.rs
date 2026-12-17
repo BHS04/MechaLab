@@ -3873,6 +3873,7 @@ mod tests {
         let target_path = temp_path();
         let source_object = AssetObject::from_bytes(vec![b's'; 2 * 1024 * 1024]);
         let mesh_object = AssetObject::from_bytes(vec![b'm'; 8 * 1024 * 1024]);
+        let brep_object = AssetObject::from_bytes(vec![b'b'; 1024 * 1024]);
         let asset = GeometryAsset {
             id: Uuid::new_v4(),
             name: "Large streamed part".to_owned(),
@@ -3882,10 +3883,10 @@ mod tests {
             source_byte_length: source_object.bytes.len() as u64,
             mesh_sha256: mesh_object.sha256.clone(),
             mesh_byte_length: mesh_object.bytes.len() as u64,
-            brep_sha256: None,
-            brep_byte_length: None,
-            brep_format: None,
-            brep_kernel_version: None,
+            brep_sha256: Some(brep_object.sha256.clone()),
+            brep_byte_length: Some(brep_object.bytes.len() as u64),
+            brep_format: Some("occt-brep-v1".to_owned()),
+            brep_kernel_version: Some("OCCT-test-fixture".to_owned()),
             vertex_count: 3,
             index_count: 3,
             source_unit: LengthUnit::Millimeter,
@@ -3911,7 +3912,7 @@ mod tests {
         save_project_with_assets(
             &source_path,
             &project,
-            &[source_object.clone(), mesh_object.clone()],
+            &[source_object.clone(), mesh_object.clone(), brep_object.clone()],
         )
         .expect("save source project");
 
@@ -3941,6 +3942,9 @@ mod tests {
             mesh_object.bytes.len() as u64,
         )
         .expect("mesh object copied");
+        let (_, copied_brep) = load_project_geometry_brep(&target_path, asset.id)
+            .expect("native BREP copied and reloadable");
+        assert_eq!(copied_brep.bytes, brep_object.bytes);
 
         cleanup_project(&source_path);
         assert_eq!(
