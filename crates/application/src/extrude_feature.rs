@@ -18,7 +18,9 @@ const MAX_EXTRUDE_DISTANCE_M: f64 = 1.0e12;
 pub enum ExtrudeFeatureCreateError {
     #[error(transparent)]
     Profile(#[from] SketchProfileError),
-    #[error("extrusion distance must be finite, positive, and within the supported coordinate range")]
+    #[error(
+        "extrusion distance must be finite, positive, and within the supported coordinate range"
+    )]
     InvalidDistance,
     #[error("the sketch does not contain a valid closed material region")]
     NoMaterialRegion,
