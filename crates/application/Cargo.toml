@@ -7,6 +7,7 @@ description = "Protocol-neutral document commands and application services for M
 
 [dependencies]
 mecha-domain = { path = "../domain" }
+mecha-geometry = { path = "../geometry" }
 mecha-import = { path = "../import" }
 mecha-kinematics = { path = "../kinematics" }
 mecha-project = { path = "../project" }
