@@ -447,7 +447,7 @@ pub fn run_step_xcaf_helper(
     timeout: std::time::Duration,
     max_stdout_bytes: usize,
 ) -> Result<Vec<u8>, StepXcafProcessError> {
-    run_step_xcaf_helper_inner(executable, source_path, None, timeout, max_stdout_bytes)
+    run_step_xcaf_helper_inner(executable, source_path, None, timeout, max_stdout_bytes, None)
 }
 
 fn run_step_xcaf_helper_inner(
@@ -456,6 +456,7 @@ fn run_step_xcaf_helper_inner(
     source_sha256: Option<&str>,
     timeout: std::time::Duration,
     max_stdout_bytes: usize,
+    command_arguments: Option<&[std::ffi::OsString]>,
 ) -> Result<Vec<u8>, StepXcafProcessError> {
     use std::{
         io::Read,
@@ -495,9 +496,13 @@ fn run_step_xcaf_helper_inner(
     }
 
     let mut command = Command::new(executable);
-    command.arg("--input").arg(source_path);
-    if let Some(source_sha256) = source_sha256 {
-        command.arg("--sha256").arg(source_sha256);
+    if let Some(arguments) = command_arguments {
+        command.args(arguments);
+    } else {
+        command.arg("--input").arg(source_path);
+        if let Some(source_sha256) = source_sha256 {
+            command.arg("--sha256").arg(source_sha256);
+        }
     }
     command
         .stdin(Stdio::null())
@@ -703,6 +708,35 @@ fn run_step_xcaf_helper_inner(
     Ok(output)
 }
 
+
+/// Run the native helper's bounded polygon-prism operation. The request path is
+/// validated exactly like an import source, while the command arguments select
+/// the separate OCCT solid-construction mode.
+#[cfg(feature = "step-xcaf-native-helper")]
+pub(crate) fn run_cad_prism_helper_command(
+    executable: &std::path::Path,
+    request_path: &std::path::Path,
+    brep_path: &std::path::Path,
+    timeout: std::time::Duration,
+    max_stdout_bytes: usize,
+) -> Result<Vec<u8>, StepXcafProcessError> {
+    use std::ffi::OsString;
+
+    let arguments = vec![
+        OsString::from("--create-prism"),
+        request_path.as_os_str().to_owned(),
+        brep_path.as_os_str().to_owned(),
+    ];
+    run_step_xcaf_helper_inner(
+        executable,
+        request_path,
+        None,
+        timeout,
+        max_stdout_bytes,
+        Some(&arguments),
+    )
+}
+
 fn is_transient_executable_busy(error: &std::io::Error) -> bool {
     #[cfg(unix)]
     {
@@ -775,6 +809,7 @@ pub fn run_step_xcaf_helper_with_limits_and_sha256(
         Some(source_sha256),
         timeout,
         max_stdout_bytes,
+        None,
     )
 }
 
