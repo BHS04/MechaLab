@@ -5,10 +5,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 9;
+pub const CURRENT_SCHEMA_VERSION: u32 = 10;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
-/// and a rigid-body assembly graph; schema v9 adds native planar sketches.
+/// and a rigid-body assembly graph; schema v9 adds native planar sketches,\n/// and schema v10 adds optional persistent native BREP objects.
 /// Earlier schema migrations remain deterministic and preserve stable IDs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
