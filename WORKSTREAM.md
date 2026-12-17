@@ -3,7 +3,7 @@
 **Foundation branch:** `work/desktop-foundation`  
 **Priority:** P0 — foundational  
 **Active branch:** `work/cad-parametric-features`  
-**Status:** This branch inherits the desktop, viewport, import, assembly, kinematics, and sketch/profile foundations; schema v10 adds native B-rep persistence and schema v11 adds persistent ExtrudeFeature records with revision-checked undoable commands. The OCCT prism remains an initial polygonal proof; deterministic recomputation and dependency scheduling are not yet implemented.
+**Status:** This branch inherits the desktop, viewport, import, assembly, kinematics, and sketch/profile foundations; schema v10 added native B-rep persistence, schema v11 added persistent ExtrudeFeature records, and schema v12 separates native B-rep backend identity from serialization format. The new `mecha-geometry` crate defines the backend-neutral kernel contract; the OCCT prism remains an initial polygonal proof, and Truck adapter conformance is still pending. Deterministic recomputation and dependency scheduling are not yet implemented.
 
 ## Mission and boundaries
 
