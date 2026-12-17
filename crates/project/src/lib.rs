@@ -41,6 +41,8 @@ pub enum ProjectError {
     InvalidProject(String),
     #[error("Geometry asset object is missing: {0}")]
     MissingAssetObject(String),
+    #[error("geometry asset {0} has no persistent native BREP")]
+    GeometryBrepNotFound(Uuid),
     #[error("Geometry asset {0} is not present in the current project")]
     GeometryAssetNotFound(Uuid),
     #[error("Geometry asset object hash mismatch: expected {expected}, got {actual}")]
@@ -2752,6 +2754,28 @@ pub fn load_project_geometry_mesh(
         &asset.mesh_sha256,
         asset.mesh_byte_length,
     )?;
+    Ok((asset, object))
+}
+
+
+/// Lazily load and verify a native BREP object referenced by a geometry asset.
+/// The serialized BREP is kept separate from the display mesh and is never
+/// silently reconstructed from tessellation when absent.
+pub fn load_project_geometry_brep(
+    path: &Path,
+    asset_id: Uuid,
+) -> Result<(GeometryAsset, AssetObject), ProjectError> {
+    let _lock = ProjectWriteLock::acquire(path)?;
+    recover_project_transactions_locked(path)?;
+    let project = load_manifest_without_recovery(path)?;
+    validate_project(&project)?;
+    let asset = project.geometry_assets.iter().find(|asset| asset.id == asset_id)
+        .cloned().ok_or(ProjectError::GeometryAssetNotFound(asset_id))?;
+    let (digest, byte_length) = match (&asset.brep_sha256, asset.brep_byte_length) {
+        (Some(digest), Some(byte_length)) => (digest, byte_length),
+        _ => return Err(ProjectError::GeometryBrepNotFound(asset_id)),
+    };
+    let object = read_verified_object(&asset_store_path(path), digest, byte_length)?;
     Ok((asset, object))
 }
 
