@@ -1185,6 +1185,24 @@ fn solve_component_step(system: &ComponentLinearSystem, damping: f64) -> Option<
     solve_linear_system(damped, rhs)
 }
 
+/// Build and scatter one shared-damping proposal from independent component systems.
+/// A singular local system rejects the proposal so the caller can increase the
+/// same global damping value, matching the dense solver's retry policy.
+fn component_step_candidate(
+    parameters: &[f64],
+    systems: &[ComponentLinearSystem],
+    damping: f64,
+) -> Result<Option<Vec<f64>>, SketchSolveError> {
+    let Some(steps) = systems
+        .iter()
+        .map(|system| solve_component_step(system, damping))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    apply_component_steps(parameters, systems, &steps).map(Some)
+}
+
 /// Scatter independent component steps into the original parameter order.
 /// Overlapping component columns are rejected rather than silently summed.
 fn apply_component_steps(
@@ -1922,8 +1940,9 @@ mod tests {
                 assert!((local_delta - dense_step[global_index]).abs() < 1.0e-8);
             }
         }
-        let candidate = apply_component_steps(&parameters, &systems, &local_steps)
-            .expect("scatter local steps");
+        let candidate = component_step_candidate(&parameters, &systems, damping)
+            .expect("component proposal assembly")
+            .expect("all local systems solvable");
         for (index, value) in candidate.iter().enumerate() {
             assert!((*value - (parameters[index] + dense_step[index])).abs() < 1.0e-8);
         }
