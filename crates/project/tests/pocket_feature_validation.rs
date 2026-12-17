@@ -1,0 +1,76 @@
+use mecha_domain::{
+    ExtrudeFeature, ExtrudeOperation, ProjectDocument, Sketch, SketchEntity, SketchGeometry,
+};
+use mecha_project::validate_project;
+use uuid::Uuid;
+
+fn fixture() -> (ProjectDocument, Sketch, Vec<Uuid>) {
+    let mut project = ProjectDocument::new("Pocket validation");
+    let mut sketch = Sketch::new("Profile", None);
+    let points = [[0.0, 0.0], [0.02, 0.0], [0.02, 0.01], [0.0, 0.01]];
+    let mut entity_ids = Vec::new();
+    for (start_m, end_m) in points
+        .iter()
+        .copied()
+        .zip(points.iter().copied().cycle().skip(1))
+        .take(points.len())
+    {
+        let entity = SketchEntity::new(SketchGeometry::LineSegment { start_m, end_m });
+        entity_ids.push(entity.id);
+        sketch.entities.push(entity);
+    }
+    project.sketches.push(sketch.clone());
+    (project, sketch, entity_ids)
+}
+
+fn feature(sketch: &Sketch, entity_ids: &[Uuid], name: &str) -> ExtrudeFeature {
+    ExtrudeFeature::new(
+        name,
+        sketch.id,
+        sketch.reference_frame_id,
+        entity_ids.to_vec(),
+        "a".repeat(64),
+        0.005,
+    )
+}
+
+#[test]
+fn rejects_pocket_referencing_a_missing_target_feature() {
+    let (mut project, sketch, entity_ids) = fixture();
+    let mut pocket = feature(&sketch, &entity_ids, "Pocket");
+    pocket.operation = ExtrudeOperation::Pocket {
+        target_feature_id: Uuid::new_v4(),
+    };
+    project.extrude_features.push(pocket);
+
+    assert!(validate_project(&project).is_err());
+}
+
+#[test]
+fn rejects_cyclic_pocket_feature_dependencies() {
+    let (mut project, sketch, entity_ids) = fixture();
+    let mut first = feature(&sketch, &entity_ids, "First");
+    let mut second = feature(&sketch, &entity_ids, "Second");
+    first.operation = ExtrudeOperation::Pocket {
+        target_feature_id: second.id,
+    };
+    second.operation = ExtrudeOperation::Pocket {
+        target_feature_id: first.id,
+    };
+    project.extrude_features.extend([first, second]);
+
+    assert!(validate_project(&project).is_err());
+}
+
+#[test]
+fn accepts_a_pocket_targeting_an_existing_base_feature() {
+    let (mut project, sketch, entity_ids) = fixture();
+    let base = feature(&sketch, &entity_ids, "Base");
+    let mut pocket = feature(&sketch, &entity_ids, "Pocket");
+    pocket.operation = ExtrudeOperation::Pocket {
+        target_feature_id: base.id,
+    };
+    project.extrude_features.extend([base, pocket]);
+
+    validate_project(&project).expect("valid base-to-pocket dependency");
+}
