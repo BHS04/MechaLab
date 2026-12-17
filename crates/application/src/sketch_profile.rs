@@ -1450,12 +1450,7 @@ fn loop_interior_sample(
                 break;
             }
             let candidate = [point[0] + inward[0] * offset, point[1] + inward[1] * offset];
-            if point_in_loop(
-                candidate,
-                &curves,
-                tolerance_m * 0.25,
-                containment_steps,
-            )? {
+            if point_in_loop(candidate, &curves, tolerance_m * 0.25, containment_steps)? {
                 return Ok(Some(candidate));
             }
         }
@@ -2177,10 +2172,12 @@ mod tests {
     fn intersection_sweep_comparison_budget_is_enforced() {
         let mut sketch = Sketch::new("Disjoint vertically stacked circles", None);
         for index in 0..1_002 {
-            sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-                center_m: [0.0, index as f64 * 3.0],
-                radius_m: 1.0,
-            }));
+            sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::Circle {
+                    center_m: [0.0, index as f64 * 3.0],
+                    radius_m: 1.0,
+                }));
         }
 
         assert_eq!(
@@ -2195,10 +2192,12 @@ mod tests {
     fn nested_loop_parent_candidate_budget_is_enforced() {
         let mut sketch = Sketch::new("Many separated circles", None);
         for index in 0..2_500 {
-            sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-                center_m: [index as f64 * 3.0, 0.0],
-                radius_m: 1.0,
-            }));
+            sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::Circle {
+                    center_m: [index as f64 * 3.0, 0.0],
+                    radius_m: 1.0,
+                }));
         }
 
         assert_eq!(
