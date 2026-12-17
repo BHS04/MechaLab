@@ -2330,6 +2330,21 @@ mod tests {
         );
     }
     #[test]
+    fn positive_damping_regularizes_zero_component_system() {
+        let system = ComponentLinearSystem {
+            parameter_indices: vec![0],
+            jacobian: vec![vec![0.0]],
+            normal: vec![vec![0.0]],
+            gradient: vec![0.0],
+            objective: 0.0,
+        };
+
+        let step = solve_component_step(&system, 1.0e-3)
+            .expect("positive damping regularizes an unconstrained local direction");
+        assert_eq!(step, vec![0.0]);
+    }
+
+    #[test]
     fn partitioned_iteration_preserves_dense_relative_step_stagnation_rule() {
         let mut sketch = Sketch::new("Partitioned stagnation", None);
         let entity = line([0.0, 0.0], [1.0, 0.2]);
