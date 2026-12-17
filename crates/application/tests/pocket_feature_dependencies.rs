@@ -55,12 +55,13 @@ fn editing_upstream_feature_invalidates_dependent_pocket_chain() {
     let mut updated_base = base;
     updated_base.distance_m = 0.012;
 
+    let revision = session.revision();
     session
         .execute(
             DocumentCommand::UpdateExtrudeFeature {
                 feature: Box::new(updated_base),
             },
-            session.revision(),
+            revision,
         )
         .expect("update upstream feature");
 
