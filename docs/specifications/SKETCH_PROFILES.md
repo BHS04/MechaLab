@@ -17,7 +17,7 @@ It is a kernel-independent application service. It does not create B-rep faces o
 
 ## Intersection validation
 
-A spatial bounding-box sweep finds potentially intersecting curve pairs before exact curve tests. The analyzer handles:
+A spatial bounding-box sweep finds potentially intersecting curve pairs before exact curve tests. Every pair inspected by the sweep counts against the work budget, including pairs rejected by the second-axis bounds test. The analyzer handles:
 
 - Line/line intersections, including endpoint touches and collinear overlap.
 - Line/circle and line/arc intersections, including tangency.
@@ -26,7 +26,7 @@ A spatial bounding-box sweep finds potentially intersecting curve pairs before e
 
 Diagnostics identify the loop(s), entity pair, intersection coordinate, and relationship kind (crossing, tangent, endpoint touch, or overlap). Expected adjacent-edge endpoints are ignored, including both shared endpoints of a two-edge arc/chord loop.
 
-Analytic pair testing is capped at 500,000 broadphase candidate pairs. Point-in-loop sampling and containment are capped at 5,000,000 curve contributions across the analysis. Exceeding either cap returns an explicit error rather than allowing unbounded work on a dense or pathological sketch.
+Intersection broadphase work is capped at 500,000 inspected curve pairs. Point-in-loop sampling and parent-loop classification share a 5,000,000-step budget covering curve contributions and candidate parent comparisons. Exceeding either cap returns an explicit error rather than allowing unbounded work on a dense or pathological sketch. Parent depths are resolved once and reused, avoiding repeated ancestry walks.
 
 ## Nested-loop and region classification
 
