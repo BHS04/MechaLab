@@ -34,7 +34,7 @@ MechaLab is a sibling project to:
 | Primary language | Rust |
 | Desktop UI | egui / eframe prototype |
 | Rendering | wgpu prototype |
-| CAD geometry | Hybrid strategy: evaluate Truck as the Rust-native backend and OCCT as an optional mature backend |
+| CAD geometry | Backend-neutral API; opt-in Truck adapter is implemented as a proof-of-concept, with optional Boolean support; OCCT/XCAF remains the STEP import path |
 | Interactive rigid-body physics | Rapier adapter candidate |
 | Kinematics / assembly constraints | Independent domain layer and solver |
 | Project persistence | Versioned documents + asset files; SQLite only where indexing/query needs justify it |
@@ -82,9 +82,9 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Capability | Status |
 |---|---|
 | Repository and architecture baseline | Initialized |
-| Desktop shell and project lifecycle | Native dialogs, schema migrations through v11, persistent import lineage, revisioned commands, undo/redo, content-addressed source/mesh/BREP sidecars, manifest-last recovery, interchange import workers, assembly/joint workbench, and four-bar kinematics |
-| 3D viewport and geometry import | CPU/WGPU mesh viewport with depth-correct selection and bounded CPU picking; OBJ/STL/glTF/GLB and optional STEP/XCAF import are implemented. The initial OCCT prism proof produces transient native BREP; schema v10 now persists/reloads BREP separately from display meshes |
-| Parametric CAD authoring | Schema v11 stores persistent ExtrudeFeature intent with deterministic profile signatures and undoable commands. Native OCCT result evaluation and dependency recomputation remain in progress |
+| Desktop shell and project lifecycle | Native dialogs, schema migrations through v12, persistent import lineage, revisioned commands, undo/redo, content-addressed source/mesh/BREP sidecars, manifest-last recovery, interchange import workers, assembly/joint workbench, and four-bar kinematics |
+| 3D viewport and geometry import | CPU/WGPU mesh viewport with depth-correct selection and bounded CPU picking; OBJ/STL/glTF/GLB and optional STEP/XCAF import are implemented. The initial OCCT prism proof remains opt-in; schema v12 persists native BREP separately from display meshes and records backend identity |
+| Parametric CAD authoring | Schema v11 stores persistent ExtrudeFeature intent with deterministic profile signatures and undoable commands. The Truck adapter is implemented behind optional build features, but runtime dispatch, persistent feature evaluation and dependency recomputation remain in progress |
 | Assembly and kinematic solver | V2 persisted bodies, reference frames, six ideal joint types, Assembly Workbench, nominal mobility analysis, and four-bar solver; no general 3D constraint solver or driven-motion timeline yet |
 | Rigid-body physics | Not started |
 | Motor and actuator models | Not started |
