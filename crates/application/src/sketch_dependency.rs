@@ -156,7 +156,9 @@ fn union(parents: &mut [usize], first: usize, second: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mecha_domain::{SketchConstraint, SketchEntity, SketchGeometry, SketchPointAnchor, SketchPointReference};
+    use mecha_domain::{
+        SketchConstraint, SketchEntity, SketchGeometry, SketchPointAnchor, SketchPointReference,
+    };
 
     fn point() -> SketchEntity {
         SketchEntity::new(SketchGeometry::Point {
@@ -193,8 +195,7 @@ mod tests {
         let bc_id = bc.id;
         sketch.constraints.extend([ab, bc]);
 
-        let components =
-            partition_sketch_constraints(&sketch).expect("valid dependency graph");
+        let components = partition_sketch_constraints(&sketch).expect("valid dependency graph");
         assert_eq!(components.len(), 2);
         assert_eq!(components[0].entity_ids, ids[..3]);
         assert_eq!(components[0].constraint_ids, vec![ab_id, bc_id]);
@@ -210,9 +211,11 @@ mod tests {
         let c = point();
         let ids = [a.id, b.id, c.id];
         sketch.entities.extend([a, b, c]);
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Horizontal { entity_id: ids[0] },
-        ));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: ids[0],
+            }));
         sketch.constraints.push(SketchConstraint::new(
             SketchConstraintKind::Parallel {
                 first_entity_id: ids[0],
@@ -245,7 +248,9 @@ mod tests {
         sketch.entities.push(entity);
         let constraint = SketchConstraint::new(SketchConstraintKind::Fixed {
             entity_id,
-            reference_geometry: SketchGeometry::Point { position_m: [0.0, 0.0] },
+            reference_geometry: SketchGeometry::Point {
+                position_m: [0.0, 0.0],
+            },
         });
         let duplicate_id = constraint.id;
         sketch.constraints.extend([constraint.clone(), constraint]);
@@ -263,12 +268,12 @@ mod tests {
         let existing_id = entity.id;
         sketch.entities.push(entity);
         let missing_id = Uuid::new_v4();
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Coincident {
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Coincident {
                 first: point_ref(existing_id),
                 second: point_ref(missing_id),
-            },
-        ));
+            }));
 
         assert_eq!(
             partition_sketch_constraints(&sketch),
