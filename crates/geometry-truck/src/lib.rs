@@ -10,7 +10,7 @@ use mecha_geometry::{
     TriangleMesh,
 };
 use truck_meshalgo::tessellation::{MeshableShape, MeshedShape};
-use truck_modeling::{Curve, Face, Point3, Solid, Surface, Vector3, Vertex, Wire, builder};
+use truck_modeling::{Face, Point3, Solid, Vector3, Vertex, Wire, builder};
 
 const TRUCK_BACKEND_ID: &str = "truck";
 const TRUCK_SHAPE_FORMAT: &str = "truck-solid-json-v1";
@@ -45,7 +45,7 @@ impl TruckKernel {
     pub fn new() -> Self {
         let backend_id = BackendId::new(TRUCK_BACKEND_ID)
             .expect("the built-in Truck backend ID is a valid identifier");
-        let mut capabilities = vec![
+        let capabilities = vec![
             KernelCapability::BoundaryRepresentation,
             KernelCapability::AnalyticCurves,
             KernelCapability::Extrusion,
@@ -53,11 +53,15 @@ impl TruckKernel {
             KernelCapability::Tessellation,
         ];
         #[cfg(feature = "boolean-ops")]
-        capabilities.extend([
-            KernelCapability::BooleanUnion,
-            KernelCapability::BooleanIntersection,
-            KernelCapability::BooleanDifference,
-        ]);
+        let capabilities = {
+            let mut capabilities = capabilities;
+            capabilities.extend([
+                KernelCapability::BooleanUnion,
+                KernelCapability::BooleanIntersection,
+                KernelCapability::BooleanDifference,
+            ]);
+            capabilities
+        };
         let descriptor = KernelDescriptor {
             api_version: mecha_geometry::GEOMETRY_API_VERSION,
             backend_id: backend_id.clone(),
@@ -104,7 +108,7 @@ fn build_wire(
         let next_index = (index + 1) % segments.len();
         match segment {
             mecha_geometry::ProfileSegment2d::Line { .. } => {
-                edges.push(builder::line::<Curve>(
+                edges.push(builder::line(
                     &start_vertices[index],
                     &start_vertices[next_index],
                 ));
@@ -139,7 +143,7 @@ fn build_wire(
                         center_m[1] + radius_m * middle_angle.sin(),
                         0.0,
                     );
-                    edges.push(builder::circle_arc::<Curve>(&current, &end, transit));
+                    edges.push(builder::circle_arc(&current, &end, transit));
                     current = end;
                 }
             }
@@ -201,7 +205,7 @@ impl GeometryKernel for TruckKernel {
         }
 
         let face: Face =
-            builder::try_attach_plane::<Curve, Surface>(boundaries).map_err(|error| {
+            builder::try_attach_plane(boundaries).map_err(|error| {
                 KernelError::InvalidRequest(format!(
                     "Truck could not construct a planar profile face: {error}"
                 ))
