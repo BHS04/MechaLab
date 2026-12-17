@@ -1,8 +1,8 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, Component, GeometryAsset, ImportEntityKind, PROJECT_FORMAT,
-    ExtrudeFeatureState, ProjectDocument, SketchConstraintKind, SketchGeometry, SketchPointAnchor,
+    CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, GeometryAsset, ImportEntityKind,
+    PROJECT_FORMAT, ProjectDocument, SketchConstraintKind, SketchGeometry, SketchPointAnchor,
     SketchPointReference, Transform,
 };
 use serde::{Deserialize, Serialize};
@@ -281,9 +281,7 @@ fn migrate_v1_value(mut value: Value) -> Result<Value, ProjectError> {
     let version = object
         .get("schema_version")
         .and_then(Value::as_u64)
-        .ok_or_else(|| {
-            ProjectError::InvalidProject("missing numeric schema_version".to_owned())
-        })?;
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
     if version != 1 {
         return Err(ProjectError::UnsupportedSchema {
             found: u32::try_from(version).unwrap_or(u32::MAX),
@@ -788,10 +786,23 @@ fn migrate_v9_value(mut value: Value) -> Result<Value, ProjectError> {
         ));
     }
     const ASSET_FIELDS_V9: &[&str] = &[
-        "id", "name", "source_file_name", "source_format", "source_sha256",
-        "source_byte_length", "mesh_sha256", "mesh_byte_length", "vertex_count",
-        "index_count", "source_unit", "source_up_axis", "importer", "importer_version",
-        "warnings", "face_appearances", "cylindrical_features",
+        "id",
+        "name",
+        "source_file_name",
+        "source_format",
+        "source_sha256",
+        "source_byte_length",
+        "mesh_sha256",
+        "mesh_byte_length",
+        "vertex_count",
+        "index_count",
+        "source_unit",
+        "source_up_axis",
+        "importer",
+        "importer_version",
+        "warnings",
+        "face_appearances",
+        "cylindrical_features",
     ];
     let assets = object
         .get_mut("geometry_assets")
@@ -1388,12 +1399,14 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
     for feature in &project.extrude_features {
         validate_name(&feature.name, "extrude feature")?;
         insert_id(&mut ids, feature.id)?;
-        let sketch = sketches_by_id.get(&feature.source_sketch_id).ok_or_else(|| {
-            ProjectError::InvalidProject(format!(
-                "extrude feature {} references missing sketch {}",
-                feature.id, feature.source_sketch_id
-            ))
-        })?;
+        let sketch = sketches_by_id
+            .get(&feature.source_sketch_id)
+            .ok_or_else(|| {
+                ProjectError::InvalidProject(format!(
+                    "extrude feature {} references missing sketch {}",
+                    feature.id, feature.source_sketch_id
+                ))
+            })?;
         if feature.source_reference_frame_id != sketch.reference_frame_id {
             return Err(ProjectError::InvalidProject(format!(
                 "extrude feature {} has a stale sketch reference-frame dependency",
@@ -1446,9 +1459,14 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 feature.id
             )));
         }
-        if feature.evaluator_version.as_ref().is_some_and(|version| {
-            version.trim().is_empty() || version.len() > 128
-        }) || feature.last_error.as_ref().is_some_and(|error| error.len() > 4096)
+        if feature
+            .evaluator_version
+            .as_ref()
+            .is_some_and(|version| version.trim().is_empty() || version.len() > 128)
+            || feature
+                .last_error
+                .as_ref()
+                .is_some_and(|error| error.len() > 4096)
         {
             return Err(ProjectError::InvalidProject(format!(
                 "extrude feature {} has invalid evaluator diagnostics",
@@ -1463,7 +1481,10 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                     || feature
                         .result_geometry_asset_id
                         .and_then(|asset_id| {
-                            project.geometry_assets.iter().find(|asset| asset.id == asset_id)
+                            project
+                                .geometry_assets
+                                .iter()
+                                .find(|asset| asset.id == asset_id)
                         })
                         .is_none_or(|asset| asset.brep_sha256.is_none()) =>
             {
@@ -3225,7 +3246,10 @@ mod tests {
     }
 
     fn remove_brep_fields_from_legacy_manifest(value: &mut Value) {
-        if let Some(assets) = value.get_mut("geometry_assets").and_then(Value::as_array_mut) {
+        if let Some(assets) = value
+            .get_mut("geometry_assets")
+            .and_then(Value::as_array_mut)
+        {
             for asset in assets {
                 if let Some(object) = asset.as_object_mut() {
                     for field in [
@@ -3480,7 +3504,10 @@ mod tests {
             .as_object_mut()
             .expect("schema-v7 project object")
             .remove("sketches");
-        value.as_object_mut().expect("project object").remove("extrude_features");
+        value
+            .as_object_mut()
+            .expect("project object")
+            .remove("extrude_features");
         remove_brep_fields_from_legacy_manifest(&mut value);
         let contents = serde_json::to_string(&value).expect("encode schema-v7 fixture");
         assert!(matches!(
@@ -3507,7 +3534,10 @@ mod tests {
             .as_object_mut()
             .expect("schema-v6 project object")
             .remove("sketches");
-        value.as_object_mut().expect("project object").remove("extrude_features");
+        value
+            .as_object_mut()
+            .expect("project object")
+            .remove("extrude_features");
         remove_brep_fields_from_legacy_manifest(&mut value);
         let assets = value["geometry_assets"]
             .as_array_mut()
@@ -3546,7 +3576,10 @@ mod tests {
             .as_object_mut()
             .expect("schema-v6 project object")
             .remove("sketches");
-        value.as_object_mut().expect("project object").remove("extrude_features");
+        value
+            .as_object_mut()
+            .expect("project object")
+            .remove("extrude_features");
         remove_brep_fields_from_legacy_manifest(&mut value);
         let contents = serde_json::to_string(&value).expect("encode schema-v6 fixture");
         assert!(matches!(
@@ -3566,12 +3599,12 @@ mod tests {
         let mut sketch = Sketch::new("Feature profile", None);
         let points = [[0.0, 0.0], [0.03, 0.0], [0.03, 0.02], [0.0, 0.02]];
         for index in 0..4 {
-            sketch.entities.push(SketchEntity::new(
-                SketchGeometry::LineSegment {
+            sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::LineSegment {
                     start_m: points[index],
                     end_m: points[(index + 1) % 4],
-                },
-            ));
+                }));
         }
         let profile_ids = sketch
             .entities
@@ -4235,7 +4268,11 @@ mod tests {
         save_project_with_assets(
             &source_path,
             &project,
-            &[source_object.clone(), mesh_object.clone(), brep_object.clone()],
+            &[
+                source_object.clone(),
+                mesh_object.clone(),
+                brep_object.clone(),
+            ],
         )
         .expect("save source project");
 
@@ -4405,7 +4442,10 @@ mod tests {
             .as_object_mut()
             .expect("project object")
             .remove("sketches");
-        value.as_object_mut().expect("project object").remove("extrude_features");
+        value
+            .as_object_mut()
+            .expect("project object")
+            .remove("extrude_features");
         remove_brep_fields_from_legacy_manifest(&mut value);
         let contents = serde_json::to_string(&value).expect("encode schema-v8 manifest");
 
