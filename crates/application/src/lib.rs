@@ -24,9 +24,6 @@ pub mod sketch_solver;
 pub mod workplane;
 
 pub use extrude_feature::{ExtrudeFeatureCreateError, create_extrude_feature};
-pub use pocket_feature::{
-    PocketEvaluationError, create_pocket_feature, evaluate_pocket, subtract_pocket_volume,
-};
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
     CylindricalFeatureQuery, CylindricalFeatureSkipReason, GeometryQueryError,
@@ -42,6 +39,9 @@ pub use kinematics::{
     MatingFrameCorrectionProposal, ProjectJointMatingFrameReport, ProjectKinematicsError,
     analyze_project_mobility, apply_mating_frame_correction, preview_mating_frame_correction,
     validate_project_mating_frames,
+};
+pub use pocket_feature::{
+    PocketEvaluationError, create_pocket_feature, evaluate_pocket, subtract_pocket_volume,
 };
 pub use reconcile::{
     ImportDetachmentCandidate, ImportLineageApproval, OccurrenceDecision, ReconciliationAction,
@@ -959,7 +959,10 @@ fn invalidate_dependent_pocket_features(
             .iter()
             .filter_map(|feature| match feature.operation {
                 mecha_domain::ExtrudeOperation::Pocket { target_feature_id }
-                    if target_feature_id == upstream_id => Some(feature.id),
+                    if target_feature_id == upstream_id =>
+                {
+                    Some(feature.id)
+                }
                 _ => None,
             })
             .collect();
