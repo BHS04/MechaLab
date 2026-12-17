@@ -13,6 +13,7 @@ pub mod sketch_dependency;
 
 #[cfg(feature = "occt-solid-poc")]
 mod sketch_prism;
+pub mod sketch_profile;
 pub mod sketch_solver;
 pub mod workplane;
 
@@ -53,7 +54,8 @@ pub use sketch_profile::{
     SketchProfileAnalysis, SketchProfileDiagnostic, SketchProfileError, SketchProfileLoop,
     SketchProfileTolerance, analyze_sketch_profiles,
 };
-
+#[cfg(feature = "occt-solid-poc")]
+pub use sketch_prism::{SketchPrismError, SketchPrismPreview, create_sketch_prism_with_occt};
 pub use sketch_solver::{
     SketchSessionSolveError, SketchSolveError, SketchSolvePreview, SketchSolveResidual,
     SketchSolveResult, SketchSolveSettings, SketchSolveStatus, SketchTranslationGeometryPreview,
