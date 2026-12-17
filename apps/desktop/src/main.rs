@@ -7,12 +7,12 @@ use mecha_application::{
     MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
     ReconciliationTolerance, SketchProfileAnalysis, SketchProfileDiagnostic,
-    SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings,
-    analyze_project_mobility, analyze_sketch_profiles,
-    apply_mating_frame_correction, apply_reconciliation_preview_with_lineage,
-    apply_session_sketch_solve, build_import_detachment_preview, build_reconciliation_preview,
-    hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
-    preview_sketch_translation, preview_sketch_translation_geometry, snap_workplane_coordinates,
+    SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,
+    analyze_sketch_profiles, apply_mating_frame_correction,
+    apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
+    build_import_detachment_preview, build_reconciliation_preview, hit_test_sketch_entities,
+    preview_mating_frame_correction, preview_session_sketch_solve, preview_sketch_translation,
+    preview_sketch_translation_geometry, snap_workplane_coordinates,
     validate_project_mating_frames,
 };
 use mecha_domain::{
@@ -3071,17 +3071,17 @@ impl MechaLabApp {
             });
 
         if let Some(sketch_id) = analyze_profile_sketch_id
-            && let Some(sketch) = document.sketches.iter().find(|sketch| sketch.id == sketch_id)
+            && let Some(sketch) = document
+                .sketches
+                .iter()
+                .find(|sketch| sketch.id == sketch_id)
         {
             match analyze_sketch_profiles(sketch, SketchProfileTolerance::default()) {
                 Ok(analysis) => {
                     let loop_count = analysis.closed_wire_count();
                     let diagnostic_count = analysis.diagnostics.len();
-                    self.sketch_profile_analysis = Some((
-                        sketch_id,
-                        self.session.revision(),
-                        analysis,
-                    ));
+                    self.sketch_profile_analysis =
+                        Some((sketch_id, self.session.revision(), analysis));
                     self.status = format!(
                         "Profile analysis: {loop_count} closed wire(s), {diagnostic_count} diagnostic(s)."
                     );
