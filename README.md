@@ -2,7 +2,7 @@
 
 **A professional, modular desktop engineering environment for mechatronics design, integration, simulation, and validation.**
 
-> Status: Early desktop foundation implementation. MechaLab is not yet a working CAD or simulation application. All implementation milestones are tracked in the project documentation and GitHub issues.
+> Status: Active engineering prototype. The desktop, project lifecycle, assembly/kinematics, viewport, sketch/profile analysis, and an initial OCCT solid proof exist; parametric feature history and recomputation are still under development.
 
 ## Vision
 
@@ -61,7 +61,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Geometry import formats](docs/specifications/IMPORT_FORMATS.md) — supported interchange formats, unit rules, and limitations.
 - [Document commands](docs/specifications/DOCUMENT_COMMANDS.md) — revision checks, atomic mutation, undo/redo, and savepoints.
 - [Kinematics](docs/specifications/KINEMATICS.md) — deterministic mobility analysis and planar four-bar position solving.
-- [Geometry assets](docs/specifications/GEOMETRY_ASSETS.md) — implemented JSON sidecar asset store and manifest-last save behavior.
+- [Geometry assets](docs/specifications/GEOMETRY_ASSETS.md) — content-addressed sidecar storage, manifest-last transactions, and native BREP asset persistence.\n- [Native project schema v10](docs/specifications/PROJECT_SCHEMA_V10.md) — optional native BREP object references and migration contract.\n- [Parametric feature system](docs/specifications/PARAMETRIC_FEATURES.md) — feature history, recomputation, dependency, and acceptance contracts.
 - [Engineering assistance](docs/specifications/ENGINEERING_ASSISTANCE.md) — optional external model/client boundary for typed CAD proposals.
 - [Plugin system](docs/specifications/PLUGIN_SYSTEM.md) — plugin modes, lifecycle, and API boundaries.
 - [MCP integration](docs/specifications/MCP_SERVER.md) — optional external-client access, supported operations, transports, permissions, and compatibility.
@@ -77,9 +77,9 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Capability | Status |
 |---|---|
 | Repository and architecture baseline | Initialized |
-| Desktop shell and project lifecycle | Native dialogs, schema v1/v2-to-v3 migration, persistent import lineage, revisioned commands, undo/redo, geometry sidecar storage, interchange import workers, assembly/joint workbench, and four-bar kinematics; latest schema-v3/import-lineage CI verification is underway |
-| 3D viewport and geometry import | Viewport is still a placeholder; OBJ/STL/glTF/GLB import is implemented, STEP is an optional Open CASCADE feature, and imported parts are stored as triangle meshes |
-| Parametric CAD authoring | Research / later phase |
+| Desktop shell and project lifecycle | Native dialogs, schema migrations through v10, persistent import lineage, revisioned commands, undo/redo, content-addressed source/mesh/BREP sidecars, manifest-last recovery, interchange import workers, assembly/joint workbench, and four-bar kinematics |
+| 3D viewport and geometry import | CPU/WGPU mesh viewport with depth-correct selection and bounded CPU picking; OBJ/STL/glTF/GLB and optional STEP/XCAF import are implemented. The initial OCCT prism proof produces transient native BREP; schema v10 now persists/reloads BREP separately from display meshes |
+| Parametric CAD authoring | Initial polygonal sketch-to-OCCT prism proof; native BREP sidecar persistence/reload added in schema v10. Persistent ExtrudeFeature records, dependency graph, and recomputation are next |
 | Assembly and kinematic solver | V2 persisted bodies, reference frames, six ideal joint types, Assembly Workbench, nominal mobility analysis, and four-bar solver; no general 3D constraint solver or driven-motion timeline yet |
 | Rigid-body physics | Not started |
 | Motor and actuator models | Not started |
