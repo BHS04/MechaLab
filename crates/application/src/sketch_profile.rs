@@ -109,7 +109,9 @@ impl SketchProfileAnalysis {
 pub enum SketchProfileError {
     #[error("profile endpoint tolerance must be finite and greater than zero")]
     InvalidTolerance,
-    #[error("profile endpoint coordinate is outside the supported spatial-index range for entity {entity_id}")]
+    #[error(
+        "profile endpoint coordinate is outside the supported spatial-index range for entity {entity_id}"
+    )]
     EndpointIndexOutOfRange { entity_id: Uuid },
 }
 
@@ -170,17 +172,21 @@ pub fn analyze_sketch_profiles(
             SketchGeometry::Point { .. } => {}
             SketchGeometry::LineSegment { start_m, end_m } => {
                 if !finite_point(*start_m) || !finite_point(*end_m) {
-                    analysis.diagnostics.push(SketchProfileDiagnostic::InvalidCurve {
-                        entity_id: entity.id,
-                        reason: "line endpoint is not finite",
-                    });
+                    analysis
+                        .diagnostics
+                        .push(SketchProfileDiagnostic::InvalidCurve {
+                            entity_id: entity.id,
+                            reason: "line endpoint is not finite",
+                        });
                     continue;
                 }
                 if distance(*start_m, *end_m) <= tolerance_m {
-                    analysis.diagnostics.push(SketchProfileDiagnostic::InvalidCurve {
-                        entity_id: entity.id,
-                        reason: "line length is at or below the profile tolerance",
-                    });
+                    analysis
+                        .diagnostics
+                        .push(SketchProfileDiagnostic::InvalidCurve {
+                            entity_id: entity.id,
+                            reason: "line length is at or below the profile tolerance",
+                        });
                     continue;
                 }
                 let start_node = find_or_insert_node(
@@ -190,18 +196,15 @@ pub fn analyze_sketch_profiles(
                     &mut nodes,
                     &mut buckets,
                 )?;
-                let end_node = find_or_insert_node(
-                    *end_m,
-                    entity.id,
-                    tolerance_m,
-                    &mut nodes,
-                    &mut buckets,
-                )?;
+                let end_node =
+                    find_or_insert_node(*end_m, entity.id, tolerance_m, &mut nodes, &mut buckets)?;
                 if start_node == end_node {
-                    analysis.diagnostics.push(SketchProfileDiagnostic::InvalidCurve {
-                        entity_id: entity.id,
-                        reason: "line endpoints collapse to one profile vertex",
-                    });
+                    analysis
+                        .diagnostics
+                        .push(SketchProfileDiagnostic::InvalidCurve {
+                            entity_id: entity.id,
+                            reason: "line endpoints collapse to one profile vertex",
+                        });
                     continue;
                 }
                 edges.push(BoundaryEdge {
@@ -216,18 +219,22 @@ pub fn analyze_sketch_profiles(
             }
             SketchGeometry::Circle { center_m, radius_m } => {
                 if !finite_point(*center_m) || !radius_m.is_finite() || *radius_m <= tolerance_m {
-                    analysis.diagnostics.push(SketchProfileDiagnostic::InvalidCurve {
-                        entity_id: entity.id,
-                        reason: "circle center or radius is invalid",
-                    });
+                    analysis
+                        .diagnostics
+                        .push(SketchProfileDiagnostic::InvalidCurve {
+                            entity_id: entity.id,
+                            reason: "circle center or radius is invalid",
+                        });
                     continue;
                 }
                 let area = std::f64::consts::PI * radius_m * radius_m;
                 if !area.is_finite() {
-                    analysis.diagnostics.push(SketchProfileDiagnostic::InvalidCurve {
-                        entity_id: entity.id,
-                        reason: "circle area exceeds the supported numeric range",
-                    });
+                    analysis
+                        .diagnostics
+                        .push(SketchProfileDiagnostic::InvalidCurve {
+                            entity_id: entity.id,
+                            reason: "circle area exceeds the supported numeric range",
+                        });
                     continue;
                 }
                 analysis.loops.push(SketchProfileLoop {
@@ -252,44 +259,44 @@ pub fn analyze_sketch_profiles(
                     || sweep_angle_rad.abs() <= ANGULAR_EPSILON
                     || sweep_angle_rad.abs() > std::f64::consts::TAU + ANGULAR_EPSILON
                 {
-                    analysis.diagnostics.push(SketchProfileDiagnostic::InvalidCurve {
-                        entity_id: entity.id,
-                        reason: "arc center, radius, or angular range is invalid",
-                    });
+                    analysis
+                        .diagnostics
+                        .push(SketchProfileDiagnostic::InvalidCurve {
+                            entity_id: entity.id,
+                            reason: "arc center, radius, or angular range is invalid",
+                        });
                     continue;
                 }
                 let start = arc_point(*center_m, *radius_m, *start_angle_rad);
-                let end = arc_point(
-                    *center_m,
-                    *radius_m,
-                    *start_angle_rad + *sweep_angle_rad,
-                );
+                let end = arc_point(*center_m, *radius_m, *start_angle_rad + *sweep_angle_rad);
                 if !finite_point(start) || !finite_point(end) {
-                    analysis.diagnostics.push(SketchProfileDiagnostic::InvalidCurve {
-                        entity_id: entity.id,
-                        reason: "arc endpoint exceeds the supported numeric range",
-                    });
+                    analysis
+                        .diagnostics
+                        .push(SketchProfileDiagnostic::InvalidCurve {
+                            entity_id: entity.id,
+                            reason: "arc endpoint exceeds the supported numeric range",
+                        });
                     continue;
                 }
 
                 let is_full_turn =
                     (sweep_angle_rad.abs() - std::f64::consts::TAU).abs() <= ANGULAR_EPSILON;
                 if is_full_turn && distance(start, end) <= tolerance_m {
-                    let area = arc_signed_area(
-                        *center_m,
-                        *radius_m,
-                        *start_angle_rad,
-                        *sweep_angle_rad,
-                    );
+                    let area =
+                        arc_signed_area(*center_m, *radius_m, *start_angle_rad, *sweep_angle_rad);
                     if !area.is_finite() {
-                        analysis.diagnostics.push(SketchProfileDiagnostic::InvalidCurve {
-                            entity_id: entity.id,
-                            reason: "arc area exceeds the supported numeric range",
-                        });
+                        analysis
+                            .diagnostics
+                            .push(SketchProfileDiagnostic::InvalidCurve {
+                                entity_id: entity.id,
+                                reason: "arc area exceeds the supported numeric range",
+                            });
                     } else if area.abs() <= tolerance_m * tolerance_m {
-                        analysis.diagnostics.push(SketchProfileDiagnostic::DegenerateLoop {
-                            entity_ids: vec![entity.id],
-                        });
+                        analysis
+                            .diagnostics
+                            .push(SketchProfileDiagnostic::DegenerateLoop {
+                                entity_ids: vec![entity.id],
+                            });
                     } else {
                         analysis.loops.push(SketchProfileLoop {
                             edges: vec![OrientedProfileEdge {
@@ -302,20 +309,10 @@ pub fn analyze_sketch_profiles(
                     continue;
                 }
 
-                let start_node = find_or_insert_node(
-                    start,
-                    entity.id,
-                    tolerance_m,
-                    &mut nodes,
-                    &mut buckets,
-                )?;
-                let end_node = find_or_insert_node(
-                    end,
-                    entity.id,
-                    tolerance_m,
-                    &mut nodes,
-                    &mut buckets,
-                )?;
+                let start_node =
+                    find_or_insert_node(start, entity.id, tolerance_m, &mut nodes, &mut buckets)?;
+                let end_node =
+                    find_or_insert_node(end, entity.id, tolerance_m, &mut nodes, &mut buckets)?;
                 if start_node == end_node {
                     analysis.diagnostics.push(SketchProfileDiagnostic::InvalidCurve {
                         entity_id: entity.id,
@@ -398,24 +395,32 @@ pub fn analyze_sketch_profiles(
             .filter(|node_index| adjacency[**node_index].len() == 1)
             .count();
         if dangling_vertex_count > 0 {
-            analysis.diagnostics.push(SketchProfileDiagnostic::OpenBoundary {
-                entity_ids: entity_ids.clone(),
-                dangling_vertex_count,
-            });
+            analysis
+                .diagnostics
+                .push(SketchProfileDiagnostic::OpenBoundary {
+                    entity_ids: entity_ids.clone(),
+                    dangling_vertex_count,
+                });
         }
 
         for &node_index in &component_nodes {
             let degree = adjacency[node_index].len();
             if degree > 2 {
-                analysis.diagnostics.push(SketchProfileDiagnostic::BranchedBoundary {
-                    entity_ids: entity_ids.clone(),
-                    vertex_m: nodes[node_index],
-                    degree,
-                });
+                analysis
+                    .diagnostics
+                    .push(SketchProfileDiagnostic::BranchedBoundary {
+                        entity_ids: entity_ids.clone(),
+                        vertex_m: nodes[node_index],
+                        degree,
+                    });
             }
         }
 
-        if dangling_vertex_count > 0 || component_nodes.iter().any(|node| adjacency[*node].len() != 2) {
+        if dangling_vertex_count > 0
+            || component_nodes
+                .iter()
+                .any(|node| adjacency[*node].len() != 2)
+        {
             continue;
         }
 
@@ -429,14 +434,16 @@ pub fn analyze_sketch_profiles(
                 .sum::<f64>();
 
             if !area.is_finite() {
-                analysis.diagnostics.push(SketchProfileDiagnostic::InvalidCurve {
-                    entity_id: entity_ids[0],
-                    reason: "profile area exceeds the supported numeric range",
-                });
+                analysis
+                    .diagnostics
+                    .push(SketchProfileDiagnostic::InvalidCurve {
+                        entity_id: entity_ids[0],
+                        reason: "profile area exceeds the supported numeric range",
+                    });
             } else if area.abs() <= tolerance_m * tolerance_m {
-                analysis.diagnostics.push(SketchProfileDiagnostic::DegenerateLoop {
-                    entity_ids,
-                });
+                analysis
+                    .diagnostics
+                    .push(SketchProfileDiagnostic::DegenerateLoop { entity_ids });
             } else {
                 analysis.loops.push(SketchProfileLoop {
                     edges: profile_loop,
@@ -444,10 +451,12 @@ pub fn analyze_sketch_profiles(
                 });
             }
         } else {
-            analysis.diagnostics.push(SketchProfileDiagnostic::OpenBoundary {
-                entity_ids,
-                dangling_vertex_count: 0,
-            });
+            analysis
+                .diagnostics
+                .push(SketchProfileDiagnostic::OpenBoundary {
+                    entity_ids,
+                    dangling_vertex_count: 0,
+                });
         }
     }
 
@@ -467,9 +476,9 @@ fn trace_closed_loop(
     edges: &[BoundaryEdge],
     adjacency: &[Vec<usize>],
 ) -> Option<Vec<OrientedProfileEdge>> {
-    let first_edge_index = *component_edges.iter().min_by_key(|edge_index| {
-        edges[**edge_index].entity_id
-    })?;
+    let first_edge_index = *component_edges
+        .iter()
+        .min_by_key(|edge_index| edges[**edge_index].entity_id)?;
     let first_edge = edges[first_edge_index];
     let start_node = first_edge.start_node;
     let mut current_node = start_node;
@@ -548,11 +557,9 @@ fn arc_signed_area(
     sweep_angle_rad: f64,
 ) -> f64 {
     let end_angle = start_angle_rad + sweep_angle_rad;
-    0.5 * (
-        radius_m * center_m[0] * (end_angle.sin() - start_angle_rad.sin())
-            + radius_m * center_m[1] * (start_angle_rad.cos() - end_angle.cos())
-            + radius_m * radius_m * sweep_angle_rad
-    )
+    0.5 * (radius_m * center_m[0] * (end_angle.sin() - start_angle_rad.sin())
+        + radius_m * center_m[1] * (start_angle_rad.cos() - end_angle.cos())
+        + radius_m * radius_m * sweep_angle_rad)
 }
 
 fn find_or_insert_node(
@@ -652,18 +659,17 @@ mod tests {
             [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]
         };
         for index in 0..4 {
-            sketch.entities.push(line(points[index], points[(index + 1) % 4]));
+            sketch
+                .entities
+                .push(line(points[index], points[(index + 1) % 4]));
         }
         sketch
     }
 
     #[test]
     fn closed_rectangle_preserves_counter_clockwise_winding_and_area() {
-        let result = analyze_sketch_profiles(
-            &rectangle(true),
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let result =
+            analyze_sketch_profiles(&rectangle(true), SketchProfileTolerance::default()).unwrap();
 
         assert!(result.has_closed_wires());
         assert_eq!(result.closed_wire_count(), 1);
@@ -677,11 +683,8 @@ mod tests {
 
     #[test]
     fn closed_rectangle_preserves_clockwise_winding_and_area() {
-        let result = analyze_sketch_profiles(
-            &rectangle(false),
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let result =
+            analyze_sketch_profiles(&rectangle(false), SketchProfileTolerance::default()).unwrap();
 
         assert!(result.has_closed_wires());
         assert!((result.loops[0].signed_area_m2 + 1.0).abs() < 1.0e-12);
@@ -694,16 +697,14 @@ mod tests {
     #[test]
     fn circle_is_reported_as_one_analytic_closed_wire() {
         let mut sketch = Sketch::new("Circle", None);
-        sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-            center_m: [0.0, 0.0],
-            radius_m: 0.5,
-        }));
+        sketch
+            .entities
+            .push(SketchEntity::new(SketchGeometry::Circle {
+                center_m: [0.0, 0.0],
+                radius_m: 0.5,
+            }));
 
-        let result = analyze_sketch_profiles(
-            &sketch,
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
         assert!(result.has_closed_wires());
         assert_eq!(result.closed_wire_count(), 1);
         assert!((result.loops[0].signed_area_m2 - std::f64::consts::PI * 0.25).abs() < 1.0e-12);
@@ -720,11 +721,7 @@ mod tests {
         }));
         sketch.entities.push(line([-1.0, 0.0], [1.0, 0.0]));
 
-        let result = analyze_sketch_profiles(
-            &sketch,
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
         assert!(result.has_closed_wires());
         assert_eq!(result.closed_wire_count(), 1);
         assert!((result.loops[0].signed_area_m2 - std::f64::consts::FRAC_PI_2).abs() < 1.0e-10);
@@ -740,28 +737,25 @@ mod tests {
             sweep_angle_rad: -std::f64::consts::TAU,
         }));
 
-        let result = analyze_sketch_profiles(
-            &sketch,
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
         assert!(result.has_closed_wires());
-        assert_eq!(result.loops[0].orientation(), ProfileLoopOrientation::Clockwise);
+        assert_eq!(
+            result.loops[0].orientation(),
+            ProfileLoopOrientation::Clockwise
+        );
     }
 
     #[test]
     fn disjoint_closed_wires_are_reported_separately() {
         let mut sketch = rectangle(true);
-        sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-            center_m: [3.0, 0.0],
-            radius_m: 0.25,
-        }));
+        sketch
+            .entities
+            .push(SketchEntity::new(SketchGeometry::Circle {
+                center_m: [3.0, 0.0],
+                radius_m: 0.25,
+            }));
 
-        let result = analyze_sketch_profiles(
-            &sketch,
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
         assert!(result.has_closed_wires());
         assert_eq!(result.closed_wire_count(), 2);
     }
@@ -772,11 +766,7 @@ mod tests {
         sketch.entities.push(line([0.0, 0.0], [1.0, 0.0]));
         sketch.entities.push(line([1.0, 0.0], [1.0, 1.0]));
 
-        let result = analyze_sketch_profiles(
-            &sketch,
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
         assert!(!result.has_closed_wires());
         assert!(result.diagnostics.iter().any(|diagnostic| matches!(
             diagnostic,
@@ -794,11 +784,7 @@ mod tests {
         sketch.entities.push(line([0.0, 0.0], [-1.0, 0.0]));
         sketch.entities.push(line([0.0, 0.0], [0.0, 1.0]));
 
-        let result = analyze_sketch_profiles(
-            &sketch,
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
         assert!(!result.has_closed_wires());
         assert!(result.diagnostics.iter().any(|diagnostic| matches!(
             diagnostic,
@@ -814,11 +800,8 @@ mod tests {
         sketch.entities.push(line([1.0, 1.0], [0.0, 1.0]));
         sketch.entities.push(line([0.0, 1.0], [0.0, 0.0]));
 
-        let result = analyze_sketch_profiles(
-            &sketch,
-            SketchProfileTolerance { linear_m: 1.0e-7 },
-        )
-        .unwrap();
+        let result =
+            analyze_sketch_profiles(&sketch, SketchProfileTolerance { linear_m: 1.0e-7 }).unwrap();
         assert!(result.has_closed_wires());
         assert_eq!(sketch.entities.len(), 4);
         assert!(matches!(
@@ -833,15 +816,13 @@ mod tests {
         let mut construction = line([4.0, 0.0], [5.0, 0.0]);
         construction.construction = true;
         sketch.entities.push(construction);
-        sketch.entities.push(SketchEntity::new(SketchGeometry::Point {
-            position_m: [8.0, 8.0],
-        }));
+        sketch
+            .entities
+            .push(SketchEntity::new(SketchGeometry::Point {
+                position_m: [8.0, 8.0],
+            }));
 
-        let result = analyze_sketch_profiles(
-            &sketch,
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
         assert!(result.has_closed_wires());
         assert_eq!(result.closed_wire_count(), 1);
     }
@@ -851,16 +832,14 @@ mod tests {
         let mut sketch = Sketch::new("Degenerate", None);
         sketch.entities.push(line([0.0, 0.0], [1.0e-9, 0.0]));
 
-        let result = analyze_sketch_profiles(
-            &sketch,
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
         assert!(!result.has_closed_wires());
-        assert!(result.diagnostics.iter().any(|diagnostic| matches!(
-            diagnostic,
-            SketchProfileDiagnostic::InvalidCurve { .. }
-        )));
+        assert!(
+            result.diagnostics.iter().any(|diagnostic| matches!(
+                diagnostic,
+                SketchProfileDiagnostic::InvalidCurve { .. }
+            ))
+        );
         assert_eq!(
             analyze_sketch_profiles(&sketch, SketchProfileTolerance { linear_m: 0.0 }),
             Err(SketchProfileError::InvalidTolerance)
@@ -870,11 +849,7 @@ mod tests {
     #[test]
     fn analysis_requires_at_least_one_closed_wire() {
         let sketch = Sketch::new("Empty", None);
-        let result = analyze_sketch_profiles(
-            &sketch,
-            SketchProfileTolerance::default(),
-        )
-        .unwrap();
+        let result = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default()).unwrap();
         assert!(!result.has_closed_wires());
         assert_eq!(result.closed_wire_count(), 0);
     }

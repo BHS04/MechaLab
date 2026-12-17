@@ -2172,20 +2172,11 @@ mod tests {
     #[test]
     fn partitioned_iteration_rejects_a_worsening_nonlinear_angle_proposal() {
         let mut sketch = Sketch::new("Rejected nonlinear angle proposal", None);
-        let first = line(
-            [0.0, 0.0],
-            [(-2.8_f64).cos(), (-2.8_f64).sin()],
-        );
+        let first = line([0.0, 0.0], [(-2.8_f64).cos(), (-2.8_f64).sin()]);
         let first_id = first.id;
-        let second = line(
-            [3.0, 0.0],
-            [3.0 + (-2.8_f64).cos(), (-2.8_f64).sin()],
-        );
+        let second = line([3.0, 0.0], [3.0 + (-2.8_f64).cos(), (-2.8_f64).sin()]);
         let second_id = second.id;
-        let third = line(
-            [6.0, 0.0],
-            [6.0 + (-2.0_f64).cos(), (-2.0_f64).sin()],
-        );
+        let third = line([6.0, 0.0], [6.0 + (-2.0_f64).cos(), (-2.0_f64).sin()]);
         let third_id = third.id;
         sketch.entities.extend([first, second, third]);
 
