@@ -1229,9 +1229,9 @@ fn partitioned_iteration(
     let current_raw = evaluate_system(source, parameters, blocks, settings)?;
     let equation_count = current_raw.len();
     let current_objective = squared_norm(&scale_residuals(&current_raw, settings));
-    let systems =
-        build_component_linear_systems(source, parameters, blocks, layouts, settings)?;
-    let Some(candidate_parameters) = component_step_candidate(parameters, &systems, damping)? else {
+    let systems = build_component_linear_systems(source, parameters, blocks, layouts, settings)?;
+    let Some(candidate_parameters) = component_step_candidate(parameters, &systems, damping)?
+    else {
         return Ok(PartitionedIterationOutcome {
             candidate_parameters: None,
             candidate_residuals: Vec::new(),
@@ -1264,13 +1264,11 @@ fn partitioned_iteration(
         });
     }
 
-    let candidate_residuals =
-        evaluate_system(source, &candidate_parameters, blocks, settings)?;
+    let candidate_residuals = evaluate_system(source, &candidate_parameters, blocks, settings)?;
     if candidate_residuals.len() != equation_count {
         return Err(SketchSolveError::UnstableEquationCount);
     }
-    let candidate_objective =
-        squared_norm(&scale_residuals(&candidate_residuals, settings));
+    let candidate_objective = squared_norm(&scale_residuals(&candidate_residuals, settings));
     let accepted = candidate_objective < current_objective;
     Ok(PartitionedIterationOutcome {
         candidate_parameters: Some(candidate_parameters),
@@ -2351,10 +2349,9 @@ mod tests {
             .expect("current dense residuals");
         let current_objective = squared_norm(&scale_residuals(&current, settings));
         let damping = settings.initial_damping;
-        let outcome = partitioned_iteration(
-            &sketch, &parameters, &blocks, &layouts, settings, damping,
-        )
-        .expect("partitioned iteration");
+        let outcome =
+            partitioned_iteration(&sketch, &parameters, &blocks, &layouts, settings, damping)
+                .expect("partitioned iteration");
 
         assert!(outcome.accepted, "the horizontal residual should improve");
         assert!(!outcome.singular);
@@ -2377,9 +2374,8 @@ mod tests {
         assert!(
             (outcome.candidate_objective
                 - squared_norm(&scale_residuals(&dense_candidate, settings)))
-                .abs()
+            .abs()
                 < 1.0e-12
         );
     }
-
 }
