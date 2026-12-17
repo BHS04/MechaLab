@@ -63,7 +63,9 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Kinematics](docs/specifications/KINEMATICS.md) — deterministic mobility analysis and planar four-bar position solving.
 - [Geometry assets](docs/specifications/GEOMETRY_ASSETS.md) — content-addressed sidecar storage, manifest-last transactions, and native BREP asset persistence.
 - [Native project schema v10](docs/specifications/PROJECT_SCHEMA_V10.md) — historical native BREP persistence contract.
-- [Native project schema v11](docs/specifications/PROJECT_SCHEMA_V11.md) — persistent extrusion feature records and migration contract.
+- [Native project schema v12](docs/specifications/PROJECT_SCHEMA_V12.md) — backend-neutral native B-rep metadata and migration contract.
+- [Geometry kernel contract](docs/architecture/ADR-0016-geometry-kernel-contract.md) — backend adapter boundary, native shape ownership, and conformance gate.
+- [Native project schema v11](docs/specifications/PROJECT_SCHEMA_V11.md) — historical persistent extrusion feature schema.
 - [Parametric feature system](docs/specifications/PARAMETRIC_FEATURES.md) — feature history, recomputation, dependency, and acceptance contracts.
 - [Engineering assistance](docs/specifications/ENGINEERING_ASSISTANCE.md) — optional external model/client boundary for typed CAD proposals.
 - [Plugin system](docs/specifications/PLUGIN_SYSTEM.md) — plugin modes, lifecycle, and API boundaries.
