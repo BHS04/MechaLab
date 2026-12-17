@@ -19,14 +19,14 @@ This workstream must preserve the desktop-foundation document, sketch, units, an
 - Closed wires preserve stable entity IDs, edge traversal direction, signed area, and winding.
 - A spatial sweep broadphase plus analytic line/line, line/arc, and arc/arc intersection routines detect self-intersections, touching loops, tangencies, and overlapping curves.
 - Expected adjacent endpoints are allowed, including both joints of a two-edge semicircle/chord profile.
-- A fixed intersection-test budget prevents unbounded pair work on pathological sketches.
+- Fixed intersection and containment-work budgets prevent unbounded pair/point-in-loop work on pathological sketches.
 - Non-intersecting loops are classified by analytic winding-number containment using the even/odd rule: outer boundary, hole, nested island.
 - Loop metadata records parent index and nesting depth.
 - Sketch Workbench exposes the result, loop roles, area, parent, and structured topology diagnostics.
 
 ## Regression coverage
 
-Tests cover clockwise/counter-clockwise rectangles, circles, semicircle plus chord, full-turn arcs, disjoint wires, open chains, branches, endpoint tolerance, construction geometry, invalid inputs, self-intersecting star contours, nested rectangles, three nested circles, overlapping rectangles, tangent circles, coincident circles, and disjoint outer loops.
+Tests cover clockwise/counter-clockwise rectangles, circles, semicircle plus chord, full-turn arcs, disjoint wires, open chains, branches, endpoint tolerance, construction geometry, invalid inputs, self-intersecting star contours, nested rectangles, three nested circles, overlapping rectangles, tangent circles, coincident circles, disjoint outer loops, line/arc and arc/arc crossings, and containment-budget enforcement.
 
 ## Explicit non-goals
 

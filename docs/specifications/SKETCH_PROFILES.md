@@ -26,7 +26,7 @@ A spatial bounding-box sweep finds potentially intersecting curve pairs before e
 
 Diagnostics identify the loop(s), entity pair, intersection coordinate, and relationship kind (crossing, tangent, endpoint touch, or overlap). Expected adjacent-edge endpoints are ignored, including both shared endpoints of a two-edge arc/chord loop.
 
-Analytic pair testing is capped at 500,000 broadphase candidate pairs. Exceeding the cap returns an explicit error rather than allowing unbounded work on a dense sketch.
+Analytic pair testing is capped at 500,000 broadphase candidate pairs. Point-in-loop sampling and containment are capped at 5,000,000 curve contributions across the analysis. Exceeding either cap returns an explicit error rather than allowing unbounded work on a dense or pathological sketch.
 
 ## Nested-loop and region classification
 
