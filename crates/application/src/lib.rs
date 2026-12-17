@@ -1661,6 +1661,85 @@ mod tests {
             .expect("fresh project should be valid")
     }
 
+
+    #[test]
+    fn extrude_feature_records_are_persistent_and_undoable() {
+        use mecha_domain::ExtrudeFeature;
+
+        let mut session = new_session();
+        let mut sketch = Sketch::new("Extrusion profile", None);
+        let points = [[0.0, 0.0], [0.04, 0.0], [0.04, 0.03], [0.0, 0.03]];
+        for index in 0..4 {
+            sketch.entities.push(mecha_domain::SketchEntity::new(
+                mecha_domain::SketchGeometry::LineSegment {
+                    start_m: points[index],
+                    end_m: points[(index + 1) % 4],
+                },
+            ));
+        }
+        let sketch_id = sketch.id;
+        let profile_entity_ids = sketch.entities.iter().map(|entity| entity.id).collect::<Vec<_>>();
+        session.execute(
+            DocumentCommand::AddSketch {
+                sketch: Box::new(sketch),
+                index: None,
+            },
+            session.revision(),
+        ).expect("add source sketch");
+
+        let feature = ExtrudeFeature::new(
+            "Base plate extrusion",
+            sketch_id,
+            None,
+            profile_entity_ids,
+            "a".repeat(64),
+            0.012,
+        );
+        let feature_id = feature.id;
+        session.execute(
+            DocumentCommand::AddExtrudeFeature {
+                feature: Box::new(feature.clone()),
+                index: None,
+            },
+            session.revision(),
+        ).expect("add persistent feature");
+        assert_eq!(session.document().extrude_features, vec![feature]);
+        assert_eq!(
+            session.document().extrude_features[0].state,
+            mecha_domain::ExtrudeFeatureState::NeedsRecompute
+        );
+
+        let mut edited = feature.clone();
+        edited.distance_m = 0.02;
+        session.execute(
+            DocumentCommand::UpdateExtrudeFeature {
+                feature: Box::new(edited),
+            },
+            session.revision(),
+        ).expect("edit extrusion distance");
+        assert_eq!(session.document().extrude_features[0].distance_m, 0.02);
+
+        session.undo(session.revision()).expect("undo feature edit");
+        assert_eq!(session.document().extrude_features[0].distance_m, 0.012);
+        session.redo(session.revision()).expect("redo feature edit");
+        assert_eq!(session.document().extrude_features[0].distance_m, 0.02);
+
+        let before_remove = session.document().clone();
+        assert!(session.execute(
+            DocumentCommand::RemoveSketch { sketch_id },
+            session.revision(),
+        ).is_err(), "source sketch removal must be rejected while a feature references it");
+        assert_eq!(session.document(), &before_remove);
+
+        session.execute(
+            DocumentCommand::RemoveExtrudeFeature { feature_id },
+            session.revision(),
+        ).expect("remove feature");
+        assert!(session.document().extrude_features.is_empty());
+        session.undo(session.revision()).expect("undo feature removal");
+        assert_eq!(session.document().extrude_features[0].id, feature_id);
+    }
+
     #[test]
     fn sketch_create_edit_remove_and_undo_redo_preserve_complete_records() {
         let mut session = new_session();
