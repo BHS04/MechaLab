@@ -1,0 +1,611 @@
+//! Backend-neutral geometry kernel contract.
+ //!
+ //! This crate deliberately contains no CAD kernel implementation. It defines
+ //! the owned data crossing the application/backend boundary and keeps native
+ //! kernel objects opaque and transient.
+
+use serde::{Deserialize, Serialize};
+use std::any::Any;
+use thiserror::Error;
+
+pub const GEOMETRY_API_VERSION: u32 = 1;
+
+/// Stable lowercase identifier for a geometry backend, such as `truck` or `occt`.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BackendId(String);
+
+impl BackendId {
+    pub fn new(value: impl Into<String>) -> Result<Self, KernelError> {
+        let value = value.into();
+        if !is_identifier(&value, 64) {
+            return Err(KernelError::InvalidBackendId(value));
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        is_identifier(&self.0, 64)
+    }
+}
+
+impl std::fmt::Display for BackendId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// A backend's supported operations. Capabilities are explicit so the UI and
+/// application never infer support from a backend name or silently fall back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KernelCapability {
+    BoundaryRepresentation,
+    AnalyticCurves,
+    Extrusion,
+    BooleanUnion,
+    BooleanIntersection,
+    BooleanDifference,
+    Fillet,
+    Chamfer,
+    ShapeValidation,
+    Tessellation,
+    StepImport,
+    StepExport,
+}
+
+/// Versioned information about one loaded kernel implementation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KernelDescriptor {
+    pub api_version: u32,
+    pub backend_id: BackendId,
+    pub display_name: String,
+    pub backend_version: String,
+    pub capabilities: Vec<KernelCapability>,
+}
+
+impl KernelDescriptor {
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if self.api_version != GEOMETRY_API_VERSION {
+            return Err(KernelError::UnsupportedApiVersion {
+                found: self.api_version,
+                supported: GEOMETRY_API_VERSION,
+            });
+        }
+        if !self.backend_id.is_valid()
+            || self.display_name.trim().is_empty()
+            || self.display_name.len() > 128
+            || self.backend_version.trim().is_empty()
+            || self.backend_version.len() > 128
+        {
+            return Err(KernelError::InvalidDescriptor);
+        }
+        let mut seen = Vec::with_capacity(self.capabilities.len());
+        for capability in &self.capabilities {
+            if seen.contains(capability) {
+                return Err(KernelError::InvalidDescriptor);
+            }
+            seen.push(*capability);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn supports(&self, capability: KernelCapability) -> bool {
+        self.capabilities.contains(&capability)
+    }
+}
+
+/// Opaque, process-local shape handle. Its inner value is owned by one backend
+/// and must never enter a project manifest or cross an FFI boundary.
+pub struct BackendShape {
+    backend_id: BackendId,
+    inner: Box<dyn Any + Send + Sync>,
+}
+
+impl BackendShape {
+    #[must_use]
+    pub fn new<T: Any + Send + Sync>(backend_id: BackendId, inner: T) -> Self {
+        Self {
+            backend_id,
+            inner: Box::new(inner),
+        }
+    }
+
+    #[must_use]
+    pub fn backend_id(&self) -> &BackendId {
+        &self.backend_id
+    }
+
+    #[must_use]
+    pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
+        self.inner.downcast_ref::<T>()
+    }
+
+    pub fn ensure_backend(&self, expected: &BackendId) -> Result<(), KernelError> {
+        if &self.backend_id == expected {
+            Ok(())
+        } else {
+            Err(KernelError::BackendMismatch {
+                expected: expected.clone(),
+                actual: self.backend_id.clone(),
+            })
+        }
+    }
+}
+
+/// A serialized native B-rep payload suitable for content-addressed sidecar
+/// storage. The backend and format are recorded independently; format strings
+/// are versioned by the adapter, not interpreted by the project layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SerializedShape {
+    pub backend_id: BackendId,
+    pub format: String,
+    pub backend_version: String,
+    pub bytes: Vec<u8>,
+}
+
+impl SerializedShape {
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if !self.backend_id.is_valid()
+            || !is_identifier(&self.format, 96)
+            || self.backend_version.trim().is_empty()
+            || self.backend_version.len() > 128
+            || self.bytes.is_empty()
+        {
+            return Err(KernelError::InvalidSerializedShape);
+        }
+        Ok(())
+    }
+}
+
+/// Two-dimensional line or circular-arc segment in a sketch-local XY plane.
+/// A loop is an ordered list of segments; the final segment must meet the first.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProfileSegment2d {
+    Line {
+        start_m: [f64; 2],
+        end_m: [f64; 2],
+    },
+    CircularArc {
+        center_m: [f64; 2],
+        radius_m: f64,
+        start_angle_rad: f64,
+        sweep_angle_rad: f64,
+    },
+}
+
+impl ProfileSegment2d {
+    #[must_use]
+    pub fn endpoints(&self) -> ([f64; 2], [f64; 2]) {
+        match self {
+            Self::Line { start_m, end_m } => (*start_m, *end_m),
+            Self::CircularArc {
+                center_m,
+                radius_m,
+                start_angle_rad,
+                sweep_angle_rad,
+            } => {
+                let point = |angle: f64| {
+                    [
+                        center_m[0] + radius_m * angle.cos(),
+                        center_m[1] + radius_m * angle.sin(),
+                    ]
+                };
+                (
+                    point(*start_angle_rad),
+                    point(*start_angle_rad + *sweep_angle_rad),
+                )
+            }
+        }
+    }
+
+    fn is_valid(&self, tolerance_m: f64) -> bool {
+        match self {
+            Self::Line { start_m, end_m } => {
+                finite_point(*start_m)
+                    && finite_point(*end_m)
+                    && distance(*start_m, *end_m) > tolerance_m
+            }
+            Self::CircularArc {
+                center_m,
+                radius_m,
+                start_angle_rad,
+                sweep_angle_rad,
+            } => {
+                finite_point(*center_m)
+                    && radius_m.is_finite()
+                    && *radius_m > tolerance_m
+                    && start_angle_rad.is_finite()
+                    && sweep_angle_rad.is_finite()
+                    && sweep_angle_rad.abs() > 1.0e-12
+                    && sweep_angle_rad.abs() <= std::f64::consts::TAU + 1.0e-9
+            }
+        }
+    }
+}
+
+/// Closed profile wire made from ordered analytic segments.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileLoop2d {
+    pub segments: Vec<ProfileSegment2d>,
+}
+
+impl ProfileLoop2d {
+    pub fn validate(&self, tolerance_m: f64) -> Result<(), KernelError> {
+        if self.segments.is_empty() || self.segments.len() > 1_000_000 {
+            return Err(KernelError::InvalidRequest(
+                "profile loop must contain between 1 and 1000000 segments".to_owned(),
+            ));
+        }
+        for (index, segment) in self.segments.iter().enumerate() {
+            if !segment.is_valid(tolerance_m) {
+                return Err(KernelError::InvalidRequest(format!(
+                    "profile segment {index} is invalid"
+                )));
+            }
+            let (_, end) = segment.endpoints();
+            let (next_start, _) = self.segments[(index + 1) % self.segments.len()].endpoints();
+            if distance(end, next_start) > tolerance_m {
+                return Err(KernelError::InvalidRequest(format!(
+                    "profile loop is open between segments {index} and {}",
+                    (index + 1) % self.segments.len()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One-sided extrusion request. Profile coordinates and distance are SI metres;
+/// the direction is a unit vector in the sketch-local 3D coordinate system.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtrudeRequest {
+    pub outer_boundary: ProfileLoop2d,
+    pub hole_boundaries: Vec<ProfileLoop2d>,
+    pub direction_unit: [f64; 3],
+    pub distance_m: f64,
+    pub linear_tolerance_m: f64,
+}
+
+impl ExtrudeRequest {
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if !self.distance_m.is_finite()
+            || self.distance_m <= 0.0
+            || !self.linear_tolerance_m.is_finite()
+            || self.linear_tolerance_m <= 0.0
+            || !self.direction_unit.iter().all(|value| value.is_finite())
+        {
+            return Err(KernelError::InvalidRequest(
+                "extrusion distance, tolerance, or direction is invalid".to_owned(),
+            ));
+        }
+        let direction_norm = self
+            .direction_unit
+            .iter()
+            .map(|value| value * value)
+            .sum::<f64>()
+            .sqrt();
+        if (direction_norm - 1.0).abs() > 1.0e-6 {
+            return Err(KernelError::InvalidRequest(
+                "extrusion direction must be a unit vector".to_owned(),
+            ));
+        }
+        self.outer_boundary.validate(self.linear_tolerance_m)?;
+        for (index, hole) in self.hole_boundaries.iter().enumerate() {
+            hole.validate(self.linear_tolerance_m).map_err(|error| {
+                KernelError::InvalidRequest(format!("hole profile {index}: {error}"))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BooleanOperation {
+    Union,
+    Intersection,
+    Difference,
+}
+
+/// Tessellation settings in SI units and radians. Adapters may clamp settings
+/// to documented backend limits but must report those clamps to their caller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TessellationOptions {
+    pub chordal_deviation_m: f64,
+    pub angular_deflection_rad: f64,
+    pub max_triangles: u64,
+}
+
+impl TessellationOptions {
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if !self.chordal_deviation_m.is_finite()
+            || self.chordal_deviation_m <= 0.0
+            || !self.angular_deflection_rad.is_finite()
+            || self.angular_deflection_rad <= 0.0
+            || self.angular_deflection_rad > std::f64::consts::PI
+            || self.max_triangles == 0
+        {
+            return Err(KernelError::InvalidRequest(
+                "tessellation settings are outside valid bounds".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Lightweight render/collision representation. It is deliberately distinct
+/// from the authoritative native B-rep and can be regenerated at another LOD.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TriangleMesh {
+    pub positions_m: Vec<[f32; 3]>,
+    pub indices: Vec<u32>,
+}
+
+impl TriangleMesh {
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if self.positions_m.is_empty()
+            || self.indices.is_empty()
+            || !self.indices.len().is_multiple_of(3)
+            || self.positions_m.iter().flatten().any(|value| !value.is_finite())
+            || self.indices.iter().any(|index| *index as usize >= self.positions_m.len())
+        {
+            return Err(KernelError::InvalidMesh);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aabb3 {
+    pub minimum_m: [f64; 3],
+    pub maximum_m: [f64; 3],
+}
+
+impl Aabb3 {
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        (0..3).all(|axis| {
+            self.minimum_m[axis].is_finite()
+                && self.maximum_m[axis].is_finite()
+                && self.minimum_m[axis] <= self.maximum_m[axis]
+        })
+    }
+}
+
+/// Kernel-computed validity and neutral physical measurements.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeValidation {
+    pub is_valid: bool,
+    pub solid_count: u32,
+    pub volume_m3: Option<f64>,
+    pub bounds: Option<Aabb3>,
+    pub diagnostics: Vec<String>,
+}
+
+impl ShapeValidation {
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if self.volume_m3.is_some_and(|value| !value.is_finite() || value < 0.0)
+            || self.bounds.is_some_and(|bounds| !bounds.is_valid())
+            || self.diagnostics.len() > 4096
+            || self
+                .diagnostics
+                .iter()
+                .any(|message| message.len() > 4096)
+        {
+            return Err(KernelError::InvalidKernelResult);
+        }
+        Ok(())
+    }
+}
+
+/// Object-safe adapter boundary. Implementations own all native topology and
+/// must reject shape handles created by another backend.
+pub trait GeometryKernel: Send + Sync {
+    fn descriptor(&self) -> &KernelDescriptor;
+
+    fn create_extrusion(&self, request: &ExtrudeRequest) -> Result<BackendShape, KernelError>;
+
+    fn boolean_operation(
+        &self,
+        operation: BooleanOperation,
+        left: &BackendShape,
+        right: &BackendShape,
+    ) -> Result<BackendShape, KernelError>;
+
+    fn validate_shape(&self, shape: &BackendShape) -> Result<ShapeValidation, KernelError>;
+
+    fn tessellate(
+        &self,
+        shape: &BackendShape,
+        options: TessellationOptions,
+    ) -> Result<TriangleMesh, KernelError>;
+
+    fn serialize_shape(&self, shape: &BackendShape) -> Result<SerializedShape, KernelError>;
+
+    fn deserialize_shape(&self, serialized: &SerializedShape) -> Result<BackendShape, KernelError>;
+}
+
+#[derive(Debug, Error, PartialEq)]
+pub enum KernelError {
+    #[error("invalid geometry backend identifier: {0}")]
+    InvalidBackendId(String),
+    #[error("kernel API version {found} is unsupported; this build supports {supported}")]
+    UnsupportedApiVersion { found: u32, supported: u32 },
+    #[error("invalid kernel descriptor")]
+    InvalidDescriptor,
+    #[error("shape belongs to backend {actual}, not {expected}")]
+    BackendMismatch {
+        expected: BackendId,
+        actual: BackendId,
+    },
+    #[error("kernel does not support capability {0:?}")]
+    UnsupportedCapability(KernelCapability),
+    #[error("invalid geometry request: {0}")]
+    InvalidRequest(String),
+    #[error("serialized native shape metadata or payload is invalid")]
+    InvalidSerializedShape,
+    #[error("kernel returned an invalid triangle mesh")]
+    InvalidMesh,
+    #[error("kernel returned invalid shape-validation data")]
+    InvalidKernelResult,
+    #[error("kernel backend failed: {0}")]
+    BackendFailure(String),
+}
+
+fn is_identifier(value: &str, maximum_length: usize) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= maximum_length
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(byte))
+}
+
+fn finite_point(point: [f64; 2]) -> bool {
+    point.iter().all(|value| value.is_finite())
+}
+
+fn distance(left: [f64; 2], right: [f64; 2]) -> f64 {
+    (left[0] - right[0]).hypot(left[1] - right[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn triangle_loop() -> ProfileLoop2d {
+        ProfileLoop2d {
+            segments: vec![
+                ProfileSegment2d::Line {
+                    start_m: [0.0, 0.0],
+                    end_m: [1.0, 0.0],
+                },
+                ProfileSegment2d::Line {
+                    start_m: [1.0, 0.0],
+                    end_m: [0.0, 1.0],
+                },
+                ProfileSegment2d::Line {
+                    start_m: [0.0, 1.0],
+                    end_m: [0.0, 0.0],
+                },
+            ],
+        }
+    }
+
+    fn valid_extrude_request() -> ExtrudeRequest {
+        ExtrudeRequest {
+            outer_boundary: triangle_loop(),
+            hole_boundaries: Vec::new(),
+            direction_unit: [0.0, 0.0, 1.0],
+            distance_m: 0.25,
+            linear_tolerance_m: 1.0e-9,
+        }
+    }
+
+    #[test]
+    fn backend_ids_are_restricted_to_stable_lowercase_identifiers() {
+        assert_eq!(BackendId::new("truck").unwrap().as_str(), "truck");
+        assert!(BackendId::new("OCCT").is_err());
+        assert!(BackendId::new("../occt").is_err());
+        assert!(BackendId::new("").is_err());
+    }
+
+    #[test]
+    fn shape_handles_are_opaque_and_backend_scoped() {
+        let truck = BackendId::new("truck").unwrap();
+        let occt = BackendId::new("occt").unwrap();
+        let shape = BackendShape::new(truck.clone(), 42_u64);
+        assert_eq!(shape.downcast_ref::<u64>(), Some(&42));
+        assert!(shape.ensure_backend(&truck).is_ok());
+        assert_eq!(
+            shape.ensure_backend(&occt),
+            Err(KernelError::BackendMismatch {
+                expected: occt,
+                actual: truck,
+            })
+        );
+    }
+
+    #[test]
+    fn serialized_shape_records_backend_and_format_separately() {
+        let shape = SerializedShape {
+            backend_id: BackendId::new("truck").unwrap(),
+            format: "truck-brep-v1".to_owned(),
+            backend_version: "0.6.0".to_owned(),
+            bytes: vec![1, 2, 3],
+        };
+        shape.validate().unwrap();
+        let encoded = serde_json::to_string(&shape).unwrap();
+        let decoded: SerializedShape = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, shape);
+    }
+
+    #[test]
+    fn extrusion_contract_accepts_a_closed_polygon() {
+        valid_extrude_request().validate().unwrap();
+    }
+
+    #[test]
+    fn extrusion_contract_rejects_an_open_profile_and_non_unit_direction() {
+        let mut request = valid_extrude_request();
+        request.outer_boundary.segments.pop();
+        assert!(request.validate().is_err());
+
+        let mut request = valid_extrude_request();
+        request.direction_unit = [0.0, 0.0, 2.0];
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn a_single_full_circle_is_a_valid_analytic_loop() {
+        let profile = ProfileLoop2d {
+            segments: vec![ProfileSegment2d::CircularArc {
+                center_m: [0.0, 0.0],
+                radius_m: 0.5,
+                start_angle_rad: 0.0,
+                sweep_angle_rad: std::f64::consts::TAU,
+            }],
+        };
+        profile.validate(1.0e-9).unwrap();
+    }
+
+    #[test]
+    fn tessellation_and_shape_validation_reject_invalid_results() {
+        let mesh = TriangleMesh {
+            positions_m: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2],
+        };
+        mesh.validate().unwrap();
+
+        let invalid = TriangleMesh {
+            positions_m: vec![[0.0, 0.0, 0.0]],
+            indices: vec![0, 1, 2],
+        };
+        assert_eq!(invalid.validate(), Err(KernelError::InvalidMesh));
+
+        let report = ShapeValidation {
+            is_valid: true,
+            solid_count: 1,
+            volume_m3: Some(1.0),
+            bounds: Some(Aabb3 {
+                minimum_m: [0.0, 0.0, 0.0],
+                maximum_m: [1.0, 1.0, 1.0],
+            }),
+            diagnostics: Vec::new(),
+        };
+        report.validate().unwrap();
+    }
+}
