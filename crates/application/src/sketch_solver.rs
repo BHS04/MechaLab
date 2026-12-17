@@ -2331,4 +2331,55 @@ mod tests {
             Err(SketchSolveError::InvalidSettings)
         );
     }
+    #[test]
+    fn partitioned_iteration_uses_global_objective_and_preserves_residual_identity_order() {
+        let mut sketch = Sketch::new("Partitioned iteration", None);
+        let entity = line([0.0, 0.0], [1.0, 0.2]);
+        let entity_id = entity.id;
+        sketch.entities.push(entity);
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id,
+            }));
+
+        let settings = SketchSolveSettings::default();
+        let (parameters, blocks) = encode_parameters(&sketch);
+        let layouts =
+            build_component_parameter_layout(&sketch, &blocks).expect("component layouts");
+        let current = evaluate_system(&sketch, &parameters, &blocks, settings)
+            .expect("current dense residuals");
+        let current_objective = squared_norm(&scale_residuals(&current, settings));
+        let damping = settings.initial_damping;
+        let outcome = partitioned_iteration(
+            &sketch, &parameters, &blocks, &layouts, settings, damping,
+        )
+        .expect("partitioned iteration");
+
+        assert!(outcome.accepted, "the horizontal residual should improve");
+        assert!(!outcome.singular);
+        assert!(!outcome.stagnated);
+        assert!(outcome.candidate_objective < current_objective);
+        assert_eq!(outcome.damping, (damping * 0.3).max(1.0e-12));
+        let candidate = outcome
+            .candidate_parameters
+            .as_ref()
+            .expect("accepted candidate parameters");
+        let dense_candidate = evaluate_system(&sketch, candidate, &blocks, settings)
+            .expect("global candidate evaluation");
+        assert_eq!(outcome.candidate_residuals.len(), dense_candidate.len());
+        for (actual, expected) in outcome.candidate_residuals.iter().zip(&dense_candidate) {
+            assert_eq!(actual.constraint_id, expected.constraint_id);
+            assert_eq!(actual.component_index, expected.component_index);
+            assert_eq!(actual.unit, expected.unit);
+            assert_eq!(actual.value, expected.value);
+        }
+        assert!(
+            (outcome.candidate_objective
+                - squared_norm(&scale_residuals(&dense_candidate, settings)))
+                .abs()
+                < 1.0e-12
+        );
+    }
+
 }
