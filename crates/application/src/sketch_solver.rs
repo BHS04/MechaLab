@@ -2364,7 +2364,10 @@ mod tests {
         let current_objective = 2.5;
 
         assert!(candidate_objective_improves(current_objective, 2.0));
-        assert!(!candidate_objective_improves(current_objective, current_objective));
+        assert!(!candidate_objective_improves(
+            current_objective,
+            current_objective
+        ));
         assert!(!candidate_objective_improves(current_objective, 3.0));
     }
 
