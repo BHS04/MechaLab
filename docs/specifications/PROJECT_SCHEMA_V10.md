@@ -1,6 +1,6 @@
-# Native Project Document Schema v10
+# Native Project Document Schema v10 (historical)
 
-**Status:** Current schema on work/cad-parametric-features.  
+**Status:** Historical schema; superseded by schema v11.  
 **Format identifier:** mechalab-project  
 **Schema version:** 10  
 **Manifest:** UTF-8 JSON with a .json extension.  
