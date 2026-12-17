@@ -2149,13 +2149,9 @@ mod tests {
             .expect("edit extrusion distance");
         assert_eq!(session.document().extrude_features[0].distance_m, 0.02);
 
-        session
-            .undo(session.revision())
-            .expect("undo feature edit");
+        session.undo(session.revision()).expect("undo feature edit");
         assert_eq!(session.document().extrude_features[0].distance_m, 0.012);
-        session
-            .redo(session.revision())
-            .expect("redo feature edit");
+        session.redo(session.revision()).expect("redo feature edit");
         assert_eq!(session.document().extrude_features[0].distance_m, 0.02);
 
         let before_remove = session.document().clone();
