@@ -936,10 +936,7 @@ fn invalidate_extrude_feature(feature: &mut ExtrudeFeature, sketch: &Sketch) {
     }
 }
 
-fn invalidate_features_for_sketch(
-    document: &mut ProjectDocument,
-    sketch_id: Uuid,
-) -> Vec<Uuid> {
+fn invalidate_features_for_sketch(document: &mut ProjectDocument, sketch_id: Uuid) -> Vec<Uuid> {
     let Some(sketch) = document
         .sketches
         .iter()
@@ -2123,14 +2120,15 @@ mod tests {
             )
             .expect("add source sketch");
         let feature_id = feature.id;
-        session.execute(
-            DocumentCommand::AddExtrudeFeature {
-                feature: Box::new(feature.clone()),
-                index: None,
-            },
-            session.revision(),
-        )
-        .expect("add persistent feature");
+        session
+            .execute(
+                DocumentCommand::AddExtrudeFeature {
+                    feature: Box::new(feature.clone()),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .expect("add persistent feature");
         assert_eq!(session.document().extrude_features, vec![feature.clone()]);
         assert_eq!(
             session.document().extrude_features[0].state,
