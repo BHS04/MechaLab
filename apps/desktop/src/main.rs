@@ -6,7 +6,9 @@ use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
     MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
-    ReconciliationTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,
+    ReconciliationTolerance, SketchProfileAnalysis, SketchProfileDiagnostic,
+    SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings,
+    analyze_project_mobility, analyze_sketch_profiles,
     apply_mating_frame_correction, apply_reconciliation_preview_with_lineage,
     apply_session_sketch_solve, build_import_detachment_preview, build_reconciliation_preview,
     hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
@@ -208,6 +210,8 @@ struct MechaLabApp {
     sketch_pending_viewport_point_m: Option<[f64; 2]>,
     sketch_pending_arc_start_m: Option<[f64; 2]>,
     pending_sketch_solve_preview: Option<SketchSolvePreview>,
+    /// Read-only profile result, bound to the sketch ID and document revision.
+    sketch_profile_analysis: Option<(Uuid, u64, SketchProfileAnalysis)>,
     show_assembly_workbench: bool,
     assembly_component_id: Option<Uuid>,
     assembly_frame_body_id: Option<Uuid>,
@@ -297,6 +301,7 @@ impl Default for MechaLabApp {
             sketch_pending_viewport_point_m: None,
             sketch_pending_arc_start_m: None,
             pending_sketch_solve_preview: None,
+            sketch_profile_analysis: None,
             show_assembly_workbench: false,
             assembly_component_id: None,
             assembly_frame_body_id: None,
@@ -2371,6 +2376,7 @@ impl MechaLabApp {
         let mut remove_constraint: Option<(Uuid, Uuid)> = None;
         let mut request_solve = false;
         let mut accept_solve = false;
+        let mut analyze_profile_sketch_id = None;
 
         egui::Window::new("Sketch Workbench")
             .open(&mut self.show_sketch_workbench)
@@ -2460,8 +2466,72 @@ impl MechaLabApp {
                         } else {
                             "Global XY"
                         });
+                        if ui.button("Analyze profile").clicked() {
+                            analyze_profile_sketch_id = Some(sketch.id);
+                        }
                     });
+                    ui.weak("Profile analysis is read-only and uses an endpoint tolerance of 0.0001 mm. It does not create or validate a solid.");
                     ui.weak("Viewport: press Q for the cursor tool wheel; Esc or click outside to close.");
+
+                    let current_profile_analysis = self.sketch_profile_analysis.as_ref().and_then(
+                        |(analysis_sketch_id, analysis_revision, analysis)| {
+                            (*analysis_sketch_id == sketch.id
+                                && *analysis_revision == self.session.revision())
+                            .then_some(analysis)
+                        },
+                    );
+                    if let Some(analysis) = current_profile_analysis {
+                        ui.collapsing("Profile preflight result", |ui| {
+                            ui.label(format!("{} closed wire(s)", analysis.closed_wire_count()));
+                            if analysis.has_closed_wires() {
+                                ui.colored_label(
+                                    Color32::GREEN,
+                                    "All inspected boundaries are structurally closed.",
+                                );
+                                ui.weak("This is not a self-intersection, hole, or solid-validity check.");
+                            } else {
+                                ui.colored_label(
+                                    Color32::YELLOW,
+                                    "Profile preflight found incomplete or invalid boundaries.",
+                                );
+                            }
+                            for diagnostic in &analysis.diagnostics {
+                                match diagnostic {
+                                    SketchProfileDiagnostic::OpenBoundary {
+                                        entity_ids,
+                                        dangling_vertex_count,
+                                    } => {
+                                        ui.label(format!(
+                                            "Open boundary: {} entities, {} dangling endpoint(s).",
+                                            entity_ids.len(),
+                                            dangling_vertex_count
+                                        ));
+                                    }
+                                    SketchProfileDiagnostic::BranchedBoundary {
+                                        vertex_m,
+                                        degree,
+                                        ..
+                                    } => {
+                                        ui.label(format!(
+                                            "Branch: degree {} at ({:.3}, {:.3}) mm.",
+                                            degree,
+                                            vertex_m[0] * 1_000.0,
+                                            vertex_m[1] * 1_000.0
+                                        ));
+                                    }
+                                    SketchProfileDiagnostic::InvalidCurve { reason, .. } => {
+                                        ui.label(format!("Invalid curve: {reason}."));
+                                    }
+                                    SketchProfileDiagnostic::DegenerateLoop { entity_ids } => {
+                                        ui.label(format!(
+                                            "Degenerate loop involving {} entities.",
+                                            entity_ids.len()
+                                        ));
+                                    }
+                                }
+                            }
+                        });
+                    }
 
                     ui.collapsing("Geometry", |ui| {
                         egui::ScrollArea::vertical()
@@ -2999,6 +3069,29 @@ impl MechaLabApp {
                     }
                 }
             });
+
+        if let Some(sketch_id) = analyze_profile_sketch_id
+            && let Some(sketch) = document.sketches.iter().find(|sketch| sketch.id == sketch_id)
+        {
+            match analyze_sketch_profiles(sketch, SketchProfileTolerance::default()) {
+                Ok(analysis) => {
+                    let loop_count = analysis.closed_wire_count();
+                    let diagnostic_count = analysis.diagnostics.len();
+                    self.sketch_profile_analysis = Some((
+                        sketch_id,
+                        self.session.revision(),
+                        analysis,
+                    ));
+                    self.status = format!(
+                        "Profile analysis: {loop_count} closed wire(s), {diagnostic_count} diagnostic(s)."
+                    );
+                }
+                Err(error) => {
+                    self.sketch_profile_analysis = None;
+                    self.status = format!("Profile analysis failed: {error}");
+                }
+            }
+        }
 
         if create_sketch {
             let sketch = Sketch::new(
