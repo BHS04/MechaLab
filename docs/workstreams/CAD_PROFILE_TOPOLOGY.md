@@ -2,49 +2,46 @@
 
 **Branch:** work/cad-profile-topology  
 **Priority:** P1 — mechanical CAD phase  
-**Base:** work/desktop-foundation at commit 6b9efcd204518474b415721e78c77100f7e28f8a  
-**Status:** Initial kernel-independent analytic profile preflight is implemented. Solid features are not yet implemented.
+**Base:** work/desktop-foundation sketch/document contracts  
+**Status:** Analytic wire preflight, intersection diagnostics, and even/odd loop classification are implemented. Kernel-backed face/solid operations are not yet implemented.
 
 ## Mission
 
-Establish a reliable transition from the persistent planar sketch model to future solid-feature operations. The first step is to recognize analytic closed boundaries and explain why invalid contours cannot be used as profiles.
+Establish a reliable transition from persistent planar sketches to future solid-feature operations. The profile service must recognize closed boundaries, detect ambiguous intersections, and classify nested loops without relying on display tessellation.
 
-This workstream depends on the desktop-foundation project, sketch, units, and application-command contracts. It must not duplicate or destabilize those systems.
+This workstream must preserve the desktop-foundation document, sketch, units, and application-command contracts.
 
-## Initial implementation
+## Implemented
 
-- Renderer- and kernel-independent service in crates/application/src/sketch_profile.rs.
-- Lines, circular arcs, and circles are inspected analytically; point entities and construction geometry are ignored.
-- Endpoints are connected for analysis using an explicit SI linear tolerance and a bounded-neighbour spatial hash.
-- Closed wires preserve stable entity IDs, per-edge traversal direction, signed area, and winding.
-- Open chains, branched vertices, invalid curves, and degenerate loops produce structured diagnostics.
-- The sketch is never modified or geometrically healed by profile analysis.
+- Renderer- and kernel-independent service in `crates/application/src/sketch_profile.rs`.
+- Lines, circular arcs, and circles are inspected analytically; points and construction geometry are ignored.
+- Endpoint matching uses a caller-supplied SI tolerance and bounded-neighbour spatial hashing without mutating sketch geometry.
+- Closed wires preserve stable entity IDs, edge traversal direction, signed area, and winding.
+- A spatial sweep broadphase plus analytic line/line, line/arc, and arc/arc intersection routines detect self-intersections, touching loops, tangencies, and overlapping curves.
+- Expected adjacent endpoints are allowed, including both joints of a two-edge semicircle/chord profile.
+- A fixed intersection-test budget prevents unbounded pair work on pathological sketches.
+- Non-intersecting loops are classified by analytic winding-number containment using the even/odd rule: outer boundary, hole, nested island.
+- Loop metadata records parent index and nesting depth.
+- Sketch Workbench exposes the result, loop roles, area, parent, and structured topology diagnostics.
 
-## Acceptance criteria
+## Regression coverage
 
-- A rectangle produces one closed loop with correct signed area and orientation.
-- A circle, a full-turn arc, and a semicircle closed by a chord are recognized analytically.
-- Disjoint loops are reported independently.
-- Open chains and branched boundaries are not silently treated as closed profiles.
-- Near endpoints may be connected within a caller-supplied tolerance without changing source geometry.
-- Construction geometry is excluded.
-- Invalid numeric inputs are reported without panic or unbounded endpoint pair scans.
-- Tests cover each supported primitive and the failure cases above.
+Tests cover clockwise/counter-clockwise rectangles, circles, semicircle plus chord, full-turn arcs, disjoint wires, open chains, branches, endpoint tolerance, construction geometry, invalid inputs, self-intersecting star contours, nested rectangles, three nested circles, overlapping rectangles, tangent circles, coincident circles, and disjoint outer loops.
 
 ## Explicit non-goals
 
-This milestone does not implement self-intersection detection, nested-loop/hole classification, region booleans, B-rep face construction, solid validation, extrusion, revolve, parametric feature history, or kernel-dependent CAD editing.
+This milestone does not implement region boolean operations, B-rep face construction, solid validation, extrusion, revolve, parametric feature history, or kernel-dependent CAD editing.
 
-A closed-wire result is not an extrusion-validity guarantee. Do not expose solid operations until the next validation gates are implemented.
+A topology-valid profile is not a kernel-valid face or solid. Do not expose solid operations until the kernel proof and validation gates are complete.
 
 ## Next gates
 
-1. Self-intersection and loop-containment analysis, including reliable hole classification.
-2. Sketch Workbench diagnostics and clear visualization of open/branched boundaries.
-3. Truck and optional Open CASCADE proof-of-concept for creating an editable face/solid from validated profiles.
-4. Versioned feature records, recompute/dependency state, persistence migration, and undoable Extrude/Revolve commands.
-5. Reference-machine measurements for modelling, recompute, and geometry memory costs.
+1. Broaden property-based and adversarial tests for near-tangent, near-coincident, and high-curvature cases.
+2. Compare these analytic results against a B-rep kernel on representative profiles.
+3. Add viewport selection/highlighting for specific loops and intersections.
+4. Create editable faces/solids, then introduce versioned feature records, dependency/recompute state, persistence migration, and undoable Extrude/Revolve commands.
+5. Measure memory and recompute costs on the low-memory reference machine.
 
 ## Test policy
 
-Run application unit tests, workspace formatting, Clippy, and the existing desktop-foundation CI suite. A branch plan is not evidence of completion; record actual CI results and hardware benchmarks separately.
+Run application unit tests, workspace formatting, Clippy, desktop checks, and the existing native OCCT helper checks. A branch plan is not evidence of completion; record actual CI results and kernel-comparison fixtures separately.
