@@ -5,7 +5,7 @@
 //! display meshes are generated separately through Truck's tessellator.
 
 use mecha_geometry::{
-    Aabb3, BackendId, BackendShape, BooleanOperation, ExtrudeRequest, GeometryKernel,
+    BackendId, BackendShape, BooleanOperation, ExtrudeRequest, GeometryKernel,
     KernelCapability, KernelDescriptor, KernelError, SerializedShape, ShapeValidation,
     TessellationOptions, TriangleMesh,
 };
@@ -16,6 +16,7 @@ const TRUCK_BACKEND_ID: &str = "truck";
 const TRUCK_SHAPE_FORMAT: &str = "truck-solid-json-v1";
 const TRUCK_BACKEND_VERSION: &str =
     "truck-modeling/0.6.0;truck-shapeops/0.4.0;truck-meshalgo/0.4.0";
+#[cfg(feature = "boolean-ops")]
 const TRUCK_BOOLEAN_TOLERANCE_M: f64 = 1.0e-6;
 
 type TruckSolid = Solid;
@@ -41,21 +42,25 @@ impl TruckKernel {
     pub fn new() -> Self {
         let backend_id = BackendId::new(TRUCK_BACKEND_ID)
             .expect("the built-in Truck backend ID is a valid identifier");
+        let mut capabilities = vec![
+            KernelCapability::BoundaryRepresentation,
+            KernelCapability::AnalyticCurves,
+            KernelCapability::Extrusion,
+            KernelCapability::ShapeValidation,
+            KernelCapability::Tessellation,
+        ];
+        #[cfg(feature = "boolean-ops")]
+        capabilities.extend([
+            KernelCapability::BooleanUnion,
+            KernelCapability::BooleanIntersection,
+            KernelCapability::BooleanDifference,
+        ]);
         let descriptor = KernelDescriptor {
             api_version: mecha_geometry::GEOMETRY_API_VERSION,
             backend_id: backend_id.clone(),
             display_name: "Truck Rust CAD Kernel".to_owned(),
             backend_version: TRUCK_BACKEND_VERSION.to_owned(),
-            capabilities: vec![
-                KernelCapability::BoundaryRepresentation,
-                KernelCapability::AnalyticCurves,
-                KernelCapability::Extrusion,
-                KernelCapability::BooleanUnion,
-                KernelCapability::BooleanIntersection,
-                KernelCapability::BooleanDifference,
-                KernelCapability::ShapeValidation,
-                KernelCapability::Tessellation,
-            ],
+            capabilities,
         };
         debug_assert!(descriptor.validate().is_ok());
         Self {
@@ -175,23 +180,6 @@ fn signed_area(profile: &mecha_geometry::ProfileLoop2d) -> f64 {
     twice_area * 0.5
 }
 
-fn bounds_from_mesh(mesh: &TriangleMesh) -> Option<Aabb3> {
-    let first = *mesh.positions_m.first()?;
-    let mut minimum = first.map(f64::from);
-    let mut maximum = minimum;
-    for point in mesh.positions_m.iter().skip(1) {
-        for axis in 0..3 {
-            let value = f64::from(point[axis]);
-            minimum[axis] = minimum[axis].min(value);
-            maximum[axis] = maximum[axis].max(value);
-        }
-    }
-    Some(Aabb3 {
-        minimum_m: minimum,
-        maximum_m: maximum,
-    })
-}
-
 impl GeometryKernel for TruckKernel {
     fn descriptor(&self) -> &KernelDescriptor {
         &self.descriptor
@@ -240,41 +228,55 @@ impl GeometryKernel for TruckKernel {
         left: &BackendShape,
         right: &BackendShape,
     ) -> Result<BackendShape, KernelError> {
-        let left = self.truck_shape(left)?;
-        let right = self.truck_shape(right)?;
-        let result = match operation {
-            BooleanOperation::Union => truck_shapeops::or(
-                left,
-                right,
-                TRUCK_BOOLEAN_TOLERANCE_M,
-            ),
-            BooleanOperation::Intersection => truck_shapeops::and(
-                left,
-                right,
-                TRUCK_BOOLEAN_TOLERANCE_M,
-            ),
-            BooleanOperation::Difference => {
-                let mut complement = right.clone();
-                complement.not();
-                truck_shapeops::and(
+        #[cfg(feature = "boolean-ops")]
+        {
+            let left = self.truck_shape(left)?;
+            let right = self.truck_shape(right)?;
+            let result = match operation {
+                BooleanOperation::Union => truck_shapeops::or(
                     left,
-                    &complement,
+                    right,
                     TRUCK_BOOLEAN_TOLERANCE_M,
-                )
+                ),
+                BooleanOperation::Intersection => truck_shapeops::and(
+                    left,
+                    right,
+                    TRUCK_BOOLEAN_TOLERANCE_M,
+                ),
+                BooleanOperation::Difference => {
+                    let mut complement = right.clone();
+                    complement.not();
+                    truck_shapeops::and(
+                        left,
+                        &complement,
+                        TRUCK_BOOLEAN_TOLERANCE_M,
+                    )
+                }
             }
+            .ok_or_else(|| {
+                KernelError::BackendFailure(
+                    "Truck Boolean operation failed. The upstream algorithm currently requires \
+                     transversal face intersections; tangent/coincident cases are not supported."
+                        .to_owned(),
+                )
+            })?;
+            let result = TruckSolid::try_new(result.into_boundaries()).map_err(|error| {
+                KernelError::BackendFailure(format!(
+                    "Truck Boolean operation returned a non-manifold result: {error}"
+                ))
+            })?;
+            Ok(BackendShape::new(self.backend_id.clone(), result))
         }
-        .ok_or_else(|| {
-            KernelError::BackendFailure(
-                "Truck Boolean operation failed. The upstream algorithm currently requires                  transversal face intersections; tangent/coincident cases are not supported."
-                    .to_owned(),
-            )
-        })?;
-        let result = TruckSolid::try_new(result.into_boundaries()).map_err(|error| {
-            KernelError::BackendFailure(format!(
-                "Truck Boolean operation returned a non-manifold result: {error}"
-            ))
-        })?;
-        Ok(BackendShape::new(self.backend_id.clone(), result))
+        #[cfg(not(feature = "boolean-ops"))]
+        {
+            let _ = (left, right);
+            let capability = match operation {
+                BooleanOperation::Union => KernelCapability::BooleanUnion,
+                BooleanOperation::Intersection => KernelCapability::BooleanIntersection,
+                BooleanOperation::Difference => KernelCapability::BooleanDifference,
+            };
+            Err(KernelError::UnsupportedCapability(capability))
+        }
     }
 
     fn validate_shape(&self, shape: &BackendShape) -> Result<ShapeValidation, KernelError> {
@@ -424,6 +426,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "boolean-ops")]
     fn unit_cube_at(offset: Vector3) -> TruckSolid {
         let vertex = builder::vertex(Point3::new(offset.x, offset.y, offset.z));
         let edge = builder::tsweep(&vertex, Vector3::unit_x());
@@ -436,10 +439,9 @@ mod tests {
         let kernel = TruckKernel::new();
         kernel.descriptor().validate().unwrap();
         assert!(kernel.descriptor().supports(KernelCapability::Extrusion));
-        assert!(
-            kernel
-                .descriptor()
-                .supports(KernelCapability::BooleanDifference)
+        assert_eq!(
+            kernel.descriptor().supports(KernelCapability::BooleanDifference),
+            cfg!(feature = "boolean-ops")
         );
     }
 
@@ -452,8 +454,9 @@ mod tests {
         let mesh = kernel.tessellate(&solid, tessellation_options()).unwrap();
         assert!(!mesh.indices.is_empty());
         assert_eq!(mesh.indices.len() % 3, 0);
-        let bounds = bounds_from_mesh(&mesh).unwrap();
-        assert!((bounds.maximum_m[2] - bounds.minimum_m[2] - 0.5).abs() < 1.0e-4);
+        let minimum_z = mesh.positions_m.iter().map(|point| point[2]).fold(f32::INFINITY, f32::min);
+        let maximum_z = mesh.positions_m.iter().map(|point| point[2]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((maximum_z - minimum_z - 0.5).abs() < 1.0e-4);
 
         let serialized = kernel.serialize_shape(&solid).unwrap();
         let reopened = kernel.deserialize_shape(&serialized).unwrap();
@@ -508,6 +511,7 @@ mod tests {
             .any(|face| face.boundaries().len() == 2));
     }
 
+    #[cfg(feature = "boolean-ops")]
     #[test]
     fn boolean_union_intersection_and_difference_use_truck_shapeops() {
         let kernel = TruckKernel::new();
