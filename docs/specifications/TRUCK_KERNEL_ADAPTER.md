@@ -61,9 +61,10 @@ Native Truck shape payloads use:
 
 - `brep_kernel_id = "truck"`
 - `brep_format = "truck-solid-json-v1"`
-- `brep_kernel_version = "truck-modeling/0.6.0;truck-shapeops/0.4.0;truck-meshalgo/0.4.0"`
+- `brep_kernel_version = "truck-modeling/0.6.0;truck-meshalgo/0.4.0"` for the base adapter.
+- `brep_kernel_version = "truck-modeling/0.6.0;truck-shapeops/0.4.0;truck-meshalgo/0.4.0"` when `boolean-ops` is compiled in.
 
-The version string identifies the adapter's pinned dependency set, including shape-operations in the current adapter build. A payload must never be relabelled as an OCCT BREP. Backend conversion must be explicit and create a new immutable asset.
+The version string identifies the actual adapter dependency set used to create the payload. A payload must never be relabelled as an OCCT BREP. Backend conversion must be explicit and create a new immutable asset.
 
 ## Next conformance gate
 
