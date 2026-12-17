@@ -2502,6 +2502,7 @@ mod tests {
             brep_sha256: None,
             brep_byte_length: None,
             brep_format: None,
+            brep_kernel_id: None,
             brep_kernel_version: None,
             vertex_count: 3,
             index_count: 3,
