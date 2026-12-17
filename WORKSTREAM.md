@@ -3,7 +3,7 @@
 **Foundation branch:** `work/desktop-foundation`  
 **Priority:** P0 — foundational  
 **Active branch:** `work/cad-parametric-features`  
-**Status:** This branch inherits the desktop, viewport, import, assembly, kinematics, and sketch/profile foundations; schema v10 added native B-rep persistence, schema v11 added persistent ExtrudeFeature records, and schema v12 separates native B-rep backend identity from serialization format. The new `mecha-geometry` crate defines the backend-neutral kernel contract; the OCCT prism remains an initial polygonal proof, and Truck adapter conformance is still pending. Deterministic recomputation and dependency scheduling are not yet implemented.
+**Status:** This branch inherits the desktop, viewport, import, assembly, kinematics, and sketch/profile foundations. Schema v12 separates native B-rep backend identity from serialization format. The new `mecha-geometry` contract and optional `mecha-geometry-truck` adapter are implemented: line/arc-profile extrusion, hole profiles, shape checks, tessellation, and Truck-native save/reload are covered by adapter tests; Boolean operations are a separately gated feature. Runtime backend selection, persistent ExtrudeFeature evaluation, STEP import through Truck, low-end performance benchmarks, deterministic recomputation, and dependency scheduling remain open.
 
 ## Mission and boundaries
 
@@ -15,10 +15,17 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 - Rust workspace with domain, project, application, import, kinematics, and desktop crates.
 - Native egui/eframe desktop shell, native Open/Save/Save As dialogs, dirty-document protection, background file I/O, component browser/properties, and Undo/Redo.
 - Revision-checked application commands, candidate validation before commit, atomic command batches, inverse-command undo/redo, immutable snapshots, and logical savepoints.
-- Strict project schemas with sequential in-memory migrations. Current branch schema is v11; it preserves stable project/component/asset/body/frame/joint/lineage identities.
+- Strict project schemas with sequential in-memory migrations. Current branch schema is v12; it preserves stable project/component/asset/body/frame/joint/lineage identities and backend-neutral B-rep metadata.
 - Content-addressed source, display-mesh, and optional native B-rep sidecars, digest/length verification, manifest-last save, Save As copying, writer locks, recovery journal, optimistic manifest checks, and conservative sidecar garbage collection.
 - Schema v10 adds all-or-none B-rep digest, byte length, serialization format, and kernel-version metadata; lazy B-rep reload verifies exact bytes.
 - Schema v11 persists extrusion intent: source sketch/frame, selected profile entity IDs/signature, SI distance, direction/operation, state, last valid result asset, input fingerprint, evaluator version, and diagnostics.
+
+### Truck geometry kernel adapter
+- Added `mecha-geometry-truck`, an optional adapter around the existing upstream Truck crates; no B-rep kernel is being reimplemented inside MechaLab.
+- The base `truck-kernel` feature exposes line/circular-arc profile extrusion, inner loops, closed-solid/geometric-consistency checks, tessellation, and Truck's compressed-solid JSON serialization.
+- `truck-boolean` is a separate opt-in feature for Truck's `truck-shapeops` Boolean union/intersection/difference operations. Boolean capability reporting is absent when that feature is not compiled.
+- Desktop build choices: `--features truck-kernel` or `--features truck-boolean`. These are build-time availability flags; the desktop does not yet have a runtime backend picker or route persistent extrusion features through Truck.
+- Known limitations: Truck Boolean operations can fail for tangent/coincident face intersections; STEP import remains on the existing OCCT/XCAF path; tessellation ignores angular deflection and checks its triangle count after generation; shape validation does not yet report volume/exact bounds. No low-end CPU/RAM benchmark is claimed.
 
 ### CAD import and interoperability
 - Default OBJ, STL, glTF, GLB, and 3MF import paths with explicit unit/axis handling and validated resource limits.
