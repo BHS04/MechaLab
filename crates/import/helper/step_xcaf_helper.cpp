@@ -1291,25 +1291,25 @@ int create_prism_from_profile(const std::string& request_path,
         const auto request_size = std::filesystem::file_size(request_path);
         if (request_size < 8U + 4U + 8U + 4U ||
             request_size > MAX_PRISM_REQUEST_BYTES) {
-            std::fprintf(stderr, "CAD prism helper: profile request size is invalid.\\n");
+            std::fprintf(stderr, "CAD prism helper: profile request size is invalid.\n");
             return 64;
         }
 
         std::ifstream request_file(request_path, std::ios::binary);
         if (!request_file) {
-            std::fprintf(stderr, "CAD prism helper: could not open profile request.\\n");
+            std::fprintf(stderr, "CAD prism helper: could not open profile request.\n");
             return 1;
         }
         std::vector<std::uint8_t> bytes(static_cast<std::size_t>(request_size));
         request_file.read(reinterpret_cast<char*>(bytes.data()),
                           static_cast<std::streamsize>(bytes.size()));
         if (!request_file || request_file.gcount() != static_cast<std::streamsize>(bytes.size())) {
-            std::fprintf(stderr, "CAD prism helper: could not read complete profile request.\\n");
+            std::fprintf(stderr, "CAD prism helper: could not read complete profile request.\n");
             return 1;
         }
 
         if (std::memcmp(bytes.data(), "MLPRSM01", 8) != 0) {
-            std::fprintf(stderr, "CAD prism helper: unsupported profile request magic.\\n");
+            std::fprintf(stderr, "CAD prism helper: unsupported profile request magic.\n");
             return 64;
         }
 
@@ -1323,14 +1323,14 @@ int create_prism_from_profile(const std::string& request_path,
             version != PRISM_PROTOCOL_VERSION ||
             !std::isfinite(height_m) || height_m <= 1.0e-7 ||
             height_m > 1.0e6 || hole_count > MAX_PROFILE_HOLES) {
-            std::fprintf(stderr, "CAD prism helper: profile request header is invalid.\\n");
+            std::fprintf(stderr, "CAD prism helper: profile request header is invalid.\n");
             return 64;
         }
 
         std::size_t total_points = 0;
         ProfileLoop2d outer;
         if (!read_profile_loop(bytes, offset, total_points, outer)) {
-            std::fprintf(stderr, "CAD prism helper: outer profile loop is invalid.\\n");
+            std::fprintf(stderr, "CAD prism helper: outer profile loop is invalid.\n");
             return 64;
         }
 
@@ -1339,13 +1339,13 @@ int create_prism_from_profile(const std::string& request_path,
         for (std::uint32_t index = 0; index < hole_count; ++index) {
             ProfileLoop2d hole;
             if (!read_profile_loop(bytes, offset, total_points, hole)) {
-                std::fprintf(stderr, "CAD prism helper: hole profile loop is invalid.\\n");
+                std::fprintf(stderr, "CAD prism helper: hole profile loop is invalid.\n");
                 return 64;
             }
             holes.push_back(std::move(hole));
         }
         if (offset != bytes.size()) {
-            std::fprintf(stderr, "CAD prism helper: profile request contains trailing data.\\n");
+            std::fprintf(stderr, "CAD prism helper: profile request contains trailing data.\n");
             return 64;
         }
 
@@ -1358,24 +1358,24 @@ int create_prism_from_profile(const std::string& request_path,
             face_builder.Add(make_profile_wire(hole, false));
         }
         if (!face_builder.IsDone()) {
-            std::fprintf(stderr, "CAD prism helper: OCCT could not construct the profile face.\\n");
+            std::fprintf(stderr, "CAD prism helper: OCCT could not construct the profile face.\n");
             return 2;
         }
 
         const TopoDS_Face face = face_builder.Face();
         if (!BRepCheck_Analyzer(face).IsValid()) {
-            std::fprintf(stderr, "CAD prism helper: OCCT rejected the profile face as invalid.\\n");
+            std::fprintf(stderr, "CAD prism helper: OCCT rejected the profile face as invalid.\n");
             return 2;
         }
 
         BRepPrimAPI_MakePrism prism(face, gp_Vec(0.0, 0.0, height_m));
         if (!prism.IsDone()) {
-            std::fprintf(stderr, "CAD prism helper: OCCT prism construction did not complete.\\n");
+            std::fprintf(stderr, "CAD prism helper: OCCT prism construction did not complete.\n");
             return 2;
         }
         const TopoDS_Shape solid_shape = prism.Shape();
         if (!BRepCheck_Analyzer(solid_shape).IsValid()) {
-            std::fprintf(stderr, "CAD prism helper: OCCT rejected the prism as invalid.\\n");
+            std::fprintf(stderr, "CAD prism helper: OCCT rejected the prism as invalid.\n");
             return 2;
         }
 
@@ -1390,7 +1390,7 @@ int create_prism_from_profile(const std::string& request_path,
             ++face_count;
         }
         if (solid_count != 1 || face_count < 6) {
-            std::fprintf(stderr, "CAD prism helper: generated shape topology is incomplete.\\n");
+            std::fprintf(stderr, "CAD prism helper: generated shape topology is incomplete.\n");
             return 2;
         }
 
@@ -1398,14 +1398,14 @@ int create_prism_from_profile(const std::string& request_path,
         BRepGProp::VolumeProperties(solid_shape, volume_properties);
         const double volume_m3 = volume_properties.Mass();
         if (!std::isfinite(volume_m3) || volume_m3 <= 0.0) {
-            std::fprintf(stderr, "CAD prism helper: generated solid has invalid volume.\\n");
+            std::fprintf(stderr, "CAD prism helper: generated solid has invalid volume.\n");
             return 2;
         }
 
         Bnd_Box bounds;
         BRepBndLib::Add(solid_shape, bounds);
         if (bounds.IsVoid()) {
-            std::fprintf(stderr, "CAD prism helper: generated solid has no finite bounds.\\n");
+            std::fprintf(stderr, "CAD prism helper: generated solid has no finite bounds.\n");
             return 2;
         }
         double xmin = 0.0, ymin = 0.0, zmin = 0.0;
@@ -1415,49 +1415,49 @@ int create_prism_from_profile(const std::string& request_path,
         if (!std::all_of(extent.begin(), extent.end(), [](double value) {
                 return std::isfinite(value);
             })) {
-            std::fprintf(stderr, "CAD prism helper: generated solid bounds are not finite.\\n");
+            std::fprintf(stderr, "CAD prism helper: generated solid bounds are not finite.\n");
             return 2;
         }
 
         std::ofstream brep_file(brep_path, std::ios::binary | std::ios::trunc);
         if (!brep_file) {
-            std::fprintf(stderr, "CAD prism helper: could not create BREP output file.\\n");
+            std::fprintf(stderr, "CAD prism helper: could not create BREP output file.\n");
             return 1;
         }
         BRepTools::Write(solid_shape, brep_file);
         brep_file.flush();
         if (!brep_file) {
-            std::fprintf(stderr, "CAD prism helper: could not serialize the BREP shape.\\n");
+            std::fprintf(stderr, "CAD prism helper: could not serialize the BREP shape.\n");
             return 1;
         }
         brep_file.close();
         const auto brep_size = std::filesystem::file_size(brep_path);
         if (brep_size == 0 || brep_size > 128U * 1024U * 1024U) {
             std::filesystem::remove(brep_path);
-            std::fprintf(stderr, "CAD prism helper: serialized BREP size is invalid.\\n");
+            std::fprintf(stderr, "CAD prism helper: serialized BREP size is invalid.\n");
             return 1;
         }
 
         std::cout << std::setprecision(17)
-                  << "{\\"protocol_version\\":1,"
-                  << "\\"occt_version\\":\\"" << OCC_VERSION_MAJOR << "."
-                  << OCC_VERSION_MINOR << "." << OCC_VERSION_MAINTENANCE << "\\","
-                  << "\\"shape_valid\\":true,"
-                  << "\\"solid_count\\":" << solid_count << ","
-                  << "\\"face_count\\":" << face_count << ","
-                  << "\\"volume_m3\\":" << volume_m3 << ","
-                  << "\\"bounds_min_m\\":[" << xmin << "," << ymin << "," << zmin << "],"
-                  << "\\"bounds_max_m\\":[" << xmax << "," << ymax << "," << zmax << "]}"
+                  << "{\"protocol_version\":1,"
+                  << "\"occt_version\":\"" << OCC_VERSION_MAJOR << "."
+                  << OCC_VERSION_MINOR << "." << OCC_VERSION_MAINTENANCE << "\","
+                  << "\"shape_valid\":true,"
+                  << "\"solid_count\":" << solid_count << ","
+                  << "\"face_count\":" << face_count << ","
+                  << "\"volume_m3\":" << volume_m3 << ","
+                  << "\"bounds_min_m\":[" << xmin << "," << ymin << "," << zmin << "],"
+                  << "\"bounds_max_m\":[" << xmax << "," << ymax << "," << zmax << "]}"
                   << std::endl;
         return 0;
     } catch (const Standard_Failure& error) {
-        std::fprintf(stderr, "CAD prism helper: Open CASCADE failure: %s\\n", error.GetMessageString());
+        std::fprintf(stderr, "CAD prism helper: Open CASCADE failure: %s\n", error.GetMessageString());
         return 2;
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "CAD prism helper: %s\\n", error.what());
+        std::fprintf(stderr, "CAD prism helper: %s\n", error.what());
         return 2;
     } catch (...) {
-        std::fprintf(stderr, "CAD prism helper: unknown native exception.\\n");
+        std::fprintf(stderr, "CAD prism helper: unknown native exception.\n");
         return 2;
     }
 }
