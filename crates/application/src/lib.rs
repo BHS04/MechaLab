@@ -1378,16 +1378,12 @@ fn apply_command(
             let previous = std::mem::replace(&mut document.sketches[index], sketch.clone());
             let geometry_changed = previous.entities != sketch.entities
                 || previous.reference_frame_id != sketch.reference_frame_id;
-            let previous_features = if geometry_changed {
-                document
-                    .extrude_features
-                    .iter()
-                    .filter(|feature| feature.source_sketch_id == sketch.id)
-                    .cloned()
-                    .collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
+            let previous_features = document
+                .extrude_features
+                .iter()
+                .filter(|feature| feature.source_sketch_id == sketch.id)
+                .cloned()
+                .collect::<Vec<_>>();
             if geometry_changed {
                 for feature in document
                     .extrude_features
@@ -1679,9 +1675,7 @@ fn apply_command(
                     ))
                 })?;
             let previous = document.extrude_features[index].clone();
-            if extrude_definition_changed(&previous, &feature)
-                && feature.state == ExtrudeFeatureState::UpToDate
-            {
+            if extrude_definition_changed(&previous, &feature) {
                 feature.result_geometry_asset_id = previous.result_geometry_asset_id;
                 feature.input_fingerprint_sha256 = previous.input_fingerprint_sha256.clone();
                 feature.evaluator_version = previous.evaluator_version.clone();
