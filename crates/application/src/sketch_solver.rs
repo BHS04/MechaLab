@@ -773,8 +773,7 @@ fn numerical_component_jacobian(
 ) -> Result<Vec<Vec<f64>>, SketchSolveError> {
     let mut jacobian = vec![vec![0.0; layout.parameter_indices.len()]; base.len()];
     for (local_column, &parameter_index) in layout.parameter_indices.iter().enumerate() {
-        let step = settings.finite_difference_step
-            * parameters[parameter_index].abs().max(1.0e-4);
+        let step = settings.finite_difference_step * parameters[parameter_index].abs().max(1.0e-4);
         let mut plus = parameters.to_vec();
         let mut minus = parameters.to_vec();
         plus[parameter_index] += step;
@@ -787,8 +786,7 @@ fn numerical_component_jacobian(
         let plus_values = scale_residuals(&plus_raw, settings);
         let minus_values = scale_residuals(&minus_raw, settings);
         for row in 0..base.len() {
-            jacobian[row][local_column] =
-                (plus_values[row] - minus_values[row]) / (2.0 * step);
+            jacobian[row][local_column] = (plus_values[row] - minus_values[row]) / (2.0 * step);
         }
     }
     Ok(jacobian)
@@ -1104,9 +1102,8 @@ fn build_component_linear_systems(
             let jacobian = numerical_component_jacobian(
                 source, parameters, blocks, layout, &scaled, settings,
             )?;
-            let (normal, gradient) = component_normal_equations(
-                &jacobian, &scaled, layout.parameter_indices.len(),
-            )?;
+            let (normal, gradient) =
+                component_normal_equations(&jacobian, &scaled, layout.parameter_indices.len())?;
             Ok(ComponentLinearSystem {
                 parameter_indices: layout.parameter_indices.clone(),
                 normal,
@@ -1124,8 +1121,7 @@ fn component_normal_equations(
     residuals: &[f64],
     parameter_count: usize,
 ) -> Result<(Vec<Vec<f64>>, Vec<f64>), SketchSolveError> {
-    if jacobian.len() != residuals.len()
-        || jacobian.iter().any(|row| row.len() != parameter_count)
+    if jacobian.len() != residuals.len() || jacobian.iter().any(|row| row.len() != parameter_count)
     {
         return Err(SketchSolveError::UnstableEquationCount);
     }
@@ -1139,7 +1135,12 @@ fn component_normal_equations(
             }
         }
     }
-    if normal.iter().flatten().chain(&gradient).any(|value| !value.is_finite()) {
+    if normal
+        .iter()
+        .flatten()
+        .chain(&gradient)
+        .any(|value| !value.is_finite())
+    {
         return Err(SketchSolveError::NonFiniteParameters);
     }
     Ok((normal, gradient))
@@ -1163,9 +1164,13 @@ fn normal_equations(jacobian: &[Vec<f64>], residuals: &[f64]) -> (Vec<Vec<f64>>,
 /// Solve one component's damped normal system using the same diagonal
 /// regularization policy as the dense reference implementation.
 fn solve_component_step(system: &ComponentLinearSystem, damping: f64) -> Option<Vec<f64>> {
-    if !damping.is_finite() || damping <= 0.0
+    if !damping.is_finite()
+        || damping <= 0.0
         || system.normal.len() != system.gradient.len()
-        || system.normal.iter().any(|row| row.len() != system.gradient.len())
+        || system
+            .normal
+            .iter()
+            .any(|row| row.len() != system.gradient.len())
     {
         return None;
     }
@@ -1254,10 +1259,7 @@ fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Option<V
 /// Compute each independent component's rank using one threshold derived
 /// from the maximum absolute entry across all component Jacobians. This is
 /// numerically equivalent to the dense solver's global threshold policy.
-fn component_jacobian_ranks(
-    jacobians: &[Vec<Vec<f64>>],
-    tolerance: f64,
-) -> Vec<usize> {
+fn component_jacobian_ranks(jacobians: &[Vec<Vec<f64>>], tolerance: f64) -> Vec<usize> {
     let maximum = jacobians
         .iter()
         .flat_map(|jacobian| jacobian.iter().flatten())
@@ -1814,21 +1816,24 @@ mod tests {
 
         let settings = SketchSolveSettings::default();
         let (parameters, blocks) = encode_parameters(&sketch);
-        let layouts = build_component_parameter_layout(&sketch, &blocks)
-            .expect("component layouts");
+        let layouts =
+            build_component_parameter_layout(&sketch, &blocks).expect("component layouts");
         assert_eq!(layouts.len(), 3);
 
-        let dense_raw = evaluate_system(&sketch, &parameters, &blocks, settings)
-            .expect("dense residuals");
+        let dense_raw =
+            evaluate_system(&sketch, &parameters, &blocks, settings).expect("dense residuals");
         for layout in &layouts {
             let local_raw = evaluate_component_system(&sketch, &parameters, &blocks, layout)
                 .expect("local residuals");
             let mut expected = Vec::new();
             for &index in &layout.constraint_indices {
                 let constraint_id = sketch.constraints[index].id;
-                expected.extend(dense_raw.iter()
-                    .filter(|residual| residual.constraint_id == constraint_id)
-                    .copied());
+                expected.extend(
+                    dense_raw
+                        .iter()
+                        .filter(|residual| residual.constraint_id == constraint_id)
+                        .copied(),
+                );
             }
             assert_eq!(local_raw.len(), expected.len());
             for (actual, expected) in local_raw.iter().zip(expected) {
@@ -1839,8 +1844,14 @@ mod tests {
             }
             let base = scale_residuals(&local_raw, settings);
             let jacobian = numerical_component_jacobian(
-                &sketch, &parameters, &blocks, layout, &base, settings,
-            ).expect("component Jacobian");
+                &sketch,
+                &parameters,
+                &blocks,
+                layout,
+                &base,
+                settings,
+            )
+            .expect("component Jacobian");
             assert_eq!(jacobian.len(), base.len());
             assert!(jacobian.iter().all(|row| row.len() == layout.parameter_indices.len()));
         }
@@ -1854,7 +1865,8 @@ mod tests {
         let first = line([0.0, 0.0], [1.0, 0.2]);
         let second = line([2.0, 0.0], [3.0, 0.4]);
         let free = SketchEntity::new(SketchGeometry::Circle {
-            center_m: [5.0, 1.0], radius_m: 0.5,
+            center_m: [5.0, 1.0],
+            radius_m: 0.5,
         });
         let first_id = first.id;
         let second_id = second.id;
@@ -1868,26 +1880,27 @@ mod tests {
 
         let settings = SketchSolveSettings::default();
         let (parameters, blocks) = encode_parameters(&sketch);
-        let layouts = build_component_parameter_layout(&sketch, &blocks)
-            .expect("component layouts");
-        let raw = evaluate_system(&sketch, &parameters, &blocks, settings)
-            .expect("dense residuals");
+        let layouts =
+            build_component_parameter_layout(&sketch, &blocks).expect("component layouts");
+        let raw =
+            evaluate_system(&sketch, &parameters, &blocks, settings).expect("dense residuals");
         let scaled = scale_residuals(&raw, settings);
         let jacobian = numerical_jacobian(&sketch, &parameters, &blocks, &scaled, settings)
             .expect("dense Jacobian");
         let (normal, gradient) = normal_equations(&jacobian, &scaled);
-        let systems = build_component_linear_systems(
-            &sketch, &parameters, &blocks, &layouts, settings,
-        ).expect("local systems");
+        let systems =
+            build_component_linear_systems(&sketch, &parameters, &blocks, &layouts, settings)
+                .expect("local systems");
         let damping = settings.initial_damping;
         let mut dense_damped = normal.clone();
         for index in 0..dense_damped.len() {
             dense_damped[index][index] += damping * dense_damped[index][index].abs().max(1.0e-12);
         }
         let dense_rhs = gradient.iter().map(|value| -*value).collect();
-        let dense_step = solve_linear_system(dense_damped, dense_rhs)
-            .expect("dense damped reference step");
-        let local_steps = systems.iter()
+        let dense_step =
+            solve_linear_system(dense_damped, dense_rhs).expect("dense damped reference step");
+        let local_steps = systems
+            .iter()
             .map(|system| solve_component_step(system, damping).expect("local damped step"))
             .collect::<Vec<_>>();
         for (system, step) in systems.iter().zip(&local_steps) {
@@ -1917,7 +1930,10 @@ mod tests {
         let tolerance = 1.0e-9;
         let ranks = component_jacobian_ranks(&components, tolerance);
         assert_eq!(ranks, vec![2, 1]);
-        assert_eq!(ranks.iter().sum::<usize>(), numerical_rank(&dense, tolerance));
+        assert_eq!(
+            ranks.iter().sum::<usize>(),
+            numerical_rank(&dense, tolerance)
+        );
     }
 
     #[test]
@@ -1942,31 +1958,43 @@ mod tests {
         let (parameters, blocks) = encode_parameters(&sketch);
         let layouts = build_component_parameter_layout(&sketch, &blocks)
             .expect("component layouts");
-        let dense_raw = evaluate_system(&sketch, &parameters, &blocks, settings)
-            .expect("dense residuals");
+        let dense_raw =
+            evaluate_system(&sketch, &parameters, &blocks, settings).expect("dense residuals");
         let dense_scaled = scale_residuals(&dense_raw, settings);
-        let dense_jacobian = numerical_jacobian(
-            &sketch, &parameters, &blocks, &dense_scaled, settings,
-        ).expect("dense reference Jacobian");
+        let dense_jacobian =
+            numerical_jacobian(&sketch, &parameters, &blocks, &dense_scaled, settings)
+                .expect("dense reference Jacobian");
         let (dense_normal, dense_gradient) = normal_equations(&dense_jacobian, &dense_scaled);
 
-        let systems = build_component_linear_systems(
-            &sketch, &parameters, &blocks, &layouts, settings,
-        ).expect("component linear systems");
+        let systems =
+            build_component_linear_systems(&sketch, &parameters, &blocks, &layouts, settings)
+                .expect("component linear systems");
         assert_eq!(systems.len(), layouts.len());
         for system in &systems {
             let indices = &system.parameter_indices;
             for (local_row, &global_row) in indices.iter().enumerate() {
                 assert!((system.gradient[local_row] - dense_gradient[global_row]).abs() < 1.0e-8);
                 for (local_column, &global_column) in indices.iter().enumerate() {
-                    assert!((system.normal[local_row][local_column]
-                        - dense_normal[global_row][global_column]).abs() < 1.0e-8);
+                    assert!(
+                        (system.normal[local_row][local_column]
+                            - dense_normal[global_row][global_column])
+                            .abs()
+                            < 1.0e-8
+                    );
                 }
             }
         }
-        let free_system = systems.iter().find(|system| system.parameter_indices.len() == 3)
+        let free_system = systems
+            .iter()
+            .find(|system| system.parameter_indices.len() == 3)
             .expect("free circle system");
-        assert!(free_system.normal.iter().flatten().all(|value| *value == 0.0));
+        assert!(
+            free_system
+                .normal
+                .iter()
+                .flatten()
+                .all(|value| *value == 0.0)
+        );
         assert!(free_system.gradient.iter().all(|value| *value == 0.0));
     }
 
