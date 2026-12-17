@@ -3594,7 +3594,7 @@ mod tests {
             ExtrudeFeature, ExtrudeFeatureState, Sketch, SketchEntity, SketchGeometry,
         };
 
-        let (mut asset, _) = asset_fixture();
+        let (mut asset, mut objects) = asset_fixture();
         let mut sketch = Sketch::new("Feature profile", None);
         let points = [[0.0, 0.0], [0.03, 0.0], [0.03, 0.02], [0.0, 0.02]];
         for index in 0..4 {
@@ -3634,6 +3634,7 @@ mod tests {
         );
 
         let brep = AssetObject::from_bytes(b"native-brep-fixture".to_vec());
+        objects.push(brep.clone());
         asset.brep_sha256 = Some(brep.sha256);
         asset.brep_byte_length = Some(brep.bytes.len() as u64);
         asset.brep_format = Some("occt-brep-v1".to_owned());
@@ -3643,8 +3644,15 @@ mod tests {
 
         let encoded = serde_json::to_string(&project).expect("serialize feature document");
         let decoded = deserialize_project(&encoded).expect("reload feature document");
-        assert_eq!(decoded.extrude_features, vec![feature]);
+        assert_eq!(decoded.extrude_features, vec![feature.clone()]);
         assert_eq!(decoded.sketches.len(), 1);
+
+        let path = temp_path();
+        save_project_with_assets(&path, &project, &objects)
+            .expect("persist feature document and its native result");
+        let reopened = load_project(&path).expect("reopen feature document");
+        assert_eq!(reopened.extrude_features, vec![feature]);
+        cleanup_project(&path);
     }
 
 
