@@ -2560,9 +2560,7 @@ mod tests {
 
         assert!(!outcome.singular);
         assert!(outcome.accepted);
-        let candidate = outcome
-            .candidate_parameters
-            .expect("candidate parameters");
+        let candidate = outcome.candidate_parameters.expect("candidate parameters");
         let point_block = blocks
             .iter()
             .find(|block| block.entity_id == free_point_id)
