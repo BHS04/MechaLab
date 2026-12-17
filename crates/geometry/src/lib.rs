@@ -52,12 +52,8 @@ pub enum KernelCapability {
     BooleanUnion,
     BooleanIntersection,
     BooleanDifference,
-    Fillet,
-    Chamfer,
     ShapeValidation,
     Tessellation,
-    StepImport,
-    StepExport,
 }
 
 /// Versioned information about one loaded kernel implementation.
@@ -245,6 +241,11 @@ pub struct ProfileLoop2d {
 
 impl ProfileLoop2d {
     pub fn validate(&self, tolerance_m: f64) -> Result<(), KernelError> {
+        if !tolerance_m.is_finite() || tolerance_m <= 0.0 {
+            return Err(KernelError::InvalidRequest(
+                "profile tolerance must be finite and positive".to_owned(),
+            ));
+        }
         if self.segments.is_empty() || self.segments.len() > 1_000_000 {
             return Err(KernelError::InvalidRequest(
                 "profile loop must contain between 1 and 1000000 segments".to_owned(),
@@ -577,6 +578,14 @@ mod tests {
         let mut request = valid_extrude_request();
         request.direction_unit = [0.0, 0.0, 2.0];
         assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn profile_loop_rejects_invalid_tolerances() {
+        let profile = triangle_loop();
+        assert!(profile.validate(0.0).is_err());
+        assert!(profile.validate(f64::NAN).is_err());
+        assert!(profile.validate(f64::INFINITY).is_err());
     }
 
     #[test]
