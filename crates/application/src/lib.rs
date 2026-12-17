@@ -1721,32 +1721,47 @@ mod tests {
 
         let mut edited = feature.clone();
         edited.distance_m = 0.02;
-        session.execute(
-            DocumentCommand::UpdateExtrudeFeature {
-                feature: Box::new(edited),
-            },
-            session.revision(),
-        ).expect("edit extrusion distance");
+        session
+            .execute(
+                DocumentCommand::UpdateExtrudeFeature {
+                    feature: Box::new(edited),
+                },
+                session.revision(),
+            )
+            .expect("edit extrusion distance");
         assert_eq!(session.document().extrude_features[0].distance_m, 0.02);
 
-        session.undo(session.revision()).expect("undo feature edit");
+        session
+            .undo(session.revision())
+            .expect("undo feature edit");
         assert_eq!(session.document().extrude_features[0].distance_m, 0.012);
-        session.redo(session.revision()).expect("redo feature edit");
+        session
+            .redo(session.revision())
+            .expect("redo feature edit");
         assert_eq!(session.document().extrude_features[0].distance_m, 0.02);
 
         let before_remove = session.document().clone();
-        assert!(session.execute(
-            DocumentCommand::RemoveSketch { sketch_id },
-            session.revision(),
-        ).is_err(), "source sketch removal must be rejected while a feature references it");
+        assert!(
+            session
+                .execute(
+                    DocumentCommand::RemoveSketch { sketch_id },
+                    session.revision(),
+                )
+                .is_err(),
+            "source sketch removal must be rejected while a feature references it"
+        );
         assert_eq!(session.document(), &before_remove);
 
-        session.execute(
-            DocumentCommand::RemoveExtrudeFeature { feature_id },
-            session.revision(),
-        ).expect("remove feature");
+        session
+            .execute(
+                DocumentCommand::RemoveExtrudeFeature { feature_id },
+                session.revision(),
+            )
+            .expect("remove feature");
         assert!(session.document().extrude_features.is_empty());
-        session.undo(session.revision()).expect("undo feature removal");
+        session
+            .undo(session.revision())
+            .expect("undo feature removal");
         assert_eq!(session.document().extrude_features[0].id, feature_id);
     }
 
