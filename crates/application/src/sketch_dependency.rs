@@ -231,8 +231,7 @@ mod tests {
                 },
             }));
 
-        let components =
-            partition_sketch_constraints(&sketch).expect("valid dependency graph");
+        let components = partition_sketch_constraints(&sketch).expect("valid dependency graph");
         assert_eq!(components.len(), 2);
         assert_eq!(components[0].entity_ids, ids[..2]);
         assert_eq!(components[0].constraint_ids.len(), 2);
