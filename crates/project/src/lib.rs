@@ -3762,7 +3762,7 @@ mod tests {
 
         let contents = serde_json::to_string(&value).expect("encode schema-v6 manifest");
         let migrated = deserialize_project(&contents).expect("migrate schema v6");
-        assert_eq!(migrated.schema_version, 12);
+        assert_eq!(migrated.schema_version, 13);
         assert_eq!(migrated.project_id, project.project_id);
         assert_eq!(migrated.components[0].id, component_id);
         assert_eq!(migrated.components[0].geometry_asset_id, Some(asset_id));
@@ -3909,7 +3909,7 @@ mod tests {
             asset.as_object_mut().unwrap().remove("brep_kernel_id");
         }
         let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v11");
-        assert_eq!(migrated.schema_version, 12);
+        assert_eq!(migrated.schema_version, 13);
         assert_eq!(
             migrated.geometry_assets[0].brep_kernel_id.as_deref(),
             Some("occt")
@@ -3933,7 +3933,7 @@ mod tests {
             asset.as_object_mut().unwrap().remove("brep_kernel_id");
         }
         let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v10");
-        assert_eq!(migrated.schema_version, 12);
+        assert_eq!(migrated.schema_version, 13);
         assert!(migrated.extrude_features.is_empty());
     }
 
@@ -3966,7 +3966,7 @@ mod tests {
             asset.remove(field);
         }
         let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v9");
-        assert_eq!(migrated.schema_version, 12);
+        assert_eq!(migrated.schema_version, 13);
         assert!(migrated.geometry_assets[0].brep_sha256.is_none());
         assert!(migrated.geometry_assets[0].brep_byte_length.is_none());
     }
@@ -4759,7 +4759,7 @@ mod tests {
         let contents = serde_json::to_string(&value).expect("encode schema-v8 manifest");
 
         let migrated = deserialize_project(&contents).expect("migrate schema v8");
-        assert_eq!(migrated.schema_version, 12);
+        assert_eq!(migrated.schema_version, 13);
         assert_eq!(migrated.project_id, project_id);
         assert!(migrated.sketches.is_empty());
     }
