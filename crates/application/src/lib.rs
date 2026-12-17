@@ -1887,7 +1887,6 @@ mod tests {
             .expect("fresh project should be valid")
     }
 
-
     #[test]
     fn editing_up_to_date_extrude_parameters_preserves_last_valid_result_as_stale() {
         let mut previous = ExtrudeFeature::new(
@@ -1922,7 +1921,6 @@ mod tests {
         );
         assert_eq!(edited.evaluator_version, previous.evaluator_version);
     }
-
 
     #[test]
     fn editing_source_sketch_invalidates_dependent_feature_and_undo_restores_state() {
@@ -2020,7 +2018,6 @@ mod tests {
         );
         assert_eq!(session.document().sketches[0].id, sketch_id);
     }
-
 
     #[test]
     fn removing_a_selected_profile_entity_marks_feature_failed_until_profile_is_restored() {
