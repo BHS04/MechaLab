@@ -337,4 +337,46 @@ mod tests {
         assert_eq!(request.outer_boundary.segments.len(), 4);
         assert!(request.hole_boundaries.is_empty());
     }
+
+    #[test]
+    fn preserves_circular_holes_as_analytic_cutter_boundaries() {
+        let mut sketch = Sketch::new("Pocket with bore", None);
+        let corners = [[0.0, 0.0], [0.04, 0.0], [0.04, 0.03], [0.0, 0.03]];
+        for (start_m, end_m) in corners
+            .iter()
+            .copied()
+            .zip(corners.iter().copied().cycle().skip(1))
+            .take(corners.len())
+        {
+            sketch.entities.push(SketchEntity::new(
+                SketchGeometry::LineSegment { start_m, end_m },
+            ));
+        }
+        sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
+            center_m: [0.02, 0.015],
+            radius_m: 0.004,
+        }));
+
+        let analysis = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default())
+            .expect("analyze outer loop and circular hole");
+        let request = pocket_cutter_request(
+            &sketch,
+            &analysis,
+            0.008,
+            SketchProfileTolerance::default(),
+        )
+        .expect("build cutter with hole");
+
+        assert_eq!(request.hole_boundaries.len(), 1);
+        assert_eq!(request.hole_boundaries[0].segments.len(), 1);
+        assert!(matches!(
+            request.hole_boundaries[0].segments[0],
+            ProfileSegment2d::CircularArc {
+                sweep_angle_rad,
+                ..
+            } if sweep_angle_rad < 0.0
+        ));
+        request.validate().expect("valid analytic hole profile");
+    }
+
 }
