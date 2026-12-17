@@ -73,6 +73,12 @@ jobs:
       - name: Check desktop with native STEP XCAF helper
         run: cargo check -p mechalab-desktop --features step-xcaf-native-helper
 
+      - name: Lint OCCT sketch-to-solid adapter
+        run: cargo clippy -p mecha-application --all-targets --features occt-solid-poc -- -D warnings
+
+      - name: Test OCCT sketch-to-solid adapter
+        run: cargo test -p mecha-application --features occt-solid-poc sketch_to_occt_prism
+
       - name: Check desktop with OCCT solid proof of concept
         run: cargo check -p mechalab-desktop --features occt-solid-poc
 
@@ -97,4 +103,5 @@ jobs:
               rustup toolchain install stable --profile minimal
               rustup default stable
               cargo test -p mecha-import --features occt-solid-poc bundled_native_helper_
+              cargo test -p mecha-application --features occt-solid-poc sketch_to_occt_prism
             '

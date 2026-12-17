@@ -55,7 +55,6 @@ pub enum SketchPrismError {
 }
 
 fn polygon_from_loop(
-    sketch: &Sketch,
     profile_loop: &SketchProfileLoop,
     entities_by_id: &HashMap<Uuid, &SketchEntity>,
 ) -> Result<Vec<[f64; 2]>, SketchPrismError> {
@@ -107,7 +106,6 @@ fn polygon_from_loop(
     if points.len() < 3 {
         return Err(SketchPrismError::TooFewVertices);
     }
-    let _ = sketch;
     Ok(points)
 }
 
@@ -158,17 +156,16 @@ fn build_prism_request(
         .map(|entity| (entity.id, entity))
         .collect();
 
-    let outer_boundary_m = polygon_from_loop(sketch, outer_loop, &entities_by_id)?;
+    let outer_boundary_m = polygon_from_loop(outer_loop, &entities_by_id)?;
     let mut hole_boundaries_m = Vec::new();
-    for (loop_index, profile_loop) in analysis.loops.iter().enumerate() {
+    for profile_loop in &analysis.loops {
         if profile_loop.role != ProfileLoopRole::Hole {
             continue;
         }
         if profile_loop.parent_loop_index != Some(outer_index) {
             return Err(SketchPrismError::NestedIslandUnsupported);
         }
-        hole_boundaries_m.push(polygon_from_loop(sketch, profile_loop, &entities_by_id)?);
-        let _ = loop_index;
+        hole_boundaries_m.push(polygon_from_loop(profile_loop, &entities_by_id)?);
     }
 
     Ok(OcctPrismRequest {

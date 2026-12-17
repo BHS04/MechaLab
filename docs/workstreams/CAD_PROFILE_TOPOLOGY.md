@@ -3,7 +3,7 @@
 **Branch:** work/cad-profile-topology  
 **Priority:** P1 — mechanical CAD phase  
 **Base:** work/desktop-foundation sketch/document contracts  
-**Status:** Analytic wire preflight, intersection diagnostics, and even/odd loop classification are implemented. Kernel-backed face/solid operations are not yet implemented.
+**Status:** Analytic wire preflight, intersection diagnostics, and even/odd loop classification are implemented. An opt-in OCCT polygonal prism proof of concept now constructs and validates a native BREP from one line-only outer region with holes; persistent parametric solid features are not yet implemented.
 
 ## Mission
 
@@ -23,10 +23,12 @@ This workstream must preserve the desktop-foundation document, sketch, units, an
 - Non-intersecting loops are classified by analytic winding-number containment using the even/odd rule: outer boundary, hole, nested island.
 - Loop metadata records parent index and nesting depth.
 - Sketch Workbench exposes the result, loop roles, area, parent, and structured topology diagnostics.
+- Opt-in `occt-solid-poc` native helper operation builds a planar OCCT face and prism, validates the result with `BRepCheck_Analyzer`, verifies one solid and positive volume, and returns bounded BREP bytes plus kernel metrics.
+- Application sketch adapter re-runs topology analysis and converts one line-only outer region plus direct holes. It rejects arcs/circles, multiple outer regions, islands, and any gap that would require healing.
 
 ## Regression coverage
 
-Tests cover clockwise/counter-clockwise rectangles, circles, semicircle plus chord, full-turn arcs, disjoint wires, open chains, branches, endpoint tolerance, construction geometry, invalid inputs, self-intersecting star contours, nested rectangles, three nested circles, overlapping rectangles, tangent circles, coincident circles, disjoint outer loops, line/arc and arc/arc crossings, containment-budget enforcement, and adversarial intersection/parent-candidate budget exhaustion.
+The profile and native-kernel tests cover rectangle and hole prisms, volume/bounds checks, unsupported analytic geometry, and multi-region rejection, in addition to the topology cases below. Tests cover clockwise/counter-clockwise rectangles, circles, semicircle plus chord, full-turn arcs, disjoint wires, open chains, branches, endpoint tolerance, construction geometry, invalid inputs, self-intersecting star contours, nested rectangles, three nested circles, overlapping rectangles, tangent circles, coincident circles, disjoint outer loops, line/arc and arc/arc crossings, containment-budget enforcement, and adversarial intersection/parent-candidate budget exhaustion.
 
 ## Explicit non-goals
 
@@ -38,9 +40,10 @@ A topology-valid profile is not a kernel-valid face or solid. Do not expose soli
 
 1. Broaden property-based and adversarial tests for near-tangent, near-coincident, and high-curvature cases.
 2. Compare these analytic results against a B-rep kernel on representative profiles.
-3. Add viewport selection/highlighting for specific loops and intersections.
-4. Create editable faces/solids, then introduce versioned feature records, dependency/recompute state, persistence migration, and undoable Extrude/Revolve commands.
-5. Measure memory and recompute costs on the low-memory reference machine.
+3. Compare OCCT BREP results with more adversarial polygon and tolerance fixtures, and add native BREP re-open verification.
+4. Add geometry-asset storage and then introduce versioned Extrude feature records, dependency/recompute state, persistence migration, and undoable commands.
+5. Add analytic arc/circle wire construction and later Revolve/Boolean features.
+6. Measure memory and recompute costs on the low-memory reference machine.
 
 ## Test policy
 

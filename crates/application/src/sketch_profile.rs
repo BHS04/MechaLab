@@ -1,8 +1,9 @@
 //! Kernel-independent topology preflight for planar sketch profiles.
 //!
-//! This module identifies structurally closed analytic wires. It deliberately
-//! does not create solids, infer holes, or claim that a closed wire is a valid
-//! extrusion profile: self-intersection and nested-loop analysis are later gates.
+//! This module identifies structurally closed analytic wires, detects
+//! self-intersections, and classifies nested loops. It does not create B-rep
+//! faces or solids; an OCCT-backed application service consumes its validated
+//! region results in the optional solid-kernel proof of concept.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 

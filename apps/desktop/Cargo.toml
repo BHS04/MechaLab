@@ -24,7 +24,7 @@ uuid.workspace = true
 default = []
 step-import = ["mecha-import/step-import"]
 step-xcaf-native-helper = ["mecha-import/step-xcaf-native-helper"]
-occt-solid-poc = ["mecha-import/occt-solid-poc"]
+occt-solid-poc = ["mecha-import/occt-solid-poc", "mecha-application/occt-solid-poc"]
 
 [dev-dependencies]
 naga = { version = "30.0.2", features = ["wgsl-in"] }
