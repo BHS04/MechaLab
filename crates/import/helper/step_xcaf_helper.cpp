@@ -1,4 +1,12 @@
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepTools.hxx>
+#include <GProp_GProps.hxx>
+#include <gp_Pln.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -1180,9 +1188,286 @@ int write_test_iges_fixture(const std::string& path) {
     return 0;
 }
 
+
+constexpr std::size_t MAX_PRISM_REQUEST_BYTES = 2U * 1024U * 1024U;
+constexpr std::uint32_t PRISM_PROTOCOL_VERSION = 1;
+constexpr std::size_t MAX_PROFILE_POINTS = 16'384;
+constexpr std::size_t MAX_PROFILE_HOLES = 1'024;
+
+struct ProfileLoop2d {
+    std::vector<std::array<double, 2>> points;
+    double signed_area = 0.0;
+};
+
+bool read_u32_le(const std::vector<std::uint8_t>& bytes,
+                 std::size_t& offset,
+                 std::uint32_t& value) {
+    if (offset > bytes.size() || bytes.size() - offset < 4) {
+        return false;
+    }
+    value = 0;
+    for (unsigned int shift = 0; shift < 32; shift += 8) {
+        value |= static_cast<std::uint32_t>(bytes[offset++]) << shift;
+    }
+    return true;
+}
+
+bool read_f64_le(const std::vector<std::uint8_t>& bytes,
+                 std::size_t& offset,
+                 double& value) {
+    if (offset > bytes.size() || bytes.size() - offset < 8) {
+        return false;
+    }
+    std::uint64_t bits = 0;
+    for (unsigned int shift = 0; shift < 64; shift += 8) {
+        bits |= static_cast<std::uint64_t>(bytes[offset++]) << shift;
+    }
+    std::memcpy(&value, &bits, sizeof(value));
+    return true;
+}
+
+bool read_profile_loop(const std::vector<std::uint8_t>& bytes,
+                       std::size_t& offset,
+                       std::size_t& total_points,
+                       ProfileLoop2d& loop) {
+    std::uint32_t point_count = 0;
+    if (!read_u32_le(bytes, offset, point_count) || point_count < 3 ||
+        point_count > MAX_PROFILE_POINTS ||
+        point_count > MAX_PROFILE_POINTS - total_points) {
+        return false;
+    }
+
+    loop.points.reserve(point_count);
+    for (std::uint32_t index = 0; index < point_count; ++index) {
+        std::array<double, 2> point{};
+        if (!read_f64_le(bytes, offset, point[0]) ||
+            !read_f64_le(bytes, offset, point[1]) ||
+            !std::isfinite(point[0]) || !std::isfinite(point[1]) ||
+            std::abs(point[0]) > 1.0e6 || std::abs(point[1]) > 1.0e6) {
+            return false;
+        }
+        loop.points.push_back(point);
+    }
+
+    total_points += point_count;
+    double twice_area = 0.0;
+    for (std::size_t index = 0; index < loop.points.size(); ++index) {
+        const auto& first = loop.points[index];
+        const auto& second = loop.points[(index + 1) % loop.points.size()];
+        const double dx = second[0] - first[0];
+        const double dy = second[1] - first[1];
+        if (!std::isfinite(dx) || !std::isfinite(dy) ||
+            std::hypot(dx, dy) <= 1.0e-9) {
+            return false;
+        }
+        twice_area += first[0] * second[1] - second[0] * first[1];
+    }
+    loop.signed_area = 0.5 * twice_area;
+    return std::isfinite(loop.signed_area) && std::abs(loop.signed_area) > 1.0e-16;
+}
+
+TopoDS_Wire make_profile_wire(const ProfileLoop2d& loop, bool outer_boundary) {
+    BRepBuilderAPI_MakePolygon polygon;
+    for (const auto& point : loop.points) {
+        polygon.Add(gp_Pnt(point[0], point[1], 0.0));
+    }
+    polygon.Close();
+    if (!polygon.IsDone()) {
+        throw std::runtime_error("OCCT could not construct a closed profile wire");
+    }
+
+    TopoDS_Wire wire = polygon.Wire();
+    const bool should_be_counter_clockwise = outer_boundary;
+    const bool is_counter_clockwise = loop.signed_area > 0.0;
+    if (should_be_counter_clockwise != is_counter_clockwise) {
+        wire = TopoDS::Wire(wire.Reversed());
+    }
+    return wire;
+}
+
+int create_prism_from_profile(const std::string& request_path,
+                              const std::string& brep_path) {
+    try {
+        const auto request_size = std::filesystem::file_size(request_path);
+        if (request_size < 8U + 4U + 8U + 4U ||
+            request_size > MAX_PRISM_REQUEST_BYTES) {
+            std::fprintf(stderr, "CAD prism helper: profile request size is invalid.\\n");
+            return 64;
+        }
+
+        std::ifstream request_file(request_path, std::ios::binary);
+        if (!request_file) {
+            std::fprintf(stderr, "CAD prism helper: could not open profile request.\\n");
+            return 1;
+        }
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(request_size));
+        request_file.read(reinterpret_cast<char*>(bytes.data()),
+                          static_cast<std::streamsize>(bytes.size()));
+        if (!request_file || request_file.gcount() != static_cast<std::streamsize>(bytes.size())) {
+            std::fprintf(stderr, "CAD prism helper: could not read complete profile request.\\n");
+            return 1;
+        }
+
+        if (std::memcmp(bytes.data(), "MLPRSM01", 8) != 0) {
+            std::fprintf(stderr, "CAD prism helper: unsupported profile request magic.\\n");
+            return 64;
+        }
+
+        std::size_t offset = 8;
+        std::uint32_t version = 0;
+        std::uint32_t hole_count = 0;
+        double height_m = 0.0;
+        if (!read_u32_le(bytes, offset, version) ||
+            !read_f64_le(bytes, offset, height_m) ||
+            !read_u32_le(bytes, offset, hole_count) ||
+            version != PRISM_PROTOCOL_VERSION ||
+            !std::isfinite(height_m) || height_m <= 1.0e-7 ||
+            height_m > 1.0e6 || hole_count > MAX_PROFILE_HOLES) {
+            std::fprintf(stderr, "CAD prism helper: profile request header is invalid.\\n");
+            return 64;
+        }
+
+        std::size_t total_points = 0;
+        ProfileLoop2d outer;
+        if (!read_profile_loop(bytes, offset, total_points, outer)) {
+            std::fprintf(stderr, "CAD prism helper: outer profile loop is invalid.\\n");
+            return 64;
+        }
+
+        std::vector<ProfileLoop2d> holes;
+        holes.reserve(hole_count);
+        for (std::uint32_t index = 0; index < hole_count; ++index) {
+            ProfileLoop2d hole;
+            if (!read_profile_loop(bytes, offset, total_points, hole)) {
+                std::fprintf(stderr, "CAD prism helper: hole profile loop is invalid.\\n");
+                return 64;
+            }
+            holes.push_back(std::move(hole));
+        }
+        if (offset != bytes.size()) {
+            std::fprintf(stderr, "CAD prism helper: profile request contains trailing data.\\n");
+            return 64;
+        }
+
+        const TopoDS_Wire outer_wire = make_profile_wire(outer, true);
+        BRepBuilderAPI_MakeFace face_builder(
+            gp_Pln(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)),
+            outer_wire,
+            Standard_True);
+        for (const auto& hole : holes) {
+            face_builder.Add(make_profile_wire(hole, false));
+        }
+        if (!face_builder.IsDone()) {
+            std::fprintf(stderr, "CAD prism helper: OCCT could not construct the profile face.\\n");
+            return 2;
+        }
+
+        const TopoDS_Face face = face_builder.Face();
+        if (!BRepCheck_Analyzer(face).IsValid()) {
+            std::fprintf(stderr, "CAD prism helper: OCCT rejected the profile face as invalid.\\n");
+            return 2;
+        }
+
+        BRepPrimAPI_MakePrism prism(face, gp_Vec(0.0, 0.0, height_m));
+        if (!prism.IsDone()) {
+            std::fprintf(stderr, "CAD prism helper: OCCT prism construction did not complete.\\n");
+            return 2;
+        }
+        const TopoDS_Shape solid_shape = prism.Shape();
+        if (!BRepCheck_Analyzer(solid_shape).IsValid()) {
+            std::fprintf(stderr, "CAD prism helper: OCCT rejected the prism as invalid.\\n");
+            return 2;
+        }
+
+        std::size_t solid_count = 0;
+        std::size_t face_count = 0;
+        for (TopExp_Explorer explorer(solid_shape, TopAbs_SOLID);
+             explorer.More(); explorer.Next()) {
+            ++solid_count;
+        }
+        for (TopExp_Explorer explorer(solid_shape, TopAbs_FACE);
+             explorer.More(); explorer.Next()) {
+            ++face_count;
+        }
+        if (solid_count != 1 || face_count < 6) {
+            std::fprintf(stderr, "CAD prism helper: generated shape topology is incomplete.\\n");
+            return 2;
+        }
+
+        GProp_GProps volume_properties;
+        BRepGProp::VolumeProperties(solid_shape, volume_properties);
+        const double volume_m3 = volume_properties.Mass();
+        if (!std::isfinite(volume_m3) || volume_m3 <= 0.0) {
+            std::fprintf(stderr, "CAD prism helper: generated solid has invalid volume.\\n");
+            return 2;
+        }
+
+        Bnd_Box bounds;
+        BRepBndLib::Add(solid_shape, bounds);
+        if (bounds.IsVoid()) {
+            std::fprintf(stderr, "CAD prism helper: generated solid has no finite bounds.\\n");
+            return 2;
+        }
+        double xmin = 0.0, ymin = 0.0, zmin = 0.0;
+        double xmax = 0.0, ymax = 0.0, zmax = 0.0;
+        bounds.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+        const std::array<double, 6> extent{xmin, ymin, zmin, xmax, ymax, zmax};
+        if (!std::all_of(extent.begin(), extent.end(), [](double value) {
+                return std::isfinite(value);
+            })) {
+            std::fprintf(stderr, "CAD prism helper: generated solid bounds are not finite.\\n");
+            return 2;
+        }
+
+        std::ofstream brep_file(brep_path, std::ios::binary | std::ios::trunc);
+        if (!brep_file) {
+            std::fprintf(stderr, "CAD prism helper: could not create BREP output file.\\n");
+            return 1;
+        }
+        BRepTools::Write(solid_shape, brep_file);
+        brep_file.flush();
+        if (!brep_file) {
+            std::fprintf(stderr, "CAD prism helper: could not serialize the BREP shape.\\n");
+            return 1;
+        }
+        brep_file.close();
+        const auto brep_size = std::filesystem::file_size(brep_path);
+        if (brep_size == 0 || brep_size > 128U * 1024U * 1024U) {
+            std::filesystem::remove(brep_path);
+            std::fprintf(stderr, "CAD prism helper: serialized BREP size is invalid.\\n");
+            return 1;
+        }
+
+        std::cout << std::setprecision(17)
+                  << "{\\"protocol_version\\":1,"
+                  << "\\"occt_version\\":\\"" << OCC_VERSION_MAJOR << "."
+                  << OCC_VERSION_MINOR << "." << OCC_VERSION_MAINTENANCE << "\\","
+                  << "\\"shape_valid\\":true,"
+                  << "\\"solid_count\\":" << solid_count << ","
+                  << "\\"face_count\\":" << face_count << ","
+                  << "\\"volume_m3\\":" << volume_m3 << ","
+                  << "\\"bounds_min_m\\":[" << xmin << "," << ymin << "," << zmin << "],"
+                  << "\\"bounds_max_m\\":[" << xmax << "," << ymax << "," << zmax << "]}"
+                  << std::endl;
+        return 0;
+    } catch (const Standard_Failure& error) {
+        std::fprintf(stderr, "CAD prism helper: Open CASCADE failure: %s\\n", error.GetMessageString());
+        return 2;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "CAD prism helper: %s\\n", error.what());
+        return 2;
+    } catch (...) {
+        std::fprintf(stderr, "CAD prism helper: unknown native exception.\\n");
+        return 2;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 4 && std::string(argv[1]) == "--create-prism") {
+        return create_prism_from_profile(argv[2], argv[3]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--write-test-fixture") {
         return write_test_fixture(argv[2]);
     }
