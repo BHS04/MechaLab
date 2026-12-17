@@ -2539,14 +2539,9 @@ mod tests {
 
         // Rebuild the final local Jacobians and compare every aggregate public
         // diagnostic with the dense reference, including the shared rank cutoff.
-        let final_systems = build_component_linear_systems(
-            &sketch,
-            &parameters,
-            &blocks,
-            &layouts,
-            settings,
-        )
-        .expect("final component systems");
+        let final_systems =
+            build_component_linear_systems(&sketch, &parameters, &blocks, &layouts, settings)
+                .expect("final component systems");
         let aggregate_rank: usize =
             component_system_ranks(&final_systems, settings.rank_tolerance)
                 .into_iter()
