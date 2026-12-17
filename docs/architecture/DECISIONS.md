@@ -14,7 +14,9 @@ Use Rust for the core and begin as a modular monolith with strict crate boundari
 
 **Status:** Geometry API boundary accepted; backend selection remains provisional.
 
-Evaluate Truck as the Rust-native geometry backend and OCCT as an optional mature backend. Both must sit behind the `mecha-geometry` contract. Persist backend ID, serialization format, and backend version separately. Keep backend-native shape handles process-local and opaque; never put kernel-native Rust/C++ objects in the domain model or project manifest. Do not load two kernels unnecessarily or exchange backend-native objects directly.
+Truck now has an initial opt-in adapter in `mecha-geometry-truck`, behind the `mecha-geometry` contract. The base `truck-kernel` feature includes modeling, profile extrusion, validation, tessellation, and native serialization. Boolean operations require the separate `truck-boolean` feature because they add the Truck shape-operations dependency. OCCT remains the existing optional mature-kernel/STEP-XCAF path. This is an adapter milestone, not a default-kernel selection.
+
+Persist backend ID, serialization format, and backend version separately. Keep backend-native shape handles process-local and opaque; never put kernel-native Rust/C++ objects in the domain model or project manifest. Do not load two kernels unnecessarily or exchange backend-native objects directly.
 
 **Required evidence:** Representative STEP import/export, profile extrusion, Boolean operations, shape validity, analytic-curve support, tessellation quality, memory, performance, and licensing review on the low-end reference machine. A backend is not selected merely because it compiles or can create a simple prism.
 
@@ -94,7 +96,7 @@ Keep sketch solving CPU-first and bounded. Partition independent constraint-conn
 
 ## Open decisions
 
-- Which Truck operations and STEP cases are sufficiently robust for the first release?
+- Which Truck operations and STEP cases are sufficiently robust for the first release? The current adapter is experimental; Boolean support is optional and STEP input remains on OCCT/XCAF.
 - Should OCCT run in-process through a C++ shim or as a worker process? Prototype both only if required.
 - Which exact renderer/backend combination performs acceptably on the reference GPU?
 - What constraint solver strategy handles closed-loop mechanisms?
