@@ -1,7 +1,7 @@
 # Parametric Feature System
 
 **Workstream:** work/cad-parametric-features  
-**Current milestone:** Native B-rep persistence foundation (schema v10).  
+**Current milestone:** Persistent ExtrudeFeature records and undoable feature commands (schema v11).  
 **Principle:** A parametric feature is the source of design intent; a B-rep is a derived, verifiable result. Neither is a substitute for the other.
 
 ## Current vertical slice
@@ -10,19 +10,19 @@ The OCCT sketch-prism proof currently returns transient serialized B-rep bytes. 
 
 The B-rep remains in sketch-local coordinates. Component/body placement transforms must not be baked into the reusable definition asset.
 
-## Planned data model
+## Implemented persistent feature record (schema v11)
 
 The next schema increment will add a persistent ExtrudeFeature record with at least:
 
-- Stable feature UUID and owning component/body UUID.
-- Source sketch UUID and optional reference-frame UUID.
-- Profile selection identity and profile-analysis contract version.
-- Extrusion direction, distance in SI meters, and operation mode.
-- Stable ordered dependency references.
-- Feature state, last successful input fingerprint, and result geometry asset UUID.
-- Kernel/serialization provenance and structured failure diagnostics.
+- Stable feature UUID and name.
+- Source sketch UUID and captured optional reference-frame UUID.
+- Stable selected profile entity UUIDs and a profile signature SHA-256.
+- Positive sketch-normal direction, SI distance in metres, and NewSolid operation mode.
+- Explicit source sketch/profile references.
+- NeedsRecompute, UpToDate, Stale, or Failed state; optional last successful result geometry asset UUID; optional input fingerprint and evaluator version.
+- Bounded last-error diagnostics.
 
-The feature record stores intent and dependency identity. Its result references a B-rep geometry asset; the display mesh is separately derived for viewport use. Feature evaluation must not overwrite source sketch data.
+The application exposes add/update/remove feature commands. They run through the existing candidate-document validation, revision checks, and inverse-command history, so feature edits are undoable and redoable. Validation rejects missing source sketches, mismatched reference frames, missing/duplicate profile entities, invalid fingerprints, and an UpToDate record without a result asset and evaluation provenance. A sketch cannot be removed while a feature references it. The feature result references a B-rep geometry asset; display mesh data remains separate. Feature evaluation must not overwrite source sketch data.
 
 ## Recompute contract
 
