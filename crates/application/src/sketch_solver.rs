@@ -1232,6 +1232,7 @@ fn candidate_objective_improves(current: f64, candidate: f64) -> bool {
     candidate < current
 }
 
+#[cfg(test)]
 fn partitioned_iteration(
     source: &Sketch,
     parameters: &[f64],
@@ -2140,11 +2141,11 @@ mod tests {
             objective: 1.0,
         };
         assert!(matches!(
-            apply_component_steps(&[0.0], &[system.clone()], &[vec![f64::NAN]]),
+            apply_component_steps(&[0.0], std::slice::from_ref(&system), &[vec![f64::NAN]]),
             Err(SketchSolveError::NonFiniteParameters)
         ));
         assert!(matches!(
-            apply_component_steps(&[0.0], &[system.clone()], &[]),
+            apply_component_steps(&[0.0], std::slice::from_ref(&system), &[]),
             Err(SketchSolveError::UnstableEquationCount)
         ));
         assert!(matches!(
