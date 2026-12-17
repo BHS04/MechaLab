@@ -2041,10 +2041,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             assert_eq!(system.jacobian.len(), expected_rows.len());
-            assert!(system
-                .jacobian
-                .iter()
-                .all(|row| row.len() == indices.len()));
+            assert!(system.jacobian.iter().all(|row| row.len() == indices.len()));
             for (local_row, &dense_row) in expected_rows.iter().enumerate() {
                 for (local_column, &global_column) in indices.iter().enumerate() {
                     assert!(
