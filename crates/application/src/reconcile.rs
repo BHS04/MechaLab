@@ -1304,6 +1304,7 @@ fn apply_reconciliation_preview_internal(
             brep_sha256: None,
             brep_byte_length: None,
             brep_format: None,
+            brep_kernel_id: None,
             brep_kernel_version: None,
             vertex_count: part.vertex_count,
             index_count: part.index_count,
