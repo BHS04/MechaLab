@@ -22,7 +22,8 @@ Evolve the solver in incremental, measurable stages:
 - **Stage 2d — damped component steps and parameter scatter: implemented as primitives, not yet active.** Each local normal system applies the same diagonal damping policy as the dense solver and solves independently. A guarded scatter operation maps local deltas back to source parameter indices, rejecting overlaps, invalid indices, shape mismatches, and non-finite values. A regression compares local steps with the dense reference on disconnected components.
 - **Stage 2e — component proposal assembly: implemented as a primitive, not yet active.** A shared-damping helper now solves every local system and scatters the resulting deltas as one candidate proposal. If any local system is singular, the entire proposal is rejected so the caller can retry with increased global damping, preserving the dense solver's retry semantics. Regression coverage compares the assembled candidate with the dense reference step.
 - **Production boundary:** stages 1.5–2e remain test-only implementation primitives. They are compiled under `cfg(test)` until the partitioned iteration and diagnostics are integrated into the production solver. This avoids shipping unused internal APIs or suppressing dead-code diagnostics prematurely. The dense solver remains the only production numerical path.
-- **Still pending:** production integration, local damped solving in the active iteration loop, aggregate diagnostics in the public result, end-to-end parity tests, resource accounting, and performance benchmarks.
+- **Stage 2f — candidate objective parity: covered by test-only regression.** After assembling a partitioned proposal, the test applies it to a complete candidate sketch, reevaluates the full dense residual vector, and verifies that the sum of independently reevaluated component objectives matches the dense global objective. This explicitly avoids treating pre-step local linearization objectives as candidate acceptance scores. The active solver still uses the dense path.
+- **Still pending:** global candidate acceptance/rejection and damping retry loop parity, production integration, aggregate diagnostics in the public result, end-to-end parity tests across supported constraint kinds, resource accounting, and performance benchmarks.
 
 1. **Dependency graph:** derive entity-to-constraint connectivity from each supported constraint kind. Isolated entities and disconnected constraint groups must remain separate. Unknown or future constraint kinds must fail closed into a conservative connected group rather than be incorrectly split.
 2. **Component partitioning:** solve independent connected components independently, using stable entity/constraint ordering. Preserve stable IDs and original sketch ordering when assembling the candidate.
@@ -59,6 +60,9 @@ Add tests for:
 - component parameter-index layouts preserve source order for interleaved and unconstrained entities;
 - duplicate entity identities are rejected before local index construction;
 - two disconnected constrained components solved independently;
+- candidate objective parity: sum of component residual objectives equals the complete dense objective after applying the candidate;
+- global acceptance/rejection uses the complete candidate objective, including cases where one component improves while another worsens;
+- a singular component proposal rejects the whole iteration and retries with shared global damping;
 - a constrained component beside an unconstrained entity;
 - duplicate equations inside one component;
 - an inconsistent component beside a solvable component;
