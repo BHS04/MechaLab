@@ -4,9 +4,14 @@
 //! project document or commits a command. Callers must preview and explicitly
 //! apply the proposal through the revision-checked document session.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use crate::sketch_dependency::{SketchDependencyError, partition_sketch_constraints};
+#[cfg(test)]
+use std::collections::HashMap;
+
+use crate::sketch_dependency::SketchDependencyError;
+#[cfg(test)]
+use crate::sketch_dependency::partition_sketch_constraints;
 
 use crate::sketch::{
     SketchConstraintResidual, SketchQueryError, SketchQueryTolerance, SketchResidualUnit,
