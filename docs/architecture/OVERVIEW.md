@@ -136,6 +136,7 @@ MechaLab does not bundle an AI assistant, agent runtime, or model-provider integ
 - [Engineering assistance interface](../specifications/ENGINEERING_ASSISTANCE.md)
 - [ADR-0011 — geometry assets and import transactions](ADR-0011-geometry-assets-and-import-transactions.md)
 - [ADR-0012 — deterministic kinematics services](ADR-0012-deterministic-kinematics-services.md)
+- [ADR-0016 — backend-neutral geometry kernel contract](ADR-0016-geometry-kernel-contract.md)
 
 - [Decision register](DECISIONS.md)
 - [Document commands and transaction contract](../specifications/DOCUMENT_COMMANDS.md)
