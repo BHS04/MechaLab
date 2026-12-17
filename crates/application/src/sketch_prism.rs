@@ -266,6 +266,77 @@ mod tests {
         assert!((preview.kernel_result.volume_m3 - 36.0).abs() < 1.0e-8);
     }
 
+
+    #[test]
+    fn real_occt_brep_survives_project_save_and_reload_byte_for_byte() {
+        use mecha_domain::{
+            Component, GeometryAsset, GeometryFormat, LengthUnit, ProjectDocument, Transform,
+            UpAxis,
+        };
+        use mecha_project::{AssetObject, asset_store_path, load_project_geometry_brep, save_project_with_assets};
+
+        let mut sketch = Sketch::new("Persistent OCCT solid", None);
+        rectangle(&mut sketch, [0.0, 0.0], [0.02, 0.03]);
+        let preview = create_sketch_prism_with_occt(
+            &sketch,
+            0.04,
+            SketchProfileTolerance::default(),
+            Duration::from_secs(15),
+        ).expect("create actual OCCT BREP");
+
+        let source = AssetObject::from_bytes(b"native sketch feature source".to_vec());
+        let mesh = AssetObject::from_bytes(b"placeholder display mesh for persistence test".to_vec());
+        let brep = AssetObject::from_bytes(preview.kernel_result.brep_bytes.clone());
+        let asset = GeometryAsset {
+            id: Uuid::new_v4(),
+            name: "Extruded sketch solid".to_owned(),
+            source_file_name: "persistent-sketch".to_owned(),
+            source_format: GeometryFormat::Obj,
+            source_sha256: source.sha256.clone(),
+            source_byte_length: source.bytes.len() as u64,
+            mesh_sha256: mesh.sha256.clone(),
+            mesh_byte_length: mesh.bytes.len() as u64,
+            brep_sha256: Some(brep.sha256.clone()),
+            brep_byte_length: Some(brep.bytes.len() as u64),
+            brep_format: Some("occt-brep-v1".to_owned()),
+            brep_kernel_version: Some(preview.kernel_result.occt_version.clone()),
+            vertex_count: 3,
+            index_count: 3,
+            source_unit: LengthUnit::Meter,
+            source_up_axis: UpAxis::Z,
+            importer: "mecha-cad-feature".to_owned(),
+            importer_version: "0.1.0".to_owned(),
+            warnings: Vec::new(),
+            face_appearances: Vec::new(),
+            cylindrical_features: Vec::new(),
+        };
+        let mut project = ProjectDocument::new("Native BREP persistence proof");
+        project.components.push(Component::imported_part(
+            "Extruded solid", asset.id, Transform::identity()
+        ));
+        project.geometry_assets.push(asset.clone());
+
+        let path = std::env::temp_dir().join(format!("mechalab-brep-roundtrip-{}.json", Uuid::new_v4()));
+        save_project_with_assets(
+            &path,
+            &project,
+            &[source, mesh, brep.clone()],
+        ).expect("persist project and native BREP");
+
+        let (loaded_asset, loaded_brep) =
+            load_project_geometry_brep(&path, asset.id).expect("reload native BREP");
+        assert_eq!(loaded_asset.brep_sha256.as_deref(), Some(brep.sha256.as_str()));
+        assert_eq!(loaded_brep.sha256, brep.sha256);
+        assert_eq!(loaded_brep.bytes, preview.kernel_result.brep_bytes);
+
+        let store = asset_store_path(&path);
+        let _ = std::fs::remove_file(&path);
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let _ = std::fs::remove_file(std::path::PathBuf::from(lock_path));
+        let _ = std::fs::remove_dir_all(store);
+    }
+
     #[test]
     fn unsupported_analytic_circle_is_rejected_without_tessellation() {
         let mut sketch = Sketch::new("Circle is not polygonized", None);
