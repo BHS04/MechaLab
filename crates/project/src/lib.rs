@@ -3212,6 +3212,23 @@ mod tests {
         std::env::temp_dir().join(format!("mechalab-{}.json", Uuid::new_v4()))
     }
 
+    fn remove_brep_fields_from_legacy_manifest(value: &mut Value) {
+        if let Some(assets) = value.get_mut("geometry_assets").and_then(Value::as_array_mut) {
+            for asset in assets {
+                if let Some(object) = asset.as_object_mut() {
+                    for field in [
+                        "brep_sha256",
+                        "brep_byte_length",
+                        "brep_format",
+                        "brep_kernel_version",
+                    ] {
+                        object.remove(field);
+                    }
+                }
+            }
+        }
+    }
+
     fn cleanup_project(path: &Path) {
         let _ = fs::remove_file(path);
         let _ = fs::remove_file(project_lock_path(path));
@@ -3451,6 +3468,8 @@ mod tests {
             .expect("schema-v7 project object")
             .remove("sketches");
         value.as_object_mut().expect("project object").remove("extrude_features");
+        remove_brep_fields_from_legacy_manifest(&mut value);
+        remove_brep_fields_from_legacy_manifest(&mut value);
         let contents = serde_json::to_string(&value).expect("encode schema-v7 fixture");
         assert!(matches!(
             deserialize_project(&contents),
@@ -3477,6 +3496,7 @@ mod tests {
             .expect("schema-v6 project object")
             .remove("sketches");
         value.as_object_mut().expect("project object").remove("extrude_features");
+        remove_brep_fields_from_legacy_manifest(&mut value);
         let assets = value["geometry_assets"]
             .as_array_mut()
             .expect("geometry asset array");
@@ -3515,6 +3535,7 @@ mod tests {
             .expect("schema-v6 project object")
             .remove("sketches");
         value.as_object_mut().expect("project object").remove("extrude_features");
+        remove_brep_fields_from_legacy_manifest(&mut value);
         let contents = serde_json::to_string(&value).expect("encode schema-v6 fixture");
         assert!(matches!(
             deserialize_project(&contents),
@@ -3583,6 +3604,7 @@ mod tests {
             .expect("serialize current project");
         legacy["schema_version"] = Value::from(10);
         legacy.as_object_mut().expect("project object").remove("extrude_features");
+        remove_brep_fields_from_legacy_manifest(&mut legacy);
         let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v10");
         assert_eq!(migrated.schema_version, 11);
         assert!(migrated.extrude_features.is_empty());
@@ -4365,6 +4387,7 @@ mod tests {
             .expect("project object")
             .remove("sketches");
         value.as_object_mut().expect("project object").remove("extrude_features");
+        remove_brep_fields_from_legacy_manifest(&mut value);
         let contents = serde_json::to_string(&value).expect("encode schema-v8 manifest");
 
         let migrated = deserialize_project(&contents).expect("migrate schema v8");
