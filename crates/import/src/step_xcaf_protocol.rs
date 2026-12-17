@@ -447,7 +447,14 @@ pub fn run_step_xcaf_helper(
     timeout: std::time::Duration,
     max_stdout_bytes: usize,
 ) -> Result<Vec<u8>, StepXcafProcessError> {
-    run_step_xcaf_helper_inner(executable, source_path, None, timeout, max_stdout_bytes, None)
+    run_step_xcaf_helper_inner(
+        executable,
+        source_path,
+        None,
+        timeout,
+        max_stdout_bytes,
+        None,
+    )
 }
 
 fn run_step_xcaf_helper_inner(
@@ -707,7 +714,6 @@ fn run_step_xcaf_helper_inner(
     }
     Ok(output)
 }
-
 
 /// Run the native helper's bounded polygon-prism operation. The request path is
 /// validated exactly like an import source, while the command arguments select

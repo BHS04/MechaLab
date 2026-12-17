@@ -152,9 +152,11 @@ fn normalize_loop(
         )));
     }
 
-    if points.iter().flatten().any(|coordinate| {
-        !coordinate.is_finite() || coordinate.abs() > MAX_COORDINATE_M
-    }) {
+    if points
+        .iter()
+        .flatten()
+        .any(|coordinate| !coordinate.is_finite() || coordinate.abs() > MAX_COORDINATE_M)
+    {
         return Err(OcctPrismError::InvalidRequest(
             "profile coordinates must be finite and within the supported modelling envelope"
                 .to_owned(),
@@ -202,8 +204,7 @@ fn encode_request(request: &OcctPrismRequest) -> Result<(Vec<u8>, f64), OcctPris
     }
 
     let mut total_points = 0;
-    let (outer, outer_area) =
-        normalize_loop(&request.outer_boundary_m, true, &mut total_points)?;
+    let (outer, outer_area) = normalize_loop(&request.outer_boundary_m, true, &mut total_points)?;
     let mut holes = Vec::with_capacity(request.hole_boundaries_m.len());
     let mut hole_area = 0.0;
     for hole in &request.hole_boundaries_m {
@@ -295,8 +296,7 @@ pub fn create_prism_with_occt(
     if metadata.len() == 0 || metadata.len() > MAX_BREP_BYTES {
         return Err(OcctPrismError::InvalidBrepOutput);
     }
-    let brep_bytes =
-        fs::read(&brep_path).map_err(|_| OcctPrismError::InvalidBrepOutput)?;
+    let brep_bytes = fs::read(&brep_path).map_err(|_| OcctPrismError::InvalidBrepOutput)?;
     if brep_bytes.is_empty() || brep_bytes.len() as u64 != metadata.len() {
         return Err(OcctPrismError::InvalidBrepOutput);
     }
