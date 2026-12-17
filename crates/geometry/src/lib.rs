@@ -107,12 +107,12 @@ impl KernelDescriptor {
 /// and must never enter a project manifest or cross an FFI boundary.
 pub struct BackendShape {
     backend_id: BackendId,
-    inner: Box<dyn Any + Send + Sync>,
+    inner: Box<dyn Any>,
 }
 
 impl BackendShape {
     #[must_use]
-    pub fn new<T: Any + Send + Sync>(backend_id: BackendId, inner: T) -> Self {
+    pub fn new<T: Any>(backend_id: BackendId, inner: T) -> Self {
         Self {
             backend_id,
             inner: Box::new(inner),
@@ -358,8 +358,15 @@ impl TriangleMesh {
         if self.positions_m.is_empty()
             || self.indices.is_empty()
             || !self.indices.len().is_multiple_of(3)
-            || self.positions_m.iter().flatten().any(|value| !value.is_finite())
-            || self.indices.iter().any(|index| *index as usize >= self.positions_m.len())
+            || self
+                .positions_m
+                .iter()
+                .flatten()
+                .any(|value| !value.is_finite())
+            || self
+                .indices
+                .iter()
+                .any(|index| *index as usize >= self.positions_m.len())
         {
             return Err(KernelError::InvalidMesh);
         }
@@ -396,13 +403,12 @@ pub struct ShapeValidation {
 
 impl ShapeValidation {
     pub fn validate(&self) -> Result<(), KernelError> {
-        if self.volume_m3.is_some_and(|value| !value.is_finite() || value < 0.0)
+        if self
+            .volume_m3
+            .is_some_and(|value| !value.is_finite() || value < 0.0)
             || self.bounds.is_some_and(|bounds| !bounds.is_valid())
             || self.diagnostics.len() > 4096
-            || self
-                .diagnostics
-                .iter()
-                .any(|message| message.len() > 4096)
+            || self.diagnostics.iter().any(|message| message.len() > 4096)
         {
             return Err(KernelError::InvalidKernelResult);
         }
@@ -412,7 +418,7 @@ impl ShapeValidation {
 
 /// Object-safe adapter boundary. Implementations own all native topology and
 /// must reject shape handles created by another backend.
-pub trait GeometryKernel: Send + Sync {
+pub trait GeometryKernel {
     fn descriptor(&self) -> &KernelDescriptor;
 
     fn create_extrusion(&self, request: &ExtrudeRequest) -> Result<BackendShape, KernelError>;
