@@ -2,8 +2,8 @@
 
 use mecha_domain::{
     CURRENT_SCHEMA_VERSION, Component, GeometryAsset, ImportEntityKind, PROJECT_FORMAT,
-    ProjectDocument, SketchConstraintKind, SketchGeometry, SketchPointAnchor, SketchPointReference,
-    Transform,
+    ExtrudeFeatureState, ProjectDocument, SketchConstraintKind, SketchGeometry, SketchPointAnchor,
+    SketchPointReference, Transform,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -818,7 +818,36 @@ fn migrate_v9_value(mut value: Value) -> Result<Value, ProjectError> {
     Ok(value)
 }
 
-/// Parse schema v1-v10 data and return a current schema-v10 in-memory project.
+
+/// Upgrade a strict schema-v10 manifest with an initially empty feature history.
+fn migrate_v10_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 10 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    const PROJECT_FIELDS_V10: &[&str] = &[
+        "format", "schema_version", "project_id", "name", "created_at_unix_ms",
+        "components", "geometry_assets", "bodies", "reference_frames", "joints",
+        "import_lineages", "sketches",
+    ];
+    if object.keys().any(|key| !PROJECT_FIELDS_V10.contains(&key.as_str())) {
+        return Err(ProjectError::InvalidProject("schema v10 contains an unknown field".to_owned()));
+    }
+    object.insert("extrude_features".to_owned(), Value::Array(Vec::new()));
+    object.insert("schema_version".to_owned(), Value::from(11));
+    Ok(value)
+}
+
+/// Parse schema v1-v11 data and return a current schema-v11 in-memory project.
 pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
     let value: Value = serde_json::from_str(contents)?;
     let version = value
@@ -848,6 +877,7 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         8 => migrate_v8_value(value)?,
         9 => value,
         10 => value,
+        11 => value,
         other => {
             return Err(ProjectError::UnsupportedSchema {
                 found: u32::try_from(other).unwrap_or(u32::MAX),
@@ -857,6 +887,11 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
     };
     let value = if version < 10 {
         migrate_v9_value(value)?
+    } else {
+        value
+    };
+    let value = if version < 11 {
+        migrate_v10_value(value)?
     } else {
         value
     };
@@ -1321,6 +1356,102 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                     sketch.id, constraint.id
                 )));
             }
+        }
+    }
+
+    if project.extrude_features.len() > MAX_SKETCHES_PER_PROJECT {
+        return Err(ProjectError::InvalidProject(format!(
+            "project exceeds the extrude feature limit of {MAX_SKETCHES_PER_PROJECT}"
+        )));
+    }
+    let sketches_by_id: HashMap<Uuid, &mecha_domain::Sketch> = project
+        .sketches
+        .iter()
+        .map(|sketch| (sketch.id, sketch))
+        .collect();
+    for feature in &project.extrude_features {
+        validate_name(&feature.name, "extrude feature")?;
+        insert_id(&mut ids, feature.id)?;
+        let sketch = sketches_by_id.get(&feature.source_sketch_id).ok_or_else(|| {
+            ProjectError::InvalidProject(format!(
+                "extrude feature {} references missing sketch {}",
+                feature.id, feature.source_sketch_id
+            ))
+        })?;
+        if feature.source_reference_frame_id != sketch.reference_frame_id {
+            return Err(ProjectError::InvalidProject(format!(
+                "extrude feature {} has a stale sketch reference-frame dependency",
+                feature.id
+            )));
+        }
+        if feature.profile_entity_ids.len() < 3
+            || feature.profile_entity_ids.len() > MAX_SKETCH_RECORDS
+            || !is_sha256(&feature.profile_signature_sha256)
+            || !feature.distance_m.is_finite()
+            || feature.distance_m <= 1.0e-12
+            || feature.distance_m > MAX_SKETCH_COORDINATE_METERS
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "extrude feature {} has invalid profile or extrusion parameters",
+                feature.id
+            )));
+        }
+        let mut selected_ids = HashSet::new();
+        for entity_id in &feature.profile_entity_ids {
+            if !selected_ids.insert(*entity_id)
+                || !sketch.entities.iter().any(|entity| entity.id == *entity_id)
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "extrude feature {} has duplicate or missing profile entity {}",
+                    feature.id, entity_id
+                )));
+            }
+        }
+        if let Some(asset_id) = feature.result_geometry_asset_id
+            && !asset_ids.contains(&asset_id)
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "extrude feature {} references missing result geometry asset {}",
+                feature.id, asset_id
+            )));
+        }
+        if feature
+            .input_fingerprint_sha256
+            .as_ref()
+            .is_some_and(|digest| !is_sha256(digest))
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "extrude feature {} has an invalid input fingerprint",
+                feature.id
+            )));
+        }
+        if feature.evaluator_version.as_ref().is_some_and(|version| {
+            version.trim().is_empty() || version.len() > 128
+        }) || feature.last_error.as_ref().is_some_and(|error| error.len() > 4096)
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "extrude feature {} has invalid evaluator diagnostics",
+                feature.id
+            )));
+        }
+        match feature.state {
+            ExtrudeFeatureState::UpToDate
+                if feature.result_geometry_asset_id.is_none()
+                    || feature.input_fingerprint_sha256.is_none()
+                    || feature.evaluator_version.is_none() =>
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "up-to-date extrude feature {} is missing its result or evaluation fingerprint",
+                    feature.id
+                )));
+            }
+            ExtrudeFeatureState::Failed if feature.last_error.is_none() => {
+                return Err(ProjectError::InvalidProject(format!(
+                    "failed extrude feature {} must retain a diagnostic",
+                    feature.id
+                )));
+            }
+            _ => {}
         }
     }
 
