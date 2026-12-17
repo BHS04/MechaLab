@@ -6,6 +6,7 @@
 //! feature path rather than creating a parallel feature subsystem.
 
 use mecha_domain::{ExtrudeFeature, ExtrudeOperation, Sketch};
+use mecha_geometry::{BackendShape, BooleanOperation, GeometryKernel, KernelCapability, KernelError};
 use uuid::Uuid;
 
 use crate::{ExtrudeFeatureCreateError, SketchProfileTolerance, create_extrude_feature};
@@ -26,6 +27,51 @@ pub fn create_pocket_feature(
     let mut feature = create_extrude_feature(sketch, name, depth_m, tolerance)?;
     feature.operation = ExtrudeOperation::Pocket { target_feature_id };
     Ok(feature)
+}
+
+/// Apply the Boolean Difference stage of a pocket evaluation.
+///
+/// Both inputs are immutable kernel-owned shapes. The function validates them
+/// before the operation and validates the isolated result before returning it;
+/// callers publish/persist the result only after their document transaction
+/// succeeds. A backend without explicit BooleanDifference support fails closed.
+pub fn subtract_pocket_volume(
+    kernel: &dyn GeometryKernel,
+    target_solid: &BackendShape,
+    cutter_solid: &BackendShape,
+) -> Result<BackendShape, KernelError> {
+    let descriptor = kernel.descriptor();
+    descriptor.validate()?;
+    if !descriptor.supports(KernelCapability::BooleanDifference) {
+        return Err(KernelError::UnsupportedCapability(
+            KernelCapability::BooleanDifference,
+        ));
+    }
+
+    for (label, shape) in [("target", target_solid), ("cutter", cutter_solid)] {
+        shape.ensure_backend(&descriptor.backend_id)?;
+        let validation = kernel.validate_shape(shape)?;
+        validation.validate()?;
+        if !validation.is_valid || validation.solid_count != 1 {
+            return Err(KernelError::InvalidRequest(format!(
+                "pocket {label} input must be exactly one valid solid"
+            )));
+        }
+    }
+
+    let result = kernel.boolean_operation(
+        BooleanOperation::Difference,
+        target_solid,
+        cutter_solid,
+    )?;
+    let validation = kernel.validate_shape(&result)?;
+    validation.validate()?;
+    if !validation.is_valid || validation.solid_count != 1 {
+        return Err(KernelError::BackendFailure(
+            "pocket Boolean Difference did not produce exactly one valid solid".to_owned(),
+        ));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
