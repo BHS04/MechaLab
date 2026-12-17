@@ -2383,6 +2383,7 @@ mod tests {
         assert!(!outcome.accepted);
         assert!(!outcome.singular);
         assert!(outcome.stagnated);
+        assert!(outcome.step_norm > 0.0);
         assert_eq!(outcome.damping, settings.initial_damping);
         assert!(outcome.candidate_residuals.is_empty());
         assert!(outcome.candidate_parameters.is_some());
@@ -2413,6 +2414,7 @@ mod tests {
                 .expect("partitioned iteration");
 
         assert!(outcome.accepted, "the horizontal residual should improve");
+        assert!(outcome.step_norm > 0.0);
         assert!(!outcome.singular);
         assert!(!outcome.stagnated);
         assert!(outcome.candidate_objective < current_objective);
@@ -2524,7 +2526,7 @@ mod tests {
             }
         );
     }
-}
+
     #[test]
     fn unconstrained_singleton_is_a_zero_step_during_partitioned_iteration() {
         let mut sketch = Sketch::new("Free singleton", None);
@@ -2570,4 +2572,4 @@ mod tests {
             &[4.0, -3.0]
         );
     }
-
+}
