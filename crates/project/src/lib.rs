@@ -3310,6 +3310,63 @@ mod tests {
         cleanup_project(&path);
     }
 
+
+    #[test]
+    fn native_brep_sidecar_round_trip_is_lazy_and_hash_verified() {
+        let path = temp_path();
+        let mut project = ProjectDocument::new("Native BREP persistence");
+        let (mut asset, mut objects) = asset_fixture();
+        let brep = AssetObject::from_bytes(b"DBRep_DrawableShape native-brep fixture".to_vec());
+        asset.brep_sha256 = Some(brep.sha256.clone());
+        asset.brep_byte_length = Some(brep.bytes.len() as u64);
+        asset.brep_format = Some("occt-brep-v1".to_owned());
+        asset.brep_kernel_version = Some("OCCT-test-fixture".to_owned());
+        objects.push(brep.clone());
+        project.components.push(Component::imported_part(
+            "Native solid", asset.id, Transform::identity()
+        ));
+        project.geometry_assets.push(asset.clone());
+
+        save_project_with_assets(&path, &project, &objects).expect("save native BREP");
+        assert_eq!(load_project(&path).expect("reload project"), project);
+
+        let (loaded_asset, loaded_brep) =
+            load_project_geometry_brep(&path, asset.id).expect("reload native BREP");
+        assert_eq!(loaded_asset, asset);
+        assert_eq!(loaded_brep.sha256, brep.sha256);
+        assert_eq!(loaded_brep.bytes, brep.bytes);
+
+        let object_path = object_path(&asset_store_path(&path), &brep.sha256);
+        fs::write(&object_path, b"tampered native BREP fixture")
+            .expect("tamper native BREP object");
+        assert!(matches!(
+            load_project_geometry_brep(&path, asset.id),
+            Err(ProjectError::AssetHashMismatch { .. })
+        ));
+        assert!(matches!(
+            load_project(&path),
+            Err(ProjectError::AssetHashMismatch { .. })
+        ));
+        cleanup_project(&path);
+    }
+
+    #[test]
+    fn geometry_asset_without_native_brep_reports_not_found() {
+        let path = temp_path();
+        let mut project = ProjectDocument::new("Mesh-only asset");
+        let (asset, objects) = asset_fixture();
+        project.components.push(Component::imported_part(
+            "Mesh only", asset.id, Transform::identity()
+        ));
+        project.geometry_assets.push(asset.clone());
+        save_project_with_assets(&path, &project, &objects).expect("save mesh-only project");
+        assert!(matches!(
+            load_project_geometry_brep(&path, asset.id),
+            Err(ProjectError::GeometryBrepNotFound(id)) if id == asset.id
+        ));
+        cleanup_project(&path);
+    }
+
     #[test]
     fn lazy_geometry_mesh_load_requires_a_current_asset_and_verifies_bytes() {
         let path = temp_path();
