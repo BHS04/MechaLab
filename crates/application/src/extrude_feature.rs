@@ -8,9 +8,7 @@ use mecha_project::sha256_hex;
 use serde_json::json;
 use thiserror::Error;
 
-use crate::{
-    ProfileLoopRole, SketchProfileError, SketchProfileTolerance, analyze_sketch_profiles,
-};
+use crate::{ProfileLoopRole, SketchProfileError, SketchProfileTolerance, analyze_sketch_profiles};
 
 const MAX_EXTRUDE_DISTANCE_M: f64 = 1.0e12;
 
@@ -45,10 +43,7 @@ pub fn create_extrude_feature(
     distance_m: f64,
     tolerance: SketchProfileTolerance,
 ) -> Result<ExtrudeFeature, ExtrudeFeatureCreateError> {
-    if !distance_m.is_finite()
-        || distance_m <= 1.0e-12
-        || distance_m > MAX_EXTRUDE_DISTANCE_M
-    {
+    if !distance_m.is_finite() || distance_m <= 1.0e-12 || distance_m > MAX_EXTRUDE_DISTANCE_M {
         return Err(ExtrudeFeatureCreateError::InvalidDistance);
     }
 
@@ -133,12 +128,12 @@ mod tests {
             [minimum[0], maximum[1]],
         ];
         for index in 0..4 {
-            sketch.entities.push(SketchEntity::new(
-                SketchGeometry::LineSegment {
+            sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::LineSegment {
                     start_m: points[index],
                     end_m: points[(index + 1) % 4],
-                },
-            ));
+                }));
         }
     }
 
@@ -166,27 +161,28 @@ mod tests {
         assert_eq!(sketch, original);
         assert_eq!(first.source_sketch_id, sketch.id);
         assert_eq!(first.profile_entity_ids.len(), 4);
-        assert_eq!(first.profile_signature_sha256, second.profile_signature_sha256);
-        assert_eq!(first.state, mecha_domain::ExtrudeFeatureState::NeedsRecompute);
+        assert_eq!(
+            first.profile_signature_sha256,
+            second.profile_signature_sha256
+        );
+        assert_eq!(
+            first.state,
+            mecha_domain::ExtrudeFeatureState::NeedsRecompute
+        );
         assert!(first.result_geometry_asset_id.is_none());
     }
 
     #[test]
     fn rejects_invalid_distance_and_open_profile() {
         let mut sketch = Sketch::new("Open profile", None);
-        sketch.entities.push(SketchEntity::new(
-            SketchGeometry::LineSegment {
+        sketch
+            .entities
+            .push(SketchEntity::new(SketchGeometry::LineSegment {
                 start_m: [0.0, 0.0],
                 end_m: [0.1, 0.0],
-            },
-        ));
+            }));
         assert!(matches!(
-            create_extrude_feature(
-                &sketch,
-                "Invalid",
-                0.1,
-                SketchProfileTolerance::default(),
-            ),
+            create_extrude_feature(&sketch, "Invalid", 0.1, SketchProfileTolerance::default(),),
             Err(ExtrudeFeatureCreateError::NoMaterialRegion)
         ));
         assert!(matches!(
