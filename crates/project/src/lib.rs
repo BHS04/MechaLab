@@ -252,11 +252,9 @@ fn is_kernel_identifier(value: &str) -> bool {
     !bytes.is_empty()
         && bytes.len() <= 96
         && bytes[0].is_ascii_lowercase()
-        && bytes.iter().all(|byte| {
-            byte.is_ascii_lowercase()
-                || byte.is_ascii_digit()
-                || b"._-".contains(byte)
-        })
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(byte))
 }
 
 fn validate_transform(transform: &Transform, context: &str) -> Result<(), ProjectError> {
@@ -1329,7 +1327,13 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 asset.id
             )));
         }
-        if let (Some(digest), Some(byte_length), Some(kernel_id), Some(format), Some(kernel_version)) = (
+        if let (
+            Some(digest),
+            Some(byte_length),
+            Some(kernel_id),
+            Some(format),
+            Some(kernel_version),
+        ) = (
             &asset.brep_sha256,
             asset.brep_byte_length,
             &asset.brep_kernel_id,
