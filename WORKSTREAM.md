@@ -2,8 +2,8 @@
 
 **Foundation branch:** `work/desktop-foundation`  
 **Priority:** P0 — foundational  
-**Active branch:** `work/cad-profile-topology`  
-**Status:** This branch inherits the substantial desktop/CAD foundation from `work/desktop-foundation` and adds an initial analytic sketch-profile preflight with a workbench action. It is not yet a release-ready parametric CAD system. Component-level depth-correct selection is implemented through WGPU integer-ID picking or a cached BVH CPU picker; remaining gates include profile self-intersection/hole analysis, a real B-rep backend, reference-machine measurements, deeper viewport overlays, lifecycle validation, and transaction/recovery hardening.
+**Active branch:** `work/cad-parametric-features`  
+**Status:** This branch inherits the desktop, viewport, import, assembly, kinematics, and sketch/profile foundations and adds schema v10 native B-rep asset persistence/reload. The OCCT prism remains an initial polygonal proof; persistent feature records and recomputation are not yet implemented.
 
 ## Mission and boundaries
 
@@ -15,8 +15,8 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 - Rust workspace with domain, project, application, import, kinematics, and desktop crates.
 - Native egui/eframe desktop shell, native Open/Save/Save As dialogs, dirty-document protection, background file I/O, component browser/properties, and Undo/Redo.
 - Revision-checked application commands, candidate validation before commit, atomic command batches, inverse-command undo/redo, immutable snapshots, and logical savepoints.
-- Strict project schemas with sequential in-memory migrations. Current branch schema is v8; it preserves stable project/component/asset/body/frame/joint/lineage identities.
-- Content-addressed source and geometry sidecars, digest/length verification, manifest-last save, Save As copying, writer locks, recovery journal, optimistic manifest checks, and conservative sidecar garbage collection.
+- Strict project schemas with sequential in-memory migrations. Current branch schema is v10; it preserves stable project/component/asset/body/frame/joint/lineage identities.
+- Content-addressed source, display-mesh, and optional native B-rep sidecars, digest/length verification, manifest-last save, Save As copying, writer locks, recovery journal, optimistic manifest checks, and conservative sidecar garbage collection.\n- Schema v10 adds all-or-none B-rep digest, byte length, serialization format, and kernel-version metadata; lazy B-rep reload verifies exact bytes.
 
 ### CAD import and interoperability
 - Default OBJ, STL, glTF, GLB, and 3MF import paths with explicit unit/axis handling and validated resource limits.
@@ -151,3 +151,10 @@ Required release gates include:
 The active branch adds the first kernel-independent sketch profile service and workbench diagnostic action. See [docs/workstreams/CAD_PROFILE_TOPOLOGY.md](docs/workstreams/CAD_PROFILE_TOPOLOGY.md) for its scope and gates and [docs/specifications/SKETCH_PROFILES.md](docs/specifications/SKETCH_PROFILES.md) for the API contract.
 
 This phase detects structurally closed analytic wires and reports open, branched, invalid, or degenerate boundaries. It does not create B-rep faces or solids, classify holes, detect self-intersections, or enable extrusion/revolve. A closed-wire result must never be presented as a solid-validity guarantee.
+
+
+### Parametric CAD foundation (current workstream)
+- OCCT polygonal sketch-prism proof builds a kernel-validated solid with holes; returned BREP bytes are still transient at the application preview boundary.
+- Project schema v10 persists native BREP bytes as independent content-addressed sidecar objects and verifies them on load.
+- Lazy BREP reload, explicit missing-BREP diagnostics, schema-v9 migration, Save As copying, and corruption tests are included.
+- Persistent ExtrudeFeature records, deterministic dependency recomputation, and solid-operation undo/redo remain the next implementation gates.
