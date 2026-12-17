@@ -204,12 +204,11 @@ impl GeometryKernel for TruckKernel {
             boundaries.push(build_wire(hole, request.linear_tolerance_m, false)?);
         }
 
-        let face: Face =
-            builder::try_attach_plane(boundaries).map_err(|error| {
-                KernelError::InvalidRequest(format!(
-                    "Truck could not construct a planar profile face: {error}"
-                ))
-            })?;
+        let face: Face = builder::try_attach_plane(&boundaries).map_err(|error| {
+            KernelError::InvalidRequest(format!(
+                "Truck could not construct a planar profile face: {error}"
+            ))
+        })?;
         let direction = Vector3::new(
             request.direction_unit[0] * request.distance_m,
             request.direction_unit[1] * request.distance_m,
