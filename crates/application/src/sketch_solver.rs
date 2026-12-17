@@ -2172,21 +2172,42 @@ mod tests {
     #[test]
     fn partitioned_iteration_rejects_a_worsening_nonlinear_angle_proposal() {
         let mut sketch = Sketch::new("Rejected nonlinear angle proposal", None);
-        let first = line([0.0, 0.0], [1.0, 0.0]);
+        let first = line(
+            [0.0, 0.0],
+            [(-2.8_f64).cos(), (-2.8_f64).sin()],
+        );
         let first_id = first.id;
-        let second = line([2.0, 0.0], [2.866_025_403_784_438_4, 0.5]);
+        let second = line(
+            [3.0, 0.0],
+            [3.0 + (-2.8_f64).cos(), (-2.8_f64).sin()],
+        );
         let second_id = second.id;
-        sketch.entities.extend([first, second]);
-        // The angle residual is defined on [0, pi]. A negative target is
-        // intentionally unreachable; the local linear model points through
-        // the zero-angle cusp and increases the actual nonlinear objective.
-        sketch
-            .constraints
-            .push(SketchConstraint::new(SketchConstraintKind::Angle {
-                first_entity_id: first_id,
-                second_entity_id: second_id,
-                angle_rad: -1.0,
-            }));
+        let third = line(
+            [6.0, 0.0],
+            [6.0 + (-2.0_f64).cos(), (-2.0_f64).sin()],
+        );
+        let third_id = third.id;
+        sketch.entities.extend([first, second, third]);
+
+        // These three individually valid angle targets form an inconsistent
+        // cycle. The local least-squares model proposes a finite step, but
+        // rotating the shared middle line moves the first pair across the
+        // nonlinear angle objective's branch and makes the complete objective
+        // worse. Acceptance must therefore use freshly evaluated global
+        // residuals rather than the local quadratic prediction.
+        for (first_entity_id, second_entity_id, angle_rad) in [
+            (first_id, second_id, 0.1),
+            (second_id, third_id, 0.1),
+            (first_id, third_id, 1.5),
+        ] {
+            sketch
+                .constraints
+                .push(SketchConstraint::new(SketchConstraintKind::Angle {
+                    first_entity_id,
+                    second_entity_id,
+                    angle_rad,
+                }));
+        }
 
         let settings = SketchSolveSettings::default();
         let (parameters, blocks) = encode_parameters(&sketch);
