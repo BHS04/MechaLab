@@ -3,7 +3,6 @@ use mecha_domain::{
     ExtrudeFeature, ExtrudeFeatureState, ExtrudeOperation, ProjectDocument, Sketch, SketchEntity,
     SketchGeometry,
 };
-use uuid::Uuid;
 
 fn fixture() -> (ProjectDocument, ExtrudeFeature, ExtrudeFeature) {
     let mut project = ProjectDocument::new("Pocket dependency invalidation");
