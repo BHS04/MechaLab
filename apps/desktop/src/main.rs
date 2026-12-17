@@ -4,7 +4,7 @@ mod viewport;
 mod viewport_gpu;
 use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
-    MatingFrameCorrectionProposal, OccurrenceDecision, ProfileIntersectionKind, ProfileLoopRole,
+    MatingFrameCorrectionProposal, OccurrenceDecision,
     ReconciliationAction, ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
     ReconciliationTolerance, SketchProfileAnalysis, SketchProfileDiagnostic,
     SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,

@@ -128,11 +128,11 @@ pub struct SketchProfileAnalysis {
 }
 
 impl SketchProfileAnalysis {
-    /// True only when at least one wire was found and every inspected boundary
-    /// was structurally closed and non-degenerate.
+    /// True only when at least one closed wire was found and no topology
+    /// diagnostics (open boundaries, invalid curves, or intersections) remain.
     ///
-    /// This is not a complete extrusion-validity check: self-intersections,
-    /// nested loops/holes, and kernel-specific face construction are not tested.
+    /// This is still only a profile preflight; it is not a kernel face/solid
+    /// validity check. Use has_valid_region_topology for nested-loop roles.
     #[must_use]
     pub fn has_closed_wires(&self) -> bool {
         !self.loops.is_empty() && self.diagnostics.is_empty()
@@ -787,9 +787,9 @@ fn curve_bounds(curve: BoundaryCurve) -> CurveBounds {
 }
 
 fn bounds_include(bounds: &mut CurveBounds, point_m: [f64; 2]) {
-    for axis in 0..2 {
-        bounds.minimum_m[axis] = bounds.minimum_m[axis].min(point_m[axis]);
-        bounds.maximum_m[axis] = bounds.maximum_m[axis].max(point_m[axis]);
+    for (axis, coordinate) in point_m.into_iter().enumerate() {
+        bounds.minimum_m[axis] = bounds.minimum_m[axis].min(coordinate);
+        bounds.maximum_m[axis] = bounds.maximum_m[axis].max(coordinate);
     }
 }
 
