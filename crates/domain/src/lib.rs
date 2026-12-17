@@ -5,12 +5,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 11;
+pub const CURRENT_SCHEMA_VERSION: u32 = 12;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph; schema v9 adds native planar sketches,
 /// Schema v10 adds optional persistent native BREP objects; schema v11 adds
-/// persistent parametric extrusion feature records.
+/// persistent parametric extrusion feature records; schema v12 records the
+/// owning kernel independently from the native BREP serialization format.
 /// Earlier schema migrations remain deterministic and preserve stable IDs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -188,7 +189,11 @@ pub struct GeometryAsset {
     pub brep_sha256: Option<String>,
     #[serde(default)]
     pub brep_byte_length: Option<u64>,
-    /// Versioned serialization contract, e.g. `occt-brep-v1`.
+    /// Stable backend identifier, e.g. `occt` or `truck`.
+    /// Added in schema v12; independent from the serialization format.
+    #[serde(default)]
+    pub brep_kernel_id: Option<String>,
+    /// Versioned serialization contract, e.g. `occt-brep-v1` or `truck-brep-v1`.
     #[serde(default)]
     pub brep_format: Option<String>,
     /// Kernel build/version used to create the serialized BREP.
