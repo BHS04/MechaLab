@@ -1202,7 +1202,6 @@ fn solve_component_step(system: &ComponentLinearSystem, damping: f64) -> Option<
 /// A singular local system rejects the proposal so the caller can increase the
 /// same global damping value, matching the dense solver's retry policy.
 #[cfg(test)]
-#[cfg(test)]
 #[derive(Clone, Debug)]
 struct PartitionedIterationOutcome {
     candidate_parameters: Option<Vec<f64>>,
@@ -1286,6 +1285,7 @@ fn partitioned_iteration(
     })
 }
 
+#[cfg(test)]
 fn component_step_candidate(
     parameters: &[f64],
     systems: &[ComponentLinearSystem],
