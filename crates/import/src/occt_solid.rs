@@ -30,6 +30,7 @@ const MAX_BREP_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_REPORT_BYTES: usize = 64 * 1024;
 const MAX_COORDINATE_M: f64 = 1.0e6;
 const MIN_EDGE_LENGTH_M: f64 = 1.0e-9;
+const MIN_EXTRUSION_HEIGHT_M: f64 = 1.0e-7;
 const MIN_PROFILE_AREA_M2: f64 = 1.0e-16;
 const KERNEL_TOLERANCE_M: f64 = 1.0e-6;
 
@@ -189,7 +190,7 @@ fn normalize_loop(
 
 fn encode_request(request: &OcctPrismRequest) -> Result<(Vec<u8>, f64), OcctPrismError> {
     if !request.height_m.is_finite()
-        || request.height_m <= MIN_EDGE_LENGTH_M
+        || request.height_m <= MIN_EXTRUSION_HEIGHT_M
         || request.height_m > MAX_COORDINATE_M
     {
         return Err(OcctPrismError::InvalidRequest(
@@ -364,6 +365,19 @@ mod tests {
             outer_boundary_m: rectangle([0.0, 0.0], [2.0, 3.0]),
             hole_boundaries_m: Vec::new(),
             height_m: f64::NAN,
+        };
+        assert!(matches!(
+            encode_request(&request),
+            Err(OcctPrismError::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_heights_below_the_occt_confusion_scale() {
+        let request = OcctPrismRequest {
+            outer_boundary_m: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+            hole_boundaries_m: Vec::new(),
+            height_m: 5.0e-8,
         };
         assert!(matches!(
             encode_request(&request),

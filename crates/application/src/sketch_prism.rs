@@ -25,6 +25,9 @@ const SKETCH_KERNEL_VERTEX_TOLERANCE_M: f64 = 1.0e-9;
 #[derive(Clone, Debug, PartialEq)]
 pub struct SketchPrismPreview {
     pub source_sketch_id: Uuid,
+    /// The BREP remains in sketch-local coordinates; a body-local reference
+    /// frame can place it later without baking that transform into the asset.
+    pub source_reference_frame_id: Option<Uuid>,
     pub profile_analysis: SketchProfileAnalysis,
     pub kernel_result: OcctPrismResult,
 }
@@ -194,6 +197,7 @@ pub fn create_sketch_prism_with_occt(
     let kernel_result = create_prism_with_occt(&request, timeout)?;
     Ok(SketchPrismPreview {
         source_sketch_id: sketch.id,
+        source_reference_frame_id: sketch.reference_frame_id,
         profile_analysis: analysis,
         kernel_result,
     })
@@ -237,6 +241,7 @@ mod tests {
 
         assert_eq!(sketch, original);
         assert_eq!(preview.source_sketch_id, sketch.id);
+        assert_eq!(preview.source_reference_frame_id, None);
         assert!(preview.profile_analysis.has_valid_region_topology());
         assert_eq!(preview.kernel_result.solid_count, 1);
         assert!((preview.kernel_result.volume_m3 - 24.0).abs() < 1.0e-8);

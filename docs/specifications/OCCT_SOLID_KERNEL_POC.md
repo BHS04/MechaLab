@@ -23,7 +23,7 @@ The helper returns a small JSON report and writes a native BREP file. The Rust a
 - The OCCT volume matches the polygonal net-area × height result within a strict tolerance.
 - The BREP file is nonempty and at most 128 MiB.
 
-The result includes BREP bytes, SHA-256, OCCT version, solid/face counts, volume and bounds. The helper is run with the existing supervised process boundary: an isolated environment, timeout, process-group termination, and bounded stdout/stderr.
+The result includes BREP bytes, SHA-256, OCCT version, solid/face counts, volume and bounds. The BREP remains in sketch-local coordinates; the application result retains the sketch's optional body-local reference-frame ID so later placement does not require baking assembly transforms into the geometry asset. The helper is run with the existing supervised process boundary: an isolated environment, timeout, process-group termination, and bounded stdout/stderr.
 
 ## Sketch adapter scope
 

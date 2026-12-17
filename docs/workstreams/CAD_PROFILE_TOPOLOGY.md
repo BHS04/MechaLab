@@ -24,7 +24,7 @@ This workstream must preserve the desktop-foundation document, sketch, units, an
 - Loop metadata records parent index and nesting depth.
 - Sketch Workbench exposes the result, loop roles, area, parent, and structured topology diagnostics.
 - Opt-in `occt-solid-poc` native helper operation builds a planar OCCT face and prism, validates the result with `BRepCheck_Analyzer`, verifies one solid and positive volume, and returns bounded BREP bytes plus kernel metrics.
-- Application sketch adapter re-runs topology analysis and converts one line-only outer region plus direct holes. It rejects arcs/circles, multiple outer regions, islands, and any gap that would require healing.
+- Application sketch adapter re-runs topology analysis and converts one line-only outer region plus direct holes. It rejects arcs/circles, multiple outer regions, islands, and any gap that would require healing. The preview retains the sketch's optional body-local frame ID; BREP coordinates remain sketch-local.
 
 ## Regression coverage
 
