@@ -65,6 +65,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Native project schema v10](docs/specifications/PROJECT_SCHEMA_V10.md) — historical native BREP persistence contract.
 - [Native project schema v12](docs/specifications/PROJECT_SCHEMA_V12.md) — backend-neutral native B-rep metadata and migration contract.
 - [Geometry kernel contract](docs/architecture/ADR-0016-geometry-kernel-contract.md) — backend adapter boundary, native shape ownership, and conformance gate.
+- [Truck kernel adapter](docs/specifications/TRUCK_KERNEL_ADAPTER.md) — optional features, current operations, limitations, and conformance requirements.
 - [Native project schema v11](docs/specifications/PROJECT_SCHEMA_V11.md) — historical persistent extrusion feature schema.
 - [Parametric feature system](docs/specifications/PARAMETRIC_FEATURES.md) — feature history, recomputation, dependency, and acceptance contracts.
 - [Engineering assistance](docs/specifications/ENGINEERING_ASSISTANCE.md) — optional external model/client boundary for typed CAD proposals.
