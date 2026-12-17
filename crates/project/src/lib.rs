@@ -1414,12 +1414,13 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         }
         let mut selected_ids = HashSet::new();
         for entity_id in &feature.profile_entity_ids {
+            let profile_entity_exists = sketch.entities.iter().any(|entity| {
+                entity.id == *entity_id
+                    && !entity.construction
+                    && !matches!(&entity.geometry, SketchGeometry::Point { .. })
+            });
             if !selected_ids.insert(*entity_id)
-                || !sketch.entities.iter().any(|entity| {
-                    entity.id == *entity_id
-                        && !entity.construction
-                        && !matches!(&entity.geometry, SketchGeometry::Point { .. })
-                })
+                || (!profile_entity_exists && feature.state != ExtrudeFeatureState::Failed)
             {
                 return Err(ProjectError::InvalidProject(format!(
                     "extrude feature {} has duplicate or missing profile entity {}",
