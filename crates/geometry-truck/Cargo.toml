@@ -8,7 +8,10 @@ description = "Truck CAD-kernel adapter for MechaLab's backend-neutral geometry 
 [dependencies]
 mecha-geometry = { path = "../geometry" }
 serde_json.workspace = true
-thiserror.workspace = true
 truck-modeling = "=0.6.0"
-truck-shapeops = { version = "=0.4.0", default-features = false }
+truck-shapeops = { version = "=0.4.0", default-features = false, optional = true }
 truck-meshalgo = { version = "=0.4.0", default-features = false, features = ["tessellation"] }
+
+[features]
+default = []
+boolean-ops = ["dep:truck-shapeops"]
