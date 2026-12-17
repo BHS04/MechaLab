@@ -2112,7 +2112,11 @@ mod tests {
             ..first.clone()
         };
         assert!(matches!(
-            apply_component_steps(&[0.0], &[first.clone(), overlapping], &[vec![1.0], vec![2.0]]),
+            apply_component_steps(
+                &[0.0],
+                &[first.clone(), overlapping],
+                &[vec![1.0], vec![2.0]]
+            ),
             Err(SketchSolveError::UnstableEquationCount)
         ));
 
@@ -2176,20 +2180,20 @@ mod tests {
         // The angle residual is defined on [0, pi]. A negative target is
         // intentionally unreachable; the local linear model points through
         // the zero-angle cusp and increases the actual nonlinear objective.
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Angle {
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Angle {
                 first_entity_id: first_id,
                 second_entity_id: second_id,
                 angle_rad: -1.0,
-            },
-        ));
+            }));
 
         let settings = SketchSolveSettings::default();
         let (parameters, blocks) = encode_parameters(&sketch);
         let layouts =
             build_component_parameter_layout(&sketch, &blocks).expect("component layouts");
-        let current = evaluate_system(&sketch, &parameters, &blocks, settings)
-            .expect("current residuals");
+        let current =
+            evaluate_system(&sketch, &parameters, &blocks, settings).expect("current residuals");
         let current_objective = squared_norm(&scale_residuals(&current, settings));
         let outcome = partitioned_iteration(
             &sketch,
