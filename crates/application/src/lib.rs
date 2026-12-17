@@ -12,6 +12,7 @@ pub mod extrude_feature;
 pub mod geometry_query;
 pub mod geometry_snap;
 pub mod kinematics;
+pub mod pocket_feature;
 pub mod reconcile;
 pub mod sketch;
 pub mod sketch_dependency;
@@ -23,6 +24,7 @@ pub mod sketch_solver;
 pub mod workplane;
 
 pub use extrude_feature::{ExtrudeFeatureCreateError, create_extrude_feature};
+pub use pocket_feature::create_pocket_feature;
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
     CylindricalFeatureQuery, CylindricalFeatureSkipReason, GeometryQueryError,
