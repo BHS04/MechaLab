@@ -1807,12 +1807,16 @@ mod tests {
         let first_id = first.id;
         let second_id = second.id;
         sketch.entities.extend([first, isolated, second]);
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Horizontal { entity_id: first_id },
-        ));
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Vertical { entity_id: second_id },
-        ));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: first_id,
+            }));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Vertical {
+                entity_id: second_id,
+            }));
 
         let settings = SketchSolveSettings::default();
         let (parameters, blocks) = encode_parameters(&sketch);
@@ -1853,7 +1857,11 @@ mod tests {
             )
             .expect("component Jacobian");
             assert_eq!(jacobian.len(), base.len());
-            assert!(jacobian.iter().all(|row| row.len() == layout.parameter_indices.len()));
+            assert!(
+                jacobian
+                    .iter()
+                    .all(|row| row.len() == layout.parameter_indices.len())
+            );
         }
         assert!(layouts[1].constraint_indices.is_empty());
         assert_eq!(layouts[1].parameter_indices.len(), 3);
@@ -1871,12 +1879,16 @@ mod tests {
         let first_id = first.id;
         let second_id = second.id;
         sketch.entities.extend([first, free, second]);
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Horizontal { entity_id: first_id },
-        ));
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Vertical { entity_id: second_id },
-        ));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: first_id,
+            }));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Vertical {
+                entity_id: second_id,
+            }));
 
         let settings = SketchSolveSettings::default();
         let (parameters, blocks) = encode_parameters(&sketch);
@@ -1942,22 +1954,27 @@ mod tests {
         let first = line([0.0, 0.0], [1.0, 0.2]);
         let second = line([2.0, 0.0], [3.0, 0.4]);
         let free = SketchEntity::new(SketchGeometry::Circle {
-            center_m: [5.0, 1.0], radius_m: 0.5,
+            center_m: [5.0, 1.0],
+            radius_m: 0.5,
         });
         let first_id = first.id;
         let second_id = second.id;
         sketch.entities.extend([first, free, second]);
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Horizontal { entity_id: first_id },
-        ));
-        sketch.constraints.push(SketchConstraint::new(
-            SketchConstraintKind::Vertical { entity_id: second_id },
-        ));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: first_id,
+            }));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Vertical {
+                entity_id: second_id,
+            }));
 
         let settings = SketchSolveSettings::default();
         let (parameters, blocks) = encode_parameters(&sketch);
-        let layouts = build_component_parameter_layout(&sketch, &blocks)
-            .expect("component layouts");
+        let layouts =
+            build_component_parameter_layout(&sketch, &blocks).expect("component layouts");
         let dense_raw =
             evaluate_system(&sketch, &parameters, &blocks, settings).expect("dense residuals");
         let dense_scaled = scale_residuals(&dense_raw, settings);
