@@ -80,7 +80,7 @@ use mecha_domain::{
     SketchEntity, Transform,
 };
 use mecha_project::{ProjectError, validate_project};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -951,23 +951,25 @@ fn invalidate_dependent_pocket_features(
     document: &mut ProjectDocument,
     upstream_feature_id: Uuid,
 ) -> Vec<Uuid> {
+    let mut dependents_by_target: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for feature in &document.extrude_features {
+        if let mecha_domain::ExtrudeOperation::Pocket { target_feature_id } = feature.operation {
+            dependents_by_target
+                .entry(target_feature_id)
+                .or_default()
+                .push(feature.id);
+        }
+    }
+
     let mut frontier = vec![upstream_feature_id];
-    let mut affected = Vec::new();
+    let mut affected = HashSet::new();
+    let mut affected_ids = Vec::new();
     while let Some(upstream_id) = frontier.pop() {
-        let dependents: Vec<Uuid> = document
-            .extrude_features
-            .iter()
-            .filter_map(|feature| match feature.operation {
-                mecha_domain::ExtrudeOperation::Pocket { target_feature_id }
-                    if target_feature_id == upstream_id =>
-                {
-                    Some(feature.id)
-                }
-                _ => None,
-            })
-            .collect();
-        for dependent_id in dependents {
-            if affected.contains(&dependent_id) {
+        let Some(dependents) = dependents_by_target.get(&upstream_id) else {
+            continue;
+        };
+        for dependent_id in dependents.iter().copied() {
+            if !affected.insert(dependent_id) {
                 continue;
             }
             if let Some(feature) = document
@@ -976,8 +978,8 @@ fn invalidate_dependent_pocket_features(
                 .find(|feature| feature.id == dependent_id)
             {
                 for id in extrude_feature_affected_ids(feature) {
-                    if !affected.contains(&id) {
-                        affected.push(id);
+                    if !affected_ids.contains(&id) {
+                        affected_ids.push(id);
                     }
                 }
                 feature.state = if feature.result_geometry_asset_id.is_some() {
@@ -990,7 +992,7 @@ fn invalidate_dependent_pocket_features(
             frontier.push(dependent_id);
         }
     }
-    affected
+    affected_ids
 }
 
 fn invalidate_features_for_sketch(document: &mut ProjectDocument, sketch_id: Uuid) -> Vec<Uuid> {
