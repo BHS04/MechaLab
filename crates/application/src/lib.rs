@@ -49,13 +49,13 @@ pub use sketch::{
 pub use sketch_dependency::{
     SketchConstraintComponent, SketchDependencyError, partition_sketch_constraints,
 };
+#[cfg(feature = "occt-solid-poc")]
+pub use sketch_prism::{SketchPrismError, SketchPrismPreview, create_sketch_prism_with_occt};
 pub use sketch_profile::{
     OrientedProfileEdge, ProfileIntersectionKind, ProfileLoopOrientation, ProfileLoopRole,
     SketchProfileAnalysis, SketchProfileDiagnostic, SketchProfileError, SketchProfileLoop,
     SketchProfileTolerance, analyze_sketch_profiles,
 };
-#[cfg(feature = "occt-solid-poc")]
-pub use sketch_prism::{SketchPrismError, SketchPrismPreview, create_sketch_prism_with_occt};
 pub use sketch_solver::{
     SketchSessionSolveError, SketchSolveError, SketchSolvePreview, SketchSolveResidual,
     SketchSolveResult, SketchSolveSettings, SketchSolveStatus, SketchTranslationGeometryPreview,
