@@ -177,6 +177,18 @@ pub struct GeometryAsset {
     pub source_byte_length: u64,
     pub mesh_sha256: String,
     pub mesh_byte_length: u64,
+    /// Optional immutable native boundary-representation object in the project sidecar.
+    /// The display mesh remains a separate, independently verifiable asset.
+    #[serde(default)]
+    pub brep_sha256: Option<String>,
+    #[serde(default)]
+    pub brep_byte_length: Option<u64>,
+    /// Versioned serialization contract, e.g. `occt-brep-v1`.
+    #[serde(default)]
+    pub brep_format: Option<String>,
+    /// Kernel build/version used to create the serialized BREP.
+    #[serde(default)]
+    pub brep_kernel_version: Option<String>,
     pub vertex_count: u64,
     pub index_count: u64,
     pub source_unit: LengthUnit,
