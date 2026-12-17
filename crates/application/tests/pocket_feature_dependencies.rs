@@ -29,14 +29,8 @@ fn fixture() -> (ProjectDocument, ExtrudeFeature, ExtrudeFeature) {
         "a".repeat(64),
         0.01,
     );
-    let mut pocket = ExtrudeFeature::new(
-        "Pocket",
-        sketch.id,
-        None,
-        entity_ids,
-        "b".repeat(64),
-        0.004,
-    );
+    let mut pocket =
+        ExtrudeFeature::new("Pocket", sketch.id, None, entity_ids, "b".repeat(64), 0.004);
     pocket.operation = ExtrudeOperation::Pocket {
         target_feature_id: base.id,
     };
@@ -44,7 +38,9 @@ fn fixture() -> (ProjectDocument, ExtrudeFeature, ExtrudeFeature) {
     pocket.last_error = Some("old evaluation failure".to_owned());
 
     project.sketches.push(sketch);
-    project.extrude_features.extend([base.clone(), pocket.clone()]);
+    project
+        .extrude_features
+        .extend([base.clone(), pocket.clone()]);
     (project, base, pocket)
 }
 
