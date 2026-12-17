@@ -44,7 +44,9 @@ pub enum SketchPrismError {
     NestedIslandUnsupported,
     #[error("profile topology contains a loop whose material role is not classifiable")]
     UnclassifiedLoop,
-    #[error("profile entity {entity_id} is not a line segment; the first OCCT prism path is polygonal")]
+    #[error(
+        "profile entity {entity_id} is not a line segment; the first OCCT prism path is polygonal"
+    )]
     UnsupportedCurve { entity_id: Uuid },
     #[error("profile loop references missing sketch entity {entity_id}")]
     MissingEntity { entity_id: Uuid },
@@ -60,14 +62,14 @@ fn polygon_from_loop(
 ) -> Result<Vec<[f64; 2]>, SketchPrismError> {
     let mut points = Vec::with_capacity(profile_loop.edges.len());
     let mut first_start = None;
-    let mut previous_end = None;
+    let mut previous_end: Option<[f64; 2]> = None;
 
     for oriented_edge in &profile_loop.edges {
-        let entity = entities_by_id
-            .get(&oriented_edge.entity_id)
-            .ok_or(SketchPrismError::MissingEntity {
+        let entity = entities_by_id.get(&oriented_edge.entity_id).ok_or(
+            SketchPrismError::MissingEntity {
                 entity_id: oriented_edge.entity_id,
-            })?;
+            },
+        )?;
         let SketchGeometry::LineSegment { start_m, end_m } = &entity.geometry else {
             return Err(SketchPrismError::UnsupportedCurve {
                 entity_id: oriented_edge.entity_id,
@@ -262,10 +264,12 @@ mod tests {
     #[test]
     fn unsupported_analytic_circle_is_rejected_without_tessellation() {
         let mut sketch = Sketch::new("Circle is not polygonized", None);
-        sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-            center_m: [0.0, 0.0],
-            radius_m: 1.0,
-        }));
+        sketch
+            .entities
+            .push(SketchEntity::new(SketchGeometry::Circle {
+                center_m: [0.0, 0.0],
+                radius_m: 1.0,
+            }));
 
         let result = create_sketch_prism_with_occt(
             &sketch,

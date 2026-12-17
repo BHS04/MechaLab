@@ -635,11 +635,11 @@ fn analyze_region_topology(
 
             for intersection in intersect_curves(first.curve, second.curve, tolerance_m) {
                 if first.loop_index == second.loop_index {
-                    if is_expected_adjacent_endpoint(first, second, &curves, tolerance_m)
+                    if is_expected_adjacent_endpoint(first, *second, &curves, tolerance_m)
                         && intersection.kind != ProfileIntersectionKind::Overlap
                         && is_expected_joint(
                             first,
-                            second,
+                            *second,
                             intersection.point_m,
                             &curves,
                             tolerance_m,
@@ -1432,7 +1432,7 @@ fn loop_interior_sample(
     } else {
         -1.0
     };
-    for curve in curves {
+    for &curve in &curves {
         let point = curve_point(curve, 0.5);
         let tangent = curve_tangent(curve, 0.5);
         let tangent_length = tangent[0].hypot(tangent[1]);

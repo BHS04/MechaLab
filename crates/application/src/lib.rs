@@ -10,7 +10,7 @@ pub mod kinematics;
 pub mod reconcile;
 pub mod sketch;
 pub mod sketch_dependency;
-pub mod sketch_profile;
+
 #[cfg(feature = "occt-solid-poc")]
 mod sketch_prism;
 pub mod sketch_solver;
@@ -53,8 +53,7 @@ pub use sketch_profile::{
     SketchProfileAnalysis, SketchProfileDiagnostic, SketchProfileError, SketchProfileLoop,
     SketchProfileTolerance, analyze_sketch_profiles,
 };
-#[cfg(feature = "occt-solid-poc")]
-pub use sketch_prism::{SketchPrismError, SketchPrismPreview, create_sketch_prism_with_occt};
+
 pub use sketch_solver::{
     SketchSessionSolveError, SketchSolveError, SketchSolvePreview, SketchSolveResidual,
     SketchSolveResult, SketchSolveSettings, SketchSolveStatus, SketchTranslationGeometryPreview,
