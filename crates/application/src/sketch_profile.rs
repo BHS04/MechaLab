@@ -539,6 +539,952 @@ pub fn analyze_sketch_profiles(
     Ok(analysis)
 }
 
+
+// The broadphase keeps analytic pair testing bounded for dense, imported sketches.
+const MAX_PROFILE_INTERSECTION_TESTS: usize = 500_000;
+const TOPOLOGY_ANGLE_EPSILON: f64 = 1.0e-10;
+
+#[derive(Clone, Copy, Debug)]
+struct CurveBounds {
+    minimum_m: [f64; 2],
+    maximum_m: [f64; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProfileCurveRef {
+    loop_index: usize,
+    edge_index: usize,
+    entity_id: Uuid,
+    curve: BoundaryCurve,
+    bounds: CurveBounds,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CurveIntersection {
+    point_m: [f64; 2],
+    kind: ProfileIntersectionKind,
+}
+
+fn analyze_region_topology(
+    sketch: &Sketch,
+    analysis: &mut SketchProfileAnalysis,
+    tolerance_m: f64,
+) -> Result<(), SketchProfileError> {
+    if analysis.loops.is_empty() {
+        return Ok(());
+    }
+
+    let geometry_by_id: HashMap<Uuid, &SketchGeometry> = sketch
+        .entities
+        .iter()
+        .filter(|entity| !entity.construction)
+        .map(|entity| (entity.id, &entity.geometry))
+        .collect();
+
+    let mut curves = Vec::new();
+    for (loop_index, profile_loop) in analysis.loops.iter().enumerate() {
+        for (edge_index, edge) in profile_loop.edges.iter().enumerate() {
+            let Some(geometry) = geometry_by_id.get(&edge.entity_id) else {
+                continue;
+            };
+            let curve = boundary_curve_from_geometry(geometry, edge.reversed);
+            curves.push(ProfileCurveRef {
+                loop_index,
+                edge_index,
+                entity_id: edge.entity_id,
+                curve,
+                bounds: curve_bounds(curve),
+            });
+        }
+    }
+
+    // Sweep in U; the Y interval check removes most remaining candidate pairs.
+    curves.sort_by(|first, second| {
+        first
+            .bounds
+            .minimum_m[0]
+            .total_cmp(&second.bounds.minimum_m[0])
+            .then_with(|| first.bounds.minimum_m[1].total_cmp(&second.bounds.minimum_m[1]))
+            .then_with(|| first.loop_index.cmp(&second.loop_index))
+            .then_with(|| first.edge_index.cmp(&second.edge_index))
+    });
+
+    let mut intersection_tests = 0_usize;
+    let mut found_intersection = false;
+
+    for first_index in 0..curves.len() {
+        let first = curves[first_index];
+        for second in curves.iter().skip(first_index + 1) {
+            if second.bounds.minimum_m[0] > first.bounds.maximum_m[0] + tolerance_m {
+                break;
+            }
+            if !bounds_overlap(first.bounds, second.bounds, tolerance_m) {
+                continue;
+            }
+
+            intersection_tests = intersection_tests.saturating_add(1);
+            if intersection_tests > MAX_PROFILE_INTERSECTION_TESTS {
+                return Err(SketchProfileError::IntersectionBudgetExceeded {
+                    limit: MAX_PROFILE_INTERSECTION_TESTS,
+                });
+            }
+
+            for intersection in intersect_curves(first.curve, second.curve, tolerance_m) {
+                if first.loop_index == second.loop_index {
+                    if is_expected_adjacent_endpoint(first, second, &curves, tolerance_m)
+                        && intersection.kind != ProfileIntersectionKind::Overlap
+                        && is_expected_joint(first, second, intersection.point_m, &curves, tolerance_m)
+                    {
+                        continue;
+                    }
+
+                    found_intersection = true;
+                    analysis
+                        .diagnostics
+                        .push(SketchProfileDiagnostic::SelfIntersection {
+                            loop_index: first.loop_index,
+                            first_entity_id: first.entity_id,
+                            second_entity_id: second.entity_id,
+                            point_m: intersection.point_m,
+                            kind: intersection.kind,
+                        });
+                } else {
+                    found_intersection = true;
+                    let (first_loop_index, second_loop_index, first_entity_id, second_entity_id) =
+                        if first.loop_index < second.loop_index {
+                            (
+                                first.loop_index,
+                                second.loop_index,
+                                first.entity_id,
+                                second.entity_id,
+                            )
+                        } else {
+                            (
+                                second.loop_index,
+                                first.loop_index,
+                                second.entity_id,
+                                first.entity_id,
+                            )
+                        };
+                    analysis
+                        .diagnostics
+                        .push(SketchProfileDiagnostic::LoopIntersection {
+                            first_loop_index,
+                            second_loop_index,
+                            first_entity_id,
+                            second_entity_id,
+                            point_m: intersection.point_m,
+                            kind: intersection.kind,
+                        });
+                }
+            }
+        }
+    }
+
+    if found_intersection {
+        // Crossing/touching boundaries do not have an unambiguous material region.
+        for profile_loop in &mut analysis.loops {
+            profile_loop.role = ProfileLoopRole::Unclassified;
+            profile_loop.parent_loop_index = None;
+            profile_loop.nesting_depth = 0;
+        }
+        return Ok(());
+    }
+
+    classify_nested_loops(analysis, &geometry_by_id, tolerance_m);
+    Ok(())
+}
+
+fn boundary_curve_from_geometry(geometry: &SketchGeometry, reversed: bool) -> BoundaryCurve {
+    match geometry {
+        SketchGeometry::Point { .. } => BoundaryCurve::Line {
+            start_m: [0.0, 0.0],
+            end_m: [0.0, 0.0],
+        },
+        SketchGeometry::LineSegment { start_m, end_m } => {
+            if reversed {
+                BoundaryCurve::Line {
+                    start_m: *end_m,
+                    end_m: *start_m,
+                }
+            } else {
+                BoundaryCurve::Line {
+                    start_m: *start_m,
+                    end_m: *end_m,
+                }
+            }
+        }
+        SketchGeometry::Circle { center_m, radius_m } => BoundaryCurve::Arc {
+            center_m: *center_m,
+            radius_m: *radius_m,
+            start_angle_rad: 0.0,
+            sweep_angle_rad: if reversed {
+                -std::f64::consts::TAU
+            } else {
+                std::f64::consts::TAU
+            },
+        },
+        SketchGeometry::Arc {
+            center_m,
+            radius_m,
+            start_angle_rad,
+            sweep_angle_rad,
+        } => {
+            if reversed {
+                BoundaryCurve::Arc {
+                    center_m: *center_m,
+                    radius_m: *radius_m,
+                    start_angle_rad: *start_angle_rad + *sweep_angle_rad,
+                    sweep_angle_rad: -*sweep_angle_rad,
+                }
+            } else {
+                BoundaryCurve::Arc {
+                    center_m: *center_m,
+                    radius_m: *radius_m,
+                    start_angle_rad: *start_angle_rad,
+                    sweep_angle_rad: *sweep_angle_rad,
+                }
+            }
+        }
+    }
+}
+
+fn curve_bounds(curve: BoundaryCurve) -> CurveBounds {
+    match curve {
+        BoundaryCurve::Line { start_m, end_m } => CurveBounds {
+            minimum_m: [start_m[0].min(end_m[0]), start_m[1].min(end_m[1])],
+            maximum_m: [start_m[0].max(end_m[0]), start_m[1].max(end_m[1])],
+        },
+        BoundaryCurve::Arc {
+            center_m,
+            radius_m,
+            start_angle_rad,
+            sweep_angle_rad,
+        } => {
+            let mut bounds = CurveBounds {
+                minimum_m: [f64::INFINITY; 2],
+                maximum_m: [f64::NEG_INFINITY; 2],
+            };
+            bounds_include(&mut bounds, curve_point(curve, 0.0));
+            bounds_include(&mut bounds, curve_point(curve, 1.0));
+            for angle in [
+                0.0,
+                std::f64::consts::FRAC_PI_2,
+                std::f64::consts::PI,
+                3.0 * std::f64::consts::FRAC_PI_2,
+            ] {
+                if angle_on_sweep(start_angle_rad, sweep_angle_rad, angle) {
+                    bounds_include(&mut bounds, arc_point(center_m, radius_m, angle));
+                }
+            }
+            bounds
+        }
+    }
+}
+
+fn bounds_include(bounds: &mut CurveBounds, point_m: [f64; 2]) {
+    for axis in 0..2 {
+        bounds.minimum_m[axis] = bounds.minimum_m[axis].min(point_m[axis]);
+        bounds.maximum_m[axis] = bounds.maximum_m[axis].max(point_m[axis]);
+    }
+}
+
+fn bounds_overlap(first: CurveBounds, second: CurveBounds, tolerance_m: f64) -> bool {
+    (0..2).all(|axis| {
+        first.minimum_m[axis] <= second.maximum_m[axis] + tolerance_m
+            && second.minimum_m[axis] <= first.maximum_m[axis] + tolerance_m
+    })
+}
+
+fn curve_point(curve: BoundaryCurve, parameter: f64) -> [f64; 2] {
+    match curve {
+        BoundaryCurve::Line { start_m, end_m } => [
+            start_m[0] + (end_m[0] - start_m[0]) * parameter,
+            start_m[1] + (end_m[1] - start_m[1]) * parameter,
+        ],
+        BoundaryCurve::Arc {
+            center_m,
+            radius_m,
+            start_angle_rad,
+            sweep_angle_rad,
+        } => arc_point(
+            center_m,
+            radius_m,
+            start_angle_rad + sweep_angle_rad * parameter,
+        ),
+    }
+}
+
+fn curve_tangent(curve: BoundaryCurve, parameter: f64) -> [f64; 2] {
+    match curve {
+        BoundaryCurve::Line { start_m, end_m } => {
+            [end_m[0] - start_m[0], end_m[1] - start_m[1]]
+        }
+        BoundaryCurve::Arc {
+            radius_m,
+            start_angle_rad,
+            sweep_angle_rad,
+            ..
+        } => {
+            let angle = start_angle_rad + sweep_angle_rad * parameter;
+            [
+                -radius_m * angle.sin() * sweep_angle_rad,
+                radius_m * angle.cos() * sweep_angle_rad,
+            ]
+        }
+    }
+}
+
+fn curve_length(curve: BoundaryCurve) -> f64 {
+    match curve {
+        BoundaryCurve::Line { start_m, end_m } => distance(start_m, end_m),
+        BoundaryCurve::Arc {
+            radius_m,
+            sweep_angle_rad,
+            ..
+        } => radius_m * sweep_angle_rad.abs(),
+    }
+}
+
+fn angle_on_sweep(start_angle_rad: f64, sweep_angle_rad: f64, angle_rad: f64) -> bool {
+    if sweep_angle_rad >= 0.0 {
+        (angle_rad - start_angle_rad).rem_euclid(std::f64::consts::TAU)
+            <= sweep_angle_rad + TOPOLOGY_ANGLE_EPSILON
+    } else {
+        (start_angle_rad - angle_rad).rem_euclid(std::f64::consts::TAU)
+            <= -sweep_angle_rad + TOPOLOGY_ANGLE_EPSILON
+    }
+}
+
+fn arc_parameter_for_angle(
+    start_angle_rad: f64,
+    sweep_angle_rad: f64,
+    angle_rad: f64,
+) -> Option<f64> {
+    if sweep_angle_rad > 0.0 {
+        let parameter = (angle_rad - start_angle_rad).rem_euclid(std::f64::consts::TAU)
+            / sweep_angle_rad;
+        (parameter <= 1.0 + TOPOLOGY_ANGLE_EPSILON).then_some(parameter.min(1.0))
+    } else if sweep_angle_rad < 0.0 {
+        let parameter = (start_angle_rad - angle_rad).rem_euclid(std::f64::consts::TAU)
+            / -sweep_angle_rad;
+        (parameter <= 1.0 + TOPOLOGY_ANGLE_EPSILON).then_some(parameter.min(1.0))
+    } else {
+        None
+    }
+}
+
+fn point_on_arc(point_m: [f64; 2], curve: BoundaryCurve, tolerance_m: f64) -> bool {
+    let BoundaryCurve::Arc {
+        center_m,
+        radius_m,
+        start_angle_rad,
+        sweep_angle_rad,
+    } = curve
+    else {
+        return false;
+    };
+    let dx = point_m[0] - center_m[0];
+    let dy = point_m[1] - center_m[1];
+    if (dx.hypot(dy) - radius_m).abs() > tolerance_m {
+        return false;
+    }
+    angle_on_sweep(start_angle_rad, sweep_angle_rad, dy.atan2(dx))
+}
+
+fn intersect_curves(
+    first: BoundaryCurve,
+    second: BoundaryCurve,
+    tolerance_m: f64,
+) -> Vec<CurveIntersection> {
+    match (first, second) {
+        (BoundaryCurve::Line { .. }, BoundaryCurve::Line { .. }) => {
+            intersect_line_line(first, second, tolerance_m)
+        }
+        (BoundaryCurve::Line { .. }, BoundaryCurve::Arc { .. }) => {
+            intersect_line_arc(first, second, tolerance_m)
+        }
+        (BoundaryCurve::Arc { .. }, BoundaryCurve::Line { .. }) => {
+            intersect_line_arc(second, first, tolerance_m)
+        }
+        (BoundaryCurve::Arc { .. }, BoundaryCurve::Arc { .. }) => {
+            intersect_arc_arc(first, second, tolerance_m)
+        }
+    }
+}
+
+fn intersect_line_line(
+    first: BoundaryCurve,
+    second: BoundaryCurve,
+    tolerance_m: f64,
+) -> Vec<CurveIntersection> {
+    let (
+        BoundaryCurve::Line {
+            start_m: p,
+            end_m: p2,
+        },
+        BoundaryCurve::Line {
+            start_m: q,
+            end_m: q2,
+        },
+    ) = (first, second)
+    else {
+        return Vec::new();
+    };
+    let r = [p2[0] - p[0], p2[1] - p[1]];
+    let s = [q2[0] - q[0], q2[1] - q[1]];
+    let q_minus_p = [q[0] - p[0], q[1] - p[1]];
+    let denominator = cross(r, s);
+    let r_length = r[0].hypot(r[1]);
+    let s_length = s[0].hypot(s[1]);
+    let parallel_threshold = tolerance_m * (r_length + s_length).max(1.0e-12);
+
+    if denominator.abs() <= parallel_threshold {
+        if cross(q_minus_p, r).abs() > tolerance_m * r_length.max(1.0e-12) {
+            return Vec::new();
+        }
+        let r_squared = r[0] * r[0] + r[1] * r[1];
+        if r_squared <= tolerance_m * tolerance_m {
+            return Vec::new();
+        }
+        let t0 = (q_minus_p[0] * r[0] + q_minus_p[1] * r[1]) / r_squared;
+        let q2_minus_p = [q2[0] - p[0], q2[1] - p[1]];
+        let t1 = (q2_minus_p[0] * r[0] + q2_minus_p[1] * r[1]) / r_squared;
+        let lower = t0.min(t1).max(0.0);
+        let upper = t0.max(t1).min(1.0);
+        let parameter_tolerance = tolerance_m / r_length.max(tolerance_m);
+        if upper < lower - parameter_tolerance {
+            return Vec::new();
+        }
+        if upper - lower <= parameter_tolerance {
+            let t = (lower + upper) * 0.5;
+            return vec![CurveIntersection {
+                point_m: [p[0] + r[0] * t, p[1] + r[1] * t],
+                kind: ProfileIntersectionKind::EndpointTouch,
+            }];
+        }
+        let t = (lower + upper) * 0.5;
+        return vec![CurveIntersection {
+            point_m: [p[0] + r[0] * t, p[1] + r[1] * t],
+            kind: ProfileIntersectionKind::Overlap,
+        }];
+    }
+
+    let t = cross(q_minus_p, s) / denominator;
+    let u = cross(q_minus_p, r) / denominator;
+    let t_tolerance = tolerance_m / r_length.max(tolerance_m);
+    let u_tolerance = tolerance_m / s_length.max(tolerance_m);
+    if t < -t_tolerance || t > 1.0 + t_tolerance || u < -u_tolerance || u > 1.0 + u_tolerance {
+        return Vec::new();
+    }
+    let t = t.clamp(0.0, 1.0);
+    let point_m = [p[0] + r[0] * t, p[1] + r[1] * t];
+    let endpoint = t <= t_tolerance
+        || t >= 1.0 - t_tolerance
+        || u <= u_tolerance
+        || u >= 1.0 - u_tolerance;
+    vec![CurveIntersection {
+        point_m,
+        kind: if endpoint {
+            ProfileIntersectionKind::EndpointTouch
+        } else {
+            ProfileIntersectionKind::Crossing
+        },
+    }]
+}
+
+fn intersect_line_arc(
+    line: BoundaryCurve,
+    arc: BoundaryCurve,
+    tolerance_m: f64,
+) -> Vec<CurveIntersection> {
+    let (
+        BoundaryCurve::Line { start_m, end_m },
+        BoundaryCurve::Arc {
+            center_m,
+            radius_m,
+            start_angle_rad,
+            sweep_angle_rad,
+        },
+    ) = (line, arc)
+    else {
+        return Vec::new();
+    };
+    let direction = [end_m[0] - start_m[0], end_m[1] - start_m[1]];
+    let offset = [start_m[0] - center_m[0], start_m[1] - center_m[1]];
+    let a = direction[0] * direction[0] + direction[1] * direction[1];
+    let b = 2.0 * (offset[0] * direction[0] + offset[1] * direction[1]);
+    let c = offset[0] * offset[0] + offset[1] * offset[1] - radius_m * radius_m;
+    if a <= tolerance_m * tolerance_m {
+        return Vec::new();
+    }
+    let discriminant = b * b - 4.0 * a * c;
+    let discriminant_tolerance =
+        8.0 * tolerance_m * radius_m.max(tolerance_m) * a.sqrt().max(tolerance_m);
+    if discriminant < -discriminant_tolerance {
+        return Vec::new();
+    }
+
+    let tangent = discriminant.abs() <= discriminant_tolerance;
+    let root = discriminant.max(0.0).sqrt();
+    let parameters = if tangent {
+        vec![-b / (2.0 * a)]
+    } else {
+        vec![(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)]
+    };
+    let line_length = a.sqrt();
+    let parameter_tolerance = tolerance_m / line_length.max(tolerance_m);
+    let mut intersections = Vec::new();
+
+    for parameter in parameters {
+        if parameter < -parameter_tolerance || parameter > 1.0 + parameter_tolerance {
+            continue;
+        }
+        let parameter = parameter.clamp(0.0, 1.0);
+        let point_m = [
+            start_m[0] + direction[0] * parameter,
+            start_m[1] + direction[1] * parameter,
+        ];
+        if !point_on_arc(point_m, arc, tolerance_m) {
+            continue;
+        }
+        let angle = (point_m[1] - center_m[1]).atan2(point_m[0] - center_m[0]);
+        let arc_parameter =
+            arc_parameter_for_angle(start_angle_rad, sweep_angle_rad, angle).unwrap_or(0.5);
+        let endpoint = parameter <= parameter_tolerance
+            || parameter >= 1.0 - parameter_tolerance
+            || arc_parameter <= TOPOLOGY_ANGLE_EPSILON
+            || arc_parameter >= 1.0 - TOPOLOGY_ANGLE_EPSILON;
+        let kind = if tangent {
+            ProfileIntersectionKind::Tangent
+        } else if endpoint {
+            ProfileIntersectionKind::EndpointTouch
+        } else {
+            ProfileIntersectionKind::Crossing
+        };
+        if !intersections
+            .iter()
+            .any(|existing: &CurveIntersection| distance(existing.point_m, point_m) <= tolerance_m)
+        {
+            intersections.push(CurveIntersection { point_m, kind });
+        }
+    }
+    intersections
+}
+
+fn intersect_arc_arc(
+    first: BoundaryCurve,
+    second: BoundaryCurve,
+    tolerance_m: f64,
+) -> Vec<CurveIntersection> {
+    let (
+        BoundaryCurve::Arc {
+            center_m: first_center,
+            radius_m: first_radius,
+            start_angle_rad: first_start,
+            sweep_angle_rad: first_sweep,
+        },
+        BoundaryCurve::Arc {
+            center_m: second_center,
+            radius_m: second_radius,
+            start_angle_rad: second_start,
+            sweep_angle_rad: second_sweep,
+        },
+    ) = (first, second)
+    else {
+        return Vec::new();
+    };
+
+    let center_delta = [
+        second_center[0] - first_center[0],
+        second_center[1] - first_center[1],
+    ];
+    let center_distance = center_delta[0].hypot(center_delta[1]);
+
+    if center_distance <= tolerance_m && (first_radius - second_radius).abs() <= tolerance_m {
+        let candidates = [
+            curve_point(first, 0.0),
+            curve_point(first, 0.5),
+            curve_point(first, 1.0),
+            curve_point(second, 0.0),
+            curve_point(second, 0.5),
+            curve_point(second, 1.0),
+        ];
+        let mut shared: Vec<[f64; 2]> = Vec::new();
+        let mut interior_overlap = false;
+        for point_m in candidates {
+            if !point_on_arc(point_m, first, tolerance_m)
+                || !point_on_arc(point_m, second, tolerance_m)
+                || shared.iter().any(|point| distance(*point, point_m) <= tolerance_m)
+            {
+                continue;
+            }
+            let first_angle =
+                (point_m[1] - first_center[1]).atan2(point_m[0] - first_center[0]);
+            let second_angle =
+                (point_m[1] - second_center[1]).atan2(point_m[0] - second_center[0]);
+            let first_t = arc_parameter_for_angle(first_start, first_sweep, first_angle).unwrap_or(0.0);
+            let second_t =
+                arc_parameter_for_angle(second_start, second_sweep, second_angle).unwrap_or(0.0);
+            if first_t > TOPOLOGY_ANGLE_EPSILON
+                && first_t < 1.0 - TOPOLOGY_ANGLE_EPSILON
+                && second_t > TOPOLOGY_ANGLE_EPSILON
+                && second_t < 1.0 - TOPOLOGY_ANGLE_EPSILON
+            {
+                interior_overlap = true;
+            }
+            shared.push(point_m);
+        }
+        if interior_overlap || shared.len() > 2 {
+            return vec![CurveIntersection {
+                point_m: shared.first().copied().unwrap_or(first_center),
+                kind: ProfileIntersectionKind::Overlap,
+            }];
+        }
+        return shared
+            .into_iter()
+            .map(|point_m| CurveIntersection {
+                point_m,
+                kind: ProfileIntersectionKind::EndpointTouch,
+            })
+            .collect();
+    }
+
+    if center_distance <= tolerance_m
+        || center_distance > first_radius + second_radius + tolerance_m
+        || center_distance < (first_radius - second_radius).abs() - tolerance_m
+    {
+        return Vec::new();
+    }
+
+    let along = (first_radius * first_radius - second_radius * second_radius
+        + center_distance * center_distance)
+        / (2.0 * center_distance);
+    let height_squared = first_radius * first_radius - along * along;
+    let height_tolerance =
+        tolerance_m * (first_radius + second_radius).max(tolerance_m) * 2.0;
+    if height_squared < -height_tolerance {
+        return Vec::new();
+    }
+    let height = height_squared.max(0.0).sqrt();
+    let unit = [
+        center_delta[0] / center_distance,
+        center_delta[1] / center_distance,
+    ];
+    let base = [
+        first_center[0] + along * unit[0],
+        first_center[1] + along * unit[1],
+    ];
+    let tangent = height <= tolerance_m;
+    let points = if tangent {
+        vec![base]
+    } else {
+        vec![
+            [base[0] - height * unit[1], base[1] + height * unit[0]],
+            [base[0] + height * unit[1], base[1] - height * unit[0]],
+        ]
+    };
+
+    points
+        .into_iter()
+        .filter(|point| {
+            point_on_arc(*point, first, tolerance_m)
+                && point_on_arc(*point, second, tolerance_m)
+        })
+        .map(|point_m| {
+            let first_angle =
+                (point_m[1] - first_center[1]).atan2(point_m[0] - first_center[0]);
+            let second_angle =
+                (point_m[1] - second_center[1]).atan2(point_m[0] - second_center[0]);
+            let first_t =
+                arc_parameter_for_angle(first_start, first_sweep, first_angle).unwrap_or(0.5);
+            let second_t =
+                arc_parameter_for_angle(second_start, second_sweep, second_angle).unwrap_or(0.5);
+            let endpoint = first_t <= TOPOLOGY_ANGLE_EPSILON
+                || first_t >= 1.0 - TOPOLOGY_ANGLE_EPSILON
+                || second_t <= TOPOLOGY_ANGLE_EPSILON
+                || second_t >= 1.0 - TOPOLOGY_ANGLE_EPSILON;
+            CurveIntersection {
+                point_m,
+                kind: if tangent {
+                    ProfileIntersectionKind::Tangent
+                } else if endpoint {
+                    ProfileIntersectionKind::EndpointTouch
+                } else {
+                    ProfileIntersectionKind::Crossing
+                },
+            }
+        })
+        .collect()
+}
+
+fn is_expected_adjacent_endpoint(
+    first: ProfileCurveRef,
+    second: ProfileCurveRef,
+    curves: &[ProfileCurveRef],
+    _tolerance_m: f64,
+) -> bool {
+    if first.loop_index != second.loop_index {
+        return false;
+    }
+    let count = curves
+        .iter()
+        .filter(|curve| curve.loop_index == first.loop_index)
+        .count();
+    first.edge_index.abs_diff(second.edge_index) == 1
+        || (first.edge_index == 0 && second.edge_index + 1 == count)
+        || (second.edge_index == 0 && first.edge_index + 1 == count)
+}
+
+fn is_expected_joint(
+    first: ProfileCurveRef,
+    second: ProfileCurveRef,
+    point_m: [f64; 2],
+    curves: &[ProfileCurveRef],
+    tolerance_m: f64,
+) -> bool {
+    let count = curves
+        .iter()
+        .filter(|curve| curve.loop_index == first.loop_index)
+        .count();
+    let expected = if first.edge_index + 1 == second.edge_index {
+        curve_point(first.curve, 1.0)
+    } else if second.edge_index + 1 == first.edge_index {
+        curve_point(second.curve, 1.0)
+    } else if first.edge_index == 0 && second.edge_index + 1 == count {
+        curve_point(first.curve, 0.0)
+    } else if second.edge_index == 0 && first.edge_index + 1 == count {
+        curve_point(second.curve, 0.0)
+    } else {
+        return false;
+    };
+    distance(expected, point_m) <= tolerance_m
+}
+
+fn classify_nested_loops(
+    analysis: &mut SketchProfileAnalysis,
+    geometry_by_id: &HashMap<Uuid, &SketchGeometry>,
+    tolerance_m: f64,
+) {
+    let mut samples = vec![None; analysis.loops.len()];
+    for (loop_index, profile_loop) in analysis.loops.iter().enumerate() {
+        samples[loop_index] = loop_interior_sample(profile_loop, geometry_by_id, tolerance_m);
+        if samples[loop_index].is_none() {
+            analysis
+                .diagnostics
+                .push(SketchProfileDiagnostic::UnclassifiableLoop { loop_index });
+        }
+    }
+
+    let areas: Vec<f64> = analysis
+        .loops
+        .iter()
+        .map(|profile_loop| profile_loop.signed_area_m2.abs())
+        .collect();
+    let mut parents = vec![None; analysis.loops.len()];
+
+    for child_index in 0..analysis.loops.len() {
+        let Some(sample) = samples[child_index] else {
+            continue;
+        };
+        let mut best_parent: Option<(usize, f64)> = None;
+        for candidate_index in 0..analysis.loops.len() {
+            if candidate_index == child_index
+                || areas[candidate_index]
+                    <= areas[child_index] + tolerance_m * tolerance_m
+            {
+                continue;
+            }
+            let Some(candidate_curves) =
+                loop_curves(&analysis.loops[candidate_index], geometry_by_id)
+            else {
+                continue;
+            };
+            if point_in_loop(sample, &candidate_curves, tolerance_m)
+                && best_parent.is_none_or(|(_, best_area)| areas[candidate_index] < best_area)
+            {
+                best_parent = Some((candidate_index, areas[candidate_index]));
+            }
+        }
+        parents[child_index] = best_parent.map(|(index, _)| index);
+    }
+
+    for loop_index in 0..analysis.loops.len() {
+        let mut depth = 0_usize;
+        let mut current = parents[loop_index];
+        let mut guard = 0_usize;
+        while let Some(parent_index) = current {
+            depth += 1;
+            guard += 1;
+            if guard > analysis.loops.len() {
+                parents[loop_index] = None;
+                depth = 0;
+                break;
+            }
+            current = parents[parent_index];
+        }
+
+        let profile_loop = &mut analysis.loops[loop_index];
+        profile_loop.parent_loop_index = parents[loop_index];
+        profile_loop.nesting_depth = depth;
+        profile_loop.role = if samples[loop_index].is_none() {
+            ProfileLoopRole::Unclassified
+        } else if depth == 0 {
+            ProfileLoopRole::OuterBoundary
+        } else if depth % 2 == 1 {
+            ProfileLoopRole::Hole
+        } else {
+            ProfileLoopRole::Island
+        };
+    }
+}
+
+fn loop_curves(
+    profile_loop: &SketchProfileLoop,
+    geometry_by_id: &HashMap<Uuid, &SketchGeometry>,
+) -> Option<Vec<BoundaryCurve>> {
+    profile_loop
+        .edges
+        .iter()
+        .map(|edge| {
+            geometry_by_id
+                .get(&edge.entity_id)
+                .map(|geometry| boundary_curve_from_geometry(geometry, edge.reversed))
+        })
+        .collect()
+}
+
+fn loop_interior_sample(
+    profile_loop: &SketchProfileLoop,
+    geometry_by_id: &HashMap<Uuid, &SketchGeometry>,
+    tolerance_m: f64,
+) -> Option<[f64; 2]> {
+    let curves = loop_curves(profile_loop, geometry_by_id)?;
+    if curves.is_empty() {
+        return None;
+    }
+    if curves.len() == 1
+        && let BoundaryCurve::Arc {
+            center_m,
+            sweep_angle_rad,
+            ..
+        } = curves[0]
+        && sweep_angle_rad.abs() >= std::f64::consts::TAU - TOPOLOGY_ANGLE_EPSILON
+    {
+        return Some(center_m);
+    }
+
+    let mut bounds = CurveBounds {
+        minimum_m: [f64::INFINITY; 2],
+        maximum_m: [f64::NEG_INFINITY; 2],
+    };
+    for curve in &curves {
+        let curve_box = curve_bounds(*curve);
+        bounds_include(&mut bounds, curve_box.minimum_m);
+        bounds_include(&mut bounds, curve_box.maximum_m);
+    }
+    let diagonal = distance(bounds.minimum_m, bounds.maximum_m);
+    if !diagonal.is_finite() || diagonal <= tolerance_m {
+        return None;
+    }
+
+    let inward_sign = if profile_loop.signed_area_m2 >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    for curve in curves {
+        let point = curve_point(curve, 0.5);
+        let tangent = curve_tangent(curve, 0.5);
+        let tangent_length = tangent[0].hypot(tangent[1]);
+        if tangent_length <= tolerance_m {
+            continue;
+        }
+        let left_normal = [-tangent[1] / tangent_length, tangent[0] / tangent_length];
+        let inward = [left_normal[0] * inward_sign, left_normal[1] * inward_sign];
+        let initial_offset = (curve_length(curve) * 0.01)
+            .min(diagonal * 1.0e-3)
+            .max(tolerance_m * 4.0);
+
+        for shrink in 0..10 {
+            let offset = initial_offset * 0.25_f64.powi(shrink);
+            if offset <= tolerance_m * 1.01 {
+                break;
+            }
+            let candidate = [
+                point[0] + inward[0] * offset,
+                point[1] + inward[1] * offset,
+            ];
+            if point_in_loop(candidate, &curves, tolerance_m * 0.25) {
+                return Some(candidate);
+            }
+        }
+    }
+
+    let center = [
+        (bounds.minimum_m[0] + bounds.maximum_m[0]) * 0.5,
+        (bounds.minimum_m[1] + bounds.maximum_m[1]) * 0.5,
+    ];
+    point_in_loop(center, &curves, tolerance_m).then_some(center)
+}
+
+fn point_in_loop(
+    point_m: [f64; 2],
+    curves: &[BoundaryCurve],
+    tolerance_m: f64,
+) -> bool {
+    let mut winding_number = 0_i32;
+    for curve in curves {
+        match *curve {
+            BoundaryCurve::Line { start_m, end_m } => {
+                let upward = start_m[1] <= point_m[1] && end_m[1] > point_m[1];
+                let downward = end_m[1] <= point_m[1] && start_m[1] > point_m[1];
+                if upward || downward {
+                    let x_intersection = start_m[0]
+                        + (point_m[1] - start_m[1]) * (end_m[0] - start_m[0])
+                            / (end_m[1] - start_m[1]);
+                    if x_intersection > point_m[0] + tolerance_m {
+                        winding_number += if upward { 1 } else { -1 };
+                    }
+                }
+            }
+            BoundaryCurve::Arc {
+                center_m,
+                radius_m,
+                start_angle_rad,
+                sweep_angle_rad,
+            } => {
+                let normalized_y = (point_m[1] - center_m[1]) / radius_m;
+                if normalized_y < -1.0 || normalized_y > 1.0 {
+                    continue;
+                }
+                let principal = normalized_y.clamp(-1.0, 1.0).asin();
+                for angle in [principal, std::f64::consts::PI - principal] {
+                    let Some(parameter) =
+                        arc_parameter_for_angle(start_angle_rad, sweep_angle_rad, angle)
+                    else {
+                        continue;
+                    };
+                    // Half-open [start, end) counts a shared wire vertex once.
+                    if parameter >= 1.0 - TOPOLOGY_ANGLE_EPSILON {
+                        continue;
+                    }
+                    let actual_angle = start_angle_rad + sweep_angle_rad * parameter;
+                    let derivative_y = radius_m * actual_angle.cos() * sweep_angle_rad;
+                    if derivative_y.abs() <= tolerance_m * 1.0e-3 {
+                        continue;
+                    }
+                    let x_intersection = center_m[0] + radius_m * actual_angle.cos();
+                    if x_intersection > point_m[0] + tolerance_m {
+                        winding_number += if derivative_y > 0.0 { 1 } else { -1 };
+                    }
+                }
+            }
+        }
+    }
+    winding_number != 0
+}
+
 fn trace_closed_loop(
     component_edges: &[usize],
     edges: &[BoundaryEdge],
