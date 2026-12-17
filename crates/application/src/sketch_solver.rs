@@ -1078,6 +1078,73 @@ fn numerical_jacobian(
     Ok(jacobian)
 }
 
+/// Per-component damped-solve inputs. Parameter indices map the local
+/// matrix/vector back to the source sketch without constructing a global dense
+/// Jacobian or normal matrix.
+#[derive(Clone, Debug, PartialEq)]
+struct ComponentLinearSystem {
+    parameter_indices: Vec<usize>,
+    normal: Vec<Vec<f64>>,
+    gradient: Vec<f64>,
+    objective: f64,
+}
+
+fn build_component_linear_systems(
+    source: &Sketch,
+    parameters: &[f64],
+    blocks: &[ParameterBlock],
+    layouts: &[ComponentParameterLayout],
+    settings: SketchSolveSettings,
+) -> Result<Vec<ComponentLinearSystem>, SketchSolveError> {
+    layouts
+        .iter()
+        .map(|layout| {
+            let raw = evaluate_component_system(source, parameters, blocks, layout)?;
+            let scaled = scale_residuals(&raw, settings);
+            let jacobian = numerical_component_jacobian(
+                source, parameters, blocks, layout, &scaled, settings,
+            )?;
+            let (normal, gradient) = component_normal_equations(
+                &jacobian, &scaled, layout.parameter_indices.len(),
+            )?;
+            Ok(ComponentLinearSystem {
+                parameter_indices: layout.parameter_indices.clone(),
+                normal,
+                gradient,
+                objective: squared_norm(&scaled),
+            })
+        })
+        .collect()
+}
+
+/// Assemble a local JᵀJ and Jᵀr pair, retaining the requested column count
+/// even when a component has no constraints (its system is exactly zero).
+fn component_normal_equations(
+    jacobian: &[Vec<f64>],
+    residuals: &[f64],
+    parameter_count: usize,
+) -> Result<(Vec<Vec<f64>>, Vec<f64>), SketchSolveError> {
+    if jacobian.len() != residuals.len()
+        || jacobian.iter().any(|row| row.len() != parameter_count)
+    {
+        return Err(SketchSolveError::UnstableEquationCount);
+    }
+    let mut normal = vec![vec![0.0; parameter_count]; parameter_count];
+    let mut gradient = vec![0.0; parameter_count];
+    for (row_index, row) in jacobian.iter().enumerate() {
+        for column in 0..parameter_count {
+            gradient[column] += row[column] * residuals[row_index];
+            for other in 0..parameter_count {
+                normal[column][other] += row[column] * row[other];
+            }
+        }
+    }
+    if normal.iter().flatten().chain(&gradient).any(|value| !value.is_finite()) {
+        return Err(SketchSolveError::NonFiniteParameters);
+    }
+    Ok((normal, gradient))
+}
+
 fn normal_equations(jacobian: &[Vec<f64>], residuals: &[f64]) -> (Vec<Vec<f64>>, Vec<f64>) {
     let columns = jacobian.first().map_or(0, Vec::len);
     let mut normal = vec![vec![0.0; columns]; columns];
@@ -1705,6 +1772,56 @@ mod tests {
         }
         assert!(layouts[1].constraint_indices.is_empty());
         assert_eq!(layouts[1].parameter_indices.len(), 3);
+    }
+
+    #[test]
+    fn component_normal_equations_match_dense_reference_blocks() {
+        let mut sketch = Sketch::new("Component normal equations", None);
+        let first = line([0.0, 0.0], [1.0, 0.2]);
+        let second = line([2.0, 0.0], [3.0, 0.4]);
+        let free = SketchEntity::new(SketchGeometry::Circle {
+            center_m: [5.0, 1.0], radius_m: 0.5,
+        });
+        let first_id = first.id;
+        let second_id = second.id;
+        sketch.entities.extend([first, free, second]);
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Horizontal { entity_id: first_id },
+        ));
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Vertical { entity_id: second_id },
+        ));
+
+        let settings = SketchSolveSettings::default();
+        let (parameters, blocks) = encode_parameters(&sketch);
+        let layouts = build_component_parameter_layout(&sketch, &blocks)
+            .expect("component layouts");
+        let dense_raw = evaluate_system(&sketch, &parameters, &blocks, settings)
+            .expect("dense residuals");
+        let dense_scaled = scale_residuals(&dense_raw, settings);
+        let dense_jacobian = numerical_jacobian(
+            &sketch, &parameters, &blocks, &dense_scaled, settings,
+        ).expect("dense reference Jacobian");
+        let (dense_normal, dense_gradient) = normal_equations(&dense_jacobian, &dense_scaled);
+
+        let systems = build_component_linear_systems(
+            &sketch, &parameters, &blocks, &layouts, settings,
+        ).expect("component linear systems");
+        assert_eq!(systems.len(), layouts.len());
+        for system in &systems {
+            let indices = &system.parameter_indices;
+            for (local_row, &global_row) in indices.iter().enumerate() {
+                assert!((system.gradient[local_row] - dense_gradient[global_row]).abs() < 1.0e-8);
+                for (local_column, &global_column) in indices.iter().enumerate() {
+                    assert!((system.normal[local_row][local_column]
+                        - dense_normal[global_row][global_column]).abs() < 1.0e-8);
+                }
+            }
+        }
+        let free_system = systems.iter().find(|system| system.parameter_indices.len() == 3)
+            .expect("free circle system");
+        assert!(free_system.normal.iter().flatten().all(|value| *value == 0.0));
+        assert!(free_system.gradient.iter().all(|value| *value == 0.0));
     }
 
     #[test]
