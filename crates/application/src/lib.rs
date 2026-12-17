@@ -936,22 +936,32 @@ fn invalidate_extrude_feature(feature: &mut ExtrudeFeature, sketch: &Sketch) {
     }
 }
 
-fn invalidate_features_for_sketch(document: &mut ProjectDocument, sketch_id: Uuid) {
+fn invalidate_features_for_sketch(
+    document: &mut ProjectDocument,
+    sketch_id: Uuid,
+) -> Vec<Uuid> {
     let Some(sketch) = document
         .sketches
         .iter()
         .find(|sketch| sketch.id == sketch_id)
         .cloned()
     else {
-        return;
+        return Vec::new();
     };
+    let mut affected_ids = Vec::new();
     for feature in document
         .extrude_features
         .iter_mut()
         .filter(|feature| feature.source_sketch_id == sketch_id)
     {
+        for id in extrude_feature_affected_ids(feature) {
+            if !affected_ids.contains(&id) {
+                affected_ids.push(id);
+            }
+        }
         invalidate_extrude_feature(feature, &sketch);
     }
+    affected_ids
 }
 
 fn invalidate_extrude_feature_after_definition_edit(
@@ -1556,13 +1566,18 @@ fn apply_command(
             let entity = (**entity).clone();
             let entity_id = entity.id;
             insert_sketch_record(&mut sketch.entities, entity, *index, *sketch_id, "entity")?;
-            invalidate_features_for_sketch(document, *sketch_id);
+            let mut affected_ids = vec![*sketch_id, entity_id];
+            for id in invalidate_features_for_sketch(document, *sketch_id) {
+                if !affected_ids.contains(&id) {
+                    affected_ids.push(id);
+                }
+            }
             Ok(AppliedCommand {
                 inverse: DocumentCommand::RemoveSketchEntity {
                     sketch_id: *sketch_id,
                     entity_id,
                 },
-                affected_ids: vec![*sketch_id, entity_id],
+                affected_ids,
             })
         }
         DocumentCommand::UpdateSketchEntity {
@@ -1587,14 +1602,19 @@ fn apply_command(
                     ))
                 })?;
             let previous = std::mem::replace(&mut sketch.entities[index], (**entity).clone());
-            invalidate_features_for_sketch(document, *sketch_id);
+            let mut affected_ids = vec![*sketch_id, *entity_id];
+            for id in invalidate_features_for_sketch(document, *sketch_id) {
+                if !affected_ids.contains(&id) {
+                    affected_ids.push(id);
+                }
+            }
             Ok(AppliedCommand {
                 inverse: DocumentCommand::UpdateSketchEntity {
                     sketch_id: *sketch_id,
                     entity_id: *entity_id,
                     entity: Box::new(previous),
                 },
-                affected_ids: vec![*sketch_id, *entity_id],
+                affected_ids,
             })
         }
         DocumentCommand::RemoveSketchEntity {
@@ -1612,14 +1632,19 @@ fn apply_command(
                     ))
                 })?;
             let entity = sketch.entities.remove(index);
-            invalidate_features_for_sketch(document, *sketch_id);
+            let mut affected_ids = vec![*sketch_id, *entity_id];
+            for id in invalidate_features_for_sketch(document, *sketch_id) {
+                if !affected_ids.contains(&id) {
+                    affected_ids.push(id);
+                }
+            }
             Ok(AppliedCommand {
                 inverse: DocumentCommand::AddSketchEntity {
                     sketch_id: *sketch_id,
                     entity: Box::new(entity),
                     index: Some(index),
                 },
-                affected_ids: vec![*sketch_id, *entity_id],
+                affected_ids,
             })
         }
         DocumentCommand::AddSketchConstraint {
