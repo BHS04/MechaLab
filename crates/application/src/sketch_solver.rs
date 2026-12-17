@@ -1200,6 +1200,25 @@ fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Option<V
     rhs.iter().all(|value| value.is_finite()).then_some(rhs)
 }
 
+/// Compute each independent component's rank using one threshold derived
+/// from the maximum absolute entry across all component Jacobians. This is
+/// numerically equivalent to the dense solver's global threshold policy.
+fn component_jacobian_ranks(
+    jacobians: &[Vec<Vec<f64>>],
+    tolerance: f64,
+) -> Vec<usize> {
+    let maximum = jacobians
+        .iter()
+        .flat_map(|jacobian| jacobian.iter().flatten())
+        .map(|value| value.abs())
+        .fold(0.0, f64::max);
+    let threshold = maximum * tolerance;
+    jacobians
+        .iter()
+        .map(|jacobian| numerical_rank_with_threshold(jacobian, threshold))
+        .collect()
+}
+
 fn numerical_rank(jacobian: &[Vec<f64>], tolerance: f64) -> usize {
     let maximum = jacobian
         .iter()
@@ -1776,6 +1795,24 @@ mod tests {
         }
         assert!(layouts[1].constraint_indices.is_empty());
         assert_eq!(layouts[1].parameter_indices.len(), 3);
+    }
+
+    #[test]
+    fn component_ranks_share_the_dense_global_threshold() {
+        let components = vec![
+            vec![vec![1.0e-4, 0.0], vec![0.0, 1.0e-4]],
+            vec![vec![1.0, 0.0], vec![0.0, 1.0e-12]],
+        ];
+        let dense = vec![
+            vec![1.0e-4, 0.0, 0.0, 0.0],
+            vec![0.0, 1.0e-4, 0.0, 0.0],
+            vec![0.0, 0.0, 1.0, 0.0],
+            vec![0.0, 0.0, 0.0, 1.0e-12],
+        ];
+        let tolerance = 1.0e-9;
+        let ranks = component_jacobian_ranks(&components, tolerance);
+        assert_eq!(ranks, vec![2, 1]);
+        assert_eq!(ranks.iter().sum::<usize>(), numerical_rank(&dense, tolerance));
     }
 
     #[test]
