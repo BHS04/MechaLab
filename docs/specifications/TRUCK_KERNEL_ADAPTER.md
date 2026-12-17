@@ -27,7 +27,7 @@ cargo test -p mecha-geometry-truck
 cargo check -p mechalab-desktop --features truck-kernel
 ```
 
-Enable the additional Boolean dependency only when needed:
+Enable the additional Boolean dependency only when needed. Upstream `truck-shapeops` itself depends on `truck-meshalgo` with its default feature set, which enables more than tessellation (including VTK support in the current upstream manifest). Cargo feature unification means that dependency expansion is present in the Boolean-enabled build, even though the direct MechaLab meshing dependency disables defaults:
 
 ```bash
 cargo test -p mecha-geometry-truck --features boolean-ops
