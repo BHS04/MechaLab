@@ -172,6 +172,8 @@ pub enum SketchProfileError {
     EndpointIndexOutOfRange { entity_id: Uuid },
     #[error("profile topology analysis exceeded the {limit} analytic intersection-test budget")]
     IntersectionBudgetExceeded { limit: usize },
+    #[error("profile topology analysis exceeded the {limit} containment-work budget")]
+    ContainmentBudgetExceeded { limit: usize },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -542,6 +544,8 @@ pub fn analyze_sketch_profiles(
 
 // The broadphase keeps analytic pair testing bounded for dense, imported sketches.
 const MAX_PROFILE_INTERSECTION_TESTS: usize = 500_000;
+/// Maximum number of curve contributions visited by all point-in-loop queries.
+const MAX_PROFILE_CONTAINMENT_STEPS: usize = 5_000_000;
 const TOPOLOGY_ANGLE_EPSILON: f64 = 1.0e-10;
 
 #[derive(Clone, Copy, Debug)]
@@ -695,7 +699,7 @@ fn analyze_region_topology(
         return Ok(());
     }
 
-    classify_nested_loops(analysis, &geometry_by_id, tolerance_m);
+    classify_nested_loops(analysis, &geometry_by_id, tolerance_m)?;
     Ok(())
 }
 
@@ -1265,10 +1269,16 @@ fn classify_nested_loops(
     analysis: &mut SketchProfileAnalysis,
     geometry_by_id: &HashMap<Uuid, &SketchGeometry>,
     tolerance_m: f64,
-) {
+) -> Result<(), SketchProfileError> {
+    let mut containment_steps = 0_usize;
     let mut samples = vec![None; analysis.loops.len()];
     for (loop_index, profile_loop) in analysis.loops.iter().enumerate() {
-        samples[loop_index] = loop_interior_sample(profile_loop, geometry_by_id, tolerance_m);
+        samples[loop_index] = loop_interior_sample(
+            profile_loop,
+            geometry_by_id,
+            tolerance_m,
+            &mut containment_steps,
+        )?;
         if samples[loop_index].is_none() {
             analysis
                 .diagnostics
@@ -1299,8 +1309,12 @@ fn classify_nested_loops(
             else {
                 continue;
             };
-            if point_in_loop(sample, &candidate_curves, tolerance_m)
-                && best_parent.is_none_or(|(_, best_area)| areas[candidate_index] < best_area)
+            if point_in_loop(
+                sample,
+                &candidate_curves,
+                tolerance_m,
+                &mut containment_steps,
+            )? && best_parent.is_none_or(|(_, best_area)| areas[candidate_index] < best_area)
             {
                 best_parent = Some((candidate_index, areas[candidate_index]));
             }
@@ -1336,6 +1350,7 @@ fn classify_nested_loops(
             ProfileLoopRole::Island
         };
     }
+    Ok(())
 }
 
 fn loop_curves(
@@ -1357,10 +1372,13 @@ fn loop_interior_sample(
     profile_loop: &SketchProfileLoop,
     geometry_by_id: &HashMap<Uuid, &SketchGeometry>,
     tolerance_m: f64,
-) -> Option<[f64; 2]> {
-    let curves = loop_curves(profile_loop, geometry_by_id)?;
+    containment_steps: &mut usize,
+) -> Result<Option<[f64; 2]>, SketchProfileError> {
+    let Some(curves) = loop_curves(profile_loop, geometry_by_id) else {
+        return Ok(None);
+    };
     if curves.is_empty() {
-        return None;
+        return Ok(None);
     }
     if curves.len() == 1
         && let BoundaryCurve::Arc {
@@ -1370,7 +1388,7 @@ fn loop_interior_sample(
         } = curves[0]
         && sweep_angle_rad.abs() >= std::f64::consts::TAU - TOPOLOGY_ANGLE_EPSILON
     {
-        return Some(center_m);
+        return Ok(Some(center_m));
     }
 
     let mut bounds = CurveBounds {
@@ -1384,7 +1402,7 @@ fn loop_interior_sample(
     }
     let diagonal = distance(bounds.minimum_m, bounds.maximum_m);
     if !diagonal.is_finite() || diagonal <= tolerance_m {
-        return None;
+        return Ok(None);
     }
 
     let inward_sign = if profile_loop.signed_area_m2 >= 0.0 {
@@ -1411,8 +1429,13 @@ fn loop_interior_sample(
                 break;
             }
             let candidate = [point[0] + inward[0] * offset, point[1] + inward[1] * offset];
-            if point_in_loop(candidate, &curves, tolerance_m * 0.25) {
-                return Some(candidate);
+            if point_in_loop(
+                candidate,
+                &curves,
+                tolerance_m * 0.25,
+                containment_steps,
+            )? {
+                return Ok(Some(candidate));
             }
         }
     }
@@ -1421,10 +1444,26 @@ fn loop_interior_sample(
         (bounds.minimum_m[0] + bounds.maximum_m[0]) * 0.5,
         (bounds.minimum_m[1] + bounds.maximum_m[1]) * 0.5,
     ];
-    point_in_loop(center, &curves, tolerance_m).then_some(center)
+    if point_in_loop(center, &curves, tolerance_m, containment_steps)? {
+        Ok(Some(center))
+    } else {
+        Ok(None)
+    }
 }
 
-fn point_in_loop(point_m: [f64; 2], curves: &[BoundaryCurve], tolerance_m: f64) -> bool {
+fn point_in_loop(
+    point_m: [f64; 2],
+    curves: &[BoundaryCurve],
+    tolerance_m: f64,
+    containment_steps: &mut usize,
+) -> Result<bool, SketchProfileError> {
+    *containment_steps = containment_steps.saturating_add(curves.len());
+    if *containment_steps > MAX_PROFILE_CONTAINMENT_STEPS {
+        return Err(SketchProfileError::ContainmentBudgetExceeded {
+            limit: MAX_PROFILE_CONTAINMENT_STEPS,
+        });
+    }
+
     let mut winding_number = 0_i32;
     for curve in curves {
         match *curve {
@@ -1483,7 +1522,7 @@ fn point_in_loop(point_m: [f64; 2], curves: &[BoundaryCurve], tolerance_m: f64) 
             }
         }
     }
-    winding_number != 0
+    Ok(winding_number != 0)
 }
 
 fn trace_closed_loop(
