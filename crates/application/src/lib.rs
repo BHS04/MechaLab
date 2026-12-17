@@ -11,6 +11,7 @@ pub mod reconcile;
 pub mod sketch;
 pub mod sketch_dependency;
 pub mod sketch_solver;
+pub mod sketch_profile;
 pub mod workplane;
 
 pub use geometry_query::{
@@ -50,6 +51,11 @@ pub use sketch_solver::{
     SketchSolveResult, SketchSolveSettings, SketchSolveStatus, SketchTranslationGeometryPreview,
     SketchTranslationPreview, apply_session_sketch_solve, preview_session_sketch_solve,
     preview_sketch_translation, preview_sketch_translation_geometry, solve_sketch,
+};
+pub use sketch_profile::{
+    OrientedProfileEdge, ProfileLoopOrientation, SketchProfileAnalysis,
+    SketchProfileDiagnostic, SketchProfileError, SketchProfileLoop,
+    SketchProfileTolerance, analyze_sketch_profiles,
 };
 pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordinates};
 

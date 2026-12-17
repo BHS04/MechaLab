@@ -6,7 +6,7 @@ All workstream branches are separate areas of responsibility, not separate produ
 
 | Branch | Area | Primary achievement | Depends on |
 |---|---|---|---|
-| `work/desktop-foundation` | Desktop and project core | A launchable desktop app that creates and reopens projects | Phase 0 decisions |
+| `work/desktop-foundation` | Desktop and project core | A launchable desktop app that creates and reopens projects | Phase 0 decisions |\n| `work/cad-profile-topology` | CAD profile topology | Preflight closed analytic sketch wires for future solid features | Desktop foundation and persistent sketch model |
 | `work/mcp-integration` | Optional MCP integration | Independent external automation clients can access supported MechaLab capabilities | Stable application services and mature domain operations |
 | `work/plugin-platform` | Plugin architecture and CI | A tested capability registry, manifest validation, and build/test gates | Desktop/core contracts |
 | `work/cad-geometry` | Geometry and CAD backends | STEP/mesh import, display mesh pipeline, and kernel proof-of-concept | Project asset model |
