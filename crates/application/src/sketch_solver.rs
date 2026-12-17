@@ -1221,9 +1221,6 @@ struct PartitionedIterationOutcome {
     stagnated: bool,
 }
 
-/// Execute one test-only partitioned LM iteration while preserving the dense
-/// solver's global acceptance rule and shared damping schedule.
-#[cfg(test)]
 /// Accept a partitioned proposal only when the complete sketch objective
 /// strictly decreases. Equality is deliberately a rejection, matching the
 /// dense solver's Levenberg–Marquardt acceptance rule.
@@ -1232,6 +1229,8 @@ fn candidate_objective_improves(current: f64, candidate: f64) -> bool {
     candidate < current
 }
 
+/// Execute one test-only partitioned LM iteration while preserving the dense
+/// solver's global acceptance rule and shared damping schedule.
 #[cfg(test)]
 fn partitioned_iteration(
     source: &Sketch,
