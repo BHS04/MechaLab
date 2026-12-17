@@ -2443,15 +2443,9 @@ mod tests {
             if all_satisfied(&current, settings) {
                 break;
             }
-            let outcome = partitioned_iteration(
-                &sketch,
-                &parameters,
-                &blocks,
-                &layouts,
-                settings,
-                damping,
-            )
-            .expect("partitioned iteration");
+            let outcome =
+                partitioned_iteration(&sketch, &parameters, &blocks, &layouts, settings, damping)
+                    .expect("partitioned iteration");
             if outcome.stagnated {
                 terminal_status = Some(SketchSolveStatus::Stagnated);
                 break;
@@ -2508,5 +2502,4 @@ mod tests {
             }
         );
     }
-
 }
