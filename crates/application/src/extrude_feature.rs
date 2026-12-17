@@ -127,12 +127,17 @@ mod tests {
             maximum,
             [minimum[0], maximum[1]],
         ];
-        for index in 0..4 {
+        for (start_m, end_m) in points
+            .iter()
+            .copied()
+            .zip(points.iter().copied().cycle().skip(1))
+            .take(points.len())
+        {
             sketch
                 .entities
                 .push(SketchEntity::new(SketchGeometry::LineSegment {
-                    start_m: points[index],
-                    end_m: points[(index + 1) % 4],
+                    start_m,
+                    end_m,
                 }));
         }
     }
