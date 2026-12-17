@@ -2524,3 +2524,49 @@ mod tests {
         );
     }
 }
+    #[test]
+    fn unconstrained_singleton_is_a_zero_step_during_partitioned_iteration() {
+        let mut sketch = Sketch::new("Free singleton", None);
+        let constrained_line = line([0.0, 0.0], [1.0, 0.2]);
+        let constrained_line_id = constrained_line.id;
+        sketch.entities.push(constrained_line);
+        let free_point = SketchEntity::new(SketchGeometry::Point {
+            position_m: [4.0, -3.0],
+        });
+        let free_point_id = free_point.id;
+        sketch.entities.push(free_point);
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: constrained_line_id,
+            }));
+
+        let settings = SketchSolveSettings::default();
+        let (parameters, blocks) = encode_parameters(&sketch);
+        let layouts =
+            build_component_parameter_layout(&sketch, &blocks).expect("component layouts");
+        let outcome = partitioned_iteration(
+            &sketch,
+            &parameters,
+            &blocks,
+            &layouts,
+            settings,
+            settings.initial_damping,
+        )
+        .expect("partitioned iteration");
+
+        assert!(!outcome.singular);
+        assert!(outcome.accepted);
+        let candidate = outcome
+            .candidate_parameters
+            .expect("candidate parameters");
+        let point_block = blocks
+            .iter()
+            .find(|block| block.entity_id == free_point_id)
+            .expect("free point parameter block");
+        assert_eq!(
+            &candidate[point_block.start..point_block.start + point_block.length],
+            &[4.0, -3.0]
+        );
+    }
+
