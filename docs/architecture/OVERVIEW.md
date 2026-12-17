@@ -13,7 +13,8 @@ Desktop UI (egui/eframe)
         |
 mecha-application (document commands / session)
         |
-mecha-domain + mecha-project (v2 model / validation / sidecar persistence)
+mecha-domain + mecha-project (persistent model / validation / sidecar persistence)
+mecha-geometry (backend-neutral geometry kernel contract)
 
 mecha-import (STEP / OBJ / STL / glTF / GLB readers)
 mecha-kinematics (deterministic mobility / linkage analysis)
@@ -40,13 +41,14 @@ The UI is a client of application services. It must not own engineering rules or
 - Plugin registration and capability authorization.
 - Application-level diagnostics.
 
-### Geometry backends own
-- Backend-specific B-rep/topology objects.
-- Geometric operations.
-- Shape validation and tessellation.
-- Translation through supported neutral formats.
+### Geometry API and backends own
+- `mecha-geometry` owns the backend-neutral operation contract, request/result types, and capability vocabulary.
+- Each backend adapter owns its native B-rep/topology objects and kernel-specific conversion.
+- Backends perform geometric operations, validation, tessellation, and supported neutral-format translation.
+- Native shape handles are opaque, process-local, and never serialized into the domain model.
+- The project sidecar stores immutable native bytes with a backend ID, versioned serializer format, backend version, byte length, and content hash. Display meshes stay independent and regenerable.
 
-Backend-native handles are opaque and transient. Persistent identity belongs to MechaLab assets, not kernel handles.
+The domain and application layers depend on the contract, never on Truck or OCCT concrete types.
 
 ### Assembly and kinematics own
 - Assembly graph.
