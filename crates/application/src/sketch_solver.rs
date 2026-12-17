@@ -1224,6 +1224,14 @@ struct PartitionedIterationOutcome {
 /// Execute one test-only partitioned LM iteration while preserving the dense
 /// solver's global acceptance rule and shared damping schedule.
 #[cfg(test)]
+/// Accept a partitioned proposal only when the complete sketch objective
+/// strictly decreases. Equality is deliberately a rejection, matching the
+/// dense solver's Levenberg–Marquardt acceptance rule.
+#[cfg(test)]
+fn candidate_objective_improves(current: f64, candidate: f64) -> bool {
+    candidate < current
+}
+
 fn partitioned_iteration(
     source: &Sketch,
     parameters: &[f64],
@@ -1275,7 +1283,7 @@ fn partitioned_iteration(
         return Err(SketchSolveError::UnstableEquationCount);
     }
     let candidate_objective = squared_norm(&scale_residuals(&candidate_residuals, settings));
-    let accepted = candidate_objective < current_objective;
+    let accepted = candidate_objective_improves(current_objective, candidate_objective);
     Ok(PartitionedIterationOutcome {
         candidate_parameters: Some(candidate_parameters),
         candidate_residuals,
@@ -2349,6 +2357,15 @@ mod tests {
         let step = solve_component_step(&system, 1.0e-3)
             .expect("positive damping regularizes an unconstrained local direction");
         assert_eq!(step, vec![0.0]);
+    }
+
+    #[test]
+    fn partitioned_objective_acceptance_requires_strict_global_improvement() {
+        let current_objective = 2.5;
+
+        assert!(candidate_objective_improves(current_objective, 2.0));
+        assert!(!candidate_objective_improves(current_objective, current_objective));
+        assert!(!candidate_objective_improves(current_objective, 3.0));
     }
 
     #[test]
