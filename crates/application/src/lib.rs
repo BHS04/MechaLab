@@ -2131,7 +2131,7 @@ mod tests {
             session.revision(),
         )
         .expect("add persistent feature");
-        assert_eq!(session.document().extrude_features, vec![feature]);
+        assert_eq!(session.document().extrude_features, vec![feature.clone()]);
         assert_eq!(
             session.document().extrude_features[0].state,
             mecha_domain::ExtrudeFeatureState::NeedsRecompute
