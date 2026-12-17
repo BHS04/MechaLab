@@ -3647,6 +3647,21 @@ mod tests {
         assert_eq!(decoded.sketches.len(), 1);
     }
 
+
+    #[test]
+    fn schema_v11_requires_the_extrude_feature_history_field() {
+        let mut value = serde_json::to_value(ProjectDocument::new("Missing feature history"))
+            .expect("serialize current project");
+        value
+            .as_object_mut()
+            .expect("project object")
+            .remove("extrude_features");
+        assert!(
+            deserialize_project(&value.to_string()).is_err(),
+            "schema v11 must not silently invent a missing feature-history field"
+        );
+    }
+
     #[test]
     fn schema_v10_migrates_to_v11_with_empty_extrude_history() {
         let mut legacy = serde_json::to_value(ProjectDocument::new("Legacy schema ten"))
