@@ -3501,6 +3501,18 @@ mod tests {
         ));
     }
 
+
+    #[test]
+    fn schema_v10_migrates_to_v11_with_empty_extrude_history() {
+        let mut legacy = serde_json::to_value(ProjectDocument::new("Legacy schema ten"))
+            .expect("serialize current project");
+        legacy["schema_version"] = Value::from(10);
+        legacy.as_object_mut().expect("project object").remove("extrude_features");
+        let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v10");
+        assert_eq!(migrated.schema_version, 11);
+        assert!(migrated.extrude_features.is_empty());
+    }
+
     #[test]
     fn schema_v9_migrates_geometry_assets_without_inventing_native_brep() {
         let (asset, _) = asset_fixture();
@@ -3525,7 +3537,7 @@ mod tests {
             asset.remove(field);
         }
         let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v9");
-        assert_eq!(migrated.schema_version, 10);
+        assert_eq!(migrated.schema_version, 11);
         assert!(migrated.geometry_assets[0].brep_sha256.is_none());
         assert!(migrated.geometry_assets[0].brep_byte_length.is_none());
     }
