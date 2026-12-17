@@ -1160,6 +1160,57 @@ fn normal_equations(jacobian: &[Vec<f64>], residuals: &[f64]) -> (Vec<Vec<f64>>,
     (normal, gradient)
 }
 
+/// Solve one component's damped normal system using the same diagonal
+/// regularization policy as the dense reference implementation.
+fn solve_component_step(system: &ComponentLinearSystem, damping: f64) -> Option<Vec<f64>> {
+    if !damping.is_finite() || damping <= 0.0
+        || system.normal.len() != system.gradient.len()
+        || system.normal.iter().any(|row| row.len() != system.gradient.len())
+    {
+        return None;
+    }
+    let mut damped = system.normal.clone();
+    for index in 0..damped.len() {
+        let diagonal = damped[index][index].abs().max(1.0e-12);
+        damped[index][index] += damping * diagonal;
+    }
+    let rhs = system.gradient.iter().map(|value| -*value).collect();
+    solve_linear_system(damped, rhs)
+}
+
+/// Scatter independent component steps into the original parameter order.
+/// Overlapping component columns are rejected rather than silently summed.
+fn apply_component_steps(
+    parameters: &[f64],
+    systems: &[ComponentLinearSystem],
+    steps: &[Vec<f64>],
+) -> Result<Vec<f64>, SketchSolveError> {
+    if systems.len() != steps.len() {
+        return Err(SketchSolveError::UnstableEquationCount);
+    }
+    let mut candidate = parameters.to_vec();
+    let mut assigned = vec![false; parameters.len()];
+    for (system, step) in systems.iter().zip(steps) {
+        if system.parameter_indices.len() != step.len() {
+            return Err(SketchSolveError::UnstableEquationCount);
+        }
+        for (&parameter_index, &delta) in system.parameter_indices.iter().zip(step) {
+            if parameter_index >= candidate.len() || assigned[parameter_index] {
+                return Err(SketchSolveError::UnstableEquationCount);
+            }
+            if !delta.is_finite() {
+                return Err(SketchSolveError::NonFiniteParameters);
+            }
+            assigned[parameter_index] = true;
+            candidate[parameter_index] += delta;
+            if !candidate[parameter_index].is_finite() {
+                return Err(SketchSolveError::NonFiniteParameters);
+            }
+        }
+    }
+    Ok(candidate)
+}
+
 fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Option<Vec<f64>> {
     let size = rhs.len();
     if matrix.len() != size || matrix.iter().any(|row| row.len() != size) {
@@ -1795,6 +1846,60 @@ mod tests {
         }
         assert!(layouts[1].constraint_indices.is_empty());
         assert_eq!(layouts[1].parameter_indices.len(), 3);
+    }
+
+    #[test]
+    fn component_damped_steps_match_dense_reference_and_scatter_safely() {
+        let mut sketch = Sketch::new("Component damped steps", None);
+        let first = line([0.0, 0.0], [1.0, 0.2]);
+        let second = line([2.0, 0.0], [3.0, 0.4]);
+        let free = SketchEntity::new(SketchGeometry::Circle {
+            center_m: [5.0, 1.0], radius_m: 0.5,
+        });
+        let first_id = first.id;
+        let second_id = second.id;
+        sketch.entities.extend([first, free, second]);
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Horizontal { entity_id: first_id },
+        ));
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Vertical { entity_id: second_id },
+        ));
+
+        let settings = SketchSolveSettings::default();
+        let (parameters, blocks) = encode_parameters(&sketch);
+        let layouts = build_component_parameter_layout(&sketch, &blocks)
+            .expect("component layouts");
+        let raw = evaluate_system(&sketch, &parameters, &blocks, settings)
+            .expect("dense residuals");
+        let scaled = scale_residuals(&raw, settings);
+        let jacobian = numerical_jacobian(&sketch, &parameters, &blocks, &scaled, settings)
+            .expect("dense Jacobian");
+        let (normal, gradient) = normal_equations(&jacobian, &scaled);
+        let systems = build_component_linear_systems(
+            &sketch, &parameters, &blocks, &layouts, settings,
+        ).expect("local systems");
+        let damping = settings.initial_damping;
+        let mut dense_damped = normal.clone();
+        for index in 0..dense_damped.len() {
+            dense_damped[index][index] += damping * dense_damped[index][index].abs().max(1.0e-12);
+        }
+        let dense_rhs = gradient.iter().map(|value| -*value).collect();
+        let dense_step = solve_linear_system(dense_damped, dense_rhs)
+            .expect("dense damped reference step");
+        let local_steps = systems.iter()
+            .map(|system| solve_component_step(system, damping).expect("local damped step"))
+            .collect::<Vec<_>>();
+        for (system, step) in systems.iter().zip(&local_steps) {
+            for (&global_index, &local_delta) in system.parameter_indices.iter().zip(step) {
+                assert!((local_delta - dense_step[global_index]).abs() < 1.0e-8);
+            }
+        }
+        let candidate = apply_component_steps(&parameters, &systems, &local_steps)
+            .expect("scatter local steps");
+        for (index, value) in candidate.iter().enumerate() {
+            assert!((*value - (parameters[index] + dense_step[index])).abs() < 1.0e-8);
+        }
     }
 
     #[test]
