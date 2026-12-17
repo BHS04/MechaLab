@@ -9,7 +9,8 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 11;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph; schema v9 adds native planar sketches,
-/// schema v10 adds optional persistent native BREP objects, and schema v11 adds parametric extrude features.
+/// Schema v10 adds optional persistent native BREP objects; schema v11 adds
+/// persistent parametric extrusion feature records.
 /// Earlier schema migrations remain deterministic and preserve stable IDs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
