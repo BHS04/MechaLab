@@ -37,8 +37,7 @@ pub struct ProjectDocument {
     /// global XY plane. Added in schema v9.
     #[serde(default)]
     pub sketches: Vec<Sketch>,
-    /// Persistent feature-history records. Added in schema v11.
-    #[serde(default)]
+    /// Required persistent feature-history records in schema v11.
     pub extrude_features: Vec<ExtrudeFeature>,
 }
 
