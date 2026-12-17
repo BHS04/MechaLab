@@ -3837,6 +3837,9 @@ mod tests {
             .as_object_mut()
             .expect("project object")
             .remove("extrude_features");
+        for asset in legacy["geometry_assets"].as_array_mut().unwrap() {
+            asset.as_object_mut().unwrap().remove("brep_kernel_id");
+        }
         let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v10");
         assert_eq!(migrated.schema_version, 12);
         assert!(migrated.extrude_features.is_empty());
