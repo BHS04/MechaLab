@@ -1457,14 +1457,26 @@ fn point_in_loop(point_m: [f64; 2], curves: &[BoundaryCurve], tolerance_m: f64) 
                     else {
                         continue;
                     };
-                    // Half-open [start, end) counts a shared wire vertex once.
-                    if parameter >= 1.0 - TOPOLOGY_ANGLE_EPSILON {
-                        continue;
-                    }
                     let actual_angle = start_angle_rad + sweep_angle_rad * parameter;
                     let derivative_y = radius_m * actual_angle.cos() * sweep_angle_rad;
                     if derivative_y.abs() <= tolerance_m * 1.0e-3 {
                         continue;
+                    }
+
+                    // Match the half-open segment rule: include a low endpoint
+                    // and exclude a high endpoint. A full-turn arc is a single
+                    // closed edge, so its coincident start/end is counted once.
+                    let full_turn =
+                        (sweep_angle_rad.abs() - std::f64::consts::TAU).abs()
+                            <= TOPOLOGY_ANGLE_EPSILON;
+                    if !full_turn {
+                        let at_start = parameter <= TOPOLOGY_ANGLE_EPSILON;
+                        let at_end = parameter >= 1.0 - TOPOLOGY_ANGLE_EPSILON;
+                        if (at_start && derivative_y < 0.0)
+                            || (at_end && derivative_y > 0.0)
+                        {
+                            continue;
+                        }
                     }
                     let x_intersection = center_m[0] + radius_m * actual_angle.cos();
                     if x_intersection > point_m[0] + tolerance_m {
