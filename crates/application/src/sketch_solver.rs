@@ -2330,6 +2330,43 @@ mod tests {
         );
     }
     #[test]
+    fn partitioned_iteration_preserves_dense_relative_step_stagnation_rule() {
+        let mut sketch = Sketch::new("Partitioned stagnation", None);
+        let entity = line([0.0, 0.0], [1.0, 0.2]);
+        let entity_id = entity.id;
+        sketch.entities.push(entity);
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id,
+            }));
+
+        let settings = SketchSolveSettings {
+            step_tolerance: 1.0e6,
+            ..SketchSolveSettings::default()
+        };
+        let (parameters, blocks) = encode_parameters(&sketch);
+        let layouts =
+            build_component_parameter_layout(&sketch, &blocks).expect("component layouts");
+        let outcome = partitioned_iteration(
+            &sketch,
+            &parameters,
+            &blocks,
+            &layouts,
+            settings,
+            settings.initial_damping,
+        )
+        .expect("partitioned iteration");
+
+        assert!(!outcome.accepted);
+        assert!(!outcome.singular);
+        assert!(outcome.stagnated);
+        assert_eq!(outcome.damping, settings.initial_damping);
+        assert!(outcome.candidate_residuals.is_empty());
+        assert!(outcome.candidate_parameters.is_some());
+    }
+
+    #[test]
     fn partitioned_iteration_uses_global_objective_and_preserves_residual_identity_order() {
         let mut sketch = Sketch::new("Partitioned iteration", None);
         let entity = line([0.0, 0.0], [1.0, 0.2]);
