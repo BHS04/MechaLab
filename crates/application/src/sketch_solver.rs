@@ -2099,6 +2099,119 @@ mod tests {
     }
 
     #[test]
+    fn component_scatter_rejects_overlapping_and_out_of_range_columns() {
+        let first = ComponentLinearSystem {
+            parameter_indices: vec![0],
+            jacobian: vec![vec![1.0]],
+            normal: vec![vec![1.0]],
+            gradient: vec![1.0],
+            objective: 1.0,
+        };
+        let overlapping = ComponentLinearSystem {
+            parameter_indices: vec![0],
+            ..first.clone()
+        };
+        assert!(matches!(
+            apply_component_steps(&[0.0], &[first.clone(), overlapping], &[vec![1.0], vec![2.0]]),
+            Err(SketchSolveError::UnstableEquationCount)
+        ));
+
+        let out_of_range = ComponentLinearSystem {
+            parameter_indices: vec![1],
+            ..first.clone()
+        };
+        assert!(matches!(
+            apply_component_steps(&[0.0], &[out_of_range], &[vec![1.0]]),
+            Err(SketchSolveError::UnstableEquationCount)
+        ));
+    }
+
+    #[test]
+    fn component_scatter_rejects_non_finite_and_mismatched_steps() {
+        let system = ComponentLinearSystem {
+            parameter_indices: vec![0],
+            jacobian: vec![vec![1.0]],
+            normal: vec![vec![1.0]],
+            gradient: vec![1.0],
+            objective: 1.0,
+        };
+        assert!(matches!(
+            apply_component_steps(&[0.0], &[system.clone()], &[vec![f64::NAN]]),
+            Err(SketchSolveError::NonFiniteParameters)
+        ));
+        assert!(matches!(
+            apply_component_steps(&[0.0], &[system.clone()], &[]),
+            Err(SketchSolveError::UnstableEquationCount)
+        ));
+        assert!(matches!(
+            apply_component_steps(&[0.0], &[system], &[vec![1.0, 2.0]]),
+            Err(SketchSolveError::UnstableEquationCount)
+        ));
+    }
+
+    #[test]
+    fn component_normal_equations_reject_malformed_and_non_finite_inputs() {
+        assert!(matches!(
+            component_normal_equations(&[vec![1.0, 2.0]], &[], 2),
+            Err(SketchSolveError::UnstableEquationCount)
+        ));
+        assert!(matches!(
+            component_normal_equations(&[vec![1.0]], &[1.0], 2),
+            Err(SketchSolveError::UnstableEquationCount)
+        ));
+        assert!(matches!(
+            component_normal_equations(&[vec![f64::INFINITY]], &[1.0], 1),
+            Err(SketchSolveError::NonFiniteParameters)
+        ));
+    }
+
+    #[test]
+    fn partitioned_iteration_rejects_a_worsening_nonlinear_angle_proposal() {
+        let mut sketch = Sketch::new("Rejected nonlinear angle proposal", None);
+        let first = line([0.0, 0.0], [1.0, 0.0]);
+        let first_id = first.id;
+        let second = line([2.0, 0.0], [2.866_025_403_784_438_4, 0.5]);
+        let second_id = second.id;
+        sketch.entities.extend([first, second]);
+        // The angle residual is defined on [0, pi]. A negative target is
+        // intentionally unreachable; the local linear model points through
+        // the zero-angle cusp and increases the actual nonlinear objective.
+        sketch.constraints.push(SketchConstraint::new(
+            SketchConstraintKind::Angle {
+                first_entity_id: first_id,
+                second_entity_id: second_id,
+                angle_rad: -1.0,
+            },
+        ));
+
+        let settings = SketchSolveSettings::default();
+        let (parameters, blocks) = encode_parameters(&sketch);
+        let layouts =
+            build_component_parameter_layout(&sketch, &blocks).expect("component layouts");
+        let current = evaluate_system(&sketch, &parameters, &blocks, settings)
+            .expect("current residuals");
+        let current_objective = squared_norm(&scale_residuals(&current, settings));
+        let outcome = partitioned_iteration(
+            &sketch,
+            &parameters,
+            &blocks,
+            &layouts,
+            settings,
+            settings.initial_damping,
+        )
+        .expect("partitioned iteration");
+
+        assert!(!outcome.accepted);
+        assert!(!outcome.singular);
+        assert!(!outcome.stagnated);
+        assert!(outcome.step_norm > 0.0);
+        assert!(outcome.candidate_objective > current_objective);
+        assert_eq!(outcome.damping, settings.initial_damping * 10.0);
+        assert!(outcome.candidate_parameters.is_some());
+        assert_eq!(outcome.candidate_residuals.len(), current.len());
+    }
+
+    #[test]
     fn component_ranks_share_the_dense_global_threshold() {
         let components = vec![
             vec![vec![1.0e-4, 0.0], vec![0.0, 1.0e-4]],
