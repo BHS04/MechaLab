@@ -24,7 +24,9 @@ pub mod sketch_solver;
 pub mod workplane;
 
 pub use extrude_feature::{ExtrudeFeatureCreateError, create_extrude_feature};
-pub use pocket_feature::{create_pocket_feature, subtract_pocket_volume};
+pub use pocket_feature::{
+    PocketEvaluationError, create_pocket_feature, evaluate_pocket, subtract_pocket_volume,
+};
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
     CylindricalFeatureQuery, CylindricalFeatureSkipReason, GeometryQueryError,
