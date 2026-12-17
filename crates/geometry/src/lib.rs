@@ -420,8 +420,8 @@ impl ShapeValidation {
 
 /// Object-safe, worker-confined adapter boundary. Implementations own all
 /// native topology and must reject shape handles created by another backend.
- /// A kernel instance and its BackendShape values stay on the worker that owns
- /// them; only owned neutral results and serialized bytes cross worker queues.
+/// A kernel instance and its BackendShape values stay on the worker that owns
+/// them; only owned neutral results and serialized bytes cross worker queues.
 pub trait GeometryKernel {
     fn descriptor(&self) -> &KernelDescriptor;
 
