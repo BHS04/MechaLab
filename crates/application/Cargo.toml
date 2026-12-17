@@ -13,3 +13,6 @@ mecha-project = { path = "../project" }
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+
+[features]
+occt-solid-poc = ["mecha-import/occt-solid-poc"]
