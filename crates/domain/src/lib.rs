@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 12;
+pub const CURRENT_SCHEMA_VERSION: u32 = 13;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph; schema v9 adds native planar sketches,
