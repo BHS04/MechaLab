@@ -89,6 +89,8 @@ pub enum PocketEvaluationError {
     FeatureCreation(#[from] ExtrudeFeatureCreateError),
     #[error(transparent)]
     Kernel(#[from] KernelError),
+    #[error(transparent)]
+    Profile(#[from] crate::SketchProfileError),
     #[error("pocket feature, source sketch, or target feature references do not agree")]
     InvalidFeatureReferences,
     #[error("pocket target must have an up-to-date solid result")]
@@ -212,7 +214,7 @@ fn profile_loop_to_kernel(
                 sweep_angle_rad,
             } => {
                 let (start_angle_rad, sweep_angle_rad) = if edge.reversed {
-                    (start_angle_rad + sweep_angle_rad, -*sweep_angle_rad)
+                    (*start_angle_rad + *sweep_angle_rad, -*sweep_angle_rad)
                 } else {
                     (*start_angle_rad, *sweep_angle_rad)
                 };
