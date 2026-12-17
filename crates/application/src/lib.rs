@@ -65,8 +65,9 @@ pub use sketch_solver::{
 pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordinates};
 
 use mecha_domain::{
-    AssemblyBody, AssemblyJoint, Component, ExtrudeFeature, GeometryAsset, ImportEntityKind, ImportLineage,
-    ProjectDocument, ReferenceFrame, Sketch, SketchConstraint, SketchEntity, Transform,
+    AssemblyBody, AssemblyJoint, Component, ExtrudeFeature, GeometryAsset, ImportEntityKind,
+    ImportLineage, ProjectDocument, ReferenceFrame, Sketch, SketchConstraint, SketchEntity,
+    Transform,
 };
 use mecha_project::{ProjectError, validate_project};
 use std::collections::HashSet;
@@ -1535,7 +1536,8 @@ fn apply_command(
                 return Err(ProjectError::InvalidProject(format!(
                     "extrude feature insertion index {insertion_index} is outside the feature list (length {})",
                     document.extrude_features.len()
-                )).into());
+                ))
+                .into());
             }
             let affected_ids = extrude_feature_affected_ids(&feature);
             let feature_id = feature.id;
@@ -1548,12 +1550,18 @@ fn apply_command(
         DocumentCommand::UpdateExtrudeFeature { feature } => {
             let mut feature = (**feature).clone();
             feature.name = normalize_name(&feature.name, "extrude feature")?;
-            let index = document.extrude_features.iter()
+            let index = document
+                .extrude_features
+                .iter()
                 .position(|existing| existing.id == feature.id)
-                .ok_or_else(|| ProjectError::InvalidProject(format!(
-                    "extrude feature {} does not exist", feature.id
-                )))?;
-            let previous = std::mem::replace(&mut document.extrude_features[index], feature.clone());
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "extrude feature {} does not exist",
+                        feature.id
+                    ))
+                })?;
+            let previous =
+                std::mem::replace(&mut document.extrude_features[index], feature.clone());
             let mut affected_ids = extrude_feature_affected_ids(&previous);
             for id in extrude_feature_affected_ids(&feature) {
                 if !affected_ids.contains(&id) {
@@ -1566,11 +1574,15 @@ fn apply_command(
             })
         }
         DocumentCommand::RemoveExtrudeFeature { feature_id } => {
-            let index = document.extrude_features.iter()
+            let index = document
+                .extrude_features
+                .iter()
                 .position(|feature| feature.id == *feature_id)
-                .ok_or_else(|| ProjectError::InvalidProject(format!(
-                    "extrude feature {feature_id} does not exist"
-                )))?;
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "extrude feature {feature_id} does not exist"
+                    ))
+                })?;
             let feature = document.extrude_features.remove(index);
             Ok(AppliedCommand {
                 inverse: DocumentCommand::AddExtrudeFeature {
@@ -1661,7 +1673,6 @@ mod tests {
             .expect("fresh project should be valid")
     }
 
-
     #[test]
     fn extrude_feature_records_are_persistent_and_undoable() {
         use mecha_domain::ExtrudeFeature;
@@ -1678,14 +1689,19 @@ mod tests {
             ));
         }
         let sketch_id = sketch.id;
-        let profile_entity_ids = sketch.entities.iter().map(|entity| entity.id).collect::<Vec<_>>();
+        let profile_entity_ids = sketch
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect::<Vec<_>>();
         session.execute(
             DocumentCommand::AddSketch {
                 sketch: Box::new(sketch),
                 index: None,
             },
             session.revision(),
-        ).expect("add source sketch");
+        )
+        .expect("add source sketch");
 
         let feature = ExtrudeFeature::new(
             "Base plate extrusion",
@@ -1702,7 +1718,8 @@ mod tests {
                 index: None,
             },
             session.revision(),
-        ).expect("add persistent feature");
+        )
+        .expect("add persistent feature");
         assert_eq!(session.document().extrude_features, vec![feature]);
         assert_eq!(
             session.document().extrude_features[0].state,
