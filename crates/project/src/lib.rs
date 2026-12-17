@@ -3595,12 +3595,17 @@ mod tests {
         let (mut asset, mut objects) = asset_fixture();
         let mut sketch = Sketch::new("Feature profile", None);
         let points = [[0.0, 0.0], [0.03, 0.0], [0.03, 0.02], [0.0, 0.02]];
-        for index in 0..4 {
+        for (start_m, end_m) in points
+            .iter()
+            .copied()
+            .zip(points.iter().copied().cycle().skip(1))
+            .take(points.len())
+        {
             sketch
                 .entities
                 .push(SketchEntity::new(SketchGeometry::LineSegment {
-                    start_m: points[index],
-                    end_m: points[(index + 1) % 4],
+                    start_m,
+                    end_m,
                 }));
         }
         let profile_ids = sketch
