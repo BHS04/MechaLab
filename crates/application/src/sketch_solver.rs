@@ -1177,9 +1177,9 @@ fn solve_component_step(system: &ComponentLinearSystem, damping: f64) -> Option<
         return None;
     }
     let mut damped = system.normal.clone();
-    for index in 0..damped.len() {
-        let diagonal = damped[index][index].abs().max(1.0e-12);
-        damped[index][index] += damping * diagonal;
+    for (index, row) in damped.iter_mut().enumerate() {
+        let diagonal = row[index].abs().max(1.0e-12);
+        row[index] += damping * diagonal;
     }
     let rhs = system.gradient.iter().map(|value| -*value).collect();
     solve_linear_system(damped, rhs)
@@ -1938,8 +1938,8 @@ mod tests {
                 .expect("local systems");
         let damping = settings.initial_damping;
         let mut dense_damped = normal.clone();
-        for index in 0..dense_damped.len() {
-            dense_damped[index][index] += damping * dense_damped[index][index].abs().max(1.0e-12);
+        for (index, row) in dense_damped.iter_mut().enumerate() {
+            row[index] += damping * row[index].abs().max(1.0e-12);
         }
         let dense_rhs = gradient.iter().map(|value| -*value).collect();
         let dense_step =
