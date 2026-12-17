@@ -6,7 +6,7 @@
 
 ## Current vertical slice
 
-The OCCT sketch-prism proof currently returns transient serialized B-rep bytes. Schema v10 now allows those bytes to be stored as a content-addressed geometry object, independently from the display mesh. The project layer verifies, saves, reloads, copies on Save As, and protects the B-rep object during conservative sidecar collection.
+The OCCT sketch-prism proof currently returns transient serialized B-rep bytes. Schema v10 stores those bytes as content-addressed geometry objects independently from the display mesh. Schema v11 adds persistent ExtrudeFeature records, a kernel-independent feature factory with deterministic profile signatures, strict source/profile/result validation, and revision-checked undoable add/update/remove commands. The project layer verifies, saves, reloads, copies on Save As, and protects B-rep objects during conservative sidecar collection.
 
 The B-rep remains in sketch-local coordinates. Component/body placement transforms must not be baked into the reusable definition asset.
 
@@ -22,7 +22,7 @@ The next schema increment will add a persistent ExtrudeFeature record with at le
 - NeedsRecompute, UpToDate, Stale, or Failed state; optional last successful result geometry asset UUID; optional input fingerprint and evaluator version.
 - Bounded last-error diagnostics.
 
-The application exposes add/update/remove feature commands. They run through the existing candidate-document validation, revision checks, and inverse-command history, so feature edits are undoable and redoable. Validation rejects missing source sketches, mismatched reference frames, missing/duplicate profile entities, invalid fingerprints, and an UpToDate record without a result asset and evaluation provenance. A sketch cannot be removed while a feature references it. The feature result references a B-rep geometry asset; display mesh data remains separate. Feature evaluation must not overwrite source sketch data.
+The application exposes add/update/remove feature commands and a kernel-independent create_extrude_feature factory that derives selected profile entity IDs and a deterministic profile signature from validated sketch topology. They run through the existing candidate-document validation, revision checks, and inverse-command history, so feature edits are undoable and redoable. Validation rejects missing source sketches, mismatched reference frames, missing/duplicate profile entities, invalid fingerprints, and an UpToDate record without a result asset and evaluation provenance. A sketch cannot be removed while a feature references it. The feature result references a B-rep geometry asset; display mesh data remains separate. Feature evaluation must not overwrite source sketch data.
 
 ## Recompute contract
 
