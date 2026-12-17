@@ -1292,6 +1292,19 @@ fn component_jacobian_ranks(jacobians: &[Vec<Vec<f64>>], tolerance: f64) -> Vec<
         .collect()
 }
 
+fn component_system_ranks(systems: &[ComponentLinearSystem], tolerance: f64) -> Vec<usize> {
+    let maximum = systems
+        .iter()
+        .flat_map(|system| system.jacobian.iter().flatten())
+        .map(|value| value.abs())
+        .fold(0.0, f64::max);
+    let threshold = maximum * tolerance;
+    systems
+        .iter()
+        .map(|system| numerical_rank_with_threshold(&system.jacobian, threshold))
+        .collect()
+}
+
 fn numerical_rank(jacobian: &[Vec<f64>], tolerance: f64) -> usize {
     let maximum = jacobian
         .iter()
@@ -2008,6 +2021,11 @@ mod tests {
             build_component_linear_systems(&sketch, &parameters, &blocks, &layouts, settings)
                 .expect("component linear systems");
         assert_eq!(systems.len(), layouts.len());
+        let component_ranks = component_system_ranks(&systems, settings.rank_tolerance);
+        assert_eq!(
+            component_ranks.iter().sum::<usize>(),
+            numerical_rank(&dense_jacobian, settings.rank_tolerance)
+        );
         for (system, layout) in systems.iter().zip(&layouts) {
             let indices = &system.parameter_indices;
             let expected_rows = layout
