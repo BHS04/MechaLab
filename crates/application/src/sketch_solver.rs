@@ -2536,6 +2536,37 @@ mod tests {
             assert_eq!(actual.unit, expected.unit);
             assert!((actual.value - expected.value).abs() < 1.0e-10);
         }
+
+        // Rebuild the final local Jacobians and compare every aggregate public
+        // diagnostic with the dense reference, including the shared rank cutoff.
+        let final_systems = build_component_linear_systems(
+            &sketch,
+            &parameters,
+            &blocks,
+            &layouts,
+            settings,
+        )
+        .expect("final component systems");
+        let aggregate_rank: usize = component_system_ranks(&final_systems, settings.rank_tolerance)
+            .into_iter()
+            .sum();
+        let final_scaled = scale_residuals(&partitioned_residuals, settings);
+        let satisfied_count = partitioned_residuals
+            .iter()
+            .filter(|residual| residual_satisfied(**residual, settings))
+            .count();
+        let maximum_scaled_residual = final_scaled
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0, f64::max);
+        assert_eq!(partitioned_residuals.len(), dense.equation_count);
+        assert_eq!(satisfied_count, dense.satisfied_equation_count);
+        assert_eq!(aggregate_rank, dense.jacobian_rank);
+        assert_eq!(parameters.len().saturating_sub(aggregate_rank), dense.remaining_degrees_of_freedom);
+        assert_eq!(partitioned_residuals.len().saturating_sub(aggregate_rank), dense.redundant_equation_count);
+        assert!((euclidean_norm(&final_scaled) - dense.scaled_residual_norm).abs() < 1.0e-10);
+        assert!((maximum_scaled_residual - dense.maximum_scaled_residual).abs() < 1.0e-10);
+
         assert_eq!(
             dense.status,
             if all_satisfied(&partitioned_residuals, settings) {
