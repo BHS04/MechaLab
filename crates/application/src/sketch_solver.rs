@@ -209,6 +209,7 @@ struct ParameterBlock {
 /// Stable mapping from one dependency component into the source sketch's
 /// flat parameter vector and constraint array.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 struct ComponentParameterLayout {
     entity_ids: Vec<Uuid>,
     parameter_indices: Vec<usize>,
@@ -220,6 +221,7 @@ struct ComponentParameterLayout {
 /// Entity and constraint indices follow the original sketch order. Parameter
 /// indices are expanded from the existing geometry blocks, so mixed geometry
 /// types and interleaved components are handled without assuming contiguity.
+#[cfg(test)]
 fn build_component_parameter_layout(
     sketch: &Sketch,
     blocks: &[ParameterBlock],
@@ -731,6 +733,7 @@ fn evaluate_system(
 /// Evaluate only the constraints belonging to one dependency component.
 /// The candidate still uses the complete source sketch so reference resolution
 /// and entity metadata retain exactly the same semantics as the dense path.
+#[cfg(test)]
 fn evaluate_component_system(
     source: &Sketch,
     parameters: &[f64],
@@ -763,6 +766,7 @@ fn evaluate_component_system(
 /// Assemble a component-local finite-difference Jacobian. Only the component's
 /// parameter columns are perturbed and only its residual rows are evaluated.
 /// The base vector is already scaled using the same policy as the dense solver.
+#[cfg(test)]
 fn numerical_component_jacobian(
     source: &Sketch,
     parameters: &[f64],
@@ -1080,6 +1084,7 @@ fn numerical_jacobian(
 /// matrix/vector back to the source sketch without constructing a global dense
 /// Jacobian or normal matrix.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg(test)]
 struct ComponentLinearSystem {
     parameter_indices: Vec<usize>,
     jacobian: Vec<Vec<f64>>,
@@ -1088,6 +1093,7 @@ struct ComponentLinearSystem {
     objective: f64,
 }
 
+#[cfg(test)]
 fn build_component_linear_systems(
     source: &Sketch,
     parameters: &[f64],
@@ -1118,6 +1124,7 @@ fn build_component_linear_systems(
 
 /// Assemble a local JᵀJ and Jᵀr pair, retaining the requested column count
 /// even when a component has no constraints (its system is exactly zero).
+#[cfg(test)]
 fn component_normal_equations(
     jacobian: &[Vec<f64>],
     residuals: &[f64],
@@ -1165,6 +1172,7 @@ fn normal_equations(jacobian: &[Vec<f64>], residuals: &[f64]) -> (Vec<Vec<f64>>,
 
 /// Solve one component's damped normal system using the same diagonal
 /// regularization policy as the dense reference implementation.
+#[cfg(test)]
 fn solve_component_step(system: &ComponentLinearSystem, damping: f64) -> Option<Vec<f64>> {
     if !damping.is_finite()
         || damping <= 0.0
@@ -1188,6 +1196,7 @@ fn solve_component_step(system: &ComponentLinearSystem, damping: f64) -> Option<
 /// Build and scatter one shared-damping proposal from independent component systems.
 /// A singular local system rejects the proposal so the caller can increase the
 /// same global damping value, matching the dense solver's retry policy.
+#[cfg(test)]
 fn component_step_candidate(
     parameters: &[f64],
     systems: &[ComponentLinearSystem],
@@ -1205,6 +1214,7 @@ fn component_step_candidate(
 
 /// Scatter independent component steps into the original parameter order.
 /// Overlapping component columns are rejected rather than silently summed.
+#[cfg(test)]
 fn apply_component_steps(
     parameters: &[f64],
     systems: &[ComponentLinearSystem],
@@ -1279,6 +1289,7 @@ fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Option<V
 /// Compute each independent component's rank using one threshold derived
 /// from the maximum absolute entry across all component Jacobians. This is
 /// numerically equivalent to the dense solver's global threshold policy.
+#[cfg(test)]
 fn component_jacobian_ranks(jacobians: &[Vec<Vec<f64>>], tolerance: f64) -> Vec<usize> {
     let maximum = jacobians
         .iter()
@@ -1292,6 +1303,7 @@ fn component_jacobian_ranks(jacobians: &[Vec<Vec<f64>>], tolerance: f64) -> Vec<
         .collect()
 }
 
+#[cfg(test)]
 fn component_system_ranks(systems: &[ComponentLinearSystem], tolerance: f64) -> Vec<usize> {
     let maximum = systems
         .iter()
