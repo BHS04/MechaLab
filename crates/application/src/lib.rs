@@ -4,6 +4,8 @@
 //! than mutating project records directly. A session is the single in-memory
 //! writer for one open project document.
 
+pub use mecha_geometry as geometry;
+
 pub mod extrude_feature;
 pub mod geometry_query;
 pub mod geometry_snap;
