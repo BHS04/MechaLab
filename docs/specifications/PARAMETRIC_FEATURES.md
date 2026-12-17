@@ -6,7 +6,7 @@
 
 ## Current vertical slice
 
-The OCCT sketch-prism proof currently returns transient serialized B-rep bytes. Schema v10 stores those bytes as content-addressed geometry objects independently from the display mesh. Schema v11 adds persistent ExtrudeFeature records, a kernel-independent feature factory with deterministic profile signatures, strict source/profile/result validation, and revision-checked undoable add/update/remove commands. The project layer verifies, saves, reloads, copies on Save As, and protects B-rep objects during conservative sidecar collection.
+The OCCT sketch-prism proof currently returns transient serialized B-rep bytes. Schema v10 stores those bytes as content-addressed geometry objects independently from the display mesh. Schema v11 adds persistent ExtrudeFeature records, a kernel-independent feature factory with deterministic profile signatures, strict source/profile/result validation, and revision-checked undoable add/update/remove commands. Schema v13 formalizes Pocket as a feature operation targeting an upstream feature by stable UUID. The project layer verifies, saves, reloads, copies on Save As, and protects B-rep objects during conservative sidecar collection.
 
 The B-rep remains in sketch-local coordinates. Component/body placement transforms must not be baked into the reusable definition asset.
 
@@ -17,12 +17,38 @@ The next schema increment will add a persistent ExtrudeFeature record with at le
 - Stable feature UUID and name.
 - Source sketch UUID and captured optional reference-frame UUID.
 - Stable selected profile entity UUIDs and a profile signature SHA-256.
-- Positive sketch-normal direction, SI distance in metres, and NewSolid operation mode.
+- Positive sketch-normal direction, SI distance in metres, and an explicit NewSolid or Pocket operation. Pocket stores its upstream target feature UUID.
 - Explicit source sketch/profile references.
 - NeedsRecompute, UpToDate, Stale, or Failed state; optional last successful result geometry asset UUID; optional input fingerprint and evaluator version.
 - Bounded last-error diagnostics.
 
 The application exposes add/update/remove feature commands and a kernel-independent create_extrude_feature factory that derives selected profile entity IDs and a deterministic profile signature from validated sketch topology. They run through the existing candidate-document validation, revision checks, and inverse-command history, so feature edits are undoable and redoable. Validation rejects missing source sketches, mismatched reference frames, missing/duplicate profile entities, invalid fingerprints, and an UpToDate record without a result asset and evaluation provenance. Sketch geometry edits invalidate dependent features: a valid prior result becomes Stale, while a missing/deleted selected profile entity marks the feature Failed with a reselect-profile diagnostic. Undoing a full-sketch update restores the exact previous sketch and dependent feature states. Granular entity undo revalidates the selection and conservatively leaves the feature stale or needing recompute. A sketch cannot be removed while a feature references it. The feature result references a B-rep geometry asset; display mesh data remains separate. Feature evaluation must not overwrite source sketch data.
+
+## Pocket operation (schema v13)
+
+Pocket reuses the existing persistent sketch-extrusion feature record. Its operation is
+`Pocket { target_feature_id }`, which identifies the upstream solid-producing feature
+whose result is the Boolean Difference target. The sketch profile and depth define a
+cutter volume; the result is a new immutable B-rep asset. The target feature and source
+sketch remain unchanged.
+
+The application factory `create_pocket_feature` validates the sketch profile and
+creates deterministic feature intent. Project validation rejects missing/self targets
+and cyclic feature dependency chains. `subtract_pocket_volume` is the kernel boundary:
+it checks the backend's declared BooleanDifference capability, validates both input
+solids, runs Difference into an isolated result, and validates the result before it can
+be published. A backend without the capability fails explicitly.
+
+Truck's Boolean Difference implementation is already available behind the
+`truck-boolean` feature. Its upstream algorithm has documented limitations for
+tangent/coincident face intersections. Those cases must surface as failed recomputes;
+the application must preserve the last valid result and never silently substitute a
+mesh boolean or an approximate cut.
+
+Schema v13 is a strict sequential migration from v12. Existing v12 documents may
+contain only NewSolid operations; the migration preserves every feature and geometry
+identity while advancing the schema version. Older schemas continue through the
+existing migration chain.
 
 ## Recompute contract
 
