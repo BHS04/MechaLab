@@ -3962,6 +3962,38 @@ mod tests {
     }
 
     #[test]
+    fn truck_native_brep_metadata_is_backend_neutral_and_persistent() {
+        let path = temp_path();
+        let (mut asset, mut objects) = asset_fixture();
+        let brep = AssetObject::from_bytes(b"truck-native-brep-fixture".to_vec());
+        asset.brep_sha256 = Some(brep.sha256.clone());
+        asset.brep_byte_length = Some(brep.bytes.len() as u64);
+        asset.brep_kernel_id = Some("truck".to_owned());
+        asset.brep_format = Some("truck-brep-v1".to_owned());
+        asset.brep_kernel_version = Some("0.6.0".to_owned());
+        objects.push(brep.clone());
+
+        let mut project = ProjectDocument::new("Backend-neutral native shape");
+        project.components.push(Component::imported_part(
+            "Truck solid",
+            asset.id,
+            Transform::identity(),
+        ));
+        project.geometry_assets.push(asset.clone());
+        validate_project(&project).expect("Truck metadata is valid without loading Truck");
+
+        save_project_with_assets(&path, &project, &objects)
+            .expect("save project with Truck native payload");
+        let (loaded_asset, loaded_brep) =
+            load_project_geometry_brep(&path, asset.id).expect("load opaque native payload");
+        assert_eq!(loaded_asset.brep_kernel_id.as_deref(), Some("truck"));
+        assert_eq!(loaded_asset.brep_format.as_deref(), Some("truck-brep-v1"));
+        assert_eq!(loaded_brep.sha256, brep.sha256);
+        assert_eq!(loaded_brep.bytes, brep.bytes);
+        cleanup_project(&path);
+    }
+
+    #[test]
     fn native_brep_sidecar_round_trip_is_lazy_and_hash_verified() {
         let path = temp_path();
         let mut project = ProjectDocument::new("Native BREP persistence");
