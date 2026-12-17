@@ -1407,7 +1407,7 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 || !sketch.entities.iter().any(|entity| {
                     entity.id == *entity_id
                         && !entity.construction
-                        && !matches!(entity.geometry, SketchGeometry::Point { .. })
+                        && !matches!(&entity.geometry, SketchGeometry::Point { .. })
                 })
             {
                 return Err(ProjectError::InvalidProject(format!(
