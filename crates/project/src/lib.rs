@@ -1215,18 +1215,16 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             asset.brep_byte_length,
             &asset.brep_format,
             &asset.brep_kernel_version,
-        ) {
-            if !is_sha256(digest)
-                || byte_length == 0
-                || format != "occt-brep-v1"
-                || kernel_version.trim().is_empty()
-                || kernel_version.len() > 128
-            {
-                return Err(ProjectError::InvalidProject(format!(
-                    "asset {} has invalid native BREP metadata",
-                    asset.id
-                )));
-            }
+        ) && (!is_sha256(digest)
+            || byte_length == 0
+            || format != "occt-brep-v1"
+            || kernel_version.trim().is_empty()
+            || kernel_version.len() > 128)
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "asset {} has invalid native BREP metadata",
+                asset.id
+            )));
         }
         if asset.source_byte_length == 0
             || asset.mesh_byte_length == 0
