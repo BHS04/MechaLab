@@ -10,9 +10,7 @@ use mecha_geometry::{
     TessellationOptions, TriangleMesh,
 };
 use truck_meshalgo::tessellation::{MeshableShape, MeshedShape};
-use truck_modeling::{
-    builder, Curve, Face, Point3, Solid, Surface, Vector3, Vertex, Wire,
-};
+use truck_modeling::{Curve, Face, Point3, Solid, Surface, Vector3, Vertex, Wire, builder};
 
 const TRUCK_BACKEND_ID: &str = "truck";
 const TRUCK_SHAPE_FORMAT: &str = "truck-solid-json-v1";
@@ -68,11 +66,9 @@ impl TruckKernel {
 
     fn truck_shape<'a>(&self, shape: &'a BackendShape) -> Result<&'a TruckSolid, KernelError> {
         shape.ensure_backend(&self.backend_id)?;
-        shape
-            .downcast_ref::<TruckSolid>()
-            .ok_or_else(|| KernelError::BackendFailure(
-                "shape handle does not contain a Truck solid".to_owned(),
-            ))
+        shape.downcast_ref::<TruckSolid>().ok_or_else(|| {
+            KernelError::BackendFailure("shape handle does not contain a Truck solid".to_owned())
+        })
     }
 }
 
@@ -213,13 +209,12 @@ impl GeometryKernel for TruckKernel {
             boundaries.push(build_wire(hole, request.linear_tolerance_m, false)?);
         }
 
-        let face: Face = builder::try_attach_plane::<Curve, Surface>(boundaries).map_err(
-            |error| {
+        let face: Face =
+            builder::try_attach_plane::<Curve, Surface>(boundaries).map_err(|error| {
                 KernelError::InvalidRequest(format!(
                     "Truck could not construct a planar profile face: {error}"
                 ))
-            },
-        )?;
+            })?;
         let direction = Vector3::new(
             request.direction_unit[0] * request.distance_m,
             request.direction_unit[1] * request.distance_m,
@@ -295,8 +290,10 @@ impl GeometryKernel for TruckKernel {
             diagnostics: if geometrically_consistent {
                 Vec::new()
             } else {
-                vec!["Truck solid failed closed-manifold or geometric-consistency validation."
-                    .to_owned()]
+                vec![
+                    "Truck solid failed closed-manifold or geometric-consistency validation."
+                        .to_owned(),
+                ]
             },
         })
     }
@@ -328,9 +325,8 @@ impl GeometryKernel for TruckKernel {
         let mut indices = Vec::with_capacity(polygon.tri_faces().len() * 3);
         for face in polygon.tri_faces() {
             for vertex in face {
-                indices.push(u32::try_from(vertex.pos).map_err(|_| {
-                    KernelError::InvalidKernelResult
-                })?);
+                indices
+                    .push(u32::try_from(vertex.pos).map_err(|_| KernelError::InvalidKernelResult)?);
             }
         }
         let mesh = TriangleMesh {
@@ -343,10 +339,11 @@ impl GeometryKernel for TruckKernel {
 
     fn serialize_shape(&self, shape: &BackendShape) -> Result<SerializedShape, KernelError> {
         let solid = self.truck_shape(shape)?;
-        let bytes = serde_json::to_vec(solid)
-            .map_err(|error| KernelError::BackendFailure(format!(
+        let bytes = serde_json::to_vec(solid).map_err(|error| {
+            KernelError::BackendFailure(format!(
                 "failed to serialize Truck's compressed solid: {error}"
-            )))?;
+            ))
+        })?;
         let serialized = SerializedShape {
             backend_id: self.backend_id.clone(),
             format: TRUCK_SHAPE_FORMAT.to_owned(),
@@ -375,9 +372,8 @@ impl GeometryKernel for TruckKernel {
                 "failed to deserialize Truck's compressed solid: {error}"
             ))
         })?;
-        TruckSolid::try_new(solid.boundaries().clone()).map_err(|_| {
-            KernelError::InvalidSerializedShape
-        })?;
+        TruckSolid::try_new(solid.boundaries().clone())
+            .map_err(|_| KernelError::InvalidSerializedShape)?;
         Ok(BackendShape::new(self.backend_id.clone(), solid))
     }
 }
@@ -440,9 +436,11 @@ mod tests {
         let kernel = TruckKernel::new();
         kernel.descriptor().validate().unwrap();
         assert!(kernel.descriptor().supports(KernelCapability::Extrusion));
-        assert!(kernel
-            .descriptor()
-            .supports(KernelCapability::BooleanDifference));
+        assert!(
+            kernel
+                .descriptor()
+                .supports(KernelCapability::BooleanDifference)
+        );
     }
 
     #[test]
@@ -460,7 +458,9 @@ mod tests {
         let serialized = kernel.serialize_shape(&solid).unwrap();
         let reopened = kernel.deserialize_shape(&serialized).unwrap();
         assert!(kernel.validate_shape(&reopened).unwrap().is_valid);
-        let reopened_mesh = kernel.tessellate(&reopened, tessellation_options()).unwrap();
+        let reopened_mesh = kernel
+            .tessellate(&reopened, tessellation_options())
+            .unwrap();
         assert_eq!(mesh.indices, reopened_mesh.indices);
         assert_eq!(mesh.positions_m, reopened_mesh.positions_m);
     }
