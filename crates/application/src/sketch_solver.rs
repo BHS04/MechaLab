@@ -2452,12 +2452,44 @@ mod tests {
             radius_m: 0.3,
         });
         let circle_id = circle.id;
-        sketch.entities.push(first_line);
-        sketch.entities.push(second_line);
-        sketch.entities.push(circle);
+        let vertical_line = line([6.0, 0.0], [6.3, 0.7]);
+        let vertical_line_id = vertical_line.id;
+        let first_point = SketchEntity::new(SketchGeometry::Point {
+            position_m: [8.0, 1.0],
+        });
+        let first_point_id = first_point.id;
+        let second_point = SketchEntity::new(SketchGeometry::Point {
+            position_m: [8.2, 1.3],
+        });
+        let second_point_id = second_point.id;
+        sketch.entities.extend([
+            first_line,
+            second_line,
+            circle,
+            vertical_line,
+            first_point,
+            second_point,
+        ]);
         // Deliberately reverse constraint order relative to entity order and
-        // mix line-orientation and circle-dimension components. The component
-        // layout must preserve identity and heterogeneous parameter widths.
+        // mix orientation, dimension, and point-coincidence components. The
+        // component layout must preserve identity and heterogeneous widths.
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Coincident {
+                first: SketchPointReference {
+                    entity_id: first_point_id,
+                    anchor: SketchPointAnchor::Point,
+                },
+                second: SketchPointReference {
+                    entity_id: second_point_id,
+                    anchor: SketchPointAnchor::Point,
+                },
+            }));
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Vertical {
+                entity_id: vertical_line_id,
+            }));
         sketch
             .constraints
             .push(SketchConstraint::new(SketchConstraintKind::Radius {
