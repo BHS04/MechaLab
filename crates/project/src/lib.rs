@@ -982,7 +982,57 @@ fn migrate_v11_value(mut value: Value) -> Result<Value, ProjectError> {
     Ok(value)
 }
 
-/// Parse schema v1-v12 data and return a current schema-v12 in-memory project.
+/// Upgrade a strict schema-v12 manifest to schema v13. The feature record
+/// shape is unchanged; v13 formally enables the Pocket operation variant.
+fn migrate_v12_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 12 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    const PROJECT_FIELDS_V12: &[&str] = &[
+        "format", "schema_version", "project_id", "name", "created_at_unix_ms",
+        "components", "geometry_assets", "bodies", "reference_frames", "joints",
+        "import_lineages", "sketches", "extrude_features",
+    ];
+    if object.keys().any(|key| !PROJECT_FIELDS_V12.contains(&key.as_str())) {
+        return Err(ProjectError::InvalidProject(
+            "schema v12 contains an unknown field".to_owned(),
+        ));
+    }
+
+    let features = object
+        .get("extrude_features")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ProjectError::InvalidProject(
+            "schema v12 extrude_features must be an array".to_owned()
+        ))?;
+    for feature in features {
+        let operation = feature
+            .as_object()
+            .and_then(|record| record.get("operation"))
+            .and_then(Value::as_str);
+        if operation != Some("new_solid") {
+            return Err(ProjectError::InvalidProject(
+                "schema v12 contains an unsupported feature operation".to_owned(),
+            ));
+        }
+    }
+
+    object.insert("schema_version".to_owned(), Value::from(13));
+    Ok(value)
+}
+
+/// Parse schema v1-v13 data and return a current schema-v13 in-memory project.
 pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
     let value: Value = serde_json::from_str(contents)?;
     let version = value
@@ -1014,6 +1064,7 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         10 => value,
         11 => value,
         12 => value,
+        13 => value,
         other => {
             return Err(ProjectError::UnsupportedSchema {
                 found: u32::try_from(other).unwrap_or(u32::MAX),
@@ -1033,6 +1084,11 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
     };
     let value = if version < 12 {
         migrate_v11_value(value)?
+    } else {
+        value
+    };
+    let value = if version < 13 {
+        migrate_v12_value(value)?
     } else {
         value
     };
@@ -3635,7 +3691,7 @@ mod tests {
 
         let contents = serde_json::to_string(&value).expect("encode schema-v7 manifest");
         let migrated = deserialize_project(&contents).expect("migrate schema v7");
-        assert_eq!(migrated.schema_version, 12);
+        assert_eq!(migrated.schema_version, 13);
         assert_eq!(migrated.geometry_assets[0].id, asset_id);
         assert_eq!(migrated.geometry_assets[0].source_sha256, source_hash);
         assert_eq!(migrated.geometry_assets[0].mesh_sha256, mesh_hash);
