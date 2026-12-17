@@ -50,6 +50,8 @@ The UI is a client of application services. It must not own engineering rules or
 
 The domain and application layers depend on the contract, never on Truck or OCCT concrete types.
 
+The first Truck adapter is the optional `mecha-geometry-truck` crate. Its base feature contains modeling, extrusion, validation, tessellation, and Truck-native shape serialization. Boolean operations are separately opt-in because they bring in Truck's shape-operations dependency. The adapter does not yet own STEP import or runtime backend selection. See [the Truck adapter specification](../specifications/TRUCK_KERNEL_ADAPTER.md).
+
 ### Assembly and kinematics own
 - Assembly graph.
 - Rigid bodies and reference frames.
