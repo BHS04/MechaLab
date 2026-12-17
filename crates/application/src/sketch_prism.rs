@@ -266,14 +266,15 @@ mod tests {
         assert!((preview.kernel_result.volume_m3 - 36.0).abs() < 1.0e-8);
     }
 
-
     #[test]
     fn real_occt_brep_survives_project_save_and_reload_byte_for_byte() {
         use mecha_domain::{
             Component, GeometryAsset, GeometryFormat, LengthUnit, ProjectDocument, Transform,
             UpAxis,
         };
-        use mecha_project::{AssetObject, asset_store_path, load_project_geometry_brep, save_project_with_assets};
+        use mecha_project::{
+            AssetObject, asset_store_path, load_project_geometry_brep, save_project_with_assets,
+        };
 
         let mut sketch = Sketch::new("Persistent OCCT solid", None);
         rectangle(&mut sketch, [0.0, 0.0], [0.02, 0.03]);
@@ -282,10 +283,12 @@ mod tests {
             0.04,
             SketchProfileTolerance::default(),
             Duration::from_secs(15),
-        ).expect("create actual OCCT BREP");
+        )
+        .expect("create actual OCCT BREP");
 
         let source = AssetObject::from_bytes(b"native sketch feature source".to_vec());
-        let mesh = AssetObject::from_bytes(b"placeholder display mesh for persistence test".to_vec());
+        let mesh =
+            AssetObject::from_bytes(b"placeholder display mesh for persistence test".to_vec());
         let brep = AssetObject::from_bytes(preview.kernel_result.brep_bytes.clone());
         let asset = GeometryAsset {
             id: Uuid::new_v4(),
@@ -312,20 +315,25 @@ mod tests {
         };
         let mut project = ProjectDocument::new("Native BREP persistence proof");
         project.components.push(Component::imported_part(
-            "Extruded solid", asset.id, Transform::identity()
+            "Extruded solid",
+            asset.id,
+            Transform::identity(),
         ));
         project.geometry_assets.push(asset.clone());
 
-        let path = std::env::temp_dir().join(format!("mechalab-brep-roundtrip-{}.json", Uuid::new_v4()));
-        save_project_with_assets(
-            &path,
-            &project,
-            &[source, mesh, brep.clone()],
-        ).expect("persist project and native BREP");
+        let path = std::env::temp_dir().join(format!(
+            "mechalab-brep-roundtrip-{}.json",
+            Uuid::new_v4()
+        ));
+        save_project_with_assets(&path, &project, &[source, mesh, brep.clone()])
+            .expect("persist project and native BREP");
 
         let (loaded_asset, loaded_brep) =
             load_project_geometry_brep(&path, asset.id).expect("reload native BREP");
-        assert_eq!(loaded_asset.brep_sha256.as_deref(), Some(brep.sha256.as_str()));
+        assert_eq!(
+            loaded_asset.brep_sha256.as_deref(),
+            Some(brep.sha256.as_str())
+        );
         assert_eq!(loaded_brep.sha256, brep.sha256);
         assert_eq!(loaded_brep.bytes, preview.kernel_result.brep_bytes);
 
