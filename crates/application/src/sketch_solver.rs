@@ -2415,4 +2415,98 @@ mod tests {
                 < 1.0e-12
         );
     }
+
+    #[test]
+    fn partitioned_iteration_loop_matches_dense_solver_on_constrained_component() {
+        let mut sketch = Sketch::new("Partitioned loop parity", None);
+        let entity = line([0.0, 0.0], [1.0, 0.2]);
+        let entity_id = entity.id;
+        sketch.entities.push(entity);
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id,
+            }));
+
+        let settings = SketchSolveSettings::default();
+        let dense = solve_sketch(&sketch, settings).expect("dense reference solve");
+        let (mut parameters, blocks) = encode_parameters(&sketch);
+        let layouts =
+            build_component_parameter_layout(&sketch, &blocks).expect("component layouts");
+        let mut damping = settings.initial_damping;
+        let mut accepted_iterations = 0;
+        let mut terminal_status = None;
+
+        for iteration in 0..settings.max_iterations {
+            let current = evaluate_system(&sketch, &parameters, &blocks, settings)
+                .expect("current residuals");
+            if all_satisfied(&current, settings) {
+                break;
+            }
+            let outcome = partitioned_iteration(
+                &sketch,
+                &parameters,
+                &blocks,
+                &layouts,
+                settings,
+                damping,
+            )
+            .expect("partitioned iteration");
+            if outcome.stagnated {
+                terminal_status = Some(SketchSolveStatus::Stagnated);
+                break;
+            }
+            if outcome.singular {
+                damping = outcome.damping;
+                if damping > settings.maximum_damping {
+                    terminal_status = Some(SketchSolveStatus::Stagnated);
+                    break;
+                }
+                continue;
+            }
+            if outcome.accepted {
+                parameters = outcome
+                    .candidate_parameters
+                    .expect("accepted candidate parameters");
+                damping = outcome.damping;
+                accepted_iterations = iteration + 1;
+            } else {
+                damping = outcome.damping;
+                if damping > settings.maximum_damping {
+                    terminal_status = Some(SketchSolveStatus::Stagnated);
+                    break;
+                }
+            }
+        }
+
+        let partitioned_residuals =
+            evaluate_system(&sketch, &parameters, &blocks, settings).expect("final residuals");
+        let (dense_parameters, _) = encode_parameters(&dense.sketch);
+        assert_eq!(accepted_iterations, dense.iterations);
+        assert_eq!(damping, dense.final_damping);
+        assert_eq!(parameters.len(), dense_parameters.len());
+        for (actual, expected) in parameters.iter().zip(&dense_parameters) {
+            assert!((actual - expected).abs() < 1.0e-10);
+        }
+        assert_eq!(partitioned_residuals.len(), dense.residuals.len());
+        for (actual, expected) in partitioned_residuals.iter().zip(&dense.residuals) {
+            assert_eq!(actual.constraint_id, expected.constraint_id);
+            assert_eq!(actual.component_index, expected.component_index);
+            assert_eq!(actual.unit, expected.unit);
+            assert!((actual.value - expected.value).abs() < 1.0e-10);
+        }
+        assert_eq!(
+            dense.status,
+            if all_satisfied(&partitioned_residuals, settings) {
+                if dense.remaining_degrees_of_freedom == 0 {
+                    SketchSolveStatus::SolvedFullyConstrained
+                } else {
+                    SketchSolveStatus::SolvedUnderconstrained
+                }
+            } else {
+                terminal_status.unwrap_or(SketchSolveStatus::IterationLimit)
+            }
+        );
+    }
+
 }
