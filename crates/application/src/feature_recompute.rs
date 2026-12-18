@@ -287,6 +287,19 @@ pub fn publish_feature_results(
     if publications.is_empty() {
         return Err(FeaturePublicationError::EmptyPublication);
     }
+    let evaluation_plan = crate::FeatureEvaluationPlan::build(&session.document().extrude_features)?;
+    let evaluation_order: HashMap<_, _> = evaluation_plan
+        .ordered_feature_ids
+        .into_iter()
+        .enumerate()
+        .map(|(index, feature_id)| (feature_id, index))
+        .collect();
+    let mut publications = publications;
+    if publications.iter().any(|publication| !evaluation_order.contains_key(&publication.feature.id)) {
+        return Err(FeaturePublicationError::UnknownFeature);
+    }
+    publications.sort_by_key(|publication| evaluation_order[&publication.feature.id]);
+
     let mut feature_ids = HashSet::with_capacity(publications.len());
     let mut asset_ids = HashSet::with_capacity(publications.len());
     let mut commands = Vec::with_capacity(publications.len() * 2);
@@ -344,6 +357,10 @@ pub enum FeaturePublicationError {
     DuplicateAsset(Uuid),
     #[error("feature {0} or its geometry asset metadata is incomplete or inconsistent")]
     InvalidResult(Uuid),
+    #[error("publication references a feature that is not in the active document")]
+    UnknownFeature,
+    #[error(transparent)]
+    Graph(#[from] crate::FeatureGraphError),
     #[error(transparent)]
     Session(#[from] SessionError),
 }
