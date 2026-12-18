@@ -119,6 +119,14 @@ pub enum DocumentCommand {
         component_id: Uuid,
         transform: Transform,
     },
+    /// Register an immutable generated or imported geometry asset.
+    AddGeometryAsset {
+        asset: Box<GeometryAsset>,
+    },
+    /// Remove an unreferenced geometry asset; retained in history for undo.
+    RemoveGeometryAsset {
+        asset_id: Uuid,
+    },
     /// Replace a component's geometry and placement as one undoable operation.
     ///
     /// When `asset` is `Some`, the asset record is added by this command.
@@ -250,6 +258,8 @@ impl DocumentCommand {
             Self::RemoveComponent { .. } => "Remove component",
             Self::RenameComponent { .. } => "Rename component",
             Self::SetComponentTransform { .. } => "Set component transform",
+            Self::AddGeometryAsset { .. } => "Register geometry asset",
+            Self::RemoveGeometryAsset { .. } => "Remove geometry asset",
             Self::SetComponentGeometry { .. } => "Replace component geometry",
             Self::ImportGeometry { .. } => "Import geometry",
             Self::RemoveImportedGeometry { .. } => "Remove imported geometry",
@@ -1167,6 +1177,46 @@ fn apply_command(
                     transform: old_transform,
                 },
                 affected_ids: vec![*component_id],
+            })
+        }
+        DocumentCommand::AddGeometryAsset { asset } => {
+            let asset = (**asset).clone();
+            if document.geometry_assets.iter().any(|existing| existing.id == asset.id) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "geometry asset {} is already registered",
+                    asset.id
+                )).into());
+            }
+            let asset_id = asset.id;
+            document.geometry_assets.push(asset);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveGeometryAsset { asset_id },
+                affected_ids: vec![asset_id],
+            })
+        }
+        DocumentCommand::RemoveGeometryAsset { asset_id } => {
+            let referenced_by_component = document.components.iter().any(|component| {
+                component.geometry_asset_id == Some(*asset_id)
+            });
+            let referenced_by_feature = document.extrude_features.iter().any(|feature| {
+                feature.result_geometry_asset_id == Some(*asset_id)
+            });
+            let referenced_by_lineage = document.import_lineages.iter().any(|lineage| {
+                lineage.mappings.iter().any(|mapping| mapping.geometry_asset_id == Some(*asset_id))
+            });
+            if referenced_by_component || referenced_by_feature || referenced_by_lineage {
+                return Err(ProjectError::InvalidProject(format!(
+                    "geometry asset {asset_id} is still referenced by the project"
+                )).into());
+            }
+            let index = document.geometry_assets.iter().position(|asset| asset.id == *asset_id)
+                .ok_or_else(|| ProjectError::InvalidProject(format!(
+                    "geometry asset {asset_id} does not exist"
+                )))?;
+            let asset = document.geometry_assets.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddGeometryAsset { asset: Box::new(asset) },
+                affected_ids: vec![*asset_id],
             })
         }
         DocumentCommand::SetComponentGeometry { component, asset } => {
