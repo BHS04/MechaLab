@@ -3441,6 +3441,7 @@ impl MechaLabApp {
         }
 
         let mut open = self.show_extrude_workbench;
+        let mut recompute_feature_id = None;
         egui::Window::new("Extrude Feature")
             .open(&mut open)
             .default_width(360.0)
@@ -3555,6 +3556,9 @@ impl MechaLabApp {
                     for feature in &self.session.document().extrude_features {
                         ui.horizontal(|ui| {
                             ui.label(feature.name.as_str());
+                            if ui.small_button("Recompute").clicked() {
+                                recompute_feature_id = Some(feature.id);
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -3581,6 +3585,10 @@ impl MechaLabApp {
                 );
             });
         self.show_extrude_workbench = open;
+        #[cfg(feature = "truck-kernel")]
+        if let Some(feature_id) = recompute_feature_id {
+            self.request_extrude_recompute(feature_id);
+        }
     }
 
     fn draw_assembly_workbench(&mut self, ctx: &egui::Context) {
