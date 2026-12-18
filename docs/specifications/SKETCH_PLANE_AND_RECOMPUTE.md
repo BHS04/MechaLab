@@ -78,6 +78,8 @@ The application now computes a deterministic SHA-256 feature fingerprint over pe
 
 Generated BREP/mesh metadata can be published with feature result references through one `DocumentSession::execute_batch` transaction. Geometry asset registration/removal are now undoable commands. Publication rejects duplicate feature/asset IDs, incomplete result metadata, stale document revisions, and invalid feature states. Undo restores the previous feature records before removing newly registered assets; redo registers assets before restoring result references. When an upstream feature's result fingerprint or asset changes, dependent pockets are invalidated while retaining their last successful result.
 
+An incremental recompute planner now walks the deterministic topological order and returns the first feature requiring evaluation. It skips a cache entry only when the input fingerprint matches, the result asset metadata matches the active kernel/format/version, and the sidecar layer explicitly reports that the BREP and mesh bytes were verified. It intentionally plans one feature at a time: a pocket fingerprint is computed only after its upstream feature has been evaluated and published, so it incorporates the actual upstream BREP content hash.
+
 This is the manifest/session half of the transaction. The geometry worker and project sidecar writer must still stage and hash the actual BREP and mesh bytes before calling publication, then retain or collect staged objects according to document and undo-history reachability. A full recompute coordinator that drives the graph, worker queue, sidecar journal, and UI revision checks is still to be implemented.
 
 ## 4. Atomic recompute transaction
