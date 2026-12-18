@@ -353,7 +353,7 @@ mod tests {
             .request(invalid_profile_snapshot())
             .expect("snapshot is queued");
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
         loop {
             if let Some(result) = service.try_receive_current(
                 ticket.document_revision,
