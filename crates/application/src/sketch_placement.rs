@@ -233,6 +233,20 @@ mod tests {
     }
 
     #[test]
+    fn resolved_sketch_plane_converts_to_backend_neutral_frame() {
+        let half = std::f64::consts::FRAC_PI_4;
+        let placement = RigidTransform::from_transform(&transform(
+            [0.1, 0.2, 0.3],
+            [half.sin(), 0.0, 0.0, half.cos()],
+        ))
+        .unwrap();
+        let frame = placement.sketch_plane().to_kernel_frame().unwrap();
+        frame.validate().unwrap();
+        close(frame.origin_m, [0.1, 0.2, 0.3]);
+        close(frame.normal_unit, [0.0, -1.0, 0.0]);
+    }
+
+    #[test]
     fn composition_and_inverse_round_trip_points() {
         let half = std::f64::consts::FRAC_PI_4;
         let parent = RigidTransform::from_transform(&transform(
