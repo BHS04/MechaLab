@@ -422,6 +422,70 @@ mod tests {
     }
 
     #[test]
+    fn changing_an_upstream_result_invalidates_dependent_pocket_result() {
+        let (mut document, base_id) = document_with_profile();
+        let sketch = document.sketches[0].clone();
+        let mut base_asset = test_asset();
+        let mut pocket_asset = test_asset();
+        let next_base_asset = test_asset();
+
+        let base_index = document
+            .extrude_features
+            .iter()
+            .position(|feature| feature.id == base_id)
+            .unwrap();
+        let base = &mut document.extrude_features[base_index];
+        base.state = ExtrudeFeatureState::UpToDate;
+        base.result_geometry_asset_id = Some(base_asset.id);
+        base.input_fingerprint_sha256 = Some("a".repeat(64));
+        base.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+
+        let mut pocket = crate::create_pocket_feature(
+            &sketch,
+            "Pocket",
+            0.002,
+            base_id,
+            crate::SketchProfileTolerance::default(),
+        )
+        .unwrap();
+        pocket.state = ExtrudeFeatureState::UpToDate;
+        pocket.result_geometry_asset_id = Some(pocket_asset.id);
+        pocket.input_fingerprint_sha256 = Some("c".repeat(64));
+        pocket.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+        let pocket_id = pocket.id;
+
+        document.geometry_assets.extend([base_asset.clone(), pocket_asset.clone()]);
+        document.extrude_features.push(pocket);
+        let mut session = DocumentSession::new_unsaved(document).unwrap();
+
+        let mut updated_base = session.document().extrude_features[0].clone();
+        updated_base.result_geometry_asset_id = Some(next_base_asset.id);
+        updated_base.input_fingerprint_sha256 = Some("b".repeat(64));
+        let receipt = session.execute_batch(
+            vec![
+                DocumentCommand::AddGeometryAsset {
+                    asset: Box::new(next_base_asset),
+                },
+                DocumentCommand::UpdateExtrudeFeature {
+                    feature: Box::new(updated_base),
+                },
+            ],
+            session.revision(),
+        ).unwrap();
+
+        let pocket_after = session.document().extrude_features
+            .iter()
+            .find(|feature| feature.id == pocket_id)
+            .unwrap();
+        assert_eq!(pocket_after.state, ExtrudeFeatureState::Stale);
+        assert_eq!(pocket_after.result_geometry_asset_id, Some(pocket_asset.id));
+        assert!(receipt.affected_ids.contains(&pocket_id));
+
+        base_asset.id = Uuid::new_v4();
+        pocket_asset.id = Uuid::new_v4();
+    }
+
+    #[test]
     fn stale_revision_cannot_publish_a_feature_result() {
         let (document, _) = document_with_profile();
         let mut session = DocumentSession::new_unsaved(document).unwrap();
