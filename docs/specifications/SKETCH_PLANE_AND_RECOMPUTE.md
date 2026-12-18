@@ -72,6 +72,14 @@ Do not hash display names, timestamps, map iteration order, worker completion or
 
 A matching fingerprint is necessary but not sufficient for cache reuse: the referenced result asset must exist, pass hash/length verification, and declare a compatible kernel/format contract.
 
+### Implemented recompute publication foundation
+
+The application now computes a deterministic SHA-256 feature fingerprint over persistent feature identity and operation, selected profile entity IDs and analytic geometry, profile signature, depth, signed direction, resolved plane, linear tolerance, evaluator contract version, kernel API/backend/version/format, and (for pockets) the upstream feature fingerprint plus target BREP content hash. Display names and timestamps are excluded.
+
+Generated BREP/mesh metadata can be published with feature result references through one `DocumentSession::execute_batch` transaction. Geometry asset registration/removal are now undoable commands. Publication rejects duplicate feature/asset IDs, incomplete result metadata, stale document revisions, and invalid feature states. Undo restores the previous feature records before removing newly registered assets; redo registers assets before restoring result references. When an upstream feature's result fingerprint or asset changes, dependent pockets are invalidated while retaining their last successful result.
+
+This is the manifest/session half of the transaction. The geometry worker and project sidecar writer must still stage and hash the actual BREP and mesh bytes before calling publication, then retain or collect staged objects according to document and undo-history reachability. A full recompute coordinator that drives the graph, worker queue, sidecar journal, and UI revision checks is still to be implemented.
+
 ## 4. Atomic recompute transaction
 
 Evaluation is staged and does not mutate the active document:
