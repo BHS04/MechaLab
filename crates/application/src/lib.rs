@@ -32,10 +32,11 @@ pub use extrude_feature::{
 };
 pub use feature_graph::{FeatureEvaluationPlan, FeatureGraphError};
 pub use feature_recompute::{
-    FEATURE_EVALUATOR_VERSION, FeatureFingerprintContext, FeatureFingerprintError,
+    FEATURE_EVALUATOR_VERSION, FeatureEvaluationError, FeatureEvaluationOutput,
+    FeatureEvaluationSnapshot, FeatureFingerprintContext, FeatureFingerprintError,
     FeaturePublicationError, FeatureRecomputeAction, FeatureRecomputePlanningError,
-    FeatureResultPublication, compute_feature_fingerprint, next_feature_recompute_action,
-    publish_feature_results,
+    FeatureResultPublication, compute_feature_fingerprint, evaluate_feature_snapshot,
+    next_feature_recompute_action, publish_feature_results,
 };
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
