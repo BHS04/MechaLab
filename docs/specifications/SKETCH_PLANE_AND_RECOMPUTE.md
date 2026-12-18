@@ -37,6 +37,10 @@ Extend the backend-neutral extrusion request with a plane frame (origin and orth
 
 The current XY/+Z evaluator remains supported as the identity-plane case. Add tests for translated planes, 90-degree rotations about X/Y/Z, reversed normal, tilted planes, invalid quaternion, non-uniform scale, and coincident-but-distinct reference frames.
 
+### Implemented plane-aware kernel slice
+
+The neutral geometry API now defines `PlaneFrame3` (origin plus a right-handed orthonormal basis) and `GeometryKernel::create_extrusion_on_plane`. Existing adapters remain compatible for the identity plane; adapters explicitly advertise `PlacedExtrusion` when they support arbitrary frames. The Truck adapter maps analytic line and circular-arc profile points into the requested plane and maps the extrusion direction through the same basis. Its tests cover translated/rotated planes, signed reverse direction, and invalid frames. The pocket evaluator now has an `evaluate_pocket_on_plane` entry point; the legacy evaluator remains restricted to a shared frame and the identity plane. Face-reference persistence and automatic resolution of a sketch's attachment chain are still separate work.
+
 ## 2. Pocket evaluation
 
 The evaluator receives a resolved sketch-to-target transform. It transforms the profile plane and cut vector into target-local coordinates, creates the cutter, and runs the backend's Difference operation against the target feature result.
