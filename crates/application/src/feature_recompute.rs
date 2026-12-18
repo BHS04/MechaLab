@@ -318,6 +318,79 @@ pub fn next_feature_recompute_action(
     Ok(None)
 }
 
+/// Identity for one worker evaluation request. A newer request supersedes
+/// every earlier ticket, even when it targets the same feature.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeatureRecomputeTicket {
+    pub generation: u64,
+    pub document_revision: u64,
+    pub feature_id: Uuid,
+    pub input_fingerprint_sha256: String,
+}
+
+/// UI-thread-owned request coordinator. It does not execute kernel work; it
+/// decides whether a returned worker result is still eligible for publication.
+#[derive(Clone, Debug, Default)]
+pub struct FeatureRecomputeCoordinator {
+    generation: u64,
+    active: Option<FeatureRecomputeTicket>,
+}
+
+impl FeatureRecomputeCoordinator {
+    pub fn begin(
+        &mut self,
+        document_revision: u64,
+        feature_id: Uuid,
+        input_fingerprint_sha256: impl Into<String>,
+    ) -> Result<FeatureRecomputeTicket, FeatureEvaluationError> {
+        let input_fingerprint_sha256 = input_fingerprint_sha256.into();
+        if !is_sha256_hex(&input_fingerprint_sha256) {
+            return Err(FeatureEvaluationError::InvalidFingerprint);
+        }
+        self.generation = self.generation.wrapping_add(1);
+        let ticket = FeatureRecomputeTicket {
+            generation: self.generation,
+            document_revision,
+            feature_id,
+            input_fingerprint_sha256,
+        };
+        self.active = Some(ticket.clone());
+        Ok(ticket)
+    }
+
+    #[must_use]
+    pub fn accepts(
+        &self,
+        ticket: &FeatureRecomputeTicket,
+        current_document_revision: u64,
+        current_input_fingerprint_sha256: &str,
+    ) -> bool {
+        self.active.as_ref() == Some(ticket)
+            && ticket.document_revision == current_document_revision
+            && ticket.input_fingerprint_sha256 == current_input_fingerprint_sha256
+    }
+
+    /// Clear only the matching request; a late completion cannot clear a newer
+    /// request that superseded it.
+    pub fn complete(&mut self, ticket: &FeatureRecomputeTicket) -> bool {
+        if self.active.as_ref() != Some(ticket) {
+            return false;
+        }
+        self.active = None;
+        true
+    }
+
+    pub fn cancel(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.active = None;
+    }
+
+    #[must_use]
+    pub fn active_ticket(&self) -> Option<&FeatureRecomputeTicket> {
+        self.active.as_ref()
+    }
+}
+
 /// Immutable, revision-tagged inputs for one geometry-worker evaluation.
 /// Native shapes are never included: a pocket receives serialized target BREP
 /// bytes and deserializes them inside the worker that owns its kernel instance.
@@ -637,6 +710,31 @@ mod tests {
         document.sketches.push(sketch);
         document.extrude_features.push(feature);
         (document, feature_id)
+    }
+
+    #[test]
+    fn recompute_coordinator_rejects_late_and_stale_worker_results() {
+        let mut coordinator = FeatureRecomputeCoordinator::default();
+        let feature_id = Uuid::new_v4();
+        let first = coordinator.begin(4, feature_id, "a".repeat(64)).unwrap();
+        let second = coordinator.begin(5, feature_id, "b".repeat(64)).unwrap();
+
+        assert!(!coordinator.accepts(&first, 4, &"a".repeat(64)));
+        assert!(!coordinator.complete(&first));
+        assert!(coordinator.accepts(&second, 5, &"b".repeat(64)));
+        assert!(!coordinator.accepts(&second, 6, &"b".repeat(64)));
+        assert!(!coordinator.accepts(&second, 5, &"c".repeat(64)));
+        assert!(coordinator.complete(&second));
+        assert!(coordinator.active_ticket().is_none());
+    }
+
+    #[test]
+    fn cancelling_recompute_invalidates_the_active_ticket() {
+        let mut coordinator = FeatureRecomputeCoordinator::default();
+        let ticket = coordinator.begin(1, Uuid::new_v4(), "d".repeat(64)).unwrap();
+        coordinator.cancel();
+        assert!(!coordinator.accepts(&ticket, 1, &"d".repeat(64)));
+        assert!(!coordinator.complete(&ticket));
     }
 
     #[cfg(feature = "truck-boolean")]
