@@ -12,7 +12,7 @@ use mecha_domain::{
 use mecha_geometry::{KernelDescriptor, PlaneFrame3};
 use mecha_project::sha256_hex;
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -169,6 +169,96 @@ pub fn compute_feature_fingerprint(
     });
     let bytes = serde_json::to_vec(&payload)?;
     Ok(sha256_hex(&bytes))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FeatureRecomputeAction {
+    /// Evaluate this feature on the geometry worker, then publish its result
+    /// against the same document revision and fingerprint.
+    Evaluate {
+        feature_id: Uuid,
+        input_fingerprint_sha256: String,
+    },
+}
+
+#[derive(Debug, Error)]
+pub enum FeatureRecomputePlanningError {
+    #[error(transparent)]
+    Graph(#[from] crate::FeatureGraphError),
+    #[error(transparent)]
+    Fingerprint(#[from] FeatureFingerprintError),
+    #[error("feature {0} has no resolved sketch plane")]
+    MissingPlane(Uuid),
+}
+
+/// Return the first feature that must be evaluated in deterministic dependency
+/// order. Assets count as cache hits only when the sidecar layer has verified
+/// their actual BREP and mesh bytes and the metadata matches this kernel build.
+///
+/// Call again after each successful publication. This incremental design lets
+/// a downstream pocket fingerprint include the newly published upstream BREP
+/// hash without predicting geometry before the kernel has produced it.
+pub fn next_feature_recompute_action(
+    document: &ProjectDocument,
+    plane_frames: &HashMap<Uuid, PlaneFrame3>,
+    kernel: &KernelDescriptor,
+    brep_format: &str,
+    linear_tolerance_m: f64,
+    verified_asset_ids: &HashSet<Uuid>,
+) -> Result<Option<FeatureRecomputeAction>, FeatureRecomputePlanningError> {
+    let evaluation_plan = crate::FeatureEvaluationPlan::build(&document.extrude_features)?;
+    for feature_id in evaluation_plan.ordered_feature_ids {
+        let plane = plane_frames
+            .get(&feature_id)
+            .copied()
+            .ok_or(FeatureRecomputePlanningError::MissingPlane(feature_id))?;
+        let fingerprint = compute_feature_fingerprint(
+            document,
+            feature_id,
+            FeatureFingerprintContext {
+                plane,
+                kernel,
+                brep_format,
+                linear_tolerance_m,
+            },
+        )?;
+        let feature = document
+            .extrude_features
+            .iter()
+            .find(|feature| feature.id == feature_id)
+            .expect("evaluation plan only contains document feature IDs");
+
+        let cached_asset_is_valid = feature
+            .result_geometry_asset_id
+            .and_then(|asset_id| {
+                document
+                    .geometry_assets
+                    .iter()
+                    .find(|asset| asset.id == asset_id)
+            })
+            .is_some_and(|asset| {
+                verified_asset_ids.contains(&asset.id)
+                    && asset.brep_sha256.is_some()
+                    && asset.brep_byte_length.is_some_and(|length| length > 0)
+                    && asset.brep_kernel_id.as_deref() == Some(kernel.backend_id.as_str())
+                    && asset.brep_format.as_deref() == Some(brep_format)
+                    && asset.brep_kernel_version.as_deref()
+                        == Some(kernel.backend_version.as_str())
+                    && asset.mesh_byte_length > 0
+                    && asset.mesh_sha256.len() == 64
+            });
+
+        let cache_hit = feature.state == ExtrudeFeatureState::UpToDate
+            && feature.input_fingerprint_sha256.as_deref() == Some(fingerprint.as_str())
+            && cached_asset_is_valid;
+        if !cache_hit {
+            return Ok(Some(FeatureRecomputeAction::Evaluate {
+                feature_id,
+                input_fingerprint_sha256: fingerprint,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Clone, Debug)]
