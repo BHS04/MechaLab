@@ -68,7 +68,11 @@ impl RigidTransform {
         {
             return Err(SketchPlacementError::NonFinite);
         }
-        if value.scale.iter().any(|scale| (*scale - 1.0).abs() > QUATERNION_TOLERANCE) {
+        if value
+            .scale
+            .iter()
+            .any(|scale| (*scale - 1.0).abs() > QUATERNION_TOLERANCE)
+        {
             return Err(SketchPlacementError::NonRigidScale);
         }
         let norm = value
@@ -90,7 +94,10 @@ impl RigidTransform {
     #[must_use]
     pub fn compose(self, local: Self) -> Self {
         Self {
-            translation_m: add(self.translation_m, rotate(self.rotation_xyzw, local.translation_m)),
+            translation_m: add(
+                self.translation_m,
+                rotate(self.rotation_xyzw, local.translation_m),
+            ),
             rotation_xyzw: multiply(self.rotation_xyzw, local.rotation_xyzw),
         }
     }
@@ -190,11 +197,9 @@ mod tests {
 
     #[test]
     fn resolves_translated_sketch_plane() {
-        let placement = RigidTransform::from_transform(&transform(
-            [0.1, -0.2, 0.3],
-            [0.0, 0.0, 0.0, 1.0],
-        ))
-        .unwrap();
+        let placement =
+            RigidTransform::from_transform(&transform([0.1, -0.2, 0.3], [0.0, 0.0, 0.0, 1.0]))
+                .unwrap();
         let plane = placement.sketch_plane();
         close(plane.origin_m, [0.1, -0.2, 0.3]);
         close(plane.x_axis, [1.0, 0.0, 0.0]);
@@ -219,18 +224,17 @@ mod tests {
     #[test]
     fn relative_transform_handles_distinct_but_coincident_frames() {
         let identity = RigidTransform::IDENTITY;
-        let sketch = RigidTransform::from_transform(&transform(
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ))
-        .unwrap();
-        let target = RigidTransform::from_transform(&transform(
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ))
-        .unwrap();
+        let sketch =
+            RigidTransform::from_transform(&transform([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]))
+                .unwrap();
+        let target =
+            RigidTransform::from_transform(&transform([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]))
+                .unwrap();
         let relative = sketch.relative_to(target);
-        close(relative.transform_point([0.02, 0.03, 0.0]), [0.02, 0.03, 0.0]);
+        close(
+            relative.transform_point([0.02, 0.03, 0.0]),
+            [0.02, 0.03, 0.0],
+        );
         assert_eq!(relative, identity);
     }
 
@@ -256,15 +260,15 @@ mod tests {
             [0.0, 0.0, half.sin(), half.cos()],
         ))
         .unwrap();
-        let local = RigidTransform::from_transform(&transform(
-            [0.5, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ))
-        .unwrap();
+        let local =
+            RigidTransform::from_transform(&transform([0.5, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]))
+                .unwrap();
         let composed = parent.compose(local);
         let point = [0.25, 0.75, -0.5];
         close(
-            composed.inverse().transform_point(composed.transform_point(point)),
+            composed
+                .inverse()
+                .transform_point(composed.transform_point(point)),
             point,
         );
     }
