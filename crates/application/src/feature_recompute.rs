@@ -376,6 +376,7 @@ pub fn publish_feature_results(
     for publication in publications {
         commands.push(DocumentCommand::AddGeometryAsset {
             asset: Box::new(publication.asset),
+            index: None,
         });
         commands.push(DocumentCommand::UpdateExtrudeFeature {
             feature: Box::new(publication.feature),
@@ -821,6 +822,7 @@ mod tests {
             vec![
                 DocumentCommand::AddGeometryAsset {
                     asset: Box::new(next_base_asset),
+                    index: None,
                 },
                 DocumentCommand::UpdateExtrudeFeature {
                     feature: Box::new(updated_base),
