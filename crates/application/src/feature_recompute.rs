@@ -32,9 +32,9 @@ fn is_kernel_format_identifier(value: &str) -> bool {
     !bytes.is_empty()
         && bytes.len() <= 96
         && bytes[0].is_ascii_lowercase()
-        && bytes.iter().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(byte)
-        })
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(byte))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -103,7 +103,9 @@ pub fn compute_feature_fingerprint(
         return Err(FeatureFingerprintError::InvalidBrepFormat);
     }
     if context.plane != PlaneFrame3::IDENTITY
-        && !context.kernel.supports(mecha_geometry::KernelCapability::PlacedExtrusion)
+        && !context
+            .kernel
+            .supports(mecha_geometry::KernelCapability::PlacedExtrusion)
     {
         return Err(FeatureFingerprintError::PlacedExtrusionUnsupported);
     }
@@ -113,13 +115,18 @@ pub fn compute_feature_fingerprint(
         .iter()
         .find(|feature| feature.id == feature_id)
         .ok_or(FeatureFingerprintError::FeatureNotFound(feature_id))?;
-    if !context.kernel.supports(mecha_geometry::KernelCapability::Extrusion) {
+    if !context
+        .kernel
+        .supports(mecha_geometry::KernelCapability::Extrusion)
+    {
         return Err(FeatureFingerprintError::UnsupportedKernelCapability(
             mecha_geometry::KernelCapability::Extrusion,
         ));
     }
     if matches!(feature.operation, ExtrudeOperation::Pocket { .. })
-        && !context.kernel.supports(mecha_geometry::KernelCapability::BooleanDifference)
+        && !context
+            .kernel
+            .supports(mecha_geometry::KernelCapability::BooleanDifference)
     {
         return Err(FeatureFingerprintError::UnsupportedKernelCapability(
             mecha_geometry::KernelCapability::BooleanDifference,
@@ -286,8 +293,7 @@ pub fn next_feature_recompute_action(
                     && asset.brep_byte_length.is_some_and(|length| length > 0)
                     && asset.brep_kernel_id.as_deref() == Some(kernel.backend_id.as_str())
                     && asset.brep_format.as_deref() == Some(brep_format)
-                    && asset.brep_kernel_version.as_deref()
-                        == Some(kernel.backend_version.as_str())
+                    && asset.brep_kernel_version.as_deref() == Some(kernel.backend_version.as_str())
                     && asset.mesh_byte_length > 0
                     && is_sha256_hex(&asset.mesh_sha256)
             });
@@ -325,7 +331,8 @@ pub fn publish_feature_results(
     if publications.is_empty() {
         return Err(FeaturePublicationError::EmptyPublication);
     }
-    let evaluation_plan = crate::FeatureEvaluationPlan::build(&session.document().extrude_features)?;
+    let evaluation_plan =
+        crate::FeatureEvaluationPlan::build(&session.document().extrude_features)?;
     let evaluation_order: HashMap<_, _> = evaluation_plan
         .ordered_feature_ids
         .into_iter()
@@ -333,7 +340,10 @@ pub fn publish_feature_results(
         .map(|(index, feature_id)| (feature_id, index))
         .collect();
     let mut publications = publications;
-    if publications.iter().any(|publication| !evaluation_order.contains_key(&publication.feature.id)) {
+    if publications
+        .iter()
+        .any(|publication| !evaluation_order.contains_key(&publication.feature.id))
+    {
         return Err(FeaturePublicationError::UnknownFeature);
     }
     publications.sort_by_key(|publication| evaluation_order[&publication.feature.id]);
@@ -353,13 +363,12 @@ pub fn publish_feature_results(
         }
         if feature.state != ExtrudeFeatureState::UpToDate
             || feature.result_geometry_asset_id != Some(asset.id)
-            || feature.input_fingerprint_sha256.as_deref().is_none_or(|value| {
-                !is_sha256_hex(value)
-            })
+            || feature
+                .input_fingerprint_sha256
+                .as_deref()
+                .is_none_or(|value| !is_sha256_hex(value))
             || feature.evaluator_version.as_deref() != Some(FEATURE_EVALUATOR_VERSION)
-            || asset.brep_sha256.as_deref().is_none_or(|value| {
-                value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
+            || asset.brep_sha256.as_deref().is_none_or(|value| !is_sha256_hex(value))
             || asset.brep_byte_length.unwrap_or_default() == 0
             || asset.brep_kernel_id.is_none()
             || asset.brep_format.is_none()
@@ -434,10 +443,12 @@ mod tests {
             .zip(corners.iter().copied().cycle().skip(1))
             .take(corners.len())
         {
-            sketch.entities.push(SketchEntity::new(SketchGeometry::LineSegment {
-                start_m,
-                end_m,
-            }));
+            sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::LineSegment {
+                    start_m,
+                    end_m,
+                }));
         }
         let feature = crate::create_extrude_feature(
             &sketch,
@@ -630,8 +641,7 @@ mod tests {
             .unwrap(),
             Some(FeatureRecomputeAction::Evaluate { feature_id: id, .. }) if id == feature_id
         ));
-        document.extrude_features[0].evaluator_version =
-            Some(FEATURE_EVALUATOR_VERSION.to_owned());
+        document.extrude_features[0].evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
         assert_eq!(
             next_feature_recompute_action(
                 &document,
@@ -675,7 +685,10 @@ mod tests {
         ready.result_geometry_asset_id = Some(asset.id);
         ready.input_fingerprint_sha256 = Some("a".repeat(64));
         ready.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
-        let publication = FeatureResultPublication { feature: ready, asset };
+        let publication = FeatureResultPublication {
+            feature: ready,
+            asset,
+        };
         let mut session = session;
         let expected_revision = session.revision();
         let result = publish_feature_results(
@@ -683,7 +696,10 @@ mod tests {
             expected_revision,
             vec![publication.clone(), publication],
         );
-        assert!(matches!(result, Err(FeaturePublicationError::DuplicateFeature(_))));
+        assert!(matches!(
+            result,
+            Err(FeaturePublicationError::DuplicateFeature(_))
+        ));
         assert_eq!(session.document().geometry_assets.len(), 0);
     }
 
@@ -702,7 +718,10 @@ mod tests {
         let receipt = publish_feature_results(
             &mut session,
             revision,
-            vec![FeatureResultPublication { feature, asset: asset.clone() }],
+            vec![FeatureResultPublication {
+                feature,
+                asset: asset.clone(),
+            }],
         )
         .unwrap();
         assert!(receipt.changed);
@@ -746,15 +765,25 @@ mod tests {
 
         let base_asset = test_asset();
         let pocket_asset = test_asset();
-        let mut base = session.document().extrude_features
-            .iter().find(|feature| feature.id == base_id).unwrap().clone();
+        let mut base = session
+            .document()
+            .extrude_features
+            .iter()
+            .find(|feature| feature.id == base_id)
+            .unwrap()
+            .clone();
         base.state = ExtrudeFeatureState::UpToDate;
         base.result_geometry_asset_id = Some(base_asset.id);
         base.input_fingerprint_sha256 = Some("a".repeat(64));
         base.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
 
-        let mut pocket = session.document().extrude_features
-            .iter().find(|feature| feature.id == pocket_id).unwrap().clone();
+        let mut pocket = session
+            .document()
+            .extrude_features
+            .iter()
+            .find(|feature| feature.id == pocket_id)
+            .unwrap()
+            .clone();
         pocket.state = ExtrudeFeatureState::UpToDate;
         pocket.result_geometry_asset_id = Some(pocket_asset.id);
         pocket.input_fingerprint_sha256 = Some("b".repeat(64));
@@ -765,16 +794,36 @@ mod tests {
             &mut session,
             revision,
             vec![
-                FeatureResultPublication { feature: pocket, asset: pocket_asset.clone() },
-                FeatureResultPublication { feature: base, asset: base_asset.clone() },
+                FeatureResultPublication {
+                    feature: pocket,
+                    asset: pocket_asset.clone(),
+                },
+                FeatureResultPublication {
+                    feature: base,
+                    asset: base_asset.clone(),
+                },
             ],
-        ).unwrap();
+        )
+        .unwrap();
 
-        let committed_pocket = session.document().extrude_features
-            .iter().find(|feature| feature.id == pocket_id).unwrap();
+        let committed_pocket = session
+            .document()
+            .extrude_features
+            .iter()
+            .find(|feature| feature.id == pocket_id)
+            .unwrap();
         assert_eq!(committed_pocket.state, ExtrudeFeatureState::UpToDate);
-        assert_eq!(committed_pocket.result_geometry_asset_id, Some(pocket_asset.id));
-        assert!(session.document().geometry_assets.iter().any(|asset| asset.id == base_asset.id));
+        assert_eq!(
+            committed_pocket.result_geometry_asset_id,
+            Some(pocket_asset.id)
+        );
+        assert!(
+            session
+                .document()
+                .geometry_assets
+                .iter()
+                .any(|asset| asset.id == base_asset.id)
+        );
     }
 
     #[test]
@@ -810,7 +859,9 @@ mod tests {
         pocket.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
         let pocket_id = pocket.id;
 
-        document.geometry_assets.extend([base_asset.clone(), pocket_asset.clone()]);
+        document
+            .geometry_assets
+            .extend([base_asset.clone(), pocket_asset.clone()]);
         document.extrude_features.push(pocket);
         let mut session = DocumentSession::new_unsaved(document).unwrap();
 
@@ -818,20 +869,24 @@ mod tests {
         updated_base.result_geometry_asset_id = Some(next_base_asset.id);
         updated_base.input_fingerprint_sha256 = Some("b".repeat(64));
         let expected_revision = session.revision();
-        let receipt = session.execute_batch(
-            vec![
-                DocumentCommand::AddGeometryAsset {
-                    asset: Box::new(next_base_asset),
-                    index: None,
-                },
-                DocumentCommand::UpdateExtrudeFeature {
-                    feature: Box::new(updated_base),
-                },
-            ],
-            expected_revision,
-        ).unwrap();
+        let receipt = session
+            .execute_batch(
+                vec![
+                    DocumentCommand::AddGeometryAsset {
+                        asset: Box::new(next_base_asset),
+                        index: None,
+                    },
+                    DocumentCommand::UpdateExtrudeFeature {
+                        feature: Box::new(updated_base),
+                    },
+                ],
+                expected_revision,
+            )
+            .unwrap();
 
-        let pocket_after = session.document().extrude_features
+        let pocket_after = session
+            .document()
+            .extrude_features
             .iter()
             .find(|feature| feature.id == pocket_id)
             .unwrap();
@@ -859,7 +914,9 @@ mod tests {
         );
         assert!(matches!(
             result,
-            Err(FeaturePublicationError::Session(SessionError::StaleRevision { .. }))
+            Err(FeaturePublicationError::Session(
+                SessionError::StaleRevision { .. }
+            ))
         ));
         assert!(session.document().geometry_assets.is_empty());
     }
@@ -890,5 +947,4 @@ mod tests {
             cylindrical_features: Vec::new(),
         }
     }
-
 }
