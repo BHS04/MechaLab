@@ -384,7 +384,7 @@ mod tests {
     fn publication_commits_assets_and_feature_results_as_one_undoable_step() {
         let (document, feature_id) = document_with_profile();
         let mut session = DocumentSession::new_unsaved(document).unwrap();
-        let mut asset = test_asset();
+        let asset = test_asset();
         let mut feature = session.document().extrude_features[0].clone();
         feature.state = ExtrudeFeatureState::UpToDate;
         feature.result_geometry_asset_id = Some(asset.id);
@@ -419,14 +419,13 @@ mod tests {
             Some(asset.id)
         );
         assert_eq!(session.document().extrude_features[0].id, feature_id);
-        asset.id = Uuid::new_v4();
     }
 
     #[test]
     fn stale_revision_cannot_publish_a_feature_result() {
         let (document, _) = document_with_profile();
         let mut session = DocumentSession::new_unsaved(document).unwrap();
-        let mut asset = test_asset();
+        let asset = test_asset();
         let mut feature = session.document().extrude_features[0].clone();
         feature.state = ExtrudeFeatureState::UpToDate;
         feature.result_geometry_asset_id = Some(asset.id);
@@ -443,7 +442,6 @@ mod tests {
             Err(FeaturePublicationError::Session(SessionError::StaleRevision { .. }))
         ));
         assert!(session.document().geometry_assets.is_empty());
-        asset.id = Uuid::new_v4();
     }
 
     fn test_asset() -> GeometryAsset {
