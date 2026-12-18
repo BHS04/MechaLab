@@ -27,6 +27,8 @@ pub struct FeatureFingerprintContext<'a> {
     pub kernel: &'a KernelDescriptor,
     /// Backend serialization format selected for newly generated BREP objects.
     pub brep_format: &'a str,
+    /// Profile/geometry linear tolerance in SI metres.
+    pub linear_tolerance_m: f64,
 }
 
 #[derive(Debug, Error)]
@@ -47,6 +49,8 @@ pub enum FeatureFingerprintError {
     InvalidPlane(String),
     #[error("kernel descriptor is invalid: {0}")]
     InvalidKernel(String),
+    #[error("fingerprint linear tolerance must be finite and positive")]
+    InvalidTolerance,
     #[error("fingerprint serialization failed: {0}")]
     Serialization(#[from] serde_json::Error),
 }
@@ -69,6 +73,9 @@ pub fn compute_feature_fingerprint(
         .kernel
         .validate()
         .map_err(|error| FeatureFingerprintError::InvalidKernel(error.to_string()))?;
+    if !context.linear_tolerance_m.is_finite() || context.linear_tolerance_m <= 0.0 {
+        return Err(FeatureFingerprintError::InvalidTolerance);
+    }
 
     let feature = document
         .extrude_features
@@ -150,6 +157,7 @@ pub fn compute_feature_fingerprint(
         "profile_signature_sha256": feature.profile_signature_sha256,
         "profile_entities": profile_entities,
         "distance_m": feature.distance_m,
+        "linear_tolerance_m": context.linear_tolerance_m,
         "resolved_plane": context.plane,
         "upstream": upstream,
         "kernel": {
@@ -295,6 +303,7 @@ mod tests {
             plane: PlaneFrame3::IDENTITY,
             kernel: &descriptor(),
             brep_format: "truck-solid-json-v1",
+            linear_tolerance_m: 1.0e-9,
         };
         let first = compute_feature_fingerprint(&document, feature_id, context).unwrap();
         document.extrude_features[0].name = "Renamed only".to_owned();
