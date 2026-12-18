@@ -13,7 +13,7 @@ use mecha_application::geometry::TessellationOptions;
 use std::sync::mpsc::{
     self, Receiver, SyncSender, TryRecvError, TrySendError,
 };
-use std::thread::{self, JoinHandle};
+use std::thread;
 
 const FEATURE_JOB_QUEUE_CAPACITY: usize = 1;
 const FEATURE_RESULT_QUEUE_CAPACITY: usize = 1;
@@ -31,20 +31,28 @@ pub struct FeatureWorkerResult {
     pub result: Result<FeatureEvaluationOutput, String>,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FeatureWorkerSubmitError {
-    #[error("geometry worker is busy; its bounded job queue is full")]
     QueueFull,
-    #[error("geometry worker has stopped")]
     Stopped,
 }
+
+impl std::fmt::Display for FeatureWorkerSubmitError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::QueueFull => formatter.write_str("geometry worker queue is full"),
+            Self::Stopped => formatter.write_str("geometry worker has stopped"),
+        }
+    }
+}
+
+impl std::error::Error for FeatureWorkerSubmitError {}
 
 /// One persistent geometry worker. It never receives references to UI or
 /// document state, and it never publishes document mutations.
 pub struct FeatureGeometryWorker {
     requests: SyncSender<FeatureWorkerJob>,
     results: Receiver<FeatureWorkerResult>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl FeatureGeometryWorker {
@@ -52,7 +60,7 @@ impl FeatureGeometryWorker {
     pub fn start() -> Result<Self, String> {
         let (request_tx, request_rx) = mpsc::sync_channel(FEATURE_JOB_QUEUE_CAPACITY);
         let (result_tx, result_rx) = mpsc::sync_channel(FEATURE_RESULT_QUEUE_CAPACITY);
-        let worker_thread = thread::Builder::new()
+        thread::Builder::new()
             .name("mechalab-geometry-worker".to_owned())
             .spawn(move || {
                 // Native topology is born, used, and dropped on this thread.
@@ -83,7 +91,6 @@ impl FeatureGeometryWorker {
         Ok(Self {
             requests: request_tx,
             results: result_rx,
-            thread: Some(worker_thread),
         })
     }
 
@@ -101,15 +108,3 @@ impl FeatureGeometryWorker {
     }
 }
 
-impl Drop for FeatureGeometryWorker {
-    fn drop(&mut self) {
-        // Dropping the final request sender wakes the worker's blocking recv.
-        // Do not join here: application shutdown must not block the UI thread
-        // on a potentially expensive native-kernel operation.
-        self.requests = {
-            let (replacement, _receiver) = mpsc::sync_channel(0);
-            replacement
-        };
-        self.thread.take();
-    }
-}
