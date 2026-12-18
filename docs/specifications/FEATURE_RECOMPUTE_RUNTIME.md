@@ -81,3 +81,23 @@ A feature is design intent. Its B-rep and display mesh are immutable derived ass
 ## Explicit non-goals
 
 This milestone does not add Revolve, Fillet, Chamfer, shelling, arbitrary face-attachment selection, or a new in-house geometry kernel. Stabilize the end-to-end extrusion and pocket lifecycle first.
+
+
+## Desktop integration status
+
+The desktop Extrude workbench now submits new-solid features to the bounded
+Truck worker. The UI computes the canonical fingerprint from the immutable
+kernel descriptor, sends a revision-tagged snapshot, and polls without blocking
+the frame loop. A returned result is accepted only while its document revision,
+feature identity, and freshly computed input fingerprint still match.
+
+Successful results pass through the asset-staging validator and the guarded
+feature-publication transaction. The BREP and viewport mesh objects are retained
+in the desktop save staging list; the user must save the project to persist
+those immutable sidecar objects. The feature history exposes an explicit
+Recompute action as well as recomputing immediately after feature creation.
+
+This first desktop slice intentionally supports unplaced, new-solid Extrude
+features. Placed sketches and Pocket target-BREP loading are not silently
+approximated; they remain explicit follow-up integration work. No GPU is
+required for feature evaluation.
