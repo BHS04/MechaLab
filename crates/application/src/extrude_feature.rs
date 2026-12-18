@@ -3,12 +3,20 @@
 //! This module does not call the geometry kernel or mutate a project. It creates
 //! a deterministic feature definition that can be committed through DocumentSession.
 
-use mecha_domain::{ExtrudeFeature, Sketch};
+use mecha_domain::{ExtrudeFeature, ExtrudeOperation, Sketch, SketchGeometry};
+use mecha_geometry::{
+    BackendShape, ExtrudeRequest, GeometryKernel, KernelCapability, KernelError, PlaneFrame3,
+    ProfileLoop2d, ProfileSegment2d,
+};
+use thiserror::Error;
 use mecha_project::sha256_hex;
 use serde_json::json;
 use thiserror::Error;
 
-use crate::{ProfileLoopRole, SketchProfileError, SketchProfileTolerance, analyze_sketch_profiles};
+use crate::{
+    ProfileLoopOrientation, ProfileLoopRole, SketchProfileAnalysis, SketchProfileError,
+    SketchProfileLoop, SketchProfileTolerance, analyze_sketch_profiles,
+};
 
 const MAX_EXTRUDE_DISTANCE_M: f64 = 1.0e12;
 
@@ -30,6 +38,166 @@ pub enum ExtrudeFeatureCreateError {
     UnclassifiedLoop,
     #[error("the deterministic profile signature could not be serialized: {0}")]
     SignatureSerialization(#[from] serde_json::Error),
+}
+
+/// Errors while evaluating an extrusion from persistent sketch intent.
+#[derive(Debug, Error)]
+pub enum ExtrudeFeatureEvaluationError {
+    #[error(transparent)]
+    Definition(#[from] ExtrudeFeatureCreateError),
+    #[error(transparent)]
+    Kernel(#[from] KernelError),
+    #[error("extrude feature does not reference the supplied source sketch")]
+    InvalidFeatureReferences,
+    #[error("the source sketch profile changed; recompute or reselect the extrusion profile")]
+    ProfileChanged,
+    #[error("the feature operation is not a new-solid extrusion")]
+    NotNewSolid,
+}
+
+/// Build a neutral kernel request from the same analytic profile used by the
+/// persistent feature factory. Arcs and circles remain analytic; no display
+/// mesh tessellation is used to construct the authoritative solid.
+pub(crate) fn extrusion_request(
+    sketch: &Sketch,
+    analysis: &SketchProfileAnalysis,
+    distance_m: f64,
+    tolerance: SketchProfileTolerance,
+) -> Result<ExtrudeRequest, KernelError> {
+    let outer = analysis
+        .loops
+        .iter()
+        .find(|profile_loop| profile_loop.role == ProfileLoopRole::OuterBoundary)
+        .ok_or_else(|| KernelError::InvalidRequest("extrusion has no outer profile".to_owned()))?;
+    let outer_boundary = profile_loop_to_kernel(sketch, outer)?;
+    let mut hole_boundaries = Vec::new();
+    for profile_loop in analysis
+        .loops
+        .iter()
+        .filter(|profile_loop| profile_loop.role == ProfileLoopRole::Hole)
+    {
+        hole_boundaries.push(profile_loop_to_kernel(sketch, profile_loop)?);
+    }
+    let request = ExtrudeRequest {
+        outer_boundary,
+        hole_boundaries,
+        direction_unit: [0.0, 0.0, 1.0],
+        distance_m,
+        linear_tolerance_m: tolerance.linear_m,
+    };
+    request.validate()?;
+    Ok(request)
+}
+
+pub(crate) fn profile_loop_to_kernel(
+    sketch: &Sketch,
+    profile_loop: &SketchProfileLoop,
+) -> Result<ProfileLoop2d, KernelError> {
+    let mut segments = Vec::with_capacity(profile_loop.edges.len());
+    for edge in &profile_loop.edges {
+        let entity = sketch
+            .entities
+            .iter()
+            .find(|entity| entity.id == edge.entity_id)
+            .ok_or_else(|| KernelError::InvalidRequest(
+                "profile references a missing sketch entity".to_owned(),
+            ))?;
+        let segment = match &entity.geometry {
+            SketchGeometry::LineSegment { start_m, end_m } => {
+                let (start_m, end_m) = if edge.reversed { (*end_m, *start_m) } else { (*start_m, *end_m) };
+                ProfileSegment2d::Line { start_m, end_m }
+            }
+            SketchGeometry::Arc { center_m, radius_m, start_angle_rad, sweep_angle_rad } => {
+                let (start_angle_rad, sweep_angle_rad) = if edge.reversed {
+                    (*start_angle_rad + *sweep_angle_rad, -*sweep_angle_rad)
+                } else {
+                    (*start_angle_rad, *sweep_angle_rad)
+                };
+                ProfileSegment2d::CircularArc {
+                    center_m: *center_m,
+                    radius_m: *radius_m,
+                    start_angle_rad,
+                    sweep_angle_rad,
+                }
+            }
+            SketchGeometry::Circle { center_m, radius_m } => {
+                let sweep_angle_rad = match profile_loop.orientation() {
+                    ProfileLoopOrientation::CounterClockwise => std::f64::consts::TAU,
+                    ProfileLoopOrientation::Clockwise => -std::f64::consts::TAU,
+                };
+                ProfileSegment2d::CircularArc {
+                    center_m: *center_m,
+                    radius_m: *radius_m,
+                    start_angle_rad: 0.0,
+                    sweep_angle_rad,
+                }
+            }
+            SketchGeometry::Point { .. } => {
+                return Err(KernelError::InvalidRequest(
+                    "profile cannot contain point geometry".to_owned(),
+                ));
+            }
+        };
+        segments.push(segment);
+    }
+    Ok(ProfileLoop2d { segments })
+}
+
+/// Evaluate a persistent extrusion definition without mutating the document.
+/// The caller must keep the returned backend-owned shape on the kernel worker.
+pub fn evaluate_extrude_on_plane(
+    kernel: &dyn GeometryKernel,
+    sketch: &Sketch,
+    feature: &ExtrudeFeature,
+    plane: &PlaneFrame3,
+    tolerance: SketchProfileTolerance,
+) -> Result<BackendShape, ExtrudeFeatureEvaluationError> {
+    plane.validate()?;
+    if feature.operation != ExtrudeOperation::NewSolid {
+        return Err(ExtrudeFeatureEvaluationError::NotNewSolid);
+    }
+    if feature.source_sketch_id != sketch.id
+        || feature.source_reference_frame_id != sketch.reference_frame_id
+    {
+        return Err(ExtrudeFeatureEvaluationError::InvalidFeatureReferences);
+    }
+    let current_definition =
+        create_extrude_feature(sketch, feature.name.clone(), feature.distance_m, tolerance)?;
+    if current_definition.profile_entity_ids != feature.profile_entity_ids
+        || current_definition.profile_signature_sha256 != feature.profile_signature_sha256
+    {
+        return Err(ExtrudeFeatureEvaluationError::ProfileChanged);
+    }
+    let analysis = analyze_sketch_profiles(sketch, tolerance)?;
+    let request = extrusion_request(sketch, &analysis, feature.distance_m, tolerance)?;
+    let descriptor = kernel.descriptor();
+    descriptor.validate()?;
+    if !descriptor.supports(KernelCapability::Extrusion) {
+        return Err(KernelError::UnsupportedCapability(KernelCapability::Extrusion).into());
+    }
+    if *plane != PlaneFrame3::IDENTITY
+        && !descriptor.supports(KernelCapability::PlacedExtrusion)
+    {
+        return Err(KernelError::UnsupportedCapability(KernelCapability::PlacedExtrusion).into());
+    }
+    let solid = kernel.create_extrusion_on_plane(&request, plane)?;
+    let validation = kernel.validate_shape(&solid)?;
+    validation.validate()?;
+    if !validation.is_valid || validation.solid_count != 1 {
+        return Err(KernelError::BackendFailure(
+            "extrusion did not produce exactly one valid solid".to_owned(),
+        ).into());
+    }
+    Ok(solid)
+}
+
+pub fn evaluate_extrude(
+    kernel: &dyn GeometryKernel,
+    sketch: &Sketch,
+    feature: &ExtrudeFeature,
+    tolerance: SketchProfileTolerance,
+) -> Result<BackendShape, ExtrudeFeatureEvaluationError> {
+    evaluate_extrude_on_plane(kernel, sketch, feature, &PlaneFrame3::IDENTITY, tolerance)
 }
 
 /// Analyze a sketch and create a persistent, not-yet-evaluated ExtrudeFeature.
