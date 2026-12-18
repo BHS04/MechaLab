@@ -46,7 +46,7 @@ impl FeatureEvaluationPlan {
                 ExtrudeOperation::NewSolid => None,
                 ExtrudeOperation::Pocket { target_feature_id } => Some(target_feature_id),
             };
-            indegree.insert(feature.id, usize::from(dependency.is_some()));
+            indegree.insert(feature.id, if dependency.is_some() { 1 } else { 0 });
             if let Some(target_feature_id) = dependency {
                 if !by_id.contains_key(&target_feature_id) {
                     return Err(FeatureGraphError::MissingDependency {
@@ -56,7 +56,7 @@ impl FeatureEvaluationPlan {
                 }
                 dependents
                     .entry(target_feature_id)
-                    .or_insert_with(Vec::new)
+                    .or_default()
                     .push(feature.id);
             }
         }
