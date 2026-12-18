@@ -1097,7 +1097,7 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         10 => value,
         11 => value,
         12 => value,
-        13 => migrate_v13_value(value)?,
+        13 => value,
         14 => value,
         other => {
             return Err(ProjectError::UnsupportedSchema {
@@ -1123,6 +1123,11 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
     };
     let value = if version < 13 {
         migrate_v12_value(value)?
+    } else {
+        value
+    };
+    let value = if version < 14 {
+        migrate_v13_value(value)?
     } else {
         value
     };
