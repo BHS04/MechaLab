@@ -670,6 +670,55 @@ mod tests {
     }
 
     #[test]
+    fn publication_reorders_reversed_results_into_dependency_order() {
+        let (mut document, base_id) = document_with_profile();
+        let sketch = document.sketches[0].clone();
+        let pocket = crate::create_pocket_feature(
+            &sketch,
+            "Pocket",
+            0.002,
+            base_id,
+            crate::SketchProfileTolerance::default(),
+        )
+        .unwrap();
+        let pocket_id = pocket.id;
+        document.extrude_features.push(pocket);
+        let mut session = DocumentSession::new_unsaved(document).unwrap();
+
+        let base_asset = test_asset();
+        let pocket_asset = test_asset();
+        let mut base = session.document().extrude_features
+            .iter().find(|feature| feature.id == base_id).unwrap().clone();
+        base.state = ExtrudeFeatureState::UpToDate;
+        base.result_geometry_asset_id = Some(base_asset.id);
+        base.input_fingerprint_sha256 = Some("a".repeat(64));
+        base.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+
+        let mut pocket = session.document().extrude_features
+            .iter().find(|feature| feature.id == pocket_id).unwrap().clone();
+        pocket.state = ExtrudeFeatureState::UpToDate;
+        pocket.result_geometry_asset_id = Some(pocket_asset.id);
+        pocket.input_fingerprint_sha256 = Some("b".repeat(64));
+        pocket.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+
+        let revision = session.revision();
+        publish_feature_results(
+            &mut session,
+            revision,
+            vec![
+                FeatureResultPublication { feature: pocket, asset: pocket_asset.clone() },
+                FeatureResultPublication { feature: base, asset: base_asset.clone() },
+            ],
+        ).unwrap();
+
+        let committed_pocket = session.document().extrude_features
+            .iter().find(|feature| feature.id == pocket_id).unwrap();
+        assert_eq!(committed_pocket.state, ExtrudeFeatureState::UpToDate);
+        assert_eq!(committed_pocket.result_geometry_asset_id, Some(pocket_asset.id));
+        assert!(session.document().geometry_assets.iter().any(|asset| asset.id == base_asset.id));
+    }
+
+    #[test]
     fn changing_an_upstream_result_invalidates_dependent_pocket_result() {
         let (mut document, base_id) = document_with_profile();
         let sketch = document.sketches[0].clone();
