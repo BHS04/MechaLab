@@ -47,6 +47,8 @@ pub enum ExtrudeFeatureEvaluationError {
     Definition(#[from] ExtrudeFeatureCreateError),
     #[error(transparent)]
     Kernel(#[from] KernelError),
+    #[error(transparent)]
+    Profile(#[from] SketchProfileError),
     #[error("extrude feature does not reference the supplied source sketch")]
     InvalidFeatureReferences,
     #[error("the source sketch profile changed; recompute or reselect the extrusion profile")]
