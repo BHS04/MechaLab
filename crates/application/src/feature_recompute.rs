@@ -631,10 +631,10 @@ pub fn publish_feature_results(
         .filter_map(|component| component.geometry_asset_id)
         .collect();
     for feature in &session.document().extrude_features {
-        if !feature_ids.contains(&feature.id) {
-            if let Some(asset_id) = feature.result_geometry_asset_id {
-                retained_asset_ids.insert(asset_id);
-            }
+        if !feature_ids.contains(&feature.id)
+            && let Some(asset_id) = feature.result_geometry_asset_id
+        {
+            retained_asset_ids.insert(asset_id);
         }
     }
     for asset_id in previous_results.difference(&retained_asset_ids) {
