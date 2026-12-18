@@ -5,14 +5,12 @@
 //! bytes leave it. Queue and result capacities are deliberately small so a
 //! slow CPU cannot accumulate an unbounded backlog during interactive edits.
 
+use mecha_application::geometry::TessellationOptions;
 use mecha_application::{
     FeatureEvaluationOutput, FeatureEvaluationSnapshot, FeatureRecomputeTicket,
     SketchProfileTolerance, evaluate_feature_snapshot,
 };
-use mecha_application::geometry::TessellationOptions;
-use std::sync::mpsc::{
-    self, Receiver, SyncSender, TryRecvError, TrySendError,
-};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread;
 
 const FEATURE_JOB_QUEUE_CAPACITY: usize = 1;
@@ -43,7 +41,9 @@ impl std::fmt::Display for FeatureWorkerSubmitError {
         match self {
             Self::QueueFull => formatter.write_str("geometry worker queue is full"),
             Self::Stopped => formatter.write_str("geometry worker has stopped"),
-            Self::TicketMismatch => formatter.write_str("worker ticket does not match its feature snapshot"),
+            Self::TicketMismatch => {
+                formatter.write_str("worker ticket does not match its feature snapshot")
+            }
         }
     }
 }
@@ -83,7 +83,10 @@ impl FeatureGeometryWorker {
                         tessellation,
                     )
                     .map_err(|error| error.to_string());
-                    if result_tx.send(FeatureWorkerResult { ticket, result }).is_err() {
+                    if result_tx
+                        .send(FeatureWorkerResult { ticket, result })
+                        .is_err()
+                    {
                         break;
                     }
                 }
