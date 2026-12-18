@@ -4,7 +4,10 @@
 //! caller stages both byte buffers, verifies their hashes, then passes the
 //! returned publication to the revision-checked application transaction.
 
-use mecha_application::{FeatureEvaluationOutput, FeatureResultPublication, FEATURE_EVALUATOR_VERSION};
+use mecha_application::{
+    DocumentSession, FeatureEvaluationOutput, FeatureRecomputeTicket, FeatureResultPublication,
+    FEATURE_EVALUATOR_VERSION, publish_feature_results,
+};
 use mecha_domain::{GeometryAsset, GeometryFormat, LengthUnit, UpAxis};
 use mecha_project::{AssetObject, sha256_hex};
 use uuid::Uuid;
@@ -15,6 +18,9 @@ pub(crate) struct StagedFeaturePublication {
     pub publication: FeatureResultPublication,
     pub mesh_object: AssetObject,
     pub brep_object: AssetObject,
+    pub document_revision: u64,
+    pub feature_id: Uuid,
+    pub input_fingerprint_sha256: String,
 }
 
 /// Build a complete feature publication from owned, validated worker output.
@@ -85,6 +91,41 @@ pub(crate) fn build_feature_publication(
         publication: FeatureResultPublication { feature: output.feature, asset },
         mesh_object,
         brep_object,
+        document_revision: output.document_revision,
+        feature_id: output.feature_id,
+        input_fingerprint_sha256: output.input_fingerprint_sha256,
     })
 }
 
+
+
+/// Publish only if the worker ticket still describes the live document.
+/// Binary objects are returned to the caller for the project's durable save
+/// transaction; the document transaction itself remains one undoable batch.
+pub(crate) fn publish_staged_feature(
+    session: &mut DocumentSession,
+    ticket: &FeatureRecomputeTicket,
+    current_fingerprint_sha256: &str,
+    staged: StagedFeaturePublication,
+) -> Result<(mecha_application::CommandReceipt, Vec<AssetObject>), String> {
+    let live_revision = session.revision();
+    if ticket.document_revision != live_revision
+        || staged.document_revision != live_revision
+        || ticket.feature_id != staged.feature_id
+        || ticket.input_fingerprint_sha256 != staged.input_fingerprint_sha256
+        || current_fingerprint_sha256 != staged.input_fingerprint_sha256
+        || staged.publication.feature.id != staged.feature_id
+        || staged.publication.feature.input_fingerprint_sha256.as_deref()
+            != Some(staged.input_fingerprint_sha256.as_str())
+    {
+        return Err("feature result became stale before publication; no document changes were made".to_owned());
+    }
+
+    let receipt = publish_feature_results(
+        session,
+        live_revision,
+        vec![staged.publication],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok((receipt, vec![staged.mesh_object, staged.brep_object]))
+}
