@@ -279,6 +279,7 @@ pub fn next_feature_recompute_action(
 
         let cache_hit = feature.state == ExtrudeFeatureState::UpToDate
             && feature.input_fingerprint_sha256.as_deref() == Some(fingerprint.as_str())
+            && feature.evaluator_version.as_deref() == Some(FEATURE_EVALUATOR_VERSION)
             && cached_asset_is_valid;
         if !cache_hit {
             return Ok(Some(FeatureRecomputeAction::Evaluate {
