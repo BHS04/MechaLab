@@ -1892,6 +1892,12 @@ fn apply_command(
                 })?;
             let previous = document.extrude_features[index].clone();
             let definition_changed = extrude_definition_changed(&previous, &feature);
+            let evaluation_changed = previous.result_geometry_asset_id
+                != feature.result_geometry_asset_id
+                || previous.input_fingerprint_sha256 != feature.input_fingerprint_sha256
+                || previous.evaluator_version != feature.evaluator_version;
+            let upstream_became_unavailable = previous.state == ExtrudeFeatureState::UpToDate
+                && feature.state != ExtrudeFeatureState::UpToDate;
             if definition_changed {
                 invalidate_extrude_feature_after_definition_edit(&previous, &mut feature);
                 if let Some(sketch) = document
@@ -1916,7 +1922,7 @@ fn apply_command(
                     affected_ids.push(id);
                 }
             }
-            if definition_changed {
+            if definition_changed || evaluation_changed || upstream_became_unavailable {
                 for id in invalidate_dependent_pocket_features(document, [feature.id]) {
                     if affected_id_set.insert(id) {
                         affected_ids.push(id);
