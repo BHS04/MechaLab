@@ -368,7 +368,10 @@ pub fn publish_feature_results(
                 .as_deref()
                 .is_none_or(|value| !is_sha256_hex(value))
             || feature.evaluator_version.as_deref() != Some(FEATURE_EVALUATOR_VERSION)
-            || asset.brep_sha256.as_deref().is_none_or(|value| !is_sha256_hex(value))
+            || asset
+                .brep_sha256
+                .as_deref()
+                .is_none_or(|value| !is_sha256_hex(value))
             || asset.brep_byte_length.unwrap_or_default() == 0
             || asset.brep_kernel_id.is_none()
             || asset.brep_format.is_none()
@@ -893,7 +896,6 @@ mod tests {
         assert_eq!(pocket_after.state, ExtrudeFeatureState::Stale);
         assert_eq!(pocket_after.result_geometry_asset_id, Some(pocket_asset.id));
         assert!(receipt.affected_ids.contains(&pocket_id));
-
     }
 
     #[test]
@@ -910,7 +912,10 @@ mod tests {
         let result = publish_feature_results(
             &mut session,
             stale_revision,
-            vec![FeatureResultPublication { feature, asset: asset.clone() }],
+            vec![FeatureResultPublication {
+                feature,
+                asset: asset.clone(),
+            }],
         );
         assert!(matches!(
             result,
