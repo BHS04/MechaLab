@@ -8,11 +8,11 @@ mod viewport;
 mod viewport_gpu;
 use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
-    MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
-    ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
-    ReconciliationTolerance, SketchProfileAnalysis, SketchProfileDiagnostic,
-    SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings, FeatureFingerprintContext,
-    FeatureEvaluationSnapshot, compute_feature_fingerprint, analyze_project_mobility,
+    FeatureEvaluationSnapshot, FeatureFingerprintContext, MatingFrameCorrectionProposal,
+    OccurrenceDecision, ReconciliationAction, ReconciliationDisposition,
+    ReconciliationPreview, ReconciliationTarget, ReconciliationTolerance, SketchProfileAnalysis,
+    SketchProfileDiagnostic, SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings,
+    analyze_project_mobility, compute_feature_fingerprint,
     analyze_sketch_profiles, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
     build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature,
@@ -21,8 +21,9 @@ use mecha_application::{
     validate_project_mating_frames,
 };
 use mecha_domain::{
-    AssemblyBody, Component, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset, ImportEntityKind,
-    ImportIdentityStability, JointType, LengthUnit, ProjectDocument, ReferenceFrame, Sketch,
+    AssemblyBody, Component, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset,
+    ImportEntityKind, ImportIdentityStability, JointType, LengthUnit, ProjectDocument,
+    ReferenceFrame, Sketch,
     SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry, SketchPointAnchor,
     SketchPointReference, Transform, UpAxis,
 };
