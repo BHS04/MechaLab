@@ -339,24 +339,25 @@ mod tests {
             .zip(corners.iter().copied().cycle().skip(1))
             .take(corners.len())
         {
-            sketch.entities.push(SketchEntity::new(
-                SketchGeometry::LineSegment { start_m, end_m },
-            ));
+            sketch
+                .entities
+                .push(SketchEntity::new(SketchGeometry::LineSegment {
+                    start_m,
+                    end_m,
+                }));
         }
-        sketch.entities.push(SketchEntity::new(SketchGeometry::Circle {
-            center_m: [0.02, 0.015],
-            radius_m: 0.004,
-        }));
+        sketch
+            .entities
+            .push(SketchEntity::new(SketchGeometry::Circle {
+                center_m: [0.02, 0.015],
+                radius_m: 0.004,
+            }));
 
         let analysis = analyze_sketch_profiles(&sketch, SketchProfileTolerance::default())
             .expect("analyze outer loop and circular hole");
-        let request = pocket_cutter_request(
-            &sketch,
-            &analysis,
-            0.008,
-            SketchProfileTolerance::default(),
-        )
-        .expect("build cutter with hole");
+        let request =
+            pocket_cutter_request(&sketch, &analysis, 0.008, SketchProfileTolerance::default())
+                .expect("build cutter with hole");
 
         assert_eq!(request.hole_boundaries.len(), 1);
         assert_eq!(request.hole_boundaries[0].segments.len(), 1);
@@ -369,5 +370,4 @@ mod tests {
         ));
         request.validate().expect("valid analytic hole profile");
     }
-
 }
