@@ -1,5 +1,7 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 pub mod geometry_snap;
+#[cfg(feature = "truck-kernel")]
+pub mod feature_worker;
 mod viewport;
 mod viewport_gpu;
 use mecha_application::{
