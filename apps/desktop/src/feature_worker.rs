@@ -8,7 +8,7 @@
 use mecha_application::geometry::TessellationOptions;
 use mecha_application::{
     FeatureEvaluationOutput, FeatureEvaluationSnapshot, FeatureRecomputeTicket,
-    SketchProfileTolerance, evaluate_feature_snapshot,
+    FeatureRecomputeCoordinator, SketchProfileTolerance, evaluate_feature_snapshot,
 };
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread;
@@ -95,6 +95,88 @@ impl std::error::Error for FeatureWorkerSubmitError {}
 pub struct FeatureGeometryWorker {
     requests: SyncSender<FeatureWorkerJob>,
     results: Receiver<FeatureWorkerResult>,
+}
+
+/// UI-thread orchestration for bounded worker requests and stale-result rejection.
+pub struct FeatureRecomputeService {
+    worker: FeatureGeometryWorker,
+    coordinator: FeatureRecomputeCoordinator,
+}
+
+#[derive(Debug)]
+pub enum FeatureRecomputeRequestError {
+    Evaluation(String),
+    Submit(FeatureWorkerSubmitError),
+}
+
+impl std::fmt::Display for FeatureRecomputeRequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Evaluation(message) => write!(formatter, "could not create recompute ticket: {message}"),
+            Self::Submit(error) => write!(formatter, "could not queue recompute: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for FeatureRecomputeRequestError {}
+
+impl FeatureRecomputeService {
+    pub fn start() -> Result<Self, String> {
+        Ok(Self {
+            worker: FeatureGeometryWorker::start()?,
+            coordinator: FeatureRecomputeCoordinator::default(),
+        })
+    }
+
+    /// Supersede any prior ticket and enqueue a self-consistent immutable snapshot.
+    pub fn request(
+        &mut self,
+        snapshot: FeatureEvaluationSnapshot,
+    ) -> Result<FeatureRecomputeTicket, FeatureRecomputeRequestError> {
+        let ticket = self.coordinator.begin(
+            snapshot.document_revision,
+            snapshot.feature.id,
+            snapshot.input_fingerprint_sha256.clone(),
+        ).map_err(|error| FeatureRecomputeRequestError::Evaluation(error.to_string()))?;
+        if let Err(error) = self.worker.submit(FeatureWorkerJob {
+            ticket: ticket.clone(),
+            snapshot,
+        }) {
+            self.coordinator.complete(&ticket);
+            return Err(FeatureRecomputeRequestError::Submit(error));
+        }
+        Ok(ticket)
+    }
+
+    /// Return only the newest result that still matches the caller's live document state.
+    /// Stale completions are drained and discarded without touching document history.
+    pub fn try_receive_current(
+        &mut self,
+        current_document_revision: u64,
+        current_feature_id: Uuid,
+        current_input_fingerprint_sha256: &str,
+    ) -> Option<FeatureWorkerResult> {
+        loop {
+            let result = match self.worker.try_receive() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return None,
+            };
+            if self.coordinator.accepts(
+                &result.ticket,
+                current_document_revision,
+                current_feature_id,
+                current_input_fingerprint_sha256,
+            ) {
+                self.coordinator.complete(&result.ticket);
+                return Some(result);
+            }
+            self.coordinator.complete(&result.ticket);
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.coordinator.cancel();
+    }
 }
 
 impl FeatureGeometryWorker {
