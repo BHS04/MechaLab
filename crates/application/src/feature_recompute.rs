@@ -415,7 +415,11 @@ mod tests {
             backend_id: BackendId::new("truck").unwrap(),
             display_name: "Truck".to_owned(),
             backend_version: "truck-test".to_owned(),
-            capabilities: vec![KernelCapability::Extrusion, KernelCapability::PlacedExtrusion],
+            capabilities: vec![
+                KernelCapability::Extrusion,
+                KernelCapability::PlacedExtrusion,
+                KernelCapability::BooleanDifference,
+            ],
         }
     }
 
