@@ -1092,7 +1092,11 @@ impl ViewportScratch {
         if generation != self.transient_preview_generation
             || triangles.is_empty()
             || triangles.len() > MAX_TRANSIENT_PREVIEW_TRIANGLES
-            || triangles.iter().flatten().flatten().any(|value| !value.is_finite())
+            || triangles
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|value| !value.is_finite())
         {
             return false;
         }
@@ -3243,7 +3247,10 @@ fn draw_internal(
                 let view = project_camera_point(point, basis);
                 project_screen(egui::pos2(view[0] as f32, view[1] as f32))
             });
-            if points.iter().all(|point| point.x.is_finite() && point.y.is_finite()) {
+            if points
+                .iter()
+                .all(|point| point.x.is_finite() && point.y.is_finite())
+            {
                 preview_painter.add(egui::Shape::convex_polygon(
                     points.to_vec(),
                     fill,
@@ -5804,7 +5811,10 @@ mod tests {
             "invalid",
         ));
         assert!(scratch.publish_transient_preview(current, triangle, true, "Extrude preview"));
-        assert_eq!(scratch.transient_preview.as_ref().unwrap().triangles.len(), 1);
+        assert_eq!(
+            scratch.transient_preview.as_ref().unwrap().triangles.len(),
+            1
+        );
         scratch.cancel_transient_preview();
         assert!(scratch.transient_preview.is_none());
         assert!(!scratch.publish_transient_preview(current, vec![[[0.0; 3]; 3]], true, "late"));
