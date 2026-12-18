@@ -211,6 +211,32 @@ mod tests {
     }
 
     #[test]
+    fn cycle_diagnostic_does_not_mistake_a_downstream_node_for_the_cycle() {
+        let first = feature(
+            10,
+            ExtrudeOperation::Pocket {
+                target_feature_id: Uuid::from_u128(20),
+            },
+        );
+        let second = feature(
+            20,
+            ExtrudeOperation::Pocket {
+                target_feature_id: Uuid::from_u128(10),
+            },
+        );
+        let downstream = feature(
+            1,
+            ExtrudeOperation::Pocket {
+                target_feature_id: Uuid::from_u128(10),
+            },
+        );
+        assert_eq!(
+            FeatureEvaluationPlan::build(&[downstream, first, second]),
+            Err(FeatureGraphError::DependencyCycle(Uuid::from_u128(10)))
+        );
+    }
+
+    #[test]
     fn rejects_duplicate_feature_ids() {
         let first = feature(1, ExtrudeOperation::NewSolid);
         let duplicate = feature(1, ExtrudeOperation::NewSolid);
