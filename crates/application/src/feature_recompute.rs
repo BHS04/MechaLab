@@ -731,7 +731,9 @@ mod tests {
     #[test]
     fn cancelling_recompute_invalidates_the_active_ticket() {
         let mut coordinator = FeatureRecomputeCoordinator::default();
-        let ticket = coordinator.begin(1, Uuid::new_v4(), "d".repeat(64)).unwrap();
+        let ticket = coordinator
+            .begin(1, Uuid::new_v4(), "d".repeat(64))
+            .unwrap();
         coordinator.cancel();
         assert!(!coordinator.accepts(&ticket, 1, &"d".repeat(64)));
         assert!(!coordinator.complete(&ticket));
