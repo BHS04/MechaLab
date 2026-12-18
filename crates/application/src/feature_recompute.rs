@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{DocumentCommand, DocumentSession, SessionError};
 
-pub const FEATURE_EVALUATOR_VERSION: &str = "mechalab-parametric-evaluator-v1";
+pub const FEATURE_EVALUATOR_VERSION: &str = "mechalab-parametric-evaluator-v2";
 
 fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64
