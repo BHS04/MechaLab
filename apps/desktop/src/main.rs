@@ -3304,26 +3304,41 @@ impl MechaLabApp {
         use mecha_application::geometry::{GeometryKernel, PlaneFrame3};
 
         let document = self.session.document();
-        let Some(feature) = document.extrude_features.iter().find(|item| item.id == feature_id).cloned() else {
+        let Some(feature) = document
+            .extrude_features
+            .iter()
+            .find(|item| item.id == feature_id)
+            .cloned()
+        else {
             self.status = "Feature no longer exists; recompute was cancelled.".to_owned();
             return;
         };
         if !matches!(feature.operation, ExtrudeOperation::NewSolid) {
-            self.status = "This runtime step currently evaluates new-solid Extrude features only.".to_owned();
+            self.status =
+                "This runtime step currently evaluates new-solid Extrude features only."
+                    .to_owned();
             return;
         }
-        let Some(sketch) = document.sketches.iter().find(|item| item.id == feature.source_sketch_id).cloned() else {
+        let Some(sketch) = document
+            .sketches
+            .iter()
+            .find(|item| item.id == feature.source_sketch_id)
+            .cloned()
+        else {
             self.status = "Extrude source sketch no longer exists.".to_owned();
             return;
         };
         if sketch.reference_frame_id.is_some() || feature.source_reference_frame_id.is_some() {
-            self.status = "Placed-sketch recompute is not enabled in this first runtime pass; use an unplaced sketch.".to_owned();
+            self.status = "Placed-sketch recompute is not enabled in this first runtime pass; use an unplaced sketch."
+                .to_owned();
             return;
         }
 
         // Only the immutable descriptor crosses into fingerprinting. The
         // worker constructs and owns the actual Truck kernel for evaluation.
-        let descriptor = mecha_application::TruckKernel::new().descriptor().clone();
+        let descriptor = mecha_application::TruckKernel::new()
+            .descriptor()
+            .clone();
         let plane = PlaneFrame3::IDENTITY;
         let fingerprint = match compute_feature_fingerprint(
             document,
@@ -3359,7 +3374,11 @@ impl MechaLabApp {
                 }
             }
         }
-        let result = self.feature_recompute_service.as_mut().expect("service initialized").request(snapshot);
+        let result = self
+            .feature_recompute_service
+            .as_mut()
+            .expect("service initialized")
+            .request(snapshot);
         match result {
             Ok(ticket) => {
                 self.feature_recompute_ticket = Some(ticket);
@@ -3372,50 +3391,92 @@ impl MechaLabApp {
     #[cfg(feature = "truck-kernel")]
     fn collect_feature_recompute(&mut self) {
         use mecha_application::geometry::{GeometryKernel, PlaneFrame3};
-        let Some(ticket) = self.feature_recompute_ticket.clone() else { return; };
+
+        let Some(ticket) = self.feature_recompute_ticket.clone() else {
+            return;
+        };
         if ticket.document_revision != self.session.revision() {
-            if let Some(service) = self.feature_recompute_service.as_mut() { service.cancel(); }
+            if let Some(service) = self.feature_recompute_service.as_mut() {
+                service.cancel();
+            }
             self.feature_recompute_ticket = None;
             self.status = "Discarded stale Extrude result after a document edit.".to_owned();
             return;
         }
+
         let document = self.session.document();
-        let Some(feature) = document.extrude_features.iter().find(|item| item.id == ticket.feature_id) else {
-            if let Some(service) = self.feature_recompute_service.as_mut() { service.cancel(); }
+        let Some(feature) = document
+            .extrude_features
+            .iter()
+            .find(|item| item.id == ticket.feature_id)
+        else {
+            if let Some(service) = self.feature_recompute_service.as_mut() {
+                service.cancel();
+            }
             self.feature_recompute_ticket = None;
             return;
         };
-        let descriptor = mecha_application::TruckKernel::new().descriptor().clone();
+        let descriptor = mecha_application::TruckKernel::new()
+            .descriptor()
+            .clone();
         let fingerprint = match compute_feature_fingerprint(
             document,
             ticket.feature_id,
-            FeatureFingerprintContext { plane: PlaneFrame3::IDENTITY, kernel: &descriptor, brep_format: "truck-solid-json-v1", linear_tolerance_m: 1.0e-9 },
+            FeatureFingerprintContext {
+                plane: PlaneFrame3::IDENTITY,
+                kernel: &descriptor,
+                brep_format: "truck-solid-json-v1",
+                linear_tolerance_m: 1.0e-9,
+            },
         ) {
             Ok(value) => value,
             Err(error) => {
-                if let Some(service) = self.feature_recompute_service.as_mut() { service.cancel(); }
+                if let Some(service) = self.feature_recompute_service.as_mut() {
+                    service.cancel();
+                }
                 self.feature_recompute_ticket = None;
                 self.status = format!("Extrude recompute invalidated: {error}");
                 return;
             }
         };
-        let Some(service) = self.feature_recompute_service.as_mut() else { self.feature_recompute_ticket = None; return; };
-        let Some(result) = service.try_receive_current(self.session.revision(), feature.id, &fingerprint) else { return; };
+        let Some(service) = self.feature_recompute_service.as_mut() else {
+            self.feature_recompute_ticket = None;
+            return;
+        };
+        let Some(result) =
+            service.try_receive_current(self.session.revision(), feature.id, &fingerprint)
+        else {
+            return;
+        };
         self.feature_recompute_ticket = None;
+
         match result.result {
             Ok(output) => match crate::feature_asset_staging::build_feature_publication(output) {
                 Ok(staged) => match crate::feature_asset_staging::publish_staged_feature(
-                    &mut self.session, &result.ticket, &fingerprint, staged,
+                    &mut self.session,
+                    &result.ticket,
+                    &fingerprint,
+                    staged,
                 ) {
                     Ok((receipt, objects)) => {
-                        self.staged_asset_objects.extend(objects.into_iter().map(Arc::new));
-                        self.status = format!("Extrude geometry evaluated and published (revision {}). Save the project to persist its BREP and viewport mesh.", receipt.revision);
+                        self.staged_asset_objects
+                            .extend(objects.into_iter().map(Arc::new));
+                        self.status = format!(
+                            "Extrude geometry evaluated and published (revision {}). Save the project to persist its BREP and viewport mesh.",
+                            receipt.revision
+                        );
                     }
-                    Err(error) => self.status = format!("Extrude publication rejected: {error}"),
+                    Err(error) => {
+                        self.status = format!("Extrude publication rejected: {error}");
+                    }
                 },
-                Err(error) => self.status = format!("Extrude result failed asset validation: {error}"),
+                Err(error) => {
+                    self.status = format!("Extrude result failed asset validation: {error}");
+                }
             },
-            Err(error) => self.status = format!("Extrude geometry evaluation failed: {error}"),
+            Err(error) => {
+                self.status = format!("Extrude geometry evaluation failed: {error}");
+            }
         }
     }
 
