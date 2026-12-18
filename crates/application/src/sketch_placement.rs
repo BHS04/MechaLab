@@ -157,8 +157,8 @@ mod tests {
     use super::*;
 
     fn close(actual: [f64; 3], expected: [f64; 3]) {
-        for axis in 0..3 {
-            assert!((actual[axis] - expected[axis]).abs() < 1.0e-9);
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1.0e-9);
         }
     }
 
