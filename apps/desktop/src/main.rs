@@ -10,6 +10,7 @@ use mecha_application::{
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
     ReconciliationTolerance, SketchProfileAnalysis, SketchProfileDiagnostic,
     SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,
+    create_extrude_feature,
     analyze_sketch_profiles, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
     build_import_detachment_preview, build_reconciliation_preview, hit_test_sketch_entities,
@@ -18,8 +19,9 @@ use mecha_application::{
     validate_project_mating_frames,
 };
 use mecha_domain::{
-    AssemblyBody, Component, GeometryAsset, ImportEntityKind, ImportIdentityStability, JointType,
-    LengthUnit, ProjectDocument, ReferenceFrame, Sketch, SketchConstraint, SketchConstraintKind,
+    AssemblyBody, Component, ExtrudeFeatureState, GeometryAsset, ImportEntityKind,
+    ImportIdentityStability, JointType, LengthUnit, ProjectDocument, ReferenceFrame, Sketch,
+    SketchConstraint, SketchConstraintKind,
     SketchEntity, SketchGeometry, SketchPointAnchor, SketchPointReference, Transform, UpAxis,
 };
 use mecha_import::{
@@ -187,6 +189,10 @@ struct MechaLabApp {
     import_transactions: Vec<mecha_project::ImportTransactionRecord>,
     show_import_recovery: bool,
     show_sketch_workbench: bool,
+    show_extrude_workbench: bool,
+    extrude_source_sketch_id: Option<Uuid>,
+    extrude_feature_name: String,
+    extrude_distance_mm: f64,
     sketch_name_input: String,
     sketch_reference_frame_id: Option<Uuid>,
     sketch_selected_id: Option<Uuid>,
@@ -278,6 +284,10 @@ impl Default for MechaLabApp {
             import_transactions: Vec::new(),
             show_import_recovery: false,
             show_sketch_workbench: false,
+            show_extrude_workbench: false,
+            extrude_source_sketch_id: None,
+            extrude_feature_name: "Extrusion".to_owned(),
+            extrude_distance_mm: 10.0,
             sketch_name_input: "Sketch".to_owned(),
             sketch_reference_frame_id: None,
             sketch_selected_id: None,
@@ -3278,6 +3288,167 @@ impl MechaLabApp {
         }
     }
 
+
+    fn draw_extrude_workbench(&mut self, ctx: &egui::Context) {
+        if !self.show_extrude_workbench {
+            return;
+        }
+
+        if self.extrude_source_sketch_id.is_none()
+            || !self
+                .session
+                .document()
+                .sketches
+                .iter()
+                .any(|sketch| Some(sketch.id) == self.extrude_source_sketch_id)
+        {
+            self.extrude_source_sketch_id =
+                self.session.document().sketches.first().map(|sketch| sketch.id);
+        }
+
+        let mut open = self.show_extrude_workbench;
+        egui::Window::new("Extrude Feature")
+            .open(&mut open)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                ui.label("Create an editable parametric feature from a closed sketch profile.");
+                ui.separator();
+
+                let selected_name = self
+                    .extrude_source_sketch_id
+                    .and_then(|id| {
+                        self.session
+                            .document()
+                            .sketches
+                            .iter()
+                            .find(|sketch| sketch.id == id)
+                    })
+                    .map_or("Select a sketch", |sketch| sketch.name.as_str());
+
+                egui::ComboBox::from_label("Source sketch")
+                    .selected_text(selected_name)
+                    .show_ui(ui, |ui| {
+                        for sketch in &self.session.document().sketches {
+                            ui.selectable_value(
+                                &mut self.extrude_source_sketch_id,
+                                Some(sketch.id),
+                                sketch.name.as_str(),
+                            );
+                        }
+                    });
+
+                ui.horizontal(|ui| {
+                    ui.label("Feature name");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.extrude_feature_name)
+                            .desired_width(190.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Distance");
+                    ui.add(
+                        egui::DragValue::new(&mut self.extrude_distance_mm)
+                            .speed(0.5)
+                            .suffix(" mm"),
+                    );
+                });
+
+                let can_create = self.extrude_source_sketch_id.is_some()
+                    && self.extrude_distance_mm.is_finite()
+                    && self.extrude_distance_mm > 0.0
+                    && !self.extrude_feature_name.trim().is_empty()
+                    && !self.busy
+                    && self.pending_reconciliation.is_none();
+
+                if ui
+                    .add_enabled(can_create, egui::Button::new("Create parametric extrusion"))
+                    .clicked()
+                {
+                    let source_sketch = self
+                        .extrude_source_sketch_id
+                        .and_then(|id| {
+                            self.session
+                                .document()
+                                .sketches
+                                .iter()
+                                .find(|sketch| sketch.id == id)
+                        })
+                        .cloned();
+
+                    if let Some(sketch) = source_sketch {
+                        match create_extrude_feature(
+                            &sketch,
+                            self.extrude_feature_name.trim(),
+                            self.extrude_distance_mm * 0.001,
+                            SketchProfileTolerance::default(),
+                        ) {
+                            Ok(feature) => {
+                                let feature_name = feature.name.clone();
+                                match self.session.execute(
+                                    DocumentCommand::AddExtrudeFeature {
+                                        feature: Box::new(feature),
+                                        index: None,
+                                    },
+                                    self.session.revision(),
+                                ) {
+                                    Ok(receipt) => {
+                                        self.status = format!(
+                                            "{}: {feature_name}. Geometry evaluation is the next step.",
+                                            receipt.command
+                                        );
+                                    }
+                                    Err(error) => {
+                                        self.status =
+                                            format!("Could not create extrusion feature: {error}");
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                self.status =
+                                    format!("Sketch cannot produce this extrusion: {error}");
+                            }
+                        }
+                    } else {
+                        self.status = "Select an existing source sketch first.".to_owned();
+                    }
+                }
+
+                ui.separator();
+                ui.heading("Feature history");
+                if self.session.document().extrude_features.is_empty() {
+                    ui.weak("No parametric features have been created.");
+                } else {
+                    for feature in &self.session.document().extrude_features {
+                        ui.horizontal(|ui| {
+                            ui.label(feature.name.as_str());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let color = match feature.state {
+                                        ExtrudeFeatureState::UpToDate => Color32::LIGHT_GREEN,
+                                        ExtrudeFeatureState::Failed => Color32::LIGHT_RED,
+                                        ExtrudeFeatureState::Stale => Color32::YELLOW,
+                                        ExtrudeFeatureState::NeedsRecompute => Color32::GRAY,
+                                    };
+                                    ui.colored_label(color, format!("{:?}", feature.state));
+                                },
+                            );
+                        });
+                        ui.small(format!(
+                            "Depth: {:.3} mm · Source sketch: {}",
+                            feature.distance_m * 1000.0,
+                            feature.source_sketch_id
+                        ));
+                    }
+                }
+                ui.separator();
+                ui.weak(
+                    "This step stores design intent only. It does not fabricate a placeholder solid or block the viewport.",
+                );
+            });
+        self.show_extrude_workbench = open;
+    }
+
     fn draw_assembly_workbench(&mut self, ctx: &egui::Context) {
         if !self.show_assembly_workbench {
             return;
@@ -4674,6 +4845,12 @@ impl eframe::App for MechaLabApp {
                     self.show_sketch_workbench = true;
                 }
                 if ui
+                    .add_enabled(!document_locked, egui::Button::new("Extrude"))
+                    .clicked()
+                {
+                    self.show_extrude_workbench = true;
+                }
+                if ui
                     .add_enabled(!document_locked, egui::Button::new("Assembly"))
                     .clicked()
                 {
@@ -4796,6 +4973,7 @@ impl eframe::App for MechaLabApp {
         self.draw_reconciliation_review(&ctx);
         self.draw_import_recovery(&ctx);
         self.draw_sketch_workbench(&ctx);
+        self.draw_extrude_workbench(&ctx);
         self.draw_assembly_workbench(&ctx);
         self.draw_kinematics_workbench(&ctx);
     }
