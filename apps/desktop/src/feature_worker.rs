@@ -119,3 +119,50 @@ impl FeatureGeometryWorker {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mecha_application::geometry::PlaneFrame3;
+    use mecha_domain::{ExtrudeFeature, Sketch};
+    use uuid::Uuid;
+
+    fn mismatched_job() -> FeatureWorkerJob {
+        let sketch = Sketch::new("worker test sketch", None);
+        let feature = ExtrudeFeature::new(
+            "worker test extrusion",
+            sketch.id,
+            None,
+            Vec::new(),
+            "0".repeat(64),
+            0.01,
+        );
+        let snapshot = FeatureEvaluationSnapshot {
+            document_revision: 7,
+            input_fingerprint_sha256: "a".repeat(64),
+            feature: feature.clone(),
+            sketch,
+            plane: PlaneFrame3::IDENTITY,
+            target_feature: None,
+            target_brep: None,
+        };
+        FeatureWorkerJob {
+            ticket: FeatureRecomputeTicket {
+                generation: 1,
+                document_revision: 7,
+                feature_id: Uuid::new_v4(),
+                input_fingerprint_sha256: "a".repeat(64),
+            },
+            snapshot,
+        }
+    }
+
+    #[test]
+    fn rejects_ticket_that_does_not_match_snapshot_before_queueing() {
+        let worker = FeatureGeometryWorker::start().expect("worker thread starts");
+        assert_eq!(
+            worker.submit(mismatched_job()),
+            Err(FeatureWorkerSubmitError::TicketMismatch)
+        );
+    }
+}
