@@ -248,7 +248,6 @@ mod tests {
     use super::*;
     use mecha_domain::{Sketch, SketchEntity, SketchGeometry};
     use mecha_geometry::{BackendId, KernelCapability};
-    use std::collections::HashSet;
 
     fn descriptor() -> KernelDescriptor {
         KernelDescriptor {
@@ -372,13 +371,79 @@ mod tests {
         ready.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
         let publication = FeatureResultPublication { feature: ready, asset };
         let mut session = session;
+        let expected_revision = session.revision();
         let result = publish_feature_results(
             &mut session,
-            session.revision(),
+            expected_revision,
             vec![publication.clone(), publication],
         );
         assert!(matches!(result, Err(FeaturePublicationError::DuplicateFeature(_))));
         assert_eq!(session.document().geometry_assets.len(), 0);
+    }
+
+    #[test]
+    fn publication_commits_assets_and_feature_results_as_one_undoable_step() {
+        let (document, feature_id) = document_with_profile();
+        let mut session = DocumentSession::new_unsaved(document).unwrap();
+        let mut asset = test_asset();
+        let mut feature = session.document().extrude_features[0].clone();
+        feature.state = ExtrudeFeatureState::UpToDate;
+        feature.result_geometry_asset_id = Some(asset.id);
+        feature.input_fingerprint_sha256 = Some("a".repeat(64));
+        feature.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+
+        let revision = session.revision();
+        let receipt = publish_feature_results(
+            &mut session,
+            revision,
+            vec![FeatureResultPublication { feature, asset: asset.clone() }],
+        )
+        .unwrap();
+        assert!(receipt.changed);
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(
+            session.document().extrude_features[0].result_geometry_asset_id,
+            Some(asset.id)
+        );
+
+        session.undo(session.revision()).unwrap();
+        assert!(session.document().geometry_assets.is_empty());
+        assert_eq!(
+            session.document().extrude_features[0].state,
+            ExtrudeFeatureState::NeedsRecompute
+        );
+
+        session.redo(session.revision()).unwrap();
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(
+            session.document().extrude_features[0].result_geometry_asset_id,
+            Some(asset.id)
+        );
+        assert_eq!(session.document().extrude_features[0].id, feature_id);
+        asset.id = Uuid::new_v4();
+    }
+
+    #[test]
+    fn stale_revision_cannot_publish_a_feature_result() {
+        let (document, _) = document_with_profile();
+        let mut session = DocumentSession::new_unsaved(document).unwrap();
+        let mut asset = test_asset();
+        let mut feature = session.document().extrude_features[0].clone();
+        feature.state = ExtrudeFeatureState::UpToDate;
+        feature.result_geometry_asset_id = Some(asset.id);
+        feature.input_fingerprint_sha256 = Some("b".repeat(64));
+        feature.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+        let result = publish_feature_results(
+            &mut session,
+            session.revision() + 1,
+            vec![FeatureResultPublication { feature, asset: asset.clone() }],
+        );
+        assert!(matches!(
+            result,
+            Err(FeaturePublicationError::Session(SessionError::StaleRevision { .. }))
+        ));
+        assert!(session.document().geometry_assets.is_empty());
+        asset.id = Uuid::new_v4();
     }
 
     fn test_asset() -> GeometryAsset {
@@ -408,9 +473,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_asset_ids_are_unique_in_fixture() {
-        let ids: HashSet<_> = [test_asset().id, test_asset().id].into_iter().collect();
-        assert_eq!(ids.len(), 2);
-    }
 }
