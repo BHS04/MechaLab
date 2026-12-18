@@ -425,8 +425,8 @@ mod tests {
     fn changing_an_upstream_result_invalidates_dependent_pocket_result() {
         let (mut document, base_id) = document_with_profile();
         let sketch = document.sketches[0].clone();
-        let mut base_asset = test_asset();
-        let mut pocket_asset = test_asset();
+        let base_asset = test_asset();
+        let pocket_asset = test_asset();
         let next_base_asset = test_asset();
 
         let base_index = document
@@ -461,6 +461,7 @@ mod tests {
         let mut updated_base = session.document().extrude_features[0].clone();
         updated_base.result_geometry_asset_id = Some(next_base_asset.id);
         updated_base.input_fingerprint_sha256 = Some("b".repeat(64));
+        let expected_revision = session.revision();
         let receipt = session.execute_batch(
             vec![
                 DocumentCommand::AddGeometryAsset {
@@ -470,7 +471,7 @@ mod tests {
                     feature: Box::new(updated_base),
                 },
             ],
-            session.revision(),
+            expected_revision,
         ).unwrap();
 
         let pocket_after = session.document().extrude_features
@@ -481,8 +482,6 @@ mod tests {
         assert_eq!(pocket_after.result_geometry_asset_id, Some(pocket_asset.id));
         assert!(receipt.affected_ids.contains(&pocket_id));
 
-        base_asset.id = Uuid::new_v4();
-        pocket_asset.id = Uuid::new_v4();
     }
 
     #[test]
