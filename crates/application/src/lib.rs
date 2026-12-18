@@ -9,6 +9,7 @@ pub use mecha_geometry as geometry;
 pub use mecha_geometry_truck::TruckKernel;
 
 pub mod extrude_feature;
+pub mod feature_graph;
 pub mod geometry_query;
 pub mod geometry_snap;
 pub mod kinematics;
@@ -24,6 +25,7 @@ pub mod sketch_solver;
 pub mod workplane;
 
 pub use extrude_feature::{ExtrudeFeatureCreateError, create_extrude_feature};
+pub use feature_graph::{FeatureEvaluationPlan, FeatureGraphError};
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
     CylindricalFeatureQuery, CylindricalFeatureSkipReason, GeometryQueryError,
