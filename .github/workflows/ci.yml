@@ -85,6 +85,9 @@ jobs:
       - name: Check desktop with Truck kernel
         run: cargo check -p mechalab-desktop --features truck-kernel
 
+      - name: Test desktop feature worker ticket validation
+        run: cargo test -p mechalab-desktop --features truck-kernel --bin mechalab feature_worker
+
       - name: Check desktop with Truck Boolean operations
         run: cargo check -p mechalab-desktop --features truck-boolean
 
