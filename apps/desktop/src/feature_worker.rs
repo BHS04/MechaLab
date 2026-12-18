@@ -35,6 +35,7 @@ pub struct FeatureWorkerResult {
 pub enum FeatureWorkerSubmitError {
     QueueFull,
     Stopped,
+    TicketMismatch,
 }
 
 impl std::fmt::Display for FeatureWorkerSubmitError {
@@ -42,6 +43,7 @@ impl std::fmt::Display for FeatureWorkerSubmitError {
         match self {
             Self::QueueFull => formatter.write_str("geometry worker queue is full"),
             Self::Stopped => formatter.write_str("geometry worker has stopped"),
+            Self::TicketMismatch => formatter.write_str("worker ticket does not match its feature snapshot"),
         }
     }
 }
@@ -96,6 +98,12 @@ impl FeatureGeometryWorker {
 
     /// Queue one immutable evaluation request without blocking the UI thread.
     pub fn submit(&self, job: FeatureWorkerJob) -> Result<(), FeatureWorkerSubmitError> {
+        if job.ticket.document_revision != job.snapshot.document_revision
+            || job.ticket.feature_id != job.snapshot.feature.id
+            || job.ticket.input_fingerprint_sha256 != job.snapshot.input_fingerprint_sha256
+        {
+            return Err(FeatureWorkerSubmitError::TicketMismatch);
+        }
         self.requests.try_send(job).map_err(|error| match error {
             TrySendError::Full(_) => FeatureWorkerSubmitError::QueueFull,
             TrySendError::Disconnected(_) => FeatureWorkerSubmitError::Stopped,
