@@ -7,8 +7,8 @@
 
 use mecha_application::geometry::TessellationOptions;
 use mecha_application::{
-    FeatureEvaluationOutput, FeatureEvaluationSnapshot, FeatureRecomputeTicket,
-    FeatureRecomputeCoordinator, SketchProfileTolerance, evaluate_feature_snapshot,
+    FeatureEvaluationOutput, FeatureEvaluationSnapshot, FeatureRecomputeCoordinator,
+    FeatureRecomputeTicket, SketchProfileTolerance, evaluate_feature_snapshot,
 };
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread;
@@ -113,7 +113,9 @@ pub enum FeatureRecomputeRequestError {
 impl std::fmt::Display for FeatureRecomputeRequestError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Evaluation(message) => write!(formatter, "could not create recompute ticket: {message}"),
+            Self::Evaluation(message) => {
+                write!(formatter, "could not create recompute ticket: {message}")
+            }
             Self::Submit(error) => write!(formatter, "could not queue recompute: {error}"),
         }
     }
@@ -134,11 +136,14 @@ impl FeatureRecomputeService {
         &mut self,
         snapshot: FeatureEvaluationSnapshot,
     ) -> Result<FeatureRecomputeTicket, FeatureRecomputeRequestError> {
-        let ticket = self.coordinator.begin(
-            snapshot.document_revision,
-            snapshot.feature.id,
-            snapshot.input_fingerprint_sha256.clone(),
-        ).map_err(|error| FeatureRecomputeRequestError::Evaluation(error.to_string()))?;
+        let ticket = self
+            .coordinator
+            .begin(
+                snapshot.document_revision,
+                snapshot.feature.id,
+                snapshot.input_fingerprint_sha256.clone(),
+            )
+            .map_err(|error| FeatureRecomputeRequestError::Evaluation(error.to_string()))?;
         if let Err(error) = self.worker.submit(FeatureWorkerJob {
             ticket: ticket.clone(),
             snapshot,
@@ -242,13 +247,11 @@ impl FeatureGeometryWorker {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use mecha_application::geometry::PlaneFrame3;
     use mecha_domain::{ExtrudeFeature, Sketch};
-    use uuid::Uuid;
 
     fn mismatched_job() -> FeatureWorkerJob {
         let sketch = Sketch::new("worker test sketch", None);
