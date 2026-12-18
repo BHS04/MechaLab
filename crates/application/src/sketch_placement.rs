@@ -35,7 +35,7 @@ impl ResolvedSketchPlane {
         };
         frame
             .validate()
-            .map_err(|_| SketchPlacementError::InvalidRotation)?;
+            .map_err(|_| SketchPlacementError::InvalidPlaneFrame)?;
         Ok(frame)
     }
 }
@@ -48,6 +48,8 @@ pub enum SketchPlacementError {
     NonRigidScale,
     #[error("sketch placement quaternion must be normalized")]
     InvalidRotation,
+    #[error("resolved sketch plane is not a valid right-handed orthonormal frame")]
+    InvalidPlaneFrame,
 }
 
 impl RigidTransform {
