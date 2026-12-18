@@ -7,16 +7,22 @@
 //! until this transaction succeeds or the objects are safely collectible.
 
 use mecha_domain::{
-    ExtrudeFeature, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset, ProjectDocument,
+    ExtrudeFeature, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset, ProjectDocument, Sketch,
 };
-use mecha_geometry::{KernelDescriptor, PlaneFrame3};
+use mecha_geometry::{
+    BackendShape, GeometryKernel, KernelDescriptor, KernelError, PlaneFrame3, SerializedShape,
+    ShapeValidation, TessellationOptions, TriangleMesh,
+};
 use mecha_project::sha256_hex;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{DocumentCommand, DocumentSession, SessionError};
+use crate::{
+    DocumentCommand, DocumentSession, ExtrudeFeatureEvaluationError, PocketEvaluationError,
+    SessionError, SketchProfileTolerance, evaluate_extrude_on_plane, evaluate_pocket_on_plane,
+};
 
 pub const FEATURE_EVALUATOR_VERSION: &str = "mechalab-parametric-evaluator-v2";
 
@@ -310,6 +316,138 @@ pub fn next_feature_recompute_action(
         }
     }
     Ok(None)
+}
+
+/// Immutable, revision-tagged inputs for one geometry-worker evaluation.
+/// Native shapes are never included: a pocket receives serialized target BREP
+/// bytes and deserializes them inside the worker that owns its kernel instance.
+#[derive(Clone, Debug)]
+pub struct FeatureEvaluationSnapshot {
+    pub document_revision: u64,
+    pub input_fingerprint_sha256: String,
+    pub feature: ExtrudeFeature,
+    pub sketch: Sketch,
+    pub plane: PlaneFrame3,
+    pub target_feature: Option<ExtrudeFeature>,
+    pub target_brep: Option<SerializedShape>,
+}
+
+/// Worker output contains only owned neutral data. BackendShape is dropped on
+/// the worker after validation, tessellation, and serialization are complete.
+#[derive(Clone, Debug)]
+pub struct FeatureEvaluationOutput {
+    pub document_revision: u64,
+    pub feature_id: Uuid,
+    pub input_fingerprint_sha256: String,
+    pub feature: ExtrudeFeature,
+    pub serialized_shape: SerializedShape,
+    pub mesh: TriangleMesh,
+    pub validation: ShapeValidation,
+}
+
+#[derive(Debug, Error)]
+pub enum FeatureEvaluationError {
+    #[error("feature input fingerprint is not a lowercase SHA-256 digest")]
+    InvalidFingerprint,
+    #[error("the supplied target feature/BREP does not match the pocket dependency")]
+    InvalidPocketTarget,
+    #[error("pocket evaluation requires the target feature and its serialized BREP")]
+    MissingPocketTarget,
+    #[error(transparent)]
+    Extrude(#[from] ExtrudeFeatureEvaluationError),
+    #[error(transparent)]
+    Pocket(#[from] PocketEvaluationError),
+    #[error(transparent)]
+    Kernel(#[from] KernelError),
+}
+
+/// Evaluate one immutable feature snapshot on a geometry worker. This function
+/// is synchronous by design; callers run it on a bounded worker thread/queue,
+/// never from the viewport paint or input handlers.
+pub fn evaluate_feature_snapshot(
+    kernel: &dyn GeometryKernel,
+    snapshot: FeatureEvaluationSnapshot,
+    profile_tolerance: SketchProfileTolerance,
+    tessellation: TessellationOptions,
+) -> Result<FeatureEvaluationOutput, FeatureEvaluationError> {
+    if !is_sha256_hex(&snapshot.input_fingerprint_sha256) {
+        return Err(FeatureEvaluationError::InvalidFingerprint);
+    }
+    snapshot.plane.validate()?;
+    tessellation.validate()?;
+    let solid: BackendShape = match snapshot.feature.operation {
+        ExtrudeOperation::NewSolid => {
+            if snapshot.target_feature.is_some() || snapshot.target_brep.is_some() {
+                return Err(FeatureEvaluationError::InvalidPocketTarget);
+            }
+            evaluate_extrude_on_plane(
+                kernel,
+                &snapshot.sketch,
+                &snapshot.feature,
+                &snapshot.plane,
+                profile_tolerance,
+            )?
+        }
+        ExtrudeOperation::Pocket { target_feature_id } => {
+            let target_feature = snapshot
+                .target_feature
+                .as_ref()
+                .ok_or(FeatureEvaluationError::MissingPocketTarget)?;
+            let target_brep = snapshot
+                .target_brep
+                .as_ref()
+                .ok_or(FeatureEvaluationError::MissingPocketTarget)?;
+            if target_feature.id != target_feature_id
+                || target_brep.backend_id != kernel.descriptor().backend_id
+            {
+                return Err(FeatureEvaluationError::InvalidPocketTarget);
+            }
+            let target_solid = kernel.deserialize_shape(target_brep)?;
+            evaluate_pocket_on_plane(
+                kernel,
+                &snapshot.sketch,
+                &snapshot.feature,
+                target_feature,
+                &target_solid,
+                &snapshot.plane,
+                profile_tolerance,
+            )?
+        }
+    };
+    let validation = kernel.validate_shape(&solid)?;
+    validation.validate()?;
+    if !validation.is_valid || validation.solid_count != 1 {
+        return Err(KernelError::BackendFailure(
+            "feature evaluation did not produce exactly one valid solid".to_owned(),
+        )
+        .into());
+    }
+    let mesh = kernel.tessellate(&solid, tessellation)?;
+    mesh.validate()?;
+    let serialized_shape = kernel.serialize_shape(&solid)?;
+    serialized_shape.validate()?;
+    if serialized_shape.backend_id != kernel.descriptor().backend_id
+        || serialized_shape.backend_version != kernel.descriptor().backend_version
+    {
+        return Err(KernelError::InvalidSerializedShape.into());
+    }
+
+    let mut feature = snapshot.feature;
+    feature.state = ExtrudeFeatureState::UpToDate;
+    feature.result_geometry_asset_id = None;
+    feature.input_fingerprint_sha256 = Some(snapshot.input_fingerprint_sha256.clone());
+    feature.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+    feature.last_error = None;
+
+    Ok(FeatureEvaluationOutput {
+        document_revision: snapshot.document_revision,
+        feature_id: feature.id,
+        input_fingerprint_sha256: snapshot.input_fingerprint_sha256,
+        feature,
+        serialized_shape,
+        mesh,
+        validation,
+    })
 }
 
 #[derive(Clone, Debug)]
