@@ -596,6 +596,22 @@ mod tests {
 
         let planes = HashMap::from([(feature_id, PlaneFrame3::IDENTITY)]);
         let verified = HashSet::from([asset.id]);
+        document.extrude_features[0].evaluator_version =
+            Some("mechalab-parametric-evaluator-old".to_owned());
+        assert!(matches!(
+            next_feature_recompute_action(
+                &document,
+                &planes,
+                &kernel,
+                "truck-solid-json-v1",
+                1.0e-9,
+                &verified,
+            )
+            .unwrap(),
+            Some(FeatureRecomputeAction::Evaluate { feature_id: id, .. }) if id == feature_id
+        ));
+        document.extrude_features[0].evaluator_version =
+            Some(FEATURE_EVALUATOR_VERSION.to_owned());
         assert_eq!(
             next_feature_recompute_action(
                 &document,
