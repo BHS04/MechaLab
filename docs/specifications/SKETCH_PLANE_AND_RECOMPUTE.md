@@ -123,6 +123,10 @@ On commit, the recompute coordinator publishes the result and the viewport swaps
 
 CPU-first requirements: bounded tessellation, no per-frame retessellation, no mandatory GPU picking, and a CPU BVH fallback for component/feature selection.
 
+### Transient viewport preview API
+
+The viewport now exposes a generation-token API for transient feature geometry. A caller starts a request, passes the returned token to the geometry worker, and publishes world-space triangles only if that token is still current. Starting a newer request or cancelling invalidates late worker results. Invalid/non-finite geometry and previews above 5,000 triangles are rejected. Both CPU and GPU render paths display the same translucent viewport-only overlay; the overlay is not part of component picking, mesh caches, project persistence, or undo history. The recompute coordinator still needs to connect its worker lifecycle to this API.
+
 ## 7. Acceptance gates
 
 - Transform composition and inverse tests, including numerical tolerances.
