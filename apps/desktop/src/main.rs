@@ -1,9 +1,9 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 #[cfg(feature = "truck-kernel")]
+mod feature_asset_staging;
+#[cfg(feature = "truck-kernel")]
 pub mod feature_worker;
 pub mod geometry_snap;
-#[cfg(feature = "truck-kernel")]
-mod feature_asset_staging;
 mod viewport;
 mod viewport_gpu;
 use mecha_application::{
@@ -12,19 +12,18 @@ use mecha_application::{
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
     ReconciliationTolerance, SketchProfileAnalysis, SketchProfileDiagnostic,
     SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,
-    create_extrude_feature,
     analyze_sketch_profiles, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
-    build_import_detachment_preview, build_reconciliation_preview, hit_test_sketch_entities,
-    preview_mating_frame_correction, preview_session_sketch_solve, preview_sketch_translation,
-    preview_sketch_translation_geometry, snap_workplane_coordinates,
+    build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature,
+    hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
+    preview_sketch_translation, preview_sketch_translation_geometry, snap_workplane_coordinates,
     validate_project_mating_frames,
 };
 use mecha_domain::{
     AssemblyBody, Component, ExtrudeFeatureState, GeometryAsset, ImportEntityKind,
     ImportIdentityStability, JointType, LengthUnit, ProjectDocument, ReferenceFrame, Sketch,
-    SketchConstraint, SketchConstraintKind,
-    SketchEntity, SketchGeometry, SketchPointAnchor, SketchPointReference, Transform, UpAxis,
+    SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry, SketchPointAnchor,
+    SketchPointReference, Transform, UpAxis,
 };
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
@@ -3304,8 +3303,12 @@ impl MechaLabApp {
                 .iter()
                 .any(|sketch| Some(sketch.id) == self.extrude_source_sketch_id)
         {
-            self.extrude_source_sketch_id =
-                self.session.document().sketches.first().map(|sketch| sketch.id);
+            self.extrude_source_sketch_id = self
+                .session
+                .document()
+                .sketches
+                .first()
+                .map(|sketch| sketch.id);
         }
 
         let mut open = self.show_extrude_workbench;
