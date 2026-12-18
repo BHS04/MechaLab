@@ -108,6 +108,9 @@ pub fn evaluate_pocket(
     target_solid: &BackendShape,
     tolerance: SketchProfileTolerance,
 ) -> Result<BackendShape, PocketEvaluationError> {
+    if feature.source_reference_frame_id != target_feature.source_reference_frame_id {
+        return Err(PocketEvaluationError::InvalidFeatureReferences);
+    }
     evaluate_pocket_on_plane(
         kernel,
         sketch,
@@ -140,7 +143,6 @@ pub fn evaluate_pocket_on_plane(
         || feature.source_reference_frame_id != sketch.reference_frame_id
         || target_feature_id != target_feature.id
         || target_feature.id == feature.id
-        || feature.source_reference_frame_id != target_feature.source_reference_frame_id
     {
         return Err(PocketEvaluationError::InvalidFeatureReferences);
     }
