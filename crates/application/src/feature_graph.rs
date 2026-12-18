@@ -39,6 +39,7 @@ impl FeatureEvaluationPlan {
         }
 
         let mut indegree = HashMap::with_capacity(features.len());
+        let mut dependencies = HashMap::with_capacity(features.len());
         let mut dependents: HashMap<Uuid, Vec<Uuid>> =
             HashMap::with_capacity(features.len());
         for feature in features {
@@ -47,6 +48,7 @@ impl FeatureEvaluationPlan {
                 ExtrudeOperation::Pocket { target_feature_id } => Some(target_feature_id),
             };
             indegree.insert(feature.id, if dependency.is_some() { 1 } else { 0 });
+            dependencies.insert(feature.id, dependency);
             if let Some(target_feature_id) = dependency {
                 if !by_id.contains_key(&target_feature_id) {
                     return Err(FeatureGraphError::MissingDependency {
@@ -89,13 +91,38 @@ impl FeatureEvaluationPlan {
         }
 
         if ordered_feature_ids.len() != features.len() {
-            let cycle_id = features
+            let residual: BTreeSet<_> = features
                 .iter()
                 .filter(|feature| indegree[&feature.id] > 0)
                 .map(|feature| feature.id)
-                .min()
-                .expect("a non-complete topological order leaves a cycle");
-            return Err(FeatureGraphError::DependencyCycle(cycle_id));
+                .collect();
+            let mut cycle_id = None;
+            for start in &residual {
+                let mut path = Vec::new();
+                let mut positions = HashMap::new();
+                let mut current = *start;
+                loop {
+                    if let Some(position) = positions.get(&current).copied() {
+                        cycle_id = path.get(position).copied();
+                        break;
+                    }
+                    positions.insert(current, path.len());
+                    path.push(current);
+                    let Some(next) = dependencies.get(&current).copied().flatten() else {
+                        break;
+                    };
+                    if !residual.contains(&next) {
+                        break;
+                    }
+                    current = next;
+                }
+                if cycle_id.is_some() {
+                    break;
+                }
+            }
+            return Err(FeatureGraphError::DependencyCycle(
+                cycle_id.expect("Kahn's residual graph must contain a cycle"),
+            ));
         }
 
         Ok(Self {
