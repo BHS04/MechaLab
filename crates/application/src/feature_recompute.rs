@@ -1068,6 +1068,54 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_feature_result_retires_old_asset_and_undo_restores_it() {
+        let (mut document, feature_id) = document_with_profile();
+        let old_asset = test_asset();
+        let new_asset = test_asset();
+        let feature = &mut document.extrude_features[0];
+        feature.state = ExtrudeFeatureState::UpToDate;
+        feature.result_geometry_asset_id = Some(old_asset.id);
+        feature.input_fingerprint_sha256 = Some("a".repeat(64));
+        feature.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+        document.geometry_assets.push(old_asset.clone());
+        let mut session = DocumentSession::new_unsaved(document).unwrap();
+
+        let mut updated_feature = session.document().extrude_features[0].clone();
+        updated_feature.result_geometry_asset_id = Some(new_asset.id);
+        updated_feature.input_fingerprint_sha256 = Some("b".repeat(64));
+        let revision = session.revision();
+        publish_feature_results(
+            &mut session,
+            revision,
+            vec![FeatureResultPublication {
+                feature: updated_feature,
+                asset: new_asset.clone(),
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(session.document().geometry_assets[0].id, new_asset.id);
+        assert_eq!(
+            session.document().extrude_features[0].result_geometry_asset_id,
+            Some(new_asset.id)
+        );
+
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(session.document().geometry_assets[0].id, old_asset.id);
+        assert_eq!(
+            session.document().extrude_features[0].result_geometry_asset_id,
+            Some(old_asset.id)
+        );
+        assert_eq!(session.document().extrude_features[0].id, feature_id);
+
+        session.redo(session.revision()).unwrap();
+        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(session.document().geometry_assets[0].id, new_asset.id);
+    }
+
+    #[test]
     fn publication_reorders_reversed_results_into_dependency_order() {
         let (mut document, base_id) = document_with_profile();
         let sketch = document.sketches[0].clone();
