@@ -129,6 +129,7 @@ pub enum DocumentCommand {
     /// Register an immutable generated or imported geometry asset.
     AddGeometryAsset {
         asset: Box<GeometryAsset>,
+        index: Option<usize>,
     },
     /// Remove an unreferenced geometry asset; retained in history for undo.
     RemoveGeometryAsset {
@@ -1186,7 +1187,7 @@ fn apply_command(
                 affected_ids: vec![*component_id],
             })
         }
-        DocumentCommand::AddGeometryAsset { asset } => {
+        DocumentCommand::AddGeometryAsset { asset, index } => {
             let asset = (**asset).clone();
             if document.geometry_assets.iter().any(|existing| existing.id == asset.id) {
                 return Err(ProjectError::InvalidProject(format!(
@@ -1194,8 +1195,15 @@ fn apply_command(
                     asset.id
                 )).into());
             }
+            let insertion_index = index.unwrap_or(document.geometry_assets.len());
+            if insertion_index > document.geometry_assets.len() {
+                return Err(ProjectError::InvalidProject(format!(
+                    "geometry asset insertion index {insertion_index} is outside the asset list (length {})",
+                    document.geometry_assets.len()
+                )).into());
+            }
             let asset_id = asset.id;
-            document.geometry_assets.push(asset);
+            document.geometry_assets.insert(insertion_index, asset);
             Ok(AppliedCommand {
                 inverse: DocumentCommand::RemoveGeometryAsset { asset_id },
                 affected_ids: vec![asset_id],
@@ -1222,7 +1230,10 @@ fn apply_command(
                 )))?;
             let asset = document.geometry_assets.remove(index);
             Ok(AppliedCommand {
-                inverse: DocumentCommand::AddGeometryAsset { asset: Box::new(asset) },
+                inverse: DocumentCommand::AddGeometryAsset {
+                    asset: Box::new(asset),
+                    index: Some(index),
+                },
                 affected_ids: vec![*asset_id],
             })
         }
