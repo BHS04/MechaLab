@@ -637,6 +637,52 @@ mod tests {
         (document, feature_id)
     }
 
+    #[cfg(feature = "truck-boolean")]
+    #[test]
+    fn worker_evaluates_feature_and_returns_only_neutral_geometry_data() {
+        let (document, feature_id) = document_with_profile();
+        let sketch = document.sketches[0].clone();
+        let feature = document
+            .extrude_features
+            .iter()
+            .find(|feature| feature.id == feature_id)
+            .unwrap()
+            .clone();
+        let kernel = crate::TruckKernel::new();
+        let output = evaluate_feature_snapshot(
+            &kernel,
+            FeatureEvaluationSnapshot {
+                document_revision: 17,
+                input_fingerprint_sha256: "a".repeat(64),
+                feature,
+                sketch,
+                plane: PlaneFrame3::IDENTITY,
+                target_feature: None,
+                target_brep: None,
+            },
+            crate::SketchProfileTolerance::default(),
+            mecha_geometry::TessellationOptions {
+                chordal_deviation_m: 1.0e-4,
+                angular_deflection_rad: 0.25,
+                max_triangles: 10_000,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(output.document_revision, 17);
+        assert_eq!(output.feature_id, feature_id);
+        assert_eq!(output.feature.state, ExtrudeFeatureState::UpToDate);
+        assert_eq!(output.feature.result_geometry_asset_id, None);
+        assert_eq!(
+            output.input_fingerprint_sha256,
+            output.feature.input_fingerprint_sha256.unwrap()
+        );
+        assert!(output.validation.is_valid);
+        assert_eq!(output.validation.solid_count, 1);
+        assert!(!output.serialized_shape.bytes.is_empty());
+        assert!(output.mesh.indices.len() >= 3);
+    }
+
     #[test]
     fn fingerprint_is_deterministic_and_excludes_display_names() {
         let (mut document, feature_id) = document_with_profile();
