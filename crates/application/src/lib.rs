@@ -44,7 +44,8 @@ pub use kinematics::{
     validate_project_mating_frames,
 };
 pub use pocket_feature::{
-    PocketEvaluationError, create_pocket_feature, evaluate_pocket, subtract_pocket_volume,
+    PocketEvaluationError, create_pocket_feature, evaluate_pocket, evaluate_pocket_on_plane,
+    subtract_pocket_volume,
 };
 pub use reconcile::{
     ImportDetachmentCandidate, ImportLineageApproval, OccurrenceDecision, ReconciliationAction,
