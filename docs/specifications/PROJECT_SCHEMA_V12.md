@@ -1,6 +1,6 @@
 # Native Project Document Schema v12
 
-**Status:** Current schema on `work/cad-parametric-features`.  
+**Status:** Historical schema; superseded by [PROJECT_SCHEMA_V13.md](PROJECT_SCHEMA_V13.md).  
 **Format identifier:** `mechalab-project`  
 **Schema version:** 12  
 **Manifest:** UTF-8 JSON. Geometry objects remain in the sibling `.assets` sidecar.
