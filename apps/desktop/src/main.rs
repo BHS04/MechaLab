@@ -162,6 +162,8 @@ struct MechaLabApp {
     feature_recompute_service: Option<crate::feature_worker::FeatureRecomputeService>,
     #[cfg(feature = "truck-kernel")]
     feature_recompute_ticket: Option<mecha_application::FeatureRecomputeTicket>,
+    #[cfg(feature = "truck-kernel")]
+    auto_recompute_revision: Option<u64>,
     project_name_input: String,
     current_file: Option<PathBuf>,
     current_file_sha256: Option<String>,
@@ -262,6 +264,8 @@ impl Default for MechaLabApp {
             feature_recompute_service: None,
             #[cfg(feature = "truck-kernel")]
             feature_recompute_ticket: None,
+            #[cfg(feature = "truck-kernel")]
+            auto_recompute_revision: None,
             current_file: None,
             current_file_sha256: None,
             selected_component: None,
@@ -3394,6 +3398,26 @@ impl MechaLabApp {
         use mecha_application::geometry::{GeometryKernel, PlaneFrame3};
 
         let Some(ticket) = self.feature_recompute_ticket.clone() else {
+            let revision = self.session.revision();
+            if self.auto_recompute_revision == Some(revision) {
+                return;
+            }
+            self.auto_recompute_revision = Some(revision);
+            let next_feature_id = self.session.document().extrude_features.iter().find_map(|feature| {
+                if !matches!(feature.operation, ExtrudeOperation::NewSolid)
+                    || !matches!(feature.state, ExtrudeFeatureState::NeedsRecompute | ExtrudeFeatureState::Stale)
+                {
+                    return None;
+                }
+                let sketch = self.session.document().sketches.iter().find(|sketch| sketch.id == feature.source_sketch_id)?;
+                if sketch.reference_frame_id.is_some() || feature.source_reference_frame_id.is_some() {
+                    return None;
+                }
+                Some(feature.id)
+            });
+            if let Some(feature_id) = next_feature_id {
+                self.request_extrude_recompute(feature_id);
+            }
             return;
         };
         if ticket.document_revision != self.session.revision() {
