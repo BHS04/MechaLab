@@ -145,11 +145,7 @@ fn build_wire(
                         center_m[0] + radius_m * middle_angle.cos(),
                         center_m[1] + radius_m * middle_angle.sin(),
                     ]);
-                    let transit = Point3::new(
-                        transit_point[0],
-                        transit_point[1],
-                        transit_point[2],
-                    );
+                    let transit = Point3::new(transit_point[0], transit_point[1], transit_point[2]);
                     edges.push(builder::circle_arc(&current, &end, transit));
                     current = end;
                 }
@@ -462,7 +458,11 @@ mod tests {
             cfg!(feature = "boolean-ops")
         );
         assert!(kernel.descriptor().supports(KernelCapability::Extrusion));
-        assert!(kernel.descriptor().supports(KernelCapability::PlacedExtrusion));
+        assert!(
+            kernel
+                .descriptor()
+                .supports(KernelCapability::PlacedExtrusion)
+        );
         assert_eq!(
             kernel
                 .descriptor()
@@ -511,12 +511,22 @@ mod tests {
             y_axis_unit: [0.0, 0.0, 1.0],
             normal_unit: [0.0, -1.0, 0.0],
         };
-        let solid = kernel.create_extrusion_on_plane(&request(), &plane).unwrap();
+        let solid = kernel
+            .create_extrusion_on_plane(&request(), &plane)
+            .unwrap();
         assert!(kernel.validate_shape(&solid).unwrap().is_valid);
         let mesh = kernel.tessellate(&solid, tessellation_options()).unwrap();
         let bounds = |axis: usize| {
-            let min = mesh.positions_m.iter().map(|point| point[axis]).fold(f32::INFINITY, f32::min);
-            let max = mesh.positions_m.iter().map(|point| point[axis]).fold(f32::NEG_INFINITY, f32::max);
+            let min = mesh
+                .positions_m
+                .iter()
+                .map(|point| point[axis])
+                .fold(f32::INFINITY, f32::min);
+            let max = mesh
+                .positions_m
+                .iter()
+                .map(|point| point[axis])
+                .fold(f32::NEG_INFINITY, f32::max);
             (min, max)
         };
         let (min_x, max_x) = bounds(0);
@@ -543,8 +553,16 @@ mod tests {
         request.direction_unit = [0.0, 0.0, -1.0];
         let solid = kernel.create_extrusion_on_plane(&request, &plane).unwrap();
         let mesh = kernel.tessellate(&solid, tessellation_options()).unwrap();
-        let min_y = mesh.positions_m.iter().map(|point| point[1]).fold(f32::INFINITY, f32::min);
-        let max_y = mesh.positions_m.iter().map(|point| point[1]).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = mesh
+            .positions_m
+            .iter()
+            .map(|point| point[1])
+            .fold(f32::INFINITY, f32::min);
+        let max_y = mesh
+            .positions_m
+            .iter()
+            .map(|point| point[1])
+            .fold(f32::NEG_INFINITY, f32::max);
         assert!((min_y + 0.5).abs() < 1.0e-4);
         assert!(max_y.abs() < 1.0e-4);
     }
@@ -558,7 +576,11 @@ mod tests {
             y_axis_unit: [1.0, 1.0, 0.0],
             normal_unit: [0.0, 0.0, 1.0],
         };
-        assert!(kernel.create_extrusion_on_plane(&request(), &plane).is_err());
+        assert!(
+            kernel
+                .create_extrusion_on_plane(&request(), &plane)
+                .is_err()
+        );
     }
 
     #[test]
