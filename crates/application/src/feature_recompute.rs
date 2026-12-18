@@ -362,8 +362,7 @@ mod tests {
             .find(|feature| feature.id == feature_id)
             .unwrap()
             .clone();
-        let mut asset = test_asset();
-        asset.id = Uuid::new_v4();
+        let asset = test_asset();
         let mut ready = feature.clone();
         ready.state = ExtrudeFeatureState::UpToDate;
         ready.result_geometry_asset_id = Some(asset.id);
@@ -433,9 +432,10 @@ mod tests {
         feature.result_geometry_asset_id = Some(asset.id);
         feature.input_fingerprint_sha256 = Some("b".repeat(64));
         feature.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+        let stale_revision = session.revision() + 1;
         let result = publish_feature_results(
             &mut session,
-            session.revision() + 1,
+            stale_revision,
             vec![FeatureResultPublication { feature, asset: asset.clone() }],
         );
         assert!(matches!(
