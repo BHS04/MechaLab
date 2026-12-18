@@ -26,7 +26,10 @@ pub mod sketch_profile;
 pub mod sketch_solver;
 pub mod workplane;
 
-pub use extrude_feature::{ExtrudeFeatureCreateError, create_extrude_feature};
+pub use extrude_feature::{
+    ExtrudeFeatureCreateError, ExtrudeFeatureEvaluationError, create_extrude_feature,
+    evaluate_extrude, evaluate_extrude_on_plane,
+};
 pub use feature_graph::{FeatureEvaluationPlan, FeatureGraphError};
 pub use feature_recompute::{
     FEATURE_EVALUATOR_VERSION, FeatureFingerprintContext, FeatureFingerprintError,
