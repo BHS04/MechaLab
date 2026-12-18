@@ -5,8 +5,8 @@
 //! returned publication to the revision-checked application transaction.
 
 use mecha_application::{
-    DocumentSession, FeatureEvaluationOutput, FeatureRecomputeTicket, FeatureResultPublication,
-    FEATURE_EVALUATOR_VERSION, publish_feature_results,
+    FEATURE_EVALUATOR_VERSION, DocumentSession, FeatureEvaluationOutput, FeatureRecomputeTicket,
+    FeatureResultPublication, publish_feature_results,
 };
 use mecha_domain::{GeometryAsset, GeometryFormat, LengthUnit, UpAxis};
 use mecha_project::{AssetObject, sha256_hex};
@@ -34,12 +34,18 @@ pub(crate) fn build_feature_publication(
         || output.feature.input_fingerprint_sha256.as_deref()
             != Some(output.input_fingerprint_sha256.as_str())
         || output.input_fingerprint_sha256.len() != 64
-        || !output.input_fingerprint_sha256.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        || !output
+            .input_fingerprint_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
     {
         return Err("feature worker output identity or fingerprint is inconsistent".to_owned());
     }
     output.mesh.validate().map_err(|error| error.to_string())?;
-    output.serialized_shape.validate().map_err(|error| error.to_string())?;
+    output
+        .serialized_shape
+        .validate()
+        .map_err(|error| error.to_string())?;
     if output.serialized_shape.bytes.is_empty()
         || output.serialized_shape.backend_id.trim().is_empty()
         || output.serialized_shape.format.trim().is_empty()
@@ -90,7 +96,10 @@ pub(crate) fn build_feature_publication(
     };
 
     Ok(StagedFeaturePublication {
-        publication: FeatureResultPublication { feature: output.feature, asset },
+        publication: FeatureResultPublication {
+            feature: output.feature,
+            asset,
+        },
         mesh_object,
         brep_object,
         document_revision: output.document_revision,
@@ -120,14 +129,13 @@ pub(crate) fn publish_staged_feature(
         || staged.publication.feature.input_fingerprint_sha256.as_deref()
             != Some(staged.input_fingerprint_sha256.as_str())
     {
-        return Err("feature result became stale before publication; no document changes were made".to_owned());
+        return Err(
+            "feature result became stale before publication; no document changes were made"
+                .to_owned(),
+        );
     }
 
-    let receipt = publish_feature_results(
-        session,
-        live_revision,
-        vec![staged.publication],
-    )
+    let receipt = publish_feature_results(session, live_revision, vec![staged.publication])
     .map_err(|error| error.to_string())?;
     Ok((receipt, vec![staged.mesh_object, staged.brep_object]))
 }
