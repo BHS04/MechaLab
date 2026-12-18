@@ -321,6 +321,7 @@ mod tests {
             plane: PlaneFrame3::IDENTITY,
             kernel: &kernel,
             brep_format: "truck-solid-json-v1",
+            linear_tolerance_m: 1.0e-9,
         };
         let first = compute_feature_fingerprint(&document, feature_id, first_context).unwrap();
         if let SketchGeometry::LineSegment { end_m, .. } =
@@ -339,6 +340,7 @@ mod tests {
             },
             kernel: &kernel,
             brep_format: "truck-solid-json-v1",
+            linear_tolerance_m: 1.0e-9,
         };
         assert_ne!(
             changed_profile,
@@ -354,6 +356,7 @@ mod tests {
             plane: PlaneFrame3::IDENTITY,
             kernel: &kernel,
             brep_format: "truck-solid-json-v1",
+            linear_tolerance_m: 1.0e-9,
         };
         let first = compute_feature_fingerprint(&document, feature_id, context).unwrap();
         document.extrude_features[0].profile_entity_ids.reverse();
