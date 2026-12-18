@@ -50,6 +50,10 @@ pub(crate) fn build_feature_publication(
 
     let mesh_bytes = crate::viewport::encode_feature_mesh(&output.mesh)?;
     let brep_bytes = output.serialized_shape.bytes.clone();
+    let mesh_byte_length = u64::try_from(mesh_bytes.len())
+        .map_err(|_| "feature mesh byte length overflow".to_owned())?;
+    let brep_byte_length = u64::try_from(brep_bytes.len())
+        .map_err(|_| "feature BREP byte length overflow".to_owned())?;
     let mesh_object = AssetObject::from_bytes(mesh_bytes);
     let brep_object = AssetObject::from_bytes(brep_bytes);
     let mesh_sha256 = mesh_object.sha256.clone();
@@ -66,11 +70,9 @@ pub(crate) fn build_feature_publication(
         source_sha256: output.input_fingerprint_sha256.clone(),
         source_byte_length: 32,
         mesh_sha256,
-        mesh_byte_length: u64::try_from(mesh_bytes.len())
-            .map_err(|_| "feature mesh byte length overflow".to_owned())?,
+        mesh_byte_length,
         brep_sha256: Some(brep_sha256),
-        brep_byte_length: Some(u64::try_from(brep_bytes.len())
-            .map_err(|_| "feature BREP byte length overflow".to_owned())?),
+        brep_byte_length: Some(brep_byte_length),
         brep_kernel_id: Some(output.serialized_shape.backend_id),
         brep_format: Some(output.serialized_shape.format),
         brep_kernel_version: Some(output.serialized_shape.backend_version),
