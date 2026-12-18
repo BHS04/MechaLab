@@ -163,7 +163,7 @@ pub fn compute_feature_fingerprint(
 
     let upstream = match feature.operation {
         ExtrudeOperation::NewSolid => None,
-        ExtrudeOperation::Pocket { target_feature_id } => {
+        ExtrudeOperation::Pocket { target_feature_id } => Some({
             let target = document
                 .extrude_features
                 .iter()
@@ -195,7 +195,7 @@ pub fn compute_feature_fingerprint(
                 "brep_format": asset.brep_format,
                 "brep_kernel_version": asset.brep_kernel_version,
             })
-        }
+        })
     };
 
     let payload = json!({
