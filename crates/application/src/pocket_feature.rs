@@ -108,6 +108,30 @@ pub fn evaluate_pocket(
     target_solid: &BackendShape,
     tolerance: SketchProfileTolerance,
 ) -> Result<BackendShape, PocketEvaluationError> {
+    evaluate_pocket_on_plane(
+        kernel,
+        sketch,
+        feature,
+        target_feature,
+        target_solid,
+        &mecha_geometry::PlaneFrame3::IDENTITY,
+        tolerance,
+    )
+}
+
+/// Evaluate a pocket whose sketch plane has been resolved into target-solid-local
+/// coordinates. The plane origin and basis are applied by the selected kernel;
+/// no component/world transform is baked into the target solid or feature data.
+pub fn evaluate_pocket_on_plane(
+    kernel: &dyn GeometryKernel,
+    sketch: &Sketch,
+    feature: &ExtrudeFeature,
+    target_feature: &ExtrudeFeature,
+    target_solid: &BackendShape,
+    plane: &mecha_geometry::PlaneFrame3,
+    tolerance: SketchProfileTolerance,
+) -> Result<BackendShape, PocketEvaluationError> {
+    plane.validate()?;
     let target_feature_id = match feature.operation {
         ExtrudeOperation::Pocket { target_feature_id } => target_feature_id,
         ExtrudeOperation::NewSolid => return Err(PocketEvaluationError::InvalidFeatureReferences),
@@ -136,7 +160,7 @@ pub fn evaluate_pocket(
 
     let analysis = analyze_sketch_profiles(sketch, tolerance)?;
     let request = pocket_cutter_request(sketch, &analysis, feature.distance_m, tolerance)?;
-    let cutter_solid = kernel.create_extrusion(&request)?;
+    let cutter_solid = kernel.create_extrusion_on_plane(&request, plane)?;
     Ok(subtract_pocket_volume(kernel, target_solid, &cutter_solid)?)
 }
 
