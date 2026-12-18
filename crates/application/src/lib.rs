@@ -67,12 +67,10 @@ pub use sketch::{
     resolve_sketch_point_reference, sketch_drag_translation_delta, sketch_entity_bounds,
     sketch_entity_is_fixed, sketch_translation_group,
 };
-pub use sketch_placement::{
-    ResolvedSketchPlane, RigidTransform, SketchPlacementError,
-};
 pub use sketch_dependency::{
     SketchConstraintComponent, SketchDependencyError, partition_sketch_constraints,
 };
+pub use sketch_placement::{ResolvedSketchPlane, RigidTransform, SketchPlacementError};
 #[cfg(feature = "occt-solid-poc")]
 pub use sketch_prism::{SketchPrismError, SketchPrismPreview, create_sketch_prism_with_occt};
 pub use sketch_profile::{
@@ -1189,11 +1187,16 @@ fn apply_command(
         }
         DocumentCommand::AddGeometryAsset { asset, index } => {
             let asset = (**asset).clone();
-            if document.geometry_assets.iter().any(|existing| existing.id == asset.id) {
+            if document
+                .geometry_assets
+                .iter()
+                .any(|existing| existing.id == asset.id)
+            {
                 return Err(ProjectError::InvalidProject(format!(
                     "geometry asset {} is already registered",
                     asset.id
-                )).into());
+                ))
+                .into());
             }
             let insertion_index = index.unwrap_or(document.geometry_assets.len());
             if insertion_index > document.geometry_assets.len() {
@@ -1210,24 +1213,35 @@ fn apply_command(
             })
         }
         DocumentCommand::RemoveGeometryAsset { asset_id } => {
-            let referenced_by_component = document.components.iter().any(|component| {
-                component.geometry_asset_id == Some(*asset_id)
-            });
-            let referenced_by_feature = document.extrude_features.iter().any(|feature| {
-                feature.result_geometry_asset_id == Some(*asset_id)
-            });
+            let referenced_by_component = document
+                .components
+                .iter()
+                .any(|component| component.geometry_asset_id == Some(*asset_id));
+            let referenced_by_feature = document
+                .extrude_features
+                .iter()
+                .any(|feature| feature.result_geometry_asset_id == Some(*asset_id));
             let referenced_by_lineage = document.import_lineages.iter().any(|lineage| {
-                lineage.mappings.iter().any(|mapping| mapping.geometry_asset_id == Some(*asset_id))
+                lineage
+                    .mappings
+                    .iter()
+                    .any(|mapping| mapping.geometry_asset_id == Some(*asset_id))
             });
             if referenced_by_component || referenced_by_feature || referenced_by_lineage {
                 return Err(ProjectError::InvalidProject(format!(
                     "geometry asset {asset_id} is still referenced by the project"
-                )).into());
+                ))
+                .into());
             }
-            let index = document.geometry_assets.iter().position(|asset| asset.id == *asset_id)
-                .ok_or_else(|| ProjectError::InvalidProject(format!(
-                    "geometry asset {asset_id} does not exist"
-                )))?;
+            let index = document
+                .geometry_assets
+                .iter()
+                .position(|asset| asset.id == *asset_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "geometry asset {asset_id} does not exist"
+                    ))
+                })?;
             let asset = document.geometry_assets.remove(index);
             Ok(AppliedCommand {
                 inverse: DocumentCommand::AddGeometryAsset {
@@ -1908,8 +1922,8 @@ fn apply_command(
                 != feature.result_geometry_asset_id
                 || previous.input_fingerprint_sha256 != feature.input_fingerprint_sha256
                 || previous.evaluator_version != feature.evaluator_version;
-            let upstream_became_unavailable = previous.state != feature.state
-                && feature.state != ExtrudeFeatureState::UpToDate;
+            let upstream_became_unavailable =
+                previous.state != feature.state && feature.state != ExtrudeFeatureState::UpToDate;
             if definition_changed {
                 invalidate_extrude_feature_after_definition_edit(&previous, &mut feature);
                 if let Some(sketch) = document
