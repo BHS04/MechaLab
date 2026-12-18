@@ -11,7 +11,7 @@ use mecha_application::{
     FeatureRecomputeTicket, SketchProfileTolerance, evaluate_feature_snapshot,
 };
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use uuid::Uuid;
 
 const FEATURE_JOB_QUEUE_CAPACITY: usize = 1;
@@ -101,8 +101,12 @@ impl std::error::Error for FeatureWorkerSubmitError {}
 /// One persistent geometry worker. It never receives references to UI or
 /// document state, and it never publishes document mutations.
 pub struct FeatureGeometryWorker {
-    requests: SyncSender<FeatureWorkerJob>,
-    results: Receiver<FeatureWorkerResult>,
+    // Options allow Drop to close both channel ends before joining the worker.
+    // This is important because the result channel is bounded and send() may
+    // otherwise be waiting for a receiver while the UI is shutting down.
+    requests: Option<SyncSender<FeatureWorkerJob>>,
+    results: Option<Receiver<FeatureWorkerResult>>,
+    join: Option<JoinHandle<()>>,
 }
 
 /// UI-thread orchestration for bounded worker requests and stale-result rejection.
@@ -197,7 +201,7 @@ impl FeatureGeometryWorker {
     pub fn start() -> Result<Self, String> {
         let (request_tx, request_rx) = mpsc::sync_channel(FEATURE_JOB_QUEUE_CAPACITY);
         let (result_tx, result_rx) = mpsc::sync_channel(FEATURE_RESULT_QUEUE_CAPACITY);
-        thread::Builder::new()
+        let join = thread::Builder::new()
             .name("mechalab-geometry-worker".to_owned())
             .spawn(move || {
                 // Native topology is born, used, and dropped on this thread.
@@ -229,8 +233,9 @@ impl FeatureGeometryWorker {
             .map_err(|error| format!("could not start geometry worker: {error}"))?;
 
         Ok(Self {
-            requests: request_tx,
-            results: result_rx,
+            requests: Some(request_tx),
+            results: Some(result_rx),
+            join: Some(join),
         })
     }
 
@@ -242,7 +247,11 @@ impl FeatureGeometryWorker {
         {
             return Err(FeatureWorkerSubmitError::TicketMismatch);
         }
-        self.requests.try_send(job).map_err(|error| match error {
+        self.requests
+            .as_ref()
+            .ok_or(FeatureWorkerSubmitError::Stopped)?
+            .try_send(job)
+            .map_err(|error| match error {
             TrySendError::Full(_) => FeatureWorkerSubmitError::QueueFull,
             TrySendError::Disconnected(_) => FeatureWorkerSubmitError::Stopped,
         })
@@ -250,7 +259,24 @@ impl FeatureGeometryWorker {
 
     /// Drain completed work without blocking the UI thread.
     pub fn try_receive(&self) -> Result<FeatureWorkerResult, TryRecvError> {
-        self.results.try_recv()
+        self.results
+            .as_ref()
+            .ok_or(TryRecvError::Disconnected)?
+            .try_recv()
+    }
+}
+
+impl Drop for FeatureGeometryWorker {
+    fn drop(&mut self) {
+        // Disconnect the request producer first, then the result consumer.
+        // If the worker is currently evaluating, its next result send observes
+        // the disconnected receiver and exits. Joining guarantees native Truck
+        // objects are dropped before the desktop process tears down.
+        self.requests.take();
+        self.results.take();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
     }
 }
 
