@@ -46,6 +46,8 @@ and reversed cut direction are not yet represented by the sketch/geometry reques
 contract. These are explicit follow-on requirements before Pocket is presented as
 a general-purpose face-selection tool.
 
+A pure rigid-placement resolver now composes sketch-local and target-local transforms and exposes the resolved plane origin, basis, and normal. It rejects non-finite transforms, non-unit quaternions, and scaled attachment chains. This is the transform foundation only: the current kernel extrusion request still consumes an XY profile and direction vector, so the resolver is not yet wired into pocket cutter creation. The full backend-neutral plane-frame request and face-reference persistence remain follow-on implementation work. A deterministic feature evaluation planner now produces upstream-before-downstream order with UUID ordering for independent features and rejects missing targets, duplicate identities, and dependency cycles.
+
 Truck's Boolean Difference implementation is already available behind the
 `truck-boolean` feature. Its upstream algorithm has documented limitations for
 tangent/coincident face intersections. Those cases must surface as failed recomputes;
