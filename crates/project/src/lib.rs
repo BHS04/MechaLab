@@ -3953,6 +3953,18 @@ mod tests {
     }
 
     #[test]
+    fn schema_v13_migrates_to_v14_without_changing_project_content() {
+        let mut legacy = serde_json::to_value(ProjectDocument::new("Legacy schema thirteen"))
+            .expect("serialize project");
+        legacy["schema_version"] = Value::from(13);
+        let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v13");
+        assert_eq!(migrated.schema_version, 14);
+        assert_eq!(migrated.name, "Legacy schema thirteen");
+        assert!(migrated.geometry_assets.is_empty());
+        assert!(migrated.extrude_features.is_empty());
+    }
+
+    #[test]
     fn schema_v11_migrates_occt_brep_metadata_to_backend_neutral_identity() {
         let (mut asset, _) = asset_fixture();
         let brep = AssetObject::from_bytes(b"legacy occt brep".to_vec());
