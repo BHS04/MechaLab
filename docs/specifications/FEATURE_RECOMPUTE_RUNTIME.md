@@ -1,0 +1,83 @@
+# CAD Feature Recompute Runtime
+
+**Workstream:** `work/cad-feature-runtime`
+**Depends on:** `work/cad-pocket-feature`
+**Status:** Integration contract; implementation must be evidenced by desktop tests and a saved-project round trip.
+
+## Objective
+
+Connect the existing persistent feature model, deterministic recompute planner, Truck geometry adapter, bounded worker, and atomic publication service to the desktop CAD workflow.
+
+A feature is design intent. Its B-rep and display mesh are immutable derived assets. The desktop must never mutate a feature result in place or perform kernel work on the UI thread.
+
+## Runtime lifecycle
+
+1. The UI captures a revision-tagged immutable project snapshot.
+2. The planner computes the first dirty feature in deterministic upstream-before-downstream order.
+3. A canonical fingerprint includes feature parameters, selected sketch entities, resolved sketch plane, upstream result digest, evaluator contract version, kernel identity/version, serialization format, and tolerance.
+4. A bounded worker queue receives the snapshot and ticket. Native kernel objects are created, used, and dropped on that worker.
+5. The worker validates exactly one solid, serializes the native B-rep, tessellates a bounded display mesh, and returns only owned neutral data.
+6. The UI verifies that the ticket, document revision, feature identity, and fingerprint still match. Stale results are discarded.
+7. The project asset store stages both B-rep and mesh sidecars. It verifies byte lengths and SHA-256 digests before publication.
+8. One revision-checked document transaction registers the immutable geometry asset and updates the feature's result reference, fingerprint, evaluator version, and state.
+9. The viewport decodes the display mesh through its existing bounded cache. It never loads or tessellates B-rep data during paint.
+10. The planner runs again. Downstream features are evaluated only after upstream results have been published and verified.
+
+## Failure and cancellation rules
+
+- A failed evaluation must not remove or overwrite the last valid B-rep or display mesh.
+- A failed feature receives bounded, actionable diagnostics and a Failed or Stale state consistent with document validation rules.
+- An edit, undo, redo, document close, or newer recompute request invalidates outstanding tickets.
+- A worker completion for an old revision must never publish, clear a newer request, or replace the current preview.
+- Queue saturation is a visible busy/back-pressure state; the UI must not block waiting for queue capacity.
+- Worker shutdown must be explicit and must not detach a thread that still owns native kernel objects.
+- Sidecar staging that is not referenced by a committed manifest is recoverable garbage, not a partially published feature.
+
+## Backend selection
+
+- The first runtime backend is Truck when the `truck-kernel` build feature is enabled.
+- Kernel descriptors and capability checks are authoritative. UI code must not infer support from backend names.
+- Pocket requires Boolean Difference. A backend without it must report an explicit unsupported-capability diagnostic.
+- OCCT remains an optional backend behind its existing isolated helper boundary. Do not load OCCT native objects into the Truck worker or share backend-owned shapes across threads.
+- Switching backend or serialization format changes the input fingerprint and requires recomputation. Existing B-rep assets remain readable through their recorded backend metadata when that backend is available.
+
+## CPU and memory budgets
+
+- One active geometry evaluation per desktop process initially; one queued request maximum.
+- No kernel evaluation, B-rep deserialization, or tessellation on the UI thread.
+- Bound profile entity count, B-rep input/output bytes, mesh triangle count, and worker queue depth.
+- Use a display mesh budget independent of source B-rep fidelity.
+- Do not retain native kernel objects in the project document or viewport cache.
+- Measure process RSS and evaluation latency on the declared low-end reference machine before making performance claims.
+
+## Required acceptance tests
+
+### Application and worker
+- A valid extrusion evaluates on the worker and returns a valid serialized solid and display mesh.
+- A valid pocket waits for its upstream result and uses that exact upstream B-rep digest.
+- Queue-full and worker-stopped errors are non-blocking and actionable.
+- A malformed ticket/snapshot pair is rejected before queueing.
+- A late completion after edit, undo, redo, cancellation, or document replacement is discarded.
+
+### Persistence and atomicity
+- B-rep and mesh sidecars are digest- and length-verified before publication.
+- Feature state and asset references commit in one undoable transaction.
+- Undo removes the new reference and restores the previous valid result; redo restores the published result.
+- Save, close, reopen, and Save As preserve the exact B-rep bytes and feature provenance.
+- Corrupt or missing sidecars fail closed with a repairable diagnostic.
+
+### Geometry and dependency behavior
+- Repeated recompute with identical inputs is a cache hit only when the asset bytes have been verified.
+- Editing a source sketch invalidates dependent features.
+- Editing an upstream solid invalidates downstream pockets while retaining their last valid results.
+- Dependency cycles and missing targets block evaluation before kernel work.
+- Boolean failure never falls back to mesh subtraction or silently publishes an approximate solid.
+
+### Viewport
+- A committed result appears using the bounded display-mesh cache.
+- A failed or stale recompute leaves the last valid preview visible and clearly marked.
+- No per-frame B-rep load, kernel call, or tessellation occurs.
+
+## Explicit non-goals
+
+This milestone does not add Revolve, Fillet, Chamfer, shelling, arbitrary face-attachment selection, or a new in-house geometry kernel. Stabilize the end-to-end extrusion and pocket lifecycle first.
