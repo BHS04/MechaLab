@@ -49,6 +49,7 @@ pub enum KernelCapability {
     BoundaryRepresentation,
     AnalyticCurves,
     Extrusion,
+    PlacedExtrusion,
     BooleanUnion,
     BooleanIntersection,
     BooleanDifference,
@@ -501,7 +502,7 @@ pub trait GeometryKernel {
     ) -> Result<BackendShape, KernelError> {
         plane.validate()?;
         if *plane != PlaneFrame3::IDENTITY {
-            return Err(KernelError::UnsupportedCapability(KernelCapability::Extrusion));
+            return Err(KernelError::UnsupportedCapability(KernelCapability::PlacedExtrusion));
         }
         self.create_extrusion(request)
     }
