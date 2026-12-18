@@ -49,6 +49,7 @@ impl TruckKernel {
             KernelCapability::BoundaryRepresentation,
             KernelCapability::AnalyticCurves,
             KernelCapability::Extrusion,
+            KernelCapability::PlacedExtrusion,
             KernelCapability::ShapeValidation,
             KernelCapability::Tessellation,
         ];
