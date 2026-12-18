@@ -1,0 +1,416 @@
+//! Deterministic feature fingerprints and atomic document publication.
+//!
+//! Geometry is evaluated and serialized by a worker before this module is
+//! called. Publication accepts immutable, already-staged asset metadata and
+//! commits all assets plus all feature-result references as one undoable
+//! DocumentSession transaction. The sidecar store must retain staged objects
+//! until this transaction succeeds or the objects are safely collectible.
+
+use mecha_domain::{
+    ExtrudeFeature, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset, ProjectDocument,
+};
+use mecha_geometry::{KernelDescriptor, PlaneFrame3};
+use mecha_project::sha256_hex;
+use serde_json::json;
+use std::collections::HashSet;
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::{DocumentCommand, DocumentSession, SessionError};
+
+pub const FEATURE_EVALUATOR_VERSION: &str = "mechalab-parametric-evaluator-v1";
+
+#[derive(Clone, Copy, Debug)]
+pub struct FeatureFingerprintContext<'a> {
+    /// Sketch-local plane resolved into the target solid's local coordinates.
+    pub plane: PlaneFrame3,
+    pub kernel: &'a KernelDescriptor,
+    /// Backend serialization format selected for newly generated BREP objects.
+    pub brep_format: &'a str,
+}
+
+#[derive(Debug, Error)]
+pub enum FeatureFingerprintError {
+    #[error("feature {0} does not exist")]
+    FeatureNotFound(Uuid),
+    #[error("source sketch {0} does not exist")]
+    SketchNotFound(Uuid),
+    #[error("profile entity {entity_id} is missing from sketch {sketch_id}")]
+    ProfileEntityMissing { sketch_id: Uuid, entity_id: Uuid },
+    #[error("pocket target feature {0} is not ready for recomputation")]
+    TargetNotReady(Uuid),
+    #[error("pocket target BREP was created by a different geometry backend")]
+    TargetKernelMismatch,
+    #[error("the sketch placement does not match the feature's source sketch")]
+    SketchReferenceMismatch,
+    #[error("invalid plane frame: {0}")]
+    InvalidPlane(String),
+    #[error("kernel descriptor is invalid: {0}")]
+    InvalidKernel(String),
+    #[error("fingerprint serialization failed: {0}")]
+    Serialization(#[from] serde_json::Error),
+}
+
+/// Compute a canonical SHA-256 fingerprint for one feature evaluation.
+///
+/// The payload intentionally excludes display names, timestamps, presentation
+/// order, and worker completion order. Selected geometry follows the persistent
+/// profile entity order, and JSON object keys are canonicalized by serde_json.
+pub fn compute_feature_fingerprint(
+    document: &ProjectDocument,
+    feature_id: Uuid,
+    context: FeatureFingerprintContext<'_>,
+) -> Result<String, FeatureFingerprintError> {
+    context
+        .plane
+        .validate()
+        .map_err(|error| FeatureFingerprintError::InvalidPlane(error.to_string()))?;
+    context
+        .kernel
+        .validate()
+        .map_err(|error| FeatureFingerprintError::InvalidKernel(error.to_string()))?;
+
+    let feature = document
+        .extrude_features
+        .iter()
+        .find(|feature| feature.id == feature_id)
+        .ok_or(FeatureFingerprintError::FeatureNotFound(feature_id))?;
+    let sketch = document
+        .sketches
+        .iter()
+        .find(|sketch| sketch.id == feature.source_sketch_id)
+        .ok_or(FeatureFingerprintError::SketchNotFound(
+            feature.source_sketch_id,
+        ))?;
+    if sketch.reference_frame_id != feature.source_reference_frame_id {
+        return Err(FeatureFingerprintError::SketchReferenceMismatch);
+    }
+
+    let mut profile_entities = Vec::with_capacity(feature.profile_entity_ids.len());
+    for entity_id in &feature.profile_entity_ids {
+        let entity = sketch
+            .entities
+            .iter()
+            .find(|entity| entity.id == *entity_id)
+            .ok_or(FeatureFingerprintError::ProfileEntityMissing {
+                sketch_id: sketch.id,
+                entity_id: *entity_id,
+            })?;
+        profile_entities.push(json!({
+            "entity_id": entity.id,
+            "construction": entity.construction,
+            "geometry": entity.geometry,
+        }));
+    }
+
+    let upstream = match feature.operation {
+        ExtrudeOperation::NewSolid => None,
+        ExtrudeOperation::Pocket { target_feature_id } => {
+            let target = document
+                .extrude_features
+                .iter()
+                .find(|candidate| candidate.id == target_feature_id)
+                .filter(|target| {
+                    target.state == ExtrudeFeatureState::UpToDate
+                        && target.input_fingerprint_sha256.is_some()
+                })
+                .ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
+            let asset_id = target
+                .result_geometry_asset_id
+                .ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
+            let asset = document
+                .geometry_assets
+                .iter()
+                .find(|asset| asset.id == asset_id)
+                .ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
+            if asset.brep_kernel_id.as_deref() != Some(context.kernel.backend_id.as_str()) {
+                return Err(FeatureFingerprintError::TargetKernelMismatch);
+            }
+            let brep_sha256 = asset
+                .brep_sha256
+                .as_deref()
+                .ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
+            json!({
+                "feature_id": target.id,
+                "input_fingerprint_sha256": target.input_fingerprint_sha256,
+                "brep_sha256": brep_sha256,
+                "brep_format": asset.brep_format,
+                "brep_kernel_version": asset.brep_kernel_version,
+            })
+        }
+    };
+
+    let payload = json!({
+        "contract": FEATURE_EVALUATOR_VERSION,
+        "feature_id": feature.id,
+        "operation": feature.operation,
+        "direction": feature.direction,
+        "source_sketch_id": feature.source_sketch_id,
+        "source_reference_frame_id": feature.source_reference_frame_id,
+        "profile_signature_sha256": feature.profile_signature_sha256,
+        "profile_entities": profile_entities,
+        "distance_m": feature.distance_m,
+        "resolved_plane": context.plane,
+        "upstream": upstream,
+        "kernel": {
+            "api_version": context.kernel.api_version,
+            "backend_id": context.kernel.backend_id.as_str(),
+            "backend_version": context.kernel.backend_version,
+            "brep_format": context.brep_format,
+        },
+    });
+    let bytes = serde_json::to_vec(&payload)?;
+    Ok(sha256_hex(&bytes))
+}
+
+#[derive(Clone, Debug)]
+pub struct FeatureResultPublication {
+    /// The complete feature record after successful geometry evaluation.
+    pub feature: ExtrudeFeature,
+    /// Immutable BREP and display-mesh metadata for this feature's result.
+    pub asset: GeometryAsset,
+}
+
+/// Atomically publish a complete recompute result set as one undoable history
+/// entry. All binary objects must already be staged under immutable content
+/// hashes; this function changes only the project manifest/session state.
+pub fn publish_feature_results(
+    session: &mut DocumentSession,
+    expected_revision: u64,
+    publications: Vec<FeatureResultPublication>,
+) -> Result<crate::CommandReceipt, FeaturePublicationError> {
+    if publications.is_empty() {
+        return Err(FeaturePublicationError::EmptyPublication);
+    }
+    let mut feature_ids = HashSet::with_capacity(publications.len());
+    let mut asset_ids = HashSet::with_capacity(publications.len());
+    let mut commands = Vec::with_capacity(publications.len() * 2);
+
+    for publication in &publications {
+        let feature = &publication.feature;
+        let asset = &publication.asset;
+        if !feature_ids.insert(feature.id) {
+            return Err(FeaturePublicationError::DuplicateFeature(feature.id));
+        }
+        if !asset_ids.insert(asset.id) {
+            return Err(FeaturePublicationError::DuplicateAsset(asset.id));
+        }
+        if feature.state != ExtrudeFeatureState::UpToDate
+            || feature.result_geometry_asset_id != Some(asset.id)
+            || feature.input_fingerprint_sha256.as_deref().is_none_or(|value| {
+                value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            || feature.evaluator_version.as_deref() != Some(FEATURE_EVALUATOR_VERSION)
+            || asset.brep_sha256.as_deref().is_none_or(|value| {
+                value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            || asset.brep_byte_length.unwrap_or_default() == 0
+            || asset.brep_kernel_id.is_none()
+            || asset.brep_format.is_none()
+            || asset.brep_kernel_version.is_none()
+            || asset.mesh_sha256.len() != 64
+            || asset.mesh_byte_length == 0
+        {
+            return Err(FeaturePublicationError::InvalidResult(feature.id));
+        }
+    }
+
+    // Register every immutable asset before updating any feature reference.
+    // execute_batch validates only after all commands have been applied.
+    for publication in publications {
+        commands.push(DocumentCommand::AddGeometryAsset {
+            asset: Box::new(publication.asset),
+        });
+        commands.push(DocumentCommand::UpdateExtrudeFeature {
+            feature: Box::new(publication.feature),
+        });
+    }
+
+    Ok(session.execute_batch(commands, expected_revision)?)
+}
+
+#[derive(Debug, Error)]
+pub enum FeaturePublicationError {
+    #[error("a feature publication must contain at least one result")]
+    EmptyPublication,
+    #[error("feature {0} appears more than once in a publication")]
+    DuplicateFeature(Uuid),
+    #[error("geometry asset {0} appears more than once in a publication")]
+    DuplicateAsset(Uuid),
+    #[error("feature {0} or its geometry asset metadata is incomplete or inconsistent")]
+    InvalidResult(Uuid),
+    #[error(transparent)]
+    Session(#[from] SessionError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mecha_domain::{Sketch, SketchEntity, SketchGeometry};
+    use mecha_geometry::{BackendId, KernelCapability};
+    use std::collections::HashSet;
+
+    fn descriptor() -> KernelDescriptor {
+        KernelDescriptor {
+            api_version: mecha_geometry::GEOMETRY_API_VERSION,
+            backend_id: BackendId::new("truck").unwrap(),
+            display_name: "Truck".to_owned(),
+            backend_version: "truck-test".to_owned(),
+            capabilities: vec![KernelCapability::Extrusion, KernelCapability::PlacedExtrusion],
+        }
+    }
+
+    fn document_with_profile() -> (ProjectDocument, Uuid) {
+        let mut document = ProjectDocument::new("Fingerprint test");
+        let mut sketch = Sketch::new("Profile", None);
+        let corners = [[0.0, 0.0], [0.02, 0.0], [0.02, 0.01], [0.0, 0.01]];
+        for (start_m, end_m) in corners
+            .iter()
+            .copied()
+            .zip(corners.iter().copied().cycle().skip(1))
+            .take(corners.len())
+        {
+            sketch.entities.push(SketchEntity::new(SketchGeometry::LineSegment {
+                start_m,
+                end_m,
+            }));
+        }
+        let sketch_id = sketch.id;
+        let feature = crate::create_extrude_feature(
+            &sketch,
+            "Base",
+            0.01,
+            crate::SketchProfileTolerance::default(),
+        )
+        .unwrap();
+        let feature_id = feature.id;
+        document.sketches.push(sketch);
+        document.extrude_features.push(feature);
+        (document, feature_id)
+    }
+
+    #[test]
+    fn fingerprint_is_deterministic_and_excludes_display_names() {
+        let (mut document, feature_id) = document_with_profile();
+        let context = FeatureFingerprintContext {
+            plane: PlaneFrame3::IDENTITY,
+            kernel: &descriptor(),
+            brep_format: "truck-solid-json-v1",
+        };
+        let first = compute_feature_fingerprint(&document, feature_id, context).unwrap();
+        document.extrude_features[0].name = "Renamed only".to_owned();
+        let second = compute_feature_fingerprint(&document, feature_id, context).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 64);
+    }
+
+    #[test]
+    fn fingerprint_changes_when_profile_geometry_or_plane_changes() {
+        let (mut document, feature_id) = document_with_profile();
+        let kernel = descriptor();
+        let first_context = FeatureFingerprintContext {
+            plane: PlaneFrame3::IDENTITY,
+            kernel: &kernel,
+            brep_format: "truck-solid-json-v1",
+        };
+        let first = compute_feature_fingerprint(&document, feature_id, first_context).unwrap();
+        if let SketchGeometry::LineSegment { end_m, .. } =
+            &mut document.sketches[0].entities[0].geometry
+        {
+            end_m[0] += 0.001;
+        }
+        let changed_profile =
+            compute_feature_fingerprint(&document, feature_id, first_context).unwrap();
+        assert_ne!(first, changed_profile);
+
+        let translated = FeatureFingerprintContext {
+            plane: PlaneFrame3 {
+                origin_m: [0.0, 0.0, 0.01],
+                ..PlaneFrame3::IDENTITY
+            },
+            kernel: &kernel,
+            brep_format: "truck-solid-json-v1",
+        };
+        assert_ne!(
+            changed_profile,
+            compute_feature_fingerprint(&document, feature_id, translated).unwrap()
+        );
+    }
+
+    #[test]
+    fn profile_entity_order_is_persistent_and_fingerprinted() {
+        let (mut document, feature_id) = document_with_profile();
+        let kernel = descriptor();
+        let context = FeatureFingerprintContext {
+            plane: PlaneFrame3::IDENTITY,
+            kernel: &kernel,
+            brep_format: "truck-solid-json-v1",
+        };
+        let first = compute_feature_fingerprint(&document, feature_id, context).unwrap();
+        document.extrude_features[0].profile_entity_ids.reverse();
+        let second = compute_feature_fingerprint(&document, feature_id, context).unwrap();
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn rejects_duplicate_feature_publication_ids_before_mutation() {
+        let (document, feature_id) = document_with_profile();
+        let session = DocumentSession::new_unsaved(document).unwrap();
+        let feature = session
+            .document()
+            .extrude_features
+            .iter()
+            .find(|feature| feature.id == feature_id)
+            .unwrap()
+            .clone();
+        let mut asset = test_asset();
+        asset.id = Uuid::new_v4();
+        let mut ready = feature.clone();
+        ready.state = ExtrudeFeatureState::UpToDate;
+        ready.result_geometry_asset_id = Some(asset.id);
+        ready.input_fingerprint_sha256 = Some("a".repeat(64));
+        ready.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+        let publication = FeatureResultPublication { feature: ready, asset };
+        let mut session = session;
+        let result = publish_feature_results(
+            &mut session,
+            session.revision(),
+            vec![publication.clone(), publication],
+        );
+        assert!(matches!(result, Err(FeaturePublicationError::DuplicateFeature(_))));
+        assert_eq!(session.document().geometry_assets.len(), 0);
+    }
+
+    fn test_asset() -> GeometryAsset {
+        GeometryAsset {
+            id: Uuid::new_v4(),
+            name: "Feature result".to_owned(),
+            source_file_name: "generated".to_owned(),
+            source_format: mecha_domain::GeometryFormat::Step,
+            source_sha256: "0".repeat(64),
+            source_byte_length: 1,
+            mesh_sha256: "1".repeat(64),
+            mesh_byte_length: 1,
+            brep_sha256: Some("2".repeat(64)),
+            brep_byte_length: Some(1),
+            brep_kernel_id: Some("truck".to_owned()),
+            brep_format: Some("truck-solid-json-v1".to_owned()),
+            brep_kernel_version: Some("truck-test".to_owned()),
+            vertex_count: 3,
+            index_count: 3,
+            source_unit: mecha_domain::LengthUnit::Meter,
+            source_up_axis: mecha_domain::UpAxis::Z,
+            importer: "mechalab-feature-evaluator".to_owned(),
+            importer_version: FEATURE_EVALUATOR_VERSION.to_owned(),
+            warnings: Vec::new(),
+            face_appearances: Vec::new(),
+            cylindrical_features: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn test_asset_ids_are_unique_in_fixture() {
+        let ids: HashSet<_> = [test_asset().id, test_asset().id].into_iter().collect();
+        assert_eq!(ids.len(), 2);
+    }
+}
