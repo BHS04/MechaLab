@@ -3308,6 +3308,7 @@ impl MechaLabApp {
     fn request_extrude_recompute(&mut self, feature_id: Uuid) {
         use mecha_application::geometry::{GeometryKernel, PlaneFrame3};
 
+        self.auto_recompute_revision = Some(self.session.revision());
         let document = self.session.document();
         let Some(feature) = document
             .extrude_features
