@@ -949,7 +949,7 @@ fn invalidate_extrude_feature(feature: &mut ExtrudeFeature, sketch: &Sketch) {
 /// command receipt so viewport and inspector consumers refresh deterministically.
 fn invalidate_dependent_pocket_features(
     document: &mut ProjectDocument,
-    upstream_feature_id: Uuid,
+    upstream_feature_ids: impl IntoIterator<Item = Uuid>,
 ) -> Vec<Uuid> {
     let feature_index_by_id: HashMap<Uuid, usize> = document
         .extrude_features
@@ -967,7 +967,7 @@ fn invalidate_dependent_pocket_features(
         }
     }
 
-    let mut frontier = vec![upstream_feature_id];
+    let mut frontier: Vec<Uuid> = upstream_feature_ids.into_iter().collect();
     let mut affected = HashSet::new();
     let mut affected_id_set = HashSet::new();
     let mut affected_ids = Vec::new();
@@ -1023,11 +1023,9 @@ fn invalidate_features_for_sketch(document: &mut ProjectDocument, sketch_id: Uui
         }
         invalidate_extrude_feature(feature, &sketch);
     }
-    for feature_id in invalidated_feature_ids {
-        for id in invalidate_dependent_pocket_features(document, feature_id) {
-            if !affected_ids.contains(&id) {
-                affected_ids.push(id);
-            }
+    for id in invalidate_dependent_pocket_features(document, invalidated_feature_ids) {
+        if !affected_ids.contains(&id) {
+            affected_ids.push(id);
         }
     }
     affected_ids
@@ -1854,7 +1852,7 @@ fn apply_command(
                 }
             }
             if definition_changed {
-                for id in invalidate_dependent_pocket_features(document, feature.id) {
+                for id in invalidate_dependent_pocket_features(document, [feature.id]) {
                     if !affected_ids.contains(&id) {
                         affected_ids.push(id);
                     }
