@@ -282,7 +282,6 @@ mod tests {
                 end_m,
             }));
         }
-        let sketch_id = sketch.id;
         let feature = crate::create_extrude_feature(
             &sketch,
             "Base",
