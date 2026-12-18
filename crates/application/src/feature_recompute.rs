@@ -195,7 +195,7 @@ pub fn compute_feature_fingerprint(
                 "brep_format": asset.brep_format,
                 "brep_kernel_version": asset.brep_kernel_version,
             })
-        })
+        }),
     };
 
     let payload = json!({
@@ -383,6 +383,22 @@ pub fn publish_feature_results(
         }
     }
 
+    // Track previous result assets so replacements can be detached in the
+    // same undoable transaction. The inverse batch restores assets before
+    // restoring feature references.
+    let previous_results: HashSet<_> = publications
+        .iter()
+        .filter_map(|publication| {
+            session
+                .document()
+                .extrude_features
+                .iter()
+                .find(|feature| feature.id == publication.feature.id)
+                .and_then(|feature| feature.result_geometry_asset_id)
+                .filter(|asset_id| *asset_id != publication.asset.id)
+        })
+        .collect();
+
     // Register every immutable asset before updating any feature reference.
     // execute_batch validates only after all commands have been applied.
     for publication in publications {
@@ -393,6 +409,23 @@ pub fn publish_feature_results(
         commands.push(DocumentCommand::UpdateExtrudeFeature {
             feature: Box::new(publication.feature),
         });
+    }
+
+    let mut retained_asset_ids: HashSet<_> = session
+        .document()
+        .components
+        .iter()
+        .filter_map(|component| component.geometry_asset_id)
+        .collect();
+    for feature in &session.document().extrude_features {
+        if !feature_ids.contains(&feature.id) {
+            if let Some(asset_id) = feature.result_geometry_asset_id {
+                retained_asset_ids.insert(asset_id);
+            }
+        }
+    }
+    for asset_id in previous_results.difference(&retained_asset_ids) {
+        commands.push(DocumentCommand::RemoveGeometryAsset { asset_id: *asset_id });
     }
 
     Ok(session.execute_batch(commands, expected_revision)?)
@@ -881,6 +914,9 @@ mod tests {
                     },
                     DocumentCommand::UpdateExtrudeFeature {
                         feature: Box::new(updated_base),
+                    },
+                    DocumentCommand::RemoveGeometryAsset {
+                        asset_id: base_asset.id,
                     },
                 ],
                 expected_revision,
