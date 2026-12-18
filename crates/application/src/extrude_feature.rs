@@ -8,7 +8,6 @@ use mecha_geometry::{
     BackendShape, ExtrudeRequest, GeometryKernel, KernelCapability, KernelError, PlaneFrame3,
     ProfileLoop2d, ProfileSegment2d,
 };
-use thiserror::Error;
 use mecha_project::sha256_hex;
 use serde_json::json;
 use thiserror::Error;
@@ -101,15 +100,24 @@ pub(crate) fn profile_loop_to_kernel(
             .entities
             .iter()
             .find(|entity| entity.id == edge.entity_id)
-            .ok_or_else(|| KernelError::InvalidRequest(
-                "profile references a missing sketch entity".to_owned(),
-            ))?;
+            .ok_or_else(|| {
+                KernelError::InvalidRequest("profile references a missing sketch entity".to_owned())
+            })?;
         let segment = match &entity.geometry {
             SketchGeometry::LineSegment { start_m, end_m } => {
-                let (start_m, end_m) = if edge.reversed { (*end_m, *start_m) } else { (*start_m, *end_m) };
+                let (start_m, end_m) = if edge.reversed {
+                    (*end_m, *start_m)
+                } else {
+                    (*start_m, *end_m)
+                };
                 ProfileSegment2d::Line { start_m, end_m }
             }
-            SketchGeometry::Arc { center_m, radius_m, start_angle_rad, sweep_angle_rad } => {
+            SketchGeometry::Arc {
+                center_m,
+                radius_m,
+                start_angle_rad,
+                sweep_angle_rad,
+            } => {
                 let (start_angle_rad, sweep_angle_rad) = if edge.reversed {
                     (*start_angle_rad + *sweep_angle_rad, -*sweep_angle_rad)
                 } else {
@@ -177,9 +185,7 @@ pub fn evaluate_extrude_on_plane(
     if !descriptor.supports(KernelCapability::Extrusion) {
         return Err(KernelError::UnsupportedCapability(KernelCapability::Extrusion).into());
     }
-    if *plane != PlaneFrame3::IDENTITY
-        && !descriptor.supports(KernelCapability::PlacedExtrusion)
-    {
+    if *plane != PlaneFrame3::IDENTITY && !descriptor.supports(KernelCapability::PlacedExtrusion) {
         return Err(KernelError::UnsupportedCapability(KernelCapability::PlacedExtrusion).into());
     }
     let solid = kernel.create_extrusion_on_plane(&request, plane)?;
@@ -188,7 +194,8 @@ pub fn evaluate_extrude_on_plane(
     if !validation.is_valid || validation.solid_count != 1 {
         return Err(KernelError::BackendFailure(
             "extrusion did not produce exactly one valid solid".to_owned(),
-        ).into());
+        )
+        .into());
     }
     Ok(solid)
 }
