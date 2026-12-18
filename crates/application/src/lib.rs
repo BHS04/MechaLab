@@ -1896,7 +1896,7 @@ fn apply_command(
                 != feature.result_geometry_asset_id
                 || previous.input_fingerprint_sha256 != feature.input_fingerprint_sha256
                 || previous.evaluator_version != feature.evaluator_version;
-            let upstream_became_unavailable = previous.state == ExtrudeFeatureState::UpToDate
+            let upstream_became_unavailable = previous.state != feature.state
                 && feature.state != ExtrudeFeatureState::UpToDate;
             if definition_changed {
                 invalidate_extrude_feature_after_definition_edit(&previous, &mut feature);
