@@ -501,6 +501,65 @@ mod tests {
     }
 
     #[test]
+    fn placed_extrusion_respects_translated_and_rotated_sketch_plane() {
+        let kernel = TruckKernel::new();
+        let plane = PlaneFrame3 {
+            origin_m: [0.0, 0.0, 2.0],
+            x_axis_unit: [1.0, 0.0, 0.0],
+            y_axis_unit: [0.0, 0.0, 1.0],
+            normal_unit: [0.0, -1.0, 0.0],
+        };
+        let solid = kernel.create_extrusion_on_plane(&request(), &plane).unwrap();
+        assert!(kernel.validate_shape(&solid).unwrap().is_valid);
+        let mesh = kernel.tessellate(&solid, tessellation_options()).unwrap();
+        let bounds = |axis: usize| {
+            let min = mesh.positions_m.iter().map(|point| point[axis]).fold(f32::INFINITY, f32::min);
+            let max = mesh.positions_m.iter().map(|point| point[axis]).fold(f32::NEG_INFINITY, f32::max);
+            (min, max)
+        };
+        let (min_x, max_x) = bounds(0);
+        let (min_y, max_y) = bounds(1);
+        let (min_z, max_z) = bounds(2);
+        assert!((max_x - min_x - 1.0).abs() < 1.0e-4);
+        assert!((max_y - min_y - 0.5).abs() < 1.0e-4);
+        assert!((min_y + 0.5).abs() < 1.0e-4);
+        assert!((max_y - 0.0).abs() < 1.0e-4);
+        assert!((min_z - 2.0).abs() < 1.0e-4);
+        assert!((max_z - 3.0).abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn placed_extrusion_supports_reversed_local_cut_direction() {
+        let kernel = TruckKernel::new();
+        let plane = PlaneFrame3 {
+            origin_m: [0.0, 0.0, 1.0],
+            x_axis_unit: [1.0, 0.0, 0.0],
+            y_axis_unit: [0.0, 0.0, -1.0],
+            normal_unit: [0.0, 1.0, 0.0],
+        };
+        let mut request = request();
+        request.direction_unit = [0.0, 0.0, -1.0];
+        let solid = kernel.create_extrusion_on_plane(&request, &plane).unwrap();
+        let mesh = kernel.tessellate(&solid, tessellation_options()).unwrap();
+        let min_y = mesh.positions_m.iter().map(|point| point[1]).fold(f32::INFINITY, f32::min);
+        let max_y = mesh.positions_m.iter().map(|point| point[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((min_y + 0.5).abs() < 1.0e-4);
+        assert!(max_y.abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn placed_extrusion_rejects_non_orthonormal_plane_frames() {
+        let kernel = TruckKernel::new();
+        let plane = PlaneFrame3 {
+            origin_m: [0.0; 3],
+            x_axis_unit: [1.0, 0.0, 0.0],
+            y_axis_unit: [1.0, 1.0, 0.0],
+            normal_unit: [0.0, 0.0, 1.0],
+        };
+        assert!(kernel.create_extrusion_on_plane(&request(), &plane).is_err());
+    }
+
+    #[test]
     fn circular_arc_profiles_build_a_cylinder_without_polygonizing_the_input() {
         let kernel = TruckKernel::new();
         let mut request = request();
