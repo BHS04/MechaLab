@@ -363,10 +363,12 @@ impl FeatureRecomputeCoordinator {
         &self,
         ticket: &FeatureRecomputeTicket,
         current_document_revision: u64,
+        current_feature_id: Uuid,
         current_input_fingerprint_sha256: &str,
     ) -> bool {
         self.active.as_ref() == Some(ticket)
             && ticket.document_revision == current_document_revision
+            && ticket.feature_id == current_feature_id
             && ticket.input_fingerprint_sha256 == current_input_fingerprint_sha256
     }
 
@@ -719,11 +721,11 @@ mod tests {
         let first = coordinator.begin(4, feature_id, "a".repeat(64)).unwrap();
         let second = coordinator.begin(5, feature_id, "b".repeat(64)).unwrap();
 
-        assert!(!coordinator.accepts(&first, 4, &"a".repeat(64)));
+        assert!(!coordinator.accepts(&first, 4, feature_id, &"a".repeat(64)));
         assert!(!coordinator.complete(&first));
-        assert!(coordinator.accepts(&second, 5, &"b".repeat(64)));
-        assert!(!coordinator.accepts(&second, 6, &"b".repeat(64)));
-        assert!(!coordinator.accepts(&second, 5, &"c".repeat(64)));
+        assert!(coordinator.accepts(&second, 5, feature_id, &"b".repeat(64)));
+        assert!(!coordinator.accepts(&second, 6, feature_id, &"b".repeat(64)));
+        assert!(!coordinator.accepts(&second, 5, feature_id, &"c".repeat(64)));
         assert!(coordinator.complete(&second));
         assert!(coordinator.active_ticket().is_none());
     }
@@ -735,7 +737,7 @@ mod tests {
             .begin(1, Uuid::new_v4(), "d".repeat(64))
             .unwrap();
         coordinator.cancel();
-        assert!(!coordinator.accepts(&ticket, 1, &"d".repeat(64)));
+        assert!(!coordinator.accepts(&ticket, 1, ticket.feature_id, &"d".repeat(64)));
         assert!(!coordinator.complete(&ticket));
     }
 
