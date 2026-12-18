@@ -123,6 +123,12 @@ On commit, the recompute coordinator publishes the result and the viewport swaps
 
 CPU-first requirements: bounded tessellation, no per-frame retessellation, no mandatory GPU picking, and a CPU BVH fallback for component/feature selection.
 
+### Geometry-worker evaluation contract
+
+The application exposes a synchronous worker-side evaluator for one immutable feature snapshot. A snapshot contains the source sketch, persistent feature definition, resolved sketch plane, document revision, input fingerprint, and (for pockets) the upstream feature plus serialized target BREP. The worker constructs or owns its kernel instance, deserializes target shapes locally, evaluates the extrusion or Boolean Difference, validates the resulting single solid, tessellates under an explicit triangle budget, and serializes the native BREP. Only neutral mesh data and serialized bytes are returned; backend-owned shape handles never cross the worker boundary.
+
+The UI-side recompute request coordinator issues monotonically increasing generation tickets tied to document revision, feature ID, and input fingerprint. A newer request supersedes an older one. Cancellation invalidates the active ticket. The desktop may accept a result only when its ticket, current document revision, and freshly computed fingerprint still match. The coordinator and evaluator are implemented as separate application APIs; the desktop background thread queue, sidecar staging, and commit handoff remain to be connected.
+
 ### Transient viewport preview API
 
 The viewport now exposes a generation-token API for transient feature geometry. A caller starts a request, passes the returned token to the geometry worker, and publishes world-space triangles only if that token is still current. Starting a newer request or cancelling invalidates late worker results. Invalid/non-finite geometry and previews above 5,000 triangles are rejected. Both CPU and GPU render paths display the same translucent viewport-only overlay; the overlay is not part of component picking, mesh caches, project persistence, or undo history. The recompute coordinator still needs to connect its worker lifecycle to this API.
