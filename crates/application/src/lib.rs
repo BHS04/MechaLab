@@ -1009,6 +1009,7 @@ fn invalidate_features_for_sketch(document: &mut ProjectDocument, sketch_id: Uui
         return Vec::new();
     };
     let mut affected_ids = Vec::new();
+    let mut affected_id_set = HashSet::new();
     let mut invalidated_feature_ids = Vec::new();
     for feature in document
         .extrude_features
@@ -1017,14 +1018,14 @@ fn invalidate_features_for_sketch(document: &mut ProjectDocument, sketch_id: Uui
     {
         invalidated_feature_ids.push(feature.id);
         for id in extrude_feature_affected_ids(feature) {
-            if !affected_ids.contains(&id) {
+            if affected_id_set.insert(id) {
                 affected_ids.push(id);
             }
         }
         invalidate_extrude_feature(feature, &sketch);
     }
     for id in invalidate_dependent_pocket_features(document, invalidated_feature_ids) {
-        if !affected_ids.contains(&id) {
+        if affected_id_set.insert(id) {
             affected_ids.push(id);
         }
     }
@@ -1846,14 +1847,15 @@ fn apply_command(
             let previous =
                 std::mem::replace(&mut document.extrude_features[index], feature.clone());
             let mut affected_ids = extrude_feature_affected_ids(&previous);
+            let mut affected_id_set: HashSet<Uuid> = affected_ids.iter().copied().collect();
             for id in extrude_feature_affected_ids(&feature) {
-                if !affected_ids.contains(&id) {
+                if affected_id_set.insert(id) {
                     affected_ids.push(id);
                 }
             }
             if definition_changed {
                 for id in invalidate_dependent_pocket_features(document, [feature.id]) {
-                    if !affected_ids.contains(&id) {
+                    if affected_id_set.insert(id) {
                         affected_ids.push(id);
                     }
                 }
