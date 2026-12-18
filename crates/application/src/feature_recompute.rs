@@ -563,7 +563,9 @@ pub fn publish_feature_results(
         }
     }
     for asset_id in previous_results.difference(&retained_asset_ids) {
-        commands.push(DocumentCommand::RemoveGeometryAsset { asset_id: *asset_id });
+        commands.push(DocumentCommand::RemoveGeometryAsset {
+            asset_id: *asset_id,
+        });
     }
 
     Ok(session.execute_batch(commands, expected_revision)?)
