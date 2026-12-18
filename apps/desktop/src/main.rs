@@ -3404,18 +3404,30 @@ impl MechaLabApp {
                 return;
             }
             self.auto_recompute_revision = Some(revision);
-            let next_feature_id = self.session.document().extrude_features.iter().find_map(|feature| {
-                if !matches!(feature.operation, ExtrudeOperation::NewSolid)
-                    || !matches!(feature.state, ExtrudeFeatureState::NeedsRecompute | ExtrudeFeatureState::Stale)
-                {
-                    return None;
-                }
-                let sketch = self.session.document().sketches.iter().find(|sketch| sketch.id == feature.source_sketch_id)?;
-                if sketch.reference_frame_id.is_some() || feature.source_reference_frame_id.is_some() {
-                    return None;
-                }
-                Some(feature.id)
-            });
+            let document = self.session.document();
+            let next_feature_id = document
+                .extrude_features
+                .iter()
+                .find_map(|feature| {
+                    if !matches!(feature.operation, ExtrudeOperation::NewSolid)
+                        || !matches!(
+                            feature.state,
+                            ExtrudeFeatureState::NeedsRecompute | ExtrudeFeatureState::Stale
+                        )
+                    {
+                        return None;
+                    }
+                    let sketch = document
+                        .sketches
+                        .iter()
+                        .find(|sketch| sketch.id == feature.source_sketch_id)?;
+                    if sketch.reference_frame_id.is_some()
+                        || feature.source_reference_frame_id.is_some()
+                    {
+                        return None;
+                    }
+                    Some(feature.id)
+                });
             if let Some(feature_id) = next_feature_id {
                 self.request_extrude_recompute(feature_id);
             }
