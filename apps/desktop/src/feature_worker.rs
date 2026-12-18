@@ -12,6 +12,7 @@ use mecha_application::{
 };
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread;
+use uuid::Uuid;
 
 const FEATURE_JOB_QUEUE_CAPACITY: usize = 1;
 const FEATURE_RESULT_QUEUE_CAPACITY: usize = 1;
