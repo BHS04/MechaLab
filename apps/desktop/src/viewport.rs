@@ -61,6 +61,47 @@ pub fn viewport_mesh_decode_budget(cached_triangles: usize, reserved_triangles: 
         .saturating_sub(cached_triangles.saturating_add(reserved_triangles))
         .min(MAX_VIEWPORT_TRIANGLES_PER_ASSET)
 }
+
+/// Encode a validated worker mesh into the immutable viewport sidecar format.
+/// This is deliberately CPU-only and deterministic: positions are little-endian
+/// f32 metres, followed by little-endian u32 triangle indices.
+pub(crate) fn encode_feature_mesh(
+    mesh: &mecha_application::geometry::TriangleMesh,
+) -> Result<Vec<u8>, String> {
+    mesh.validate().map_err(|error| error.to_string())?;
+    let vertex_count = mesh.positions_m.len();
+    let index_count = mesh.indices.len();
+    if vertex_count > MAX_VIEWPORT_VERTICES
+        || index_count > MAX_VIEWPORT_INDICES
+        || index_count / 3 > MAX_VIEWPORT_TRIANGLES_PER_ASSET
+    {
+        return Err("feature mesh exceeds the viewport asset budget".to_owned());
+    }
+    let vertex_bytes = vertex_count
+        .checked_mul(12)
+        .ok_or_else(|| "feature mesh vertex payload length overflow".to_owned())?;
+    let index_bytes = index_count
+        .checked_mul(4)
+        .ok_or_else(|| "feature mesh index payload length overflow".to_owned())?;
+    let capacity = MESH_HEADER_BYTES
+        .checked_add(vertex_bytes)
+        .and_then(|length| length.checked_add(index_bytes))
+        .ok_or_else(|| "feature mesh payload length overflow".to_owned())?;
+    let mut bytes = Vec::with_capacity(capacity);
+    bytes.extend_from_slice(MESH_MAGIC);
+    bytes.extend_from_slice(&(vertex_count as u64).to_le_bytes());
+    bytes.extend_from_slice(&(index_count as u64).to_le_bytes());
+    for position in &mesh.positions_m {
+        for coordinate in position {
+            bytes.extend_from_slice(&coordinate.to_le_bytes());
+        }
+    }
+    for index in &mesh.indices {
+        bytes.extend_from_slice(&index.to_le_bytes());
+    }
+    debug_assert_eq!(bytes.len(), capacity);
+    Ok(bytes)
+}
 const MAX_VIEWPORT_TRIANGLES_PER_FRAME: usize = crate::viewport_gpu::MAX_GPU_VIEWPORT_TRIANGLES;
 const MAX_REFERENCE_FRAME_MARKERS: usize = 256;
 
@@ -4955,6 +4996,32 @@ mod tests {
 
     use super::*;
     use crate::geometry_snap::SnapFeatureKind;
+
+    #[test]
+    fn feature_mesh_encoder_matches_viewport_sidecar_layout() {
+        let mesh = mecha_application::geometry::TriangleMesh {
+            positions_m: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2],
+        };
+        let bytes = encode_feature_mesh(&mesh).expect("valid worker mesh encodes");
+        assert_eq!(&bytes[..8], MESH_MAGIC);
+        assert_eq!(read_u64(&bytes, 8).unwrap(), 3);
+        assert_eq!(read_u64(&bytes, 16).unwrap(), 3);
+        assert_eq!(bytes.len(), MESH_HEADER_BYTES + 3 * 12 + 3 * 4);
+        assert_eq!(read_f32(&bytes, MESH_HEADER_BYTES + 12).unwrap(), 1.0);
+        assert_eq!(read_u32(&bytes, MESH_HEADER_BYTES + 36).unwrap(), 0);
+        assert_eq!(read_u32(&bytes, MESH_HEADER_BYTES + 40).unwrap(), 1);
+        assert_eq!(read_u32(&bytes, MESH_HEADER_BYTES + 44).unwrap(), 2);
+    }
+
+    #[test]
+    fn feature_mesh_encoder_rejects_invalid_indices() {
+        let mesh = mecha_application::geometry::TriangleMesh {
+            positions_m: vec![[0.0, 0.0, 0.0]],
+            indices: vec![0, 1, 0],
+        };
+        assert!(encode_feature_mesh(&mesh).is_err());
+    }
 
     fn reference_machine_metadata() -> [String; 5] {
         #[cfg(target_os = "linux")]
