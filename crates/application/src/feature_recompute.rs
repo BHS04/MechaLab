@@ -348,6 +348,47 @@ mod tests {
     }
 
     #[test]
+    fn pocket_fingerprint_includes_upstream_result_content_hash() {
+        let (mut document, base_id) = document_with_profile();
+        let asset = test_asset();
+        let base_index = document
+            .extrude_features
+            .iter()
+            .position(|feature| feature.id == base_id)
+            .unwrap();
+        let base = &mut document.extrude_features[base_index];
+        base.state = ExtrudeFeatureState::UpToDate;
+        base.result_geometry_asset_id = Some(asset.id);
+        base.input_fingerprint_sha256 = Some("a".repeat(64));
+        base.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+        document.geometry_assets.push(asset);
+
+        let sketch = document.sketches[0].clone();
+        let pocket = crate::create_pocket_feature(
+            &sketch,
+            "Pocket",
+            0.002,
+            base_id,
+            crate::SketchProfileTolerance::default(),
+        )
+        .unwrap();
+        let pocket_id = pocket.id;
+        document.extrude_features.push(pocket);
+
+        let kernel = descriptor();
+        let context = FeatureFingerprintContext {
+            plane: PlaneFrame3::IDENTITY,
+            kernel: &kernel,
+            brep_format: "truck-solid-json-v1",
+            linear_tolerance_m: 1.0e-9,
+        };
+        let first = compute_feature_fingerprint(&document, pocket_id, context).unwrap();
+        document.geometry_assets[0].brep_sha256 = Some("f".repeat(64));
+        let second = compute_feature_fingerprint(&document, pocket_id, context).unwrap();
+        assert_ne!(first, second);
+    }
+
+    #[test]
     fn profile_entity_order_is_persistent_and_fingerprinted() {
         let (mut document, feature_id) = document_with_profile();
         let kernel = descriptor();
