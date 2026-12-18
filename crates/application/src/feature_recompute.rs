@@ -72,6 +72,8 @@ pub enum FeatureFingerprintError {
     InvalidBrepFormat,
     #[error("the selected kernel does not support placed extrusion")]
     PlacedExtrusionUnsupported,
+    #[error("the selected kernel does not support required capability {0:?}")]
+    UnsupportedKernelCapability(mecha_geometry::KernelCapability),
     #[error("fingerprint serialization failed: {0}")]
     Serialization(#[from] serde_json::Error),
 }
@@ -111,6 +113,19 @@ pub fn compute_feature_fingerprint(
         .iter()
         .find(|feature| feature.id == feature_id)
         .ok_or(FeatureFingerprintError::FeatureNotFound(feature_id))?;
+    if !context.kernel.supports(mecha_geometry::KernelCapability::Extrusion) {
+        return Err(FeatureFingerprintError::UnsupportedKernelCapability(
+            mecha_geometry::KernelCapability::Extrusion,
+        ));
+    }
+    if matches!(feature.operation, ExtrudeOperation::Pocket { .. })
+        && !context.kernel.supports(mecha_geometry::KernelCapability::BooleanDifference)
+    {
+        return Err(FeatureFingerprintError::UnsupportedKernelCapability(
+            mecha_geometry::KernelCapability::BooleanDifference,
+        ));
+    }
+
     let sketch = document
         .sketches
         .iter()
