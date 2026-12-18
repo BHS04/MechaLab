@@ -325,6 +325,76 @@ mod tests {
         );
     }
 
+    fn invalid_profile_snapshot() -> FeatureEvaluationSnapshot {
+        let sketch = Sketch::new("async worker test sketch", None);
+        let feature = ExtrudeFeature::new(
+            "async worker test extrusion",
+            sketch.id,
+            None,
+            Vec::new(),
+            "0".repeat(64),
+            0.01,
+        );
+        FeatureEvaluationSnapshot {
+            document_revision: 11,
+            input_fingerprint_sha256: "e".repeat(64),
+            feature,
+            sketch,
+            plane: PlaneFrame3::IDENTITY,
+            target_feature: None,
+            target_brep: None,
+        }
+    }
+
+    #[test]
+    fn recompute_service_returns_worker_failure_without_blocking_ui() {
+        let mut service = FeatureRecomputeService::start().expect("service starts");
+        let ticket = service
+            .request(invalid_profile_snapshot())
+            .expect("snapshot is queued");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(result) = service.try_receive_current(
+                ticket.document_revision,
+                ticket.feature_id,
+                &ticket.input_fingerprint_sha256,
+            ) {
+                assert_eq!(result.ticket, ticket);
+                assert!(result.result.is_err(), "empty profile must fail evaluation");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "geometry worker did not return within the test deadline"
+            );
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn cancelled_recompute_result_is_never_returned_as_current() {
+        let mut service = FeatureRecomputeService::start().expect("service starts");
+        let ticket = service
+            .request(invalid_profile_snapshot())
+            .expect("snapshot is queued");
+        service.cancel();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let result = service.try_receive_current(
+                ticket.document_revision,
+                ticket.feature_id,
+                &ticket.input_fingerprint_sha256,
+            );
+            assert!(result.is_none(), "cancelled work must not be accepted");
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            thread::yield_now();
+        }
+    }
+
     #[test]
     fn worker_shutdown_joins_after_channels_are_disconnected() {
         // The result receiver is dropped before joining. This also covers the
