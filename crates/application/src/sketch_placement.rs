@@ -24,6 +24,22 @@ pub struct ResolvedSketchPlane {
     pub normal: [f64; 3],
 }
 
+impl ResolvedSketchPlane {
+    /// Convert the resolved plane into the backend-neutral geometry contract.
+    pub fn to_kernel_frame(self) -> Result<mecha_geometry::PlaneFrame3, SketchPlacementError> {
+        let frame = mecha_geometry::PlaneFrame3 {
+            origin_m: self.origin_m,
+            x_axis_unit: self.x_axis,
+            y_axis_unit: self.y_axis,
+            normal_unit: self.normal,
+        };
+        frame
+            .validate()
+            .map_err(|_| SketchPlacementError::InvalidRotation)?;
+        Ok(frame)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum SketchPlacementError {
     #[error("sketch placement contains non-finite values")]
