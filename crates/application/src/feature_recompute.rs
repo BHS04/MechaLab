@@ -20,6 +20,13 @@ use crate::{DocumentCommand, DocumentSession, SessionError};
 
 pub const FEATURE_EVALUATOR_VERSION: &str = "mechalab-parametric-evaluator-v1";
 
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct FeatureFingerprintContext<'a> {
     /// Sketch-local plane resolved into the target solid's local coordinates.
@@ -238,14 +245,14 @@ pub fn next_feature_recompute_action(
             })
             .is_some_and(|asset| {
                 verified_asset_ids.contains(&asset.id)
-                    && asset.brep_sha256.is_some()
+                    && asset.brep_sha256.as_deref().is_some_and(is_sha256_hex)
                     && asset.brep_byte_length.is_some_and(|length| length > 0)
                     && asset.brep_kernel_id.as_deref() == Some(kernel.backend_id.as_str())
                     && asset.brep_format.as_deref() == Some(brep_format)
                     && asset.brep_kernel_version.as_deref()
                         == Some(kernel.backend_version.as_str())
                     && asset.mesh_byte_length > 0
-                    && asset.mesh_sha256.len() == 64
+                    && is_sha256_hex(&asset.mesh_sha256)
             });
 
         let cache_hit = feature.state == ExtrudeFeatureState::UpToDate
@@ -296,7 +303,7 @@ pub fn publish_feature_results(
         if feature.state != ExtrudeFeatureState::UpToDate
             || feature.result_geometry_asset_id != Some(asset.id)
             || feature.input_fingerprint_sha256.as_deref().is_none_or(|value| {
-                value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                !is_sha256_hex(value)
             })
             || feature.evaluator_version.as_deref() != Some(FEATURE_EVALUATOR_VERSION)
             || asset.brep_sha256.as_deref().is_none_or(|value| {
@@ -306,7 +313,7 @@ pub fn publish_feature_results(
             || asset.brep_kernel_id.is_none()
             || asset.brep_format.is_none()
             || asset.brep_kernel_version.is_none()
-            || asset.mesh_sha256.len() != 64
+            || !is_sha256_hex(&asset.mesh_sha256)
             || asset.mesh_byte_length == 0
         {
             return Err(FeaturePublicationError::InvalidResult(feature.id));
