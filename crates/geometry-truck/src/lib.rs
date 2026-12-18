@@ -462,6 +462,7 @@ mod tests {
             cfg!(feature = "boolean-ops")
         );
         assert!(kernel.descriptor().supports(KernelCapability::Extrusion));
+        assert!(kernel.descriptor().supports(KernelCapability::PlacedExtrusion));
         assert_eq!(
             kernel
                 .descriptor()
