@@ -345,6 +345,34 @@ mod tests {
         assert!(first.result_geometry_asset_id.is_none());
     }
 
+    #[cfg(feature = "truck-kernel")]
+    #[test]
+    fn evaluates_a_persistent_extrude_with_the_selected_kernel() {
+        use mecha_geometry::GeometryKernel;
+
+        let mut sketch = Sketch::new("Evaluated profile", None);
+        rectangle(&mut sketch, [0.0, 0.0], [0.04, 0.03]);
+        let feature = create_extrude_feature(
+            &sketch,
+            "Evaluated base",
+            0.012,
+            SketchProfileTolerance::default(),
+        )
+        .unwrap();
+        let kernel = crate::TruckKernel::new();
+        let solid = evaluate_extrude(
+            &kernel,
+            &sketch,
+            &feature,
+            SketchProfileTolerance::default(),
+        )
+        .unwrap();
+        let validation = kernel.validate_shape(&solid).unwrap();
+        assert!(validation.is_valid);
+        assert_eq!(validation.solid_count, 1);
+        assert!((validation.volume_m3.unwrap() - 0.04 * 0.03 * 0.012).abs() < 1.0e-8);
+    }
+
     #[test]
     fn rejects_invalid_distance_and_open_profile() {
         let mut sketch = Sketch::new("Open profile", None);
