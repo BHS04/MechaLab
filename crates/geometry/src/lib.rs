@@ -643,6 +643,29 @@ mod tests {
     }
 
     #[test]
+    fn plane_frame_validates_right_handed_orthonormal_basis() {
+        let plane = PlaneFrame3::IDENTITY;
+        plane.validate().unwrap();
+        assert_eq!(plane.map_point([0.25, 0.5]), [0.25, 0.5, 0.0]);
+        assert_eq!(plane.map_direction([0.0, 0.0, -1.0]), [0.0, 0.0, -1.0]);
+    }
+
+    #[test]
+    fn plane_frame_rejects_left_handed_non_orthogonal_and_non_finite_basis() {
+        let mut plane = PlaneFrame3::IDENTITY;
+        plane.normal_unit = [0.0, 0.0, -1.0];
+        assert!(plane.validate().is_err());
+
+        let mut plane = PlaneFrame3::IDENTITY;
+        plane.y_axis_unit = [1.0, 1.0, 0.0];
+        assert!(plane.validate().is_err());
+
+        let mut plane = PlaneFrame3::IDENTITY;
+        plane.origin_m[0] = f64::NAN;
+        assert!(plane.validate().is_err());
+    }
+
+    #[test]
     fn extrusion_contract_accepts_a_closed_polygon() {
         valid_extrude_request().validate().unwrap();
     }
