@@ -495,6 +495,87 @@ mod tests {
     }
 
     #[test]
+    fn recompute_planner_evaluates_upstream_before_dependent_pocket() {
+        let (mut document, base_id) = document_with_profile();
+        let sketch = document.sketches[0].clone();
+        let pocket = crate::create_pocket_feature(
+            &sketch,
+            "Pocket",
+            0.002,
+            base_id,
+            crate::SketchProfileTolerance::default(),
+        )
+        .unwrap();
+        let pocket_id = pocket.id;
+        document.extrude_features.push(pocket);
+        let planes = HashMap::from([
+            (base_id, PlaneFrame3::IDENTITY),
+            (pocket_id, PlaneFrame3::IDENTITY),
+        ]);
+        let kernel = descriptor();
+        let action = next_feature_recompute_action(
+            &document,
+            &planes,
+            &kernel,
+            "truck-solid-json-v1",
+            1.0e-9,
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert!(matches!(
+            action,
+            Some(FeatureRecomputeAction::Evaluate { feature_id, .. }) if feature_id == base_id
+        ));
+    }
+
+    #[test]
+    fn recompute_planner_reuses_only_verified_matching_cache_entries() {
+        let (mut document, feature_id) = document_with_profile();
+        let kernel = descriptor();
+        let context = FeatureFingerprintContext {
+            plane: PlaneFrame3::IDENTITY,
+            kernel: &kernel,
+            brep_format: "truck-solid-json-v1",
+            linear_tolerance_m: 1.0e-9,
+        };
+        let fingerprint = compute_feature_fingerprint(&document, feature_id, context).unwrap();
+        let asset = test_asset();
+        let feature = &mut document.extrude_features[0];
+        feature.state = ExtrudeFeatureState::UpToDate;
+        feature.result_geometry_asset_id = Some(asset.id);
+        feature.input_fingerprint_sha256 = Some(fingerprint);
+        feature.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
+        document.geometry_assets.push(asset.clone());
+
+        let planes = HashMap::from([(feature_id, PlaneFrame3::IDENTITY)]);
+        let verified = HashSet::from([asset.id]);
+        assert_eq!(
+            next_feature_recompute_action(
+                &document,
+                &planes,
+                &kernel,
+                "truck-solid-json-v1",
+                1.0e-9,
+                &verified,
+            )
+            .unwrap(),
+            None
+        );
+        assert!(matches!(
+            next_feature_recompute_action(
+                &document,
+                &planes,
+                &kernel,
+                "truck-solid-json-v1",
+                1.0e-9,
+                &HashSet::new(),
+            )
+            .unwrap(),
+            Some(FeatureRecomputeAction::Evaluate { feature_id: id, .. }) if id == feature_id
+        ));
+    }
+
+    #[test]
     fn rejects_duplicate_feature_publication_ids_before_mutation() {
         let (document, feature_id) = document_with_profile();
         let session = DocumentSession::new_unsaved(document).unwrap();
