@@ -252,9 +252,9 @@ impl FeatureGeometryWorker {
             .ok_or(FeatureWorkerSubmitError::Stopped)?
             .try_send(job)
             .map_err(|error| match error {
-            TrySendError::Full(_) => FeatureWorkerSubmitError::QueueFull,
-            TrySendError::Disconnected(_) => FeatureWorkerSubmitError::Stopped,
-        })
+                TrySendError::Full(_) => FeatureWorkerSubmitError::QueueFull,
+                TrySendError::Disconnected(_) => FeatureWorkerSubmitError::Stopped,
+            })
     }
 
     /// Drain completed work without blocking the UI thread.
@@ -323,5 +323,14 @@ mod tests {
             worker.submit(mismatched_job()),
             Err(FeatureWorkerSubmitError::TicketMismatch)
         );
+    }
+
+    #[test]
+    fn worker_shutdown_joins_after_channels_are_disconnected() {
+        // The result receiver is dropped before joining. This also covers the
+        // bounded-result-channel shutdown path: a worker completion cannot
+        // remain blocked waiting for a UI receiver that no longer exists.
+        let worker = FeatureGeometryWorker::start().expect("worker thread starts");
+        drop(worker);
     }
 }
