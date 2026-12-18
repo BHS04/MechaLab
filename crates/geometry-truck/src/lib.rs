@@ -6,8 +6,8 @@
 
 use mecha_geometry::{
     BackendId, BackendShape, BooleanOperation, ExtrudeRequest, GeometryKernel, KernelCapability,
-    KernelDescriptor, KernelError, SerializedShape, ShapeValidation, TessellationOptions,
-    TriangleMesh,
+    KernelDescriptor, KernelError, PlaneFrame3, SerializedShape, ShapeValidation,
+    TessellationOptions, TriangleMesh,
 };
 use truck_meshalgo::tessellation::{MeshableShape, MeshedShape};
 use truck_modeling::{Face, Point3, Solid, Vector3, Vertex, Wire, builder};
@@ -92,6 +92,7 @@ fn build_wire(
     profile: &mecha_geometry::ProfileLoop2d,
     tolerance_m: f64,
     counter_clockwise: bool,
+    plane: &PlaneFrame3,
 ) -> Result<Wire, KernelError> {
     profile.validate(tolerance_m)?;
     let segments = &profile.segments;
@@ -99,7 +100,8 @@ fn build_wire(
         .iter()
         .map(|segment| {
             let (start, _) = segment.endpoints();
-            builder::vertex(Point3::new(start[0], start[1], 0.0))
+            let point = plane.map_point(start);
+            builder::vertex(Point3::new(point[0], point[1], point[2]))
         })
         .collect();
 
@@ -131,17 +133,21 @@ fn build_wire(
                     let end = if piece + 1 == pieces {
                         start_vertices[next_index].clone()
                     } else {
-                        builder::vertex(Point3::new(
+                        let point = plane.map_point([
                             center_m[0] + radius_m * angle1.cos(),
                             center_m[1] + radius_m * angle1.sin(),
-                            0.0,
-                        ))
+                        ]);
+                        builder::vertex(Point3::new(point[0], point[1], point[2]))
                     };
                     let middle_angle = (angle0 + angle1) * 0.5;
-                    let transit = Point3::new(
+                    let transit_point = plane.map_point([
                         center_m[0] + radius_m * middle_angle.cos(),
                         center_m[1] + radius_m * middle_angle.sin(),
-                        0.0,
+                    ]);
+                    let transit = Point3::new(
+                        transit_point[0],
+                        transit_point[1],
+                        transit_point[2],
                     );
                     edges.push(builder::circle_arc(&current, &end, transit));
                     current = end;
@@ -193,15 +199,25 @@ impl GeometryKernel for TruckKernel {
     }
 
     fn create_extrusion(&self, request: &ExtrudeRequest) -> Result<BackendShape, KernelError> {
+        self.create_extrusion_on_plane(request, &PlaneFrame3::IDENTITY)
+    }
+
+    fn create_extrusion_on_plane(
+        &self,
+        request: &ExtrudeRequest,
+        plane: &PlaneFrame3,
+    ) -> Result<BackendShape, KernelError> {
         request.validate()?;
+        plane.validate()?;
         let mut boundaries = Vec::with_capacity(1 + request.hole_boundaries.len());
         boundaries.push(build_wire(
             &request.outer_boundary,
             request.linear_tolerance_m,
             true,
+            plane,
         )?);
         for hole in &request.hole_boundaries {
-            boundaries.push(build_wire(hole, request.linear_tolerance_m, false)?);
+            boundaries.push(build_wire(hole, request.linear_tolerance_m, false, plane)?);
         }
 
         let face: Face = builder::try_attach_plane(&boundaries).map_err(|error| {
@@ -209,10 +225,11 @@ impl GeometryKernel for TruckKernel {
                 "Truck could not construct a planar profile face: {error}"
             ))
         })?;
+        let direction_unit = plane.map_direction(request.direction_unit);
         let direction = Vector3::new(
-            request.direction_unit[0] * request.distance_m,
-            request.direction_unit[1] * request.distance_m,
-            request.direction_unit[2] * request.distance_m,
+            direction_unit[0] * request.distance_m,
+            direction_unit[1] * request.distance_m,
+            direction_unit[2] * request.distance_m,
         );
         let swept: TruckSolid = builder::tsweep(&face, direction);
         let solid = TruckSolid::try_new(swept.into_boundaries()).map_err(|error| {
