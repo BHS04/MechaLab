@@ -3517,6 +3517,7 @@ impl MechaLabApp {
                             SketchProfileTolerance::default(),
                         ) {
                             Ok(feature) => {
+                                let feature_id = feature.id;
                                 let feature_name = feature.name.clone();
                                 match self.session.execute(
                                     DocumentCommand::AddExtrudeFeature {
@@ -4888,7 +4889,13 @@ impl eframe::App for MechaLabApp {
 
         let ctx = root.ctx().clone();
         let document_locked = self.busy || self.pending_reconciliation.is_some();
-        if self.busy || self.feature_recompute_ticket.is_some() {
+        let feature_recompute_pending = {
+            #[cfg(feature = "truck-kernel")]
+            { self.feature_recompute_ticket.is_some() }
+            #[cfg(not(feature = "truck-kernel"))]
+            { false }
+        };
+        if self.busy || feature_recompute_pending {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
 
