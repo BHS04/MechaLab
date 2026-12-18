@@ -79,6 +79,9 @@ jobs:
       - name: Test Truck Boolean adapter
         run: cargo test -p mecha-geometry-truck --features boolean-ops
 
+      - name: Test application feature evaluation with Truck Boolean kernel
+        run: cargo test -p mecha-application --features truck-boolean
+
       - name: Check desktop with Truck kernel
         run: cargo check -p mechalab-desktop --features truck-kernel
 
