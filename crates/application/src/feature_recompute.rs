@@ -299,9 +299,10 @@ mod tests {
     #[test]
     fn fingerprint_is_deterministic_and_excludes_display_names() {
         let (mut document, feature_id) = document_with_profile();
+        let kernel = descriptor();
         let context = FeatureFingerprintContext {
             plane: PlaneFrame3::IDENTITY,
-            kernel: &descriptor(),
+            kernel: &kernel,
             brep_format: "truck-solid-json-v1",
             linear_tolerance_m: 1.0e-9,
         };
