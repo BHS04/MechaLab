@@ -4133,6 +4133,7 @@ mod tests {
         asset.brep_sha256 = Some(brep.sha256.clone());
         asset.brep_byte_length = Some(brep.bytes.len() as u64);
         asset.brep_format = Some("occt-brep-v1".to_owned());
+        asset.brep_kernel_id = Some("occt".to_owned());
         asset.brep_kernel_version = Some("OCCT-test-fixture".to_owned());
         objects.push(brep.clone());
         project.components.push(Component::imported_part(
