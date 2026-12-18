@@ -40,8 +40,7 @@ impl FeatureEvaluationPlan {
 
         let mut indegree = HashMap::with_capacity(features.len());
         let mut dependencies = HashMap::with_capacity(features.len());
-        let mut dependents: HashMap<Uuid, Vec<Uuid>> =
-            HashMap::with_capacity(features.len());
+        let mut dependents: HashMap<Uuid, Vec<Uuid>> = HashMap::with_capacity(features.len());
         for feature in features {
             let dependency = match feature.operation {
                 ExtrudeOperation::NewSolid => None,
@@ -160,7 +159,10 @@ mod tests {
             },
         );
         let plan = FeatureEvaluationPlan::build(&[pocket, target.clone()]).unwrap();
-        assert_eq!(plan.ordered_feature_ids, vec![target.id, Uuid::from_u128(2)]);
+        assert_eq!(
+            plan.ordered_feature_ids,
+            vec![target.id, Uuid::from_u128(2)]
+        );
     }
 
     #[test]
@@ -170,10 +172,7 @@ mod tests {
         let first = FeatureEvaluationPlan::build(&[high.clone(), low.clone()]).unwrap();
         let second = FeatureEvaluationPlan::build(&[low.clone(), high.clone()]).unwrap();
         assert_eq!(first, second);
-        assert_eq!(
-            first.ordered_feature_ids,
-            vec![low.id, high.id]
-        );
+        assert_eq!(first.ordered_feature_ids, vec![low.id, high.id]);
     }
 
     #[test]
