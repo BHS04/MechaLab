@@ -270,6 +270,69 @@ impl ProfileLoop2d {
     }
 }
 
+/// Orthonormal right-handed sketch plane in target-solid-local coordinates.
+/// Profile coordinates are mapped as origin + X*x + Y*y; the normal is X cross Y.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaneFrame3 {
+    pub origin_m: [f64; 3],
+    pub x_axis_unit: [f64; 3],
+    pub y_axis_unit: [f64; 3],
+    pub normal_unit: [f64; 3],
+}
+
+impl PlaneFrame3 {
+    pub const IDENTITY: Self = Self {
+        origin_m: [0.0, 0.0, 0.0],
+        x_axis_unit: [1.0, 0.0, 0.0],
+        y_axis_unit: [0.0, 1.0, 0.0],
+        normal_unit: [0.0, 0.0, 1.0],
+    };
+
+    pub fn validate(&self) -> Result<(), KernelError> {
+        let vectors = [self.origin_m, self.x_axis_unit, self.y_axis_unit, self.normal_unit];
+        if vectors.iter().flatten().any(|value| !value.is_finite()) {
+            return Err(KernelError::InvalidRequest("sketch plane contains non-finite values".to_owned()));
+        }
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+        let norm = |v: [f64; 3]| dot(v, v).sqrt();
+        let cross = [
+            self.x_axis_unit[1]*self.y_axis_unit[2] - self.x_axis_unit[2]*self.y_axis_unit[1],
+            self.x_axis_unit[2]*self.y_axis_unit[0] - self.x_axis_unit[0]*self.y_axis_unit[2],
+            self.x_axis_unit[0]*self.y_axis_unit[1] - self.x_axis_unit[1]*self.y_axis_unit[0],
+        ];
+        let errors = [
+            (norm(self.x_axis_unit)-1.0).abs(), (norm(self.y_axis_unit)-1.0).abs(),
+            (norm(self.normal_unit)-1.0).abs(), dot(self.x_axis_unit,self.y_axis_unit).abs(),
+            dot(self.x_axis_unit,self.normal_unit).abs(), dot(self.y_axis_unit,self.normal_unit).abs(),
+            (cross[0]-self.normal_unit[0]).abs(), (cross[1]-self.normal_unit[1]).abs(),
+            (cross[2]-self.normal_unit[2]).abs(),
+        ];
+        if errors.iter().any(|error| *error > 1.0e-6) {
+            return Err(KernelError::InvalidRequest("sketch plane basis must be orthonormal and right-handed".to_owned()));
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn map_point(&self, point_m: [f64; 2]) -> [f64; 3] {
+        [
+            self.origin_m[0] + self.x_axis_unit[0]*point_m[0] + self.y_axis_unit[0]*point_m[1],
+            self.origin_m[1] + self.x_axis_unit[1]*point_m[0] + self.y_axis_unit[1]*point_m[1],
+            self.origin_m[2] + self.x_axis_unit[2]*point_m[0] + self.y_axis_unit[2]*point_m[1],
+        ]
+    }
+
+    #[must_use]
+    pub fn map_direction(&self, direction: [f64; 3]) -> [f64; 3] {
+        [
+            self.x_axis_unit[0]*direction[0] + self.y_axis_unit[0]*direction[1] + self.normal_unit[0]*direction[2],
+            self.x_axis_unit[1]*direction[0] + self.y_axis_unit[1]*direction[1] + self.normal_unit[1]*direction[2],
+            self.x_axis_unit[2]*direction[0] + self.y_axis_unit[2]*direction[1] + self.normal_unit[2]*direction[2],
+        ]
+    }
+}
+
 /// One-sided extrusion request. Profile coordinates and distance are SI metres;
 /// the direction is a unit vector in the sketch-local 3D coordinate system.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -427,6 +490,21 @@ pub trait GeometryKernel {
     fn descriptor(&self) -> &KernelDescriptor;
 
     fn create_extrusion(&self, request: &ExtrudeRequest) -> Result<BackendShape, KernelError>;
+
+    /// Create an extrusion on an explicit target-local sketch plane. Existing
+    /// adapters remain source-compatible for the identity plane; non-identity
+    /// placement must be implemented explicitly by each backend.
+    fn create_extrusion_on_plane(
+        &self,
+        request: &ExtrudeRequest,
+        plane: &PlaneFrame3,
+    ) -> Result<BackendShape, KernelError> {
+        plane.validate()?;
+        if *plane != PlaneFrame3::IDENTITY {
+            return Err(KernelError::UnsupportedCapability(KernelCapability::Extrusion));
+        }
+        self.create_extrusion(request)
+    }
 
     fn boolean_operation(
         &self,
