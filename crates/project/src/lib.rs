@@ -1045,7 +1045,27 @@ fn migrate_v12_value(mut value: Value) -> Result<Value, ProjectError> {
     Ok(value)
 }
 
-/// Parse schema v1-v13 data and return a current schema-v13 in-memory project.
+/// Upgrade schema v13 to v14. The document shape is unchanged; v14 adds
+/// the native_feature geometry provenance discriminator.
+fn migrate_v13_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 13 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    object.insert("schema_version".to_owned(), Value::from(14));
+    Ok(value)
+}
+
+/// Parse schema v1-v14 data and return a current schema-v14 in-memory project.
 pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
     let value: Value = serde_json::from_str(contents)?;
     let version = value
@@ -1077,7 +1097,8 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         10 => value,
         11 => value,
         12 => value,
-        13 => value,
+        13 => migrate_v13_value(value)?,
+        14 => value,
         other => {
             return Err(ProjectError::UnsupportedSchema {
                 found: u32::try_from(other).unwrap_or(u32::MAX),
@@ -3734,7 +3755,7 @@ mod tests {
 
         let contents = serde_json::to_string(&value).expect("encode schema-v7 manifest");
         let migrated = deserialize_project(&contents).expect("migrate schema v7");
-        assert_eq!(migrated.schema_version, 13);
+        assert_eq!(migrated.schema_version, 14);
         assert_eq!(migrated.geometry_assets[0].id, asset_id);
         assert_eq!(migrated.geometry_assets[0].source_sha256, source_hash);
         assert_eq!(migrated.geometry_assets[0].mesh_sha256, mesh_hash);
