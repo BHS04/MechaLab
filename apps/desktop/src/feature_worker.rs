@@ -29,6 +29,46 @@ pub struct FeatureWorkerResult {
     pub result: Result<FeatureEvaluationOutput, String>,
 }
 
+impl FeatureWorkerResult {
+    /// Convert the neutral indexed mesh to a bounded local-space preview.
+    /// The viewport caller remains responsible for applying the owning
+    /// component's world transform before publishing world-space triangles.
+    pub fn preview_triangles_local(
+        &self,
+        max_triangles: usize,
+    ) -> Result<Vec<[[f64; 3]; 3]>, String> {
+        const VIEWPORT_PREVIEW_LIMIT: usize = 5_000;
+        let output = self.result.as_ref().map_err(Clone::clone)?;
+        if max_triangles == 0 {
+            return Err("preview triangle budget is zero".to_owned());
+        }
+        let mesh = &output.mesh;
+        if mesh.indices.is_empty()
+            || !mesh.indices.len().is_multiple_of(3)
+            || mesh.positions_m.is_empty()
+            || mesh.positions_m.iter().flatten().any(|value| !value.is_finite())
+            || mesh.indices.iter().any(|index| *index as usize >= mesh.positions_m.len())
+        {
+            return Err("worker returned an invalid preview mesh".to_owned());
+        }
+        let source_count = mesh.indices.len() / 3;
+        let budget = max_triangles.min(VIEWPORT_PREVIEW_LIMIT);
+        let stride = source_count.div_ceil(budget).max(1);
+        let mut triangles = Vec::with_capacity(source_count.div_ceil(stride));
+        for triangle_index in (0..source_count).step_by(stride) {
+            let mut triangle = [[0.0; 3]; 3];
+            for (corner, point) in triangle.iter_mut().enumerate() {
+                let vertex_index = mesh.indices[triangle_index * 3 + corner] as usize;
+                for (axis, coordinate) in point.iter_mut().enumerate() {
+                    *coordinate = f64::from(mesh.positions_m[vertex_index][axis]);
+                }
+            }
+            triangles.push(triangle);
+        }
+        Ok(triangles)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FeatureWorkerSubmitError {
     QueueFull,
