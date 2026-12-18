@@ -101,3 +101,23 @@ This first desktop slice intentionally supports unplaced, new-solid Extrude
 features. Placed sketches and Pocket target-BREP loading are not silently
 approximated; they remain explicit follow-up integration work. No GPU is
 required for feature evaluation.
+
+
+## Automatic stale-feature scheduling
+
+The desktop frame loop now watches the document revision when no feature job is
+active. Once per revision it selects the first stale or not-yet-evaluated
+new-solid Extrude whose source sketch is on the global XY plane and submits it
+to the geometry worker. After publication advances the document revision, the
+scheduler checks again, allowing multiple stale independent solids to be
+rebuilt in sequence without blocking the UI.
+
+A failed evaluation is not retried continuously: the scheduler records that it
+has attempted the current revision. A later document edit or an explicit
+Recompute action is required to retry. Existing application-level sketch
+invalidation continues to preserve the last valid result and mark dependent
+features stale; the desktop scheduler consumes that state rather than
+reimplementing dependency rules.
+
+Placed sketches and Pocket jobs are intentionally excluded from this automatic
+queue until their plane-resolution and upstream-BREP loading paths are wired.
