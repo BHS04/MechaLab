@@ -47,8 +47,15 @@ impl FeatureWorkerResult {
         if mesh.indices.is_empty()
             || !mesh.indices.len().is_multiple_of(3)
             || mesh.positions_m.is_empty()
-            || mesh.positions_m.iter().flatten().any(|value| !value.is_finite())
-            || mesh.indices.iter().any(|index| *index as usize >= mesh.positions_m.len())
+            || mesh
+                .positions_m
+                .iter()
+                .flatten()
+                .any(|value| !value.is_finite())
+            || mesh
+                .indices
+                .iter()
+                .any(|index| *index as usize >= mesh.positions_m.len())
         {
             return Err("worker returned an invalid preview mesh".to_owned());
         }
