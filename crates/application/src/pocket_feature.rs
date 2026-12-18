@@ -366,7 +366,7 @@ mod tests {
             ProfileSegment2d::CircularArc {
                 sweep_angle_rad,
                 ..
-            } if sweep_angle_rad < 0.0
+            } if (sweep_angle_rad.abs() - std::f64::consts::TAU).abs() < 1.0e-9
         ));
         request.validate().expect("valid analytic hole profile");
     }
