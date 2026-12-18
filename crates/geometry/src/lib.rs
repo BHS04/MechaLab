@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::any::Any;
 use thiserror::Error;
 
-pub const GEOMETRY_API_VERSION: u32 = 1;
+pub const GEOMETRY_API_VERSION: u32 = 2;
 
 /// Stable lowercase identifier for a geometry backend, such as `truck` or `occt`.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
