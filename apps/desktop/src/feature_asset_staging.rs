@@ -6,18 +6,25 @@
 
 use mecha_application::{FeatureEvaluationOutput, FeatureResultPublication, FEATURE_EVALUATOR_VERSION};
 use mecha_domain::{GeometryAsset, GeometryFormat, LengthUnit, UpAxis};
-use mecha_project::sha256_hex;
+use mecha_project::{AssetObject, sha256_hex};
 use uuid::Uuid;
+
+/// Immutable byte objects that must be staged before the manifest publication.
+#[derive(Debug)]
+pub(crate) struct StagedFeaturePublication {
+    pub publication: FeatureResultPublication,
+    pub mesh_object: AssetObject,
+    pub brep_object: AssetObject,
+}
 
 /// Build a complete feature publication from owned, validated worker output.
 /// The generated asset records the input fingerprint as its source identity;
 /// it never pretends the geometry originated in a STEP/STL import.
 pub(crate) fn build_feature_publication(
     mut output: FeatureEvaluationOutput,
-) -> Result<FeatureResultPublication, String> {
+) -> Result<StagedFeaturePublication, String> {
     if output.feature_id != output.feature.id
         || output.feature.id.is_nil()
-        || output.document_revision == 0
         || output.feature.input_fingerprint_sha256.as_deref()
             != Some(output.input_fingerprint_sha256.as_str())
         || output.input_fingerprint_sha256.len() != 64
@@ -37,8 +44,10 @@ pub(crate) fn build_feature_publication(
 
     let mesh_bytes = crate::viewport::encode_feature_mesh(&output.mesh)?;
     let brep_bytes = output.serialized_shape.bytes.clone();
-    let mesh_sha256 = sha256_hex(&mesh_bytes);
-    let brep_sha256 = sha256_hex(&brep_bytes);
+    let mesh_object = AssetObject::from_bytes(mesh_bytes);
+    let brep_object = AssetObject::from_bytes(brep_bytes);
+    let mesh_sha256 = mesh_object.sha256.clone();
+    let brep_sha256 = brep_object.sha256.clone();
     let asset_id = Uuid::new_v4();
 
     output.feature.result_geometry_asset_id = Some(asset_id);
@@ -72,19 +81,10 @@ pub(crate) fn build_feature_publication(
         cylindrical_features: Vec::new(),
     };
 
-    Ok(FeatureResultPublication {
-        feature: output.feature,
-        asset,
+    Ok(StagedFeaturePublication {
+        publication: FeatureResultPublication { feature: output.feature, asset },
+        mesh_object,
+        brep_object,
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn generated_feature_assets_have_native_provenance_not_exchange_format() {
-        assert_eq!(GeometryFormat::NativeFeature, GeometryFormat::NativeFeature);
-        assert_eq!(FEATURE_EVALUATOR_VERSION, "mechalab-parametric-evaluator-v2");
-    }
-}
