@@ -1480,6 +1480,17 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             referenced_assets.insert(asset_id);
         }
     }
+    for feature in &project.extrude_features {
+        if let Some(asset_id) = feature.result_geometry_asset_id {
+            if !asset_ids.contains(&asset_id) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "extrude feature {} references missing result geometry asset {asset_id}",
+                    feature.id
+                )));
+            }
+            referenced_assets.insert(asset_id);
+        }
+    }
     for asset in &project.geometry_assets {
         if !referenced_assets.contains(&asset.id) {
             return Err(ProjectError::InvalidProject(format!(
