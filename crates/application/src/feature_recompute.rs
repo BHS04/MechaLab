@@ -27,6 +27,16 @@ fn is_sha256_hex(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+fn is_kernel_format_identifier(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 96
+        && bytes[0].is_ascii_lowercase()
+        && bytes.iter().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(byte)
+        })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct FeatureFingerprintContext<'a> {
     /// Sketch-local plane resolved into the target solid's local coordinates.
@@ -58,6 +68,10 @@ pub enum FeatureFingerprintError {
     InvalidKernel(String),
     #[error("fingerprint linear tolerance must be finite and positive")]
     InvalidTolerance,
+    #[error("BREP format must be a stable lowercase identifier")]
+    InvalidBrepFormat,
+    #[error("the selected kernel does not support placed extrusion")]
+    PlacedExtrusionUnsupported,
     #[error("fingerprint serialization failed: {0}")]
     Serialization(#[from] serde_json::Error),
 }
@@ -82,6 +96,14 @@ pub fn compute_feature_fingerprint(
         .map_err(|error| FeatureFingerprintError::InvalidKernel(error.to_string()))?;
     if !context.linear_tolerance_m.is_finite() || context.linear_tolerance_m <= 0.0 {
         return Err(FeatureFingerprintError::InvalidTolerance);
+    }
+    if !is_kernel_format_identifier(context.brep_format) {
+        return Err(FeatureFingerprintError::InvalidBrepFormat);
+    }
+    if context.plane != PlaneFrame3::IDENTITY
+        && !context.kernel.supports(mecha_geometry::KernelCapability::PlacedExtrusion)
+    {
+        return Err(FeatureFingerprintError::PlacedExtrusionUnsupported);
     }
 
     let feature = document
