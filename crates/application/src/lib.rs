@@ -30,7 +30,8 @@ pub use extrude_feature::{ExtrudeFeatureCreateError, create_extrude_feature};
 pub use feature_graph::{FeatureEvaluationPlan, FeatureGraphError};
 pub use feature_recompute::{
     FEATURE_EVALUATOR_VERSION, FeatureFingerprintContext, FeatureFingerprintError,
-    FeaturePublicationError, FeatureResultPublication, compute_feature_fingerprint,
+    FeaturePublicationError, FeatureRecomputeAction, FeatureRecomputePlanningError,
+    FeatureResultPublication, compute_feature_fingerprint, next_feature_recompute_action,
     publish_feature_results,
 };
 pub use geometry_query::{
