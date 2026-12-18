@@ -1005,7 +1005,18 @@ struct SketchRadialMenu {
     anchor: egui::Pos2,
 }
 
+/// Non-persistent geometry returned by an in-progress feature evaluation.
+/// Triangles are expressed in project/world metres and are drawn as a translucent
+/// overlay by both render paths; they never enter the document or mesh cache.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewportTransientPreview {
+    pub triangles: Vec<[[f64; 3]; 3]>,
+    pub valid: bool,
+    pub label: String,
+}
+
 /// Retained CPU-side viewport working memory. Keep one per desktop viewport so
+/// large projected-triangle and hierarchy-cache allocations are reused across frames. Keep one per desktop viewport so
 /// large projected-triangle and hierarchy-cache allocations are reused across frames.
 #[derive(Default)]
 pub struct ViewportScratch {
@@ -1037,6 +1048,10 @@ pub struct ViewportScratch {
     pub sketch_grid_snap_enabled: bool,
     /// Constraint annotation visibility state for the active sketch.
     pub sketch_constraints_visible: bool,
+    /// Current non-committed solid preview; independent of document history.
+    pub transient_preview: Option<ViewportTransientPreview>,
+    /// Monotonic token used to reject late geometry-worker preview results.
+    transient_preview_generation: u64,
     sketch_radial_menu: Option<SketchRadialMenu>,
     /// Persistent pointer-move ghost; cleared by the caller when the gesture ends.
     pub sketch_drag_preview: Option<SketchDragPreview>,
@@ -1057,6 +1072,44 @@ pub struct ViewportScratch {
 }
 
 impl ViewportScratch {
+    /// Start a preview request. Any result carrying an older token is rejected.
+    pub fn begin_transient_preview(&mut self) -> u64 {
+        self.transient_preview_generation = self.transient_preview_generation.wrapping_add(1);
+        self.transient_preview = None;
+        self.transient_preview_generation
+    }
+
+    /// Publish worker-produced world-space triangles only if the request is current.
+    /// The cap prevents an interactive preview from monopolizing low-end CPUs.
+    pub fn publish_transient_preview(
+        &mut self,
+        generation: u64,
+        triangles: Vec<[[f64; 3]; 3]>,
+        valid: bool,
+        label: impl Into<String>,
+    ) -> bool {
+        const MAX_TRANSIENT_PREVIEW_TRIANGLES: usize = 5_000;
+        if generation != self.transient_preview_generation
+            || triangles.is_empty()
+            || triangles.len() > MAX_TRANSIENT_PREVIEW_TRIANGLES
+            || triangles.iter().flatten().flatten().any(|value| !value.is_finite())
+        {
+            return false;
+        }
+        self.transient_preview = Some(ViewportTransientPreview {
+            triangles,
+            valid,
+            label: label.into(),
+        });
+        true
+    }
+
+    /// Cancel the active preview and invalidate every outstanding worker token.
+    pub fn cancel_transient_preview(&mut self) {
+        self.transient_preview_generation = self.transient_preview_generation.wrapping_add(1);
+        self.transient_preview = None;
+    }
+
     /// Assets whose cached meshes intersected the viewport and were submitted
     /// for display in the most recently built frame.
     pub fn visible_asset_ids(&self) -> &[Uuid] {
@@ -3169,6 +3222,42 @@ fn draw_internal(
             painter.add(egui::Shape::mesh(Arc::clone(&scratch.cpu_outline_mesh)));
         }
         painter.add(egui::Shape::mesh(Arc::clone(&scratch.cpu_render_mesh)));
+    }
+
+    // Transient feature geometry is deliberately a viewport-only overlay.
+    // It is not inserted into ProjectDocument, undo history, asset caches, or picks.
+    if let Some(preview) = &scratch.transient_preview {
+        let preview_painter = painter.with_clip_rect(rect);
+        let fill = if preview.valid {
+            Color32::from_rgba_unmultiplied(55, 220, 165, 92)
+        } else {
+            Color32::from_rgba_unmultiplied(245, 95, 85, 92)
+        };
+        let outline = if preview.valid {
+            Color32::from_rgba_unmultiplied(95, 255, 195, 210)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 135, 120, 210)
+        };
+        for triangle in &preview.triangles {
+            let points = triangle.map(|point| {
+                let view = project_camera_point(point, basis);
+                project_screen(egui::pos2(view[0] as f32, view[1] as f32))
+            });
+            if points.iter().all(|point| point.x.is_finite() && point.y.is_finite()) {
+                preview_painter.add(egui::Shape::convex_polygon(
+                    points.to_vec(),
+                    fill,
+                    Stroke::new(1.0, outline),
+                ));
+            }
+        }
+        preview_painter.text(
+            rect.right_top() + Vec2::new(-12.0, 10.0),
+            Align2::RIGHT_TOP,
+            format!("{} · {} triangles", preview.label, preview.triangles.len()),
+            FontId::monospace(11.0),
+            outline,
+        );
     }
 
     painter.text(
@@ -5698,6 +5787,27 @@ mod tests {
         assert!(scratch.cpu_render_targets.capacity() >= capacities.10);
         assert!(scratch.cpu_pick_targets.capacity() >= capacities.11);
         assert!(scratch.visible_asset_ids.capacity() >= capacities.12);
+    }
+
+    #[test]
+    fn transient_preview_rejects_stale_tokens_and_invalid_geometry() {
+        let mut scratch = ViewportScratch::default();
+        let stale = scratch.begin_transient_preview();
+        let current = scratch.begin_transient_preview();
+        let triangle = vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]];
+        assert!(!scratch.publish_transient_preview(stale, triangle.clone(), true, "stale"));
+        assert!(scratch.transient_preview.is_none());
+        assert!(!scratch.publish_transient_preview(
+            current,
+            vec![[[f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]],
+            true,
+            "invalid",
+        ));
+        assert!(scratch.publish_transient_preview(current, triangle, true, "Extrude preview"));
+        assert_eq!(scratch.transient_preview.as_ref().unwrap().triangles.len(), 1);
+        scratch.cancel_transient_preview();
+        assert!(scratch.transient_preview.is_none());
+        assert!(!scratch.publish_transient_preview(current, vec![[[0.0; 3]; 3]], true, "late"));
     }
 
     #[test]
