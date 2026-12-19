@@ -3920,6 +3920,12 @@ mod tests {
         validate_project(&project).expect("migrated schema v8 project validates");
     }
 
+    fn remove_schema_v14_v15_fields(value: &mut Value) {
+        let object = value.as_object_mut().expect("legacy project object");
+        object.remove("generated_geometry_provenance");
+        object.remove("generated_geometry_assets");
+    }
+
     #[test]
     fn v13_migration_preserves_imported_asset_identity_and_hashes() {
         let (asset, _) = asset_fixture();
@@ -3936,10 +3942,7 @@ mod tests {
 
         let mut value = serde_json::to_value(&project).expect("serialize v13 fixture");
         value["schema_version"] = Value::from(13);
-        value
-            .as_object_mut()
-            .expect("project object")
-            .remove("generated_geometry_provenance");
+        remove_schema_v14_v15_fields(&mut value);
         let migrated =
             deserialize_project(&serde_json::to_string(&value).expect("encode v13 manifest"))
                 .expect("migrate v13");
@@ -4085,6 +4088,7 @@ mod tests {
 
         let mut value = serde_json::to_value(&project).expect("serialize schema-v7 fixture");
         value["schema_version"] = Value::from(7);
+        remove_schema_v14_v15_fields(&mut value);
         value
             .as_object_mut()
             .expect("schema-v7 project object")
@@ -4157,6 +4161,7 @@ mod tests {
 
         let mut value = serde_json::to_value(&project).expect("serialize schema-v6 fixture");
         value["schema_version"] = Value::from(6);
+        remove_schema_v14_v15_fields(&mut value);
         value
             .as_object_mut()
             .expect("schema-v6 project object")
@@ -4320,6 +4325,7 @@ mod tests {
         project.geometry_assets.push(asset);
         let mut legacy = serde_json::to_value(project).expect("serialize project");
         legacy["schema_version"] = Value::from(11);
+        remove_schema_v14_v15_fields(&mut legacy);
         for asset in legacy["geometry_assets"].as_array_mut().unwrap() {
             asset.as_object_mut().unwrap().remove("brep_kernel_id");
         }
@@ -4340,6 +4346,7 @@ mod tests {
         let mut legacy = serde_json::to_value(ProjectDocument::new("Legacy schema ten"))
             .expect("serialize current project");
         legacy["schema_version"] = Value::from(10);
+        remove_schema_v14_v15_fields(&mut legacy);
         legacy
             .as_object_mut()
             .expect("project object")
@@ -4364,6 +4371,7 @@ mod tests {
         project.geometry_assets.push(asset);
         let mut legacy = serde_json::to_value(project).expect("serialize current project");
         legacy["schema_version"] = Value::from(9);
+        remove_schema_v14_v15_fields(&mut legacy);
         legacy
             .as_object_mut()
             .expect("schema-v9 project object")
@@ -5163,6 +5171,7 @@ mod tests {
         project.schema_version = 8;
         let mut value = serde_json::to_value(&project).expect("serialize schema-v8 fixture");
         value["schema_version"] = Value::from(8);
+        remove_schema_v14_v15_fields(&mut value);
         value
             .as_object_mut()
             .expect("project object")
