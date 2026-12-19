@@ -2019,18 +2019,13 @@ fn apply_command(
                 ))
                 .into());
             }
-            let affected_ids = vec![
-                provenance.geometry_asset_id,
-                provenance.feature_id,
-            ];
+            let affected_ids = vec![provenance.geometry_asset_id, provenance.feature_id];
             let geometry_asset_id = provenance.geometry_asset_id;
             document
                 .generated_geometry_provenance
                 .insert(insertion_index, provenance);
             Ok(AppliedCommand {
-                inverse: DocumentCommand::RemoveGeneratedGeometryProvenance {
-                    geometry_asset_id,
-                },
+                inverse: DocumentCommand::RemoveGeneratedGeometryProvenance { geometry_asset_id },
                 affected_ids,
             })
         }
