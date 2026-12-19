@@ -1899,7 +1899,7 @@ struct CpuRenderTarget {
 }
 
 /// Derive a stable, domain-separated UUID for a feature's transient render occurrence.
-fn feature_render_instance_id(feature_id: Uuid) -> Uuid {
+pub(crate) fn feature_render_instance_id(feature_id: Uuid) -> Uuid {
     let mut hasher = Sha256::new();
     hasher.update(b"mechalab/feature-render-instance/v1");
     hasher.update(feature_id.as_bytes());
