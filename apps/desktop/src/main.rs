@@ -3770,7 +3770,7 @@ impl MechaLabApp {
                     .iter()
                     .find(|(id, _)| Some(*id) == self.pocket_target_feature_id)
                     .map_or("Select an up-to-date solid", |(_, name)| name.as_str());
-                egui::ComboBox::from_label("Pocket target solid")
+                egui::ComboBox::from_label("Pocket target solid (same body)")
                     .selected_text(selected_target_name)
                     .show_ui(ui, |ui| {
                         for (id, name) in &ready_targets {
