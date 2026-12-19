@@ -134,16 +134,6 @@ fn describe_boundary_loop(wire: &Wire) -> Result<BoundaryLoopDescriptor, KernelE
     Ok(descriptor)
 }
 
-fn surface_family(surface: &Surface) -> AdjacentSurfaceFamily {
-    match surface {
-        Surface::Plane(_) => AdjacentSurfaceFamily::Plane,
-        Surface::Cylinder(_) => AdjacentSurfaceFamily::Cylinder,
-        Surface::Cone(_) => AdjacentSurfaceFamily::Cone,
-        Surface::Sphere(_) => AdjacentSurfaceFamily::Sphere,
-        Surface::Torus(_) => AdjacentSurfaceFamily::Torus,
-        _ => AdjacentSurfaceFamily::Other,
-    }
-}
 
 /// Build a closed Truck wire from the backend-neutral analytic profile.
 ///
@@ -709,6 +699,38 @@ mod tests {
         let reopened = kernel.deserialize_shape(&serialized).unwrap();
         let reopened_faces = kernel.enumerate_planar_faces(&reopened).unwrap();
         assert_eq!(face_count, reopened_faces.len());
+    }
+
+    #[test]
+    fn signed_planar_face_query_builds_closed_boundary_signatures() {
+        let kernel = TruckKernel::new();
+        assert!(
+            kernel
+                .descriptor()
+                .supports(KernelCapability::FaceTopologySignatureQuery)
+        );
+        let solid = kernel.create_extrusion(&request()).unwrap();
+        let signed_faces = kernel.enumerate_signed_planar_faces(&solid).unwrap();
+        assert_eq!(signed_faces.len(), 6);
+        for signed in &signed_faces {
+            signed.validate().unwrap();
+            assert_eq!(signed.signature.boundary_loops.len(), 1);
+            assert_eq!(signed.signature.boundary_loops[0].len(), 4);
+            assert!(signed.signature.adjacent_surface_families.is_empty());
+        }
+
+        let serialized = kernel.serialize_shape(&solid).unwrap();
+        let reopened = kernel.deserialize_shape(&serialized).unwrap();
+        let reopened_faces = kernel.enumerate_signed_planar_faces(&reopened).unwrap();
+        let first = signed_faces
+            .iter()
+            .map(|face| &face.signature)
+            .collect::<Vec<_>>();
+        let second = reopened_faces
+            .iter()
+            .map(|face| &face.signature)
+            .collect::<Vec<_>>();
+        assert_eq!(first, second);
     }
 
     #[test]
