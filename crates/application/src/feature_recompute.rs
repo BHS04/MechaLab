@@ -117,11 +117,7 @@ pub fn resolve_feature_plane(
         match (source_frame.as_ref(), target_frame.as_ref()) {
             (None, None) => {}
             (Some(source), Some(target)) if source.0 == target.0 => {}
-            _ => {
-                return Err(
-                    FeaturePlaneResolutionError::IncompatiblePocketCoordinateSpace,
-                );
-            }
+            _ => return Err(FeaturePlaneResolutionError::IncompatiblePocketCoordinateSpace),
         }
     }
 
@@ -145,11 +141,7 @@ fn resolve_reference_frame(
         .ok_or(FeaturePlaneResolutionError::ReferenceFrameNotFound(
             frame_id,
         ))?;
-    if !document
-        .bodies
-        .iter()
-        .any(|body| body.id == frame.body_id)
-    {
+    if !document.bodies.iter().any(|body| body.id == frame.body_id) {
         return Err(FeaturePlaneResolutionError::ReferenceFrameBodyNotFound(
             frame.id,
         ));
@@ -1440,7 +1432,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod feature_plane_resolution_tests {
     use super::*;
@@ -1509,8 +1500,7 @@ mod feature_plane_resolution_tests {
         let target_frame = ReferenceFrame::new("Target frame", body.id, Transform::identity());
         let mut sketch_transform = Transform::identity();
         sketch_transform.position_m = [0.0, 0.0, 0.02];
-        let sketch_frame =
-            ReferenceFrame::new("Pocket frame", body.id, sketch_transform);
+        let sketch_frame = ReferenceFrame::new("Pocket frame", body.id, sketch_transform);
         let target_sketch = Sketch::new("Target", Some(target_frame.id));
         let pocket_sketch = Sketch::new("Pocket", Some(sketch_frame.id));
         let mut target = feature(Uuid::new_v4(), target_sketch.id, Some(target_frame.id));
@@ -1520,7 +1510,9 @@ mod feature_plane_resolution_tests {
             target_feature_id: target.id,
         };
         document.bodies.push(body);
-        document.reference_frames.extend([target_frame, sketch_frame]);
+        document
+            .reference_frames
+            .extend([target_frame, sketch_frame]);
         document.sketches.extend([target_sketch, pocket_sketch]);
         document.extrude_features.extend([target, pocket.clone()]);
 
