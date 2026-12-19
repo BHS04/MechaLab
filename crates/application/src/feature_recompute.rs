@@ -1291,14 +1291,14 @@ mod tests {
         let receipt = session
             .execute_batch(
                 vec![
-                    DocumentCommand::AddGeometryAsset {
+                    DocumentCommand::AddGeneratedGeometryAsset {
                         asset: Box::new(next_base_asset),
                         index: None,
                     },
                     DocumentCommand::UpdateExtrudeFeature {
                         feature: Box::new(updated_base),
                     },
-                    DocumentCommand::RemoveGeometryAsset {
+                    DocumentCommand::RemoveGeneratedGeometryAsset {
                         asset_id: base_asset.id,
                     },
                 ],
