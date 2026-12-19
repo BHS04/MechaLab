@@ -1,7 +1,8 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, ExtrudeOperation, GeneratedGeometryProvenance, GeometryAsset,
+    CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, ExtrudeOperation, GeneratedGeometryAsset,
+    GeneratedGeometryProvenance, GeometryAsset,
     ImportEntityKind, PROJECT_FORMAT, ProjectDocument, SketchConstraintKind, SketchGeometry,
     SketchPointAnchor, SketchPointReference, Transform,
 };
@@ -1093,7 +1094,22 @@ fn migrate_v13_value(mut value: Value) -> Result<Value, ProjectError> {
     Ok(value)
 }
 
-/// Parse schema v1-v14 data and return a current schema-v14 in-memory project.
+/// Upgrade schema v14 by introducing a distinct generated-geometry asset collection.
+fn migrate_v14_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value.as_object_mut().ok_or_else(|| {
+        ProjectError::InvalidProject("schema v14 project must be an object".to_owned())
+    })?;
+    if object.contains_key("generated_geometry_assets") {
+        return Err(ProjectError::InvalidProject(
+            "schema v14 contains schema-v15 generated geometry assets".to_owned(),
+        ));
+    }
+    object.insert("generated_geometry_assets".to_owned(), Value::Array(Vec::new()));
+    object.insert("schema_version".to_owned(), Value::from(15));
+    Ok(value)
+}
+
+/// Parse schema v1-v15 data and return a current schema-v15 in-memory project.
 pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
     let value: Value = serde_json::from_str(contents)?;
     let version = value
@@ -1126,7 +1142,8 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         11 => value,
         12 => value,
         13 => value,
-        14 => value,
+        14 => migrate_v14_value(value)?,
+        15 => value,
         other => {
             return Err(ProjectError::UnsupportedSchema {
                 found: u32::try_from(other).unwrap_or(u32::MAX),
@@ -1522,6 +1539,67 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         }
     }
 
+    for asset in &project.generated_geometry_assets {
+        validate_name(&asset.name, "generated geometry asset")?;
+        insert_id(&mut ids, asset.id)?;
+        asset_ids.insert(asset.id);
+        if !is_sha256(&asset.mesh_sha256)
+            || asset.mesh_byte_length == 0
+            || asset.vertex_count == 0
+            || asset.index_count == 0
+            || asset.index_count % 3 != 0
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "generated asset {} has invalid mesh metadata",
+                asset.id
+            )));
+        }
+        let brep_metadata_present = asset.brep_sha256.is_some()
+            && asset.brep_byte_length.is_some()
+            && asset.brep_kernel_id.is_some()
+            && asset.brep_format.is_some()
+            && asset.brep_kernel_version.is_some();
+        let brep_metadata_absent = asset.brep_sha256.is_none()
+            && asset.brep_byte_length.is_none()
+            && asset.brep_kernel_id.is_none()
+            && asset.brep_format.is_none()
+            && asset.brep_kernel_version.is_none();
+        if !brep_metadata_present && !brep_metadata_absent {
+            return Err(ProjectError::InvalidProject(format!(
+                "generated asset {} has incomplete native BREP metadata",
+                asset.id
+            )));
+        }
+        if let (Some(digest), Some(length), Some(kernel), Some(format), Some(version)) = (
+            &asset.brep_sha256,
+            asset.brep_byte_length,
+            &asset.brep_kernel_id,
+            &asset.brep_format,
+            &asset.brep_kernel_version,
+        ) && (!is_sha256(digest)
+            || length == 0
+            || !is_kernel_identifier(kernel)
+            || !is_kernel_identifier(format)
+            || version.trim().is_empty()
+            || version.len() > 128)
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "generated asset {} has invalid native BREP metadata",
+                asset.id
+            )));
+        }
+        if asset.face_appearances.len() > 100_000
+            || asset.face_appearances.iter().any(|face| !face.is_valid(asset.index_count))
+            || asset.cylindrical_features.len() > 4096
+            || asset.cylindrical_features.iter().any(|feature| !feature.is_valid())
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "generated asset {} has invalid analytic or appearance metadata",
+                asset.id
+            )));
+        }
+    }
+
     let mut referenced_assets = HashSet::new();
     for component in &project.components {
         if let Some(asset_id) = component.geometry_asset_id {
@@ -1545,11 +1623,12 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             referenced_assets.insert(asset_id);
         }
     }
-    for asset in &project.geometry_assets {
-        if !referenced_assets.contains(&asset.id) {
+    for asset_id in project.geometry_assets.iter().map(|asset| asset.id).chain(
+        project.generated_geometry_assets.iter().map(|asset| asset.id),
+    ) {
+        if !referenced_assets.contains(&asset_id) {
             return Err(ProjectError::InvalidProject(format!(
-                "asset {} is unreferenced",
-                asset.id
+                "asset {asset_id} is unreferenced"
             )));
         }
     }
@@ -2026,7 +2105,7 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             )));
         }
         let asset = project
-            .geometry_assets
+            .generated_geometry_assets
             .iter()
             .find(|asset| asset.id == provenance.geometry_asset_id);
         let feature = project
