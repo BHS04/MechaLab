@@ -319,7 +319,9 @@ impl DocumentCommand {
             Self::UpdateExtrudeFeature { .. } => "Edit extrude feature",
             Self::RemoveExtrudeFeature { .. } => "Remove extrude feature",
             Self::AddGeneratedGeometryProvenance { .. } => "Register generated geometry provenance",
-            Self::RemoveGeneratedGeometryProvenance { .. } => "Remove generated geometry provenance",
+            Self::RemoveGeneratedGeometryProvenance { .. } => {
+                "Remove generated geometry provenance"
+            }
             Self::AddImportLineage { .. } => "Register import lineage",
             Self::UpdateImportLineage { .. } => "Update import lineage",
             Self::RemoveImportLineage { .. } => "Detach import lineage",
@@ -1234,7 +1236,8 @@ fn apply_command(
                 return Err(ProjectError::InvalidProject(format!(
                     "geometry asset insertion index {insertion_index} is outside the asset list (length {})",
                     document.geometry_assets.len()
-                )).into());
+                ))
+                .into());
             }
             let asset_id = asset.id;
             document.geometry_assets.insert(insertion_index, asset);
@@ -1284,8 +1287,14 @@ fn apply_command(
         }
         DocumentCommand::AddGeneratedGeometryAsset { asset, index } => {
             let asset = (**asset).clone();
-            if document.generated_geometry_assets.iter().any(|existing| existing.id == asset.id)
-                || document.geometry_assets.iter().any(|existing| existing.id == asset.id)
+            if document
+                .generated_geometry_assets
+                .iter()
+                .any(|existing| existing.id == asset.id)
+                || document
+                    .geometry_assets
+                    .iter()
+                    .any(|existing| existing.id == asset.id)
             {
                 return Err(ProjectError::InvalidProject(format!(
                     "geometry asset {} is already registered",
@@ -1300,31 +1309,45 @@ fn apply_command(
                 )).into());
             }
             let asset_id = asset.id;
-            document.generated_geometry_assets.insert(insertion_index, asset);
+            document
+                .generated_geometry_assets
+                .insert(insertion_index, asset);
             Ok(AppliedCommand {
                 inverse: DocumentCommand::RemoveGeneratedGeometryAsset { asset_id },
                 affected_ids: vec![asset_id],
             })
         }
         DocumentCommand::RemoveGeneratedGeometryAsset { asset_id } => {
-            let referenced = document.components.iter()
+            let referenced = document
+                .components
+                .iter()
                 .any(|component| component.geometry_asset_id == Some(*asset_id))
-                || document.extrude_features.iter()
+                || document
+                    .extrude_features
+                    .iter()
                     .any(|feature| feature.result_geometry_asset_id == Some(*asset_id))
-                || document.generated_geometry_provenance.iter()
+                || document
+                    .generated_geometry_provenance
+                    .iter()
                     .any(|item| item.geometry_asset_id == *asset_id)
-                || document.generated_geometry_provenance.iter()
+                || document
+                    .generated_geometry_provenance
+                    .iter()
                     .any(|item| item.upstream_geometry_asset_id == Some(*asset_id));
             if referenced {
                 return Err(ProjectError::InvalidProject(format!(
                     "generated geometry asset {asset_id} is still referenced by the project"
                 )).into());
             }
-            let index = document.generated_geometry_assets.iter()
+            let index = document
+                .generated_geometry_assets
+                .iter()
                 .position(|asset| asset.id == *asset_id)
-                .ok_or_else(|| ProjectError::InvalidProject(format!(
-                    "generated geometry asset {asset_id} does not exist"
-                )))?;
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "generated geometry asset {asset_id} does not exist"
+                    ))
+                })?;
             let asset = document.generated_geometry_assets.remove(index);
             Ok(AppliedCommand {
                 inverse: DocumentCommand::AddGeneratedGeometryAsset {
@@ -2074,9 +2097,11 @@ fn apply_command(
                 ))
                 .into());
             }
-            if document.generated_geometry_provenance.iter().any(|existing| {
-                existing.geometry_asset_id == provenance.geometry_asset_id
-            }) {
+            if document
+                .generated_geometry_provenance
+                .iter()
+                .any(|existing| existing.geometry_asset_id == provenance.geometry_asset_id)
+            {
                 return Err(ProjectError::InvalidProject(format!(
                     "geometry asset {} already has generated provenance",
                     provenance.geometry_asset_id
