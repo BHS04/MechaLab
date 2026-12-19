@@ -7,7 +7,7 @@
 //! until this transaction succeeds or the objects are safely collectible.
 
 use mecha_domain::{
-    ExtrudeFeature, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset, ProjectDocument, Sketch,
+    ExtrudeFeature, ExtrudeFeatureState, ExtrudeOperation, GeneratedGeometryAsset,\n    GeneratedGeometryProvenance, ProjectDocument, Sketch,
 };
 use mecha_geometry::{
     BackendShape, GeometryKernel, KernelDescriptor, KernelError, PlaneFrame3, SerializedShape,
@@ -183,7 +183,7 @@ pub fn compute_feature_fingerprint(
                 .result_geometry_asset_id
                 .ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
             let asset = document
-                .geometry_assets
+                .generated_geometry_assets
                 .iter()
                 .find(|asset| asset.id == asset_id)
                 .ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
@@ -289,7 +289,7 @@ pub fn next_feature_recompute_action(
             .result_geometry_asset_id
             .and_then(|asset_id| {
                 document
-                    .geometry_assets
+                    .generated_geometry_assets
                     .iter()
                     .find(|asset| asset.id == asset_id)
             })
@@ -530,7 +530,7 @@ pub struct FeatureResultPublication {
     /// The complete feature record after successful geometry evaluation.
     pub feature: ExtrudeFeature,
     /// Immutable BREP and display-mesh metadata for this feature's result.
-    pub asset: GeometryAsset,
+    pub asset: GeneratedGeometryAsset,
 }
 
 /// Atomically publish a complete recompute result set as one undoable history
@@ -615,7 +615,7 @@ pub fn publish_feature_results(
     // Register every immutable asset before updating any feature reference.
     // execute_batch validates only after all commands have been applied.
     for publication in publications {
-        commands.push(DocumentCommand::AddGeometryAsset {
+        commands.push(DocumentCommand::AddGeneratedGeometryAsset {
             asset: Box::new(publication.asset),
             index: None,
         });
@@ -638,7 +638,7 @@ pub fn publish_feature_results(
         }
     }
     for asset_id in previous_results.difference(&retained_asset_ids) {
-        commands.push(DocumentCommand::RemoveGeometryAsset {
+        commands.push(DocumentCommand::RemoveGeneratedGeometryAsset {
             asset_id: *asset_id,
         });
     }
@@ -853,7 +853,7 @@ mod tests {
         base.result_geometry_asset_id = Some(asset.id);
         base.input_fingerprint_sha256 = Some("a".repeat(64));
         base.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
-        document.geometry_assets.push(asset);
+        document.generated_geometry_assets.push(asset);
 
         let sketch = document.sketches[0].clone();
         let pocket = crate::create_pocket_feature(
@@ -875,7 +875,7 @@ mod tests {
             linear_tolerance_m: 1.0e-9,
         };
         let first = compute_feature_fingerprint(&document, pocket_id, context).unwrap();
-        document.geometry_assets[0].brep_sha256 = Some("f".repeat(64));
+        document.generated_geometry_assets[0].brep_sha256 = Some("f".repeat(64));
         let second = compute_feature_fingerprint(&document, pocket_id, context).unwrap();
         assert_ne!(first, second);
     }
@@ -947,7 +947,7 @@ mod tests {
         feature.result_geometry_asset_id = Some(asset.id);
         feature.input_fingerprint_sha256 = Some(fingerprint);
         feature.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
-        document.geometry_assets.push(asset.clone());
+        document.generated_geometry_assets.push(asset.clone());
 
         let planes = HashMap::from([(feature_id, PlaneFrame3::IDENTITY)]);
         let verified = HashSet::from([asset.id]);
@@ -1024,7 +1024,7 @@ mod tests {
             result,
             Err(FeaturePublicationError::DuplicateFeature(_))
         ));
-        assert_eq!(session.document().geometry_assets.len(), 0);
+        assert_eq!(session.document().generated_geometry_assets.len(), 0);
     }
 
     #[test]
@@ -1049,21 +1049,21 @@ mod tests {
         )
         .unwrap();
         assert!(receipt.changed);
-        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(session.document().generated_geometry_assets.len(), 1);
         assert_eq!(
             session.document().extrude_features[0].result_geometry_asset_id,
             Some(asset.id)
         );
 
         session.undo(session.revision()).unwrap();
-        assert!(session.document().geometry_assets.is_empty());
+        assert!(session.document().generated_geometry_assets.is_empty());
         assert_eq!(
             session.document().extrude_features[0].state,
             ExtrudeFeatureState::NeedsRecompute
         );
 
         session.redo(session.revision()).unwrap();
-        assert_eq!(session.document().geometry_assets.len(), 1);
+        assert_eq!(session.document().generated_geometry_assets.len(), 1);
         assert_eq!(
             session.document().extrude_features[0].result_geometry_asset_id,
             Some(asset.id)
@@ -1081,7 +1081,7 @@ mod tests {
         feature.result_geometry_asset_id = Some(old_asset.id);
         feature.input_fingerprint_sha256 = Some("a".repeat(64));
         feature.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
-        document.geometry_assets.push(old_asset.clone());
+        document.generated_geometry_assets.push(old_asset.clone());
         let mut session = DocumentSession::new_unsaved(document).unwrap();
 
         let mut updated_feature = session.document().extrude_features[0].clone();
@@ -1098,16 +1098,16 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(session.document().geometry_assets.len(), 1);
-        assert_eq!(session.document().geometry_assets[0].id, new_asset.id);
+        assert_eq!(session.document().generated_geometry_assets.len(), 1);
+        assert_eq!(session.document().generated_geometry_assets[0].id, new_asset.id);
         assert_eq!(
             session.document().extrude_features[0].result_geometry_asset_id,
             Some(new_asset.id)
         );
 
         session.undo(session.revision()).unwrap();
-        assert_eq!(session.document().geometry_assets.len(), 1);
-        assert_eq!(session.document().geometry_assets[0].id, old_asset.id);
+        assert_eq!(session.document().generated_geometry_assets.len(), 1);
+        assert_eq!(session.document().generated_geometry_assets[0].id, old_asset.id);
         assert_eq!(
             session.document().extrude_features[0].result_geometry_asset_id,
             Some(old_asset.id)
@@ -1115,8 +1115,8 @@ mod tests {
         assert_eq!(session.document().extrude_features[0].id, feature_id);
 
         session.redo(session.revision()).unwrap();
-        assert_eq!(session.document().geometry_assets.len(), 1);
-        assert_eq!(session.document().geometry_assets[0].id, new_asset.id);
+        assert_eq!(session.document().generated_geometry_assets.len(), 1);
+        assert_eq!(session.document().generated_geometry_assets[0].id, new_asset.id);
     }
 
     #[test]
@@ -1192,7 +1192,7 @@ mod tests {
         assert!(
             session
                 .document()
-                .geometry_assets
+                .generated_geometry_assets
                 .iter()
                 .any(|asset| asset.id == base_asset.id)
         );
@@ -1232,7 +1232,7 @@ mod tests {
         let pocket_id = pocket.id;
 
         document
-            .geometry_assets
+            .generated_geometry_assets
             .extend([base_asset.clone(), pocket_asset.clone()]);
         document.extrude_features.push(pocket);
         let mut session = DocumentSession::new_unsaved(document).unwrap();
@@ -1295,17 +1295,13 @@ mod tests {
                 SessionError::StaleRevision { .. }
             ))
         ));
-        assert!(session.document().geometry_assets.is_empty());
+        assert!(session.document().generated_geometry_assets.is_empty());
     }
 
     fn test_asset() -> GeometryAsset {
         GeometryAsset {
             id: Uuid::new_v4(),
             name: "Feature result".to_owned(),
-            source_file_name: "generated".to_owned(),
-            source_format: mecha_domain::GeometryFormat::Step,
-            source_sha256: "0".repeat(64),
-            source_byte_length: 1,
             mesh_sha256: "1".repeat(64),
             mesh_byte_length: 1,
             brep_sha256: Some("2".repeat(64)),
@@ -1315,11 +1311,6 @@ mod tests {
             brep_kernel_version: Some("truck-test".to_owned()),
             vertex_count: 3,
             index_count: 3,
-            source_unit: mecha_domain::LengthUnit::Meter,
-            source_up_axis: mecha_domain::UpAxis::Z,
-            importer: "mechalab-feature-evaluator".to_owned(),
-            importer_version: FEATURE_EVALUATOR_VERSION.to_owned(),
-            warnings: Vec::new(),
             face_appearances: Vec::new(),
             cylindrical_features: Vec::new(),
         }
