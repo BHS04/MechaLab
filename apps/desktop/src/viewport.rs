@@ -5035,7 +5035,6 @@ mod tests {
     use super::*;
     use crate::geometry_snap::SnapFeatureKind;
 
-
     fn feature_asset(asset_id: Uuid) -> GeometryAsset {
         GeometryAsset {
             id: asset_id,
