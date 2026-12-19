@@ -411,6 +411,8 @@ impl MechaLabApp {
         match DocumentSession::new_unsaved(project) {
             Ok(session) => {
                 self.session = session;
+                self.viewport_render_revision = None;
+                self.viewport_render_components.clear();
                 self.current_file = None;
                 self.current_file_sha256 = None;
                 self.selected_component = None;
@@ -1726,9 +1728,7 @@ impl MechaLabApp {
                     match *result {
                         Ok((asset, mesh)) => {
                             let referenced_by_component = self
-                                .session
-                                .document()
-                                .components
+                                .viewport_render_components
                                 .iter()
                                 .any(|component| component.geometry_asset_id == Some(asset_id));
                             let still_current = request_is_current
@@ -1793,8 +1793,6 @@ impl MechaLabApp {
                                 self.project_name_input = session.document().name.clone();
                                 self.selected_component = None;
                                 self.session = session;
-                    self.viewport_render_revision = None;
-                    self.viewport_render_components.clear();
                                 self.viewport_render_revision = None;
                                 self.viewport_render_components.clear();
                                 self.current_file = Some(path.clone());
