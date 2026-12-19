@@ -3941,7 +3941,7 @@ impl MechaLabApp {
                     "Pocket Boolean Difference requires a build with the truck-boolean feature enabled.",
                 );
                 ui.weak(
-                    "Current Pocket placement is limited to the unplaced global XY plane; face-attached and offset sketch planes are the next geometry-placement step.",
+                    "Rigid body-local reference-frame sketches are supported. Pocket targets must belong to the same body; face-attached sketch creation is a separate upcoming workflow.",
                 );
             });
         self.show_extrude_workbench = open;
