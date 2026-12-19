@@ -12,8 +12,10 @@ use mecha_application::{
 #[cfg(test)]
 use mecha_domain::SketchEntity;
 use mecha_domain::{
-    AssemblyBody, Component, GeometryAsset, GeometryFaceAppearance, ProjectDocument, Sketch,
+    AssemblyBody, Component, ComponentKind, ExtrudeFeatureState, GeometryAsset,
+    GeometryFaceAppearance, GeometryFormat, LengthUnit, ProjectDocument, Sketch,
     SketchConstraint, SketchConstraintKind, SketchGeometry, SketchPointReference, Transform,
+    UpAxis,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -1897,9 +1899,74 @@ struct CpuRenderTarget {
     camera_bounds: CameraSpaceBounds,
 }
 
+/// Build ephemeral viewport occurrences for current parametric feature results.
+/// Their geometry is expressed in the source sketch's owning-body coordinates,
+/// so a body-local result is parented to that body's component without baking
+/// assembly placement into the immutable geometry asset.
+pub(crate) fn build_feature_render_components(project: &ProjectDocument) -> Vec<Component> {
+    let mut render_components = Vec::new();
+    let mut component_ids: HashSet<_> = project.components.iter().map(|item| item.id).collect();
+
+    for feature in &project.extrude_features {
+        if feature.state != ExtrudeFeatureState::UpToDate {
+            continue;
+        }
+        let Some(asset_id) = feature.result_geometry_asset_id else {
+            continue;
+        };
+        let Some(asset) = project.geometry_assets.iter().find(|asset| asset.id == asset_id) else {
+            continue;
+        };
+        if asset.source_format != GeometryFormat::NativeFeature {
+            continue;
+        }
+        let Some(sketch) = project.sketches.iter().find(|sketch| sketch.id == feature.source_sketch_id)
+        else {
+            continue;
+        };
+        if sketch.reference_frame_id != feature.source_reference_frame_id {
+            continue;
+        }
+
+        let parent_component_id = match feature.source_reference_frame_id {
+            None => None,
+            Some(frame_id) => {
+                let Some(frame) = project.reference_frames.iter().find(|frame| frame.id == frame_id)
+                else {
+                    continue;
+                };
+                let Some(body) = project.bodies.iter().find(|body| body.id == frame.body_id) else {
+                    continue;
+                };
+                if !project.components.iter().any(|component| component.id == body.component_id) {
+                    continue;
+                }
+                Some(body.component_id)
+            }
+        };
+
+        let instance_id = Uuid::new_v5(&Uuid::NAMESPACE_OID, feature.id.as_bytes());
+        if !component_ids.insert(instance_id) {
+            continue;
+        }
+        render_components.push(Component {
+            id: instance_id,
+            name: format!("{} result", feature.name),
+            kind: ComponentKind::Part,
+            transform: Transform::identity(),
+            parent_component_id,
+            geometry_asset_id: Some(asset_id),
+            appearance: None,
+        });
+    }
+
+    render_components
+}
+
 pub fn draw_with_scratch(
     ui: &mut egui::Ui,
     project: &ProjectDocument,
+    render_components: &[Component],
     mesh_cache: &HashMap<Uuid, ViewportMesh>,
     camera: &mut ViewportCamera,
     selected_component: &mut Option<Uuid>,
@@ -1908,6 +1975,7 @@ pub fn draw_with_scratch(
     draw_internal(
         ui,
         project,
+        render_components,
         mesh_cache,
         camera,
         selected_component,
@@ -1919,6 +1987,7 @@ pub fn draw_with_scratch(
 pub fn draw_gpu_with_scratch(
     ui: &mut egui::Ui,
     project: &ProjectDocument,
+    render_components: &[Component],
     mesh_cache: &HashMap<Uuid, ViewportMesh>,
     camera: &mut ViewportCamera,
     selected_component: &mut Option<Uuid>,
@@ -1928,6 +1997,7 @@ pub fn draw_gpu_with_scratch(
     draw_internal(
         ui,
         project,
+        render_components,
         mesh_cache,
         camera,
         selected_component,
@@ -1939,6 +2009,7 @@ pub fn draw_gpu_with_scratch(
 fn draw_internal(
     ui: &mut egui::Ui,
     project: &ProjectDocument,
+    render_components: &[Component],
     mesh_cache: &HashMap<Uuid, ViewportMesh>,
     camera: &mut ViewportCamera,
     selected_component: &mut Option<Uuid>,
@@ -2159,7 +2230,7 @@ fn draw_internal(
     );
     build_component_world_transform_cache_from_indices_into(
         scratch.transform_root_ids.iter().copied(),
-        &project.components,
+        &render_components,
         &scratch.component_indices,
         &mut scratch.world_transform_cache,
         &mut scratch.transform_path,
@@ -2185,7 +2256,7 @@ fn draw_internal(
     let mut gpu_instance_bounds = Vec::new();
     let mut gpu_instance_triangle_counts = Vec::new();
     let mut gpu_triangle_count = 0usize;
-    for (component_index, component) in project.components.iter().enumerate() {
+    for (component_index, component) in render_components.iter().enumerate() {
         let Some(asset_id) = component.geometry_asset_id else {
             continue;
         };
@@ -2341,7 +2412,7 @@ fn draw_internal(
             },
             gpu,
         );
-        draw_empty_viewport(&painter, rect, project.components.len(), missing_meshes);
+        draw_empty_viewport(&painter, rect, render_components.len(), missing_meshes);
         draw_sketch_radial_menu(ui, scratch);
         draw_viewport_performance_overlay(&painter, rect, camera, gpu);
         return;
@@ -2553,7 +2624,7 @@ fn draw_internal(
                     {
                         continue;
                     }
-                    let Some(component) = project.components.get(target.component_index) else {
+                    let Some(component) = render_components.get(target.component_index) else {
                         continue;
                     };
                     let Some(mesh) = mesh_cache.get(&target.asset_id) else {
@@ -2775,7 +2846,7 @@ fn draw_internal(
             }
             let target_count_for_share = remaining_visible_targets;
             remaining_visible_targets = remaining_visible_targets.saturating_sub(1);
-            let Some(component) = project.components.get(target.component_index) else {
+            let Some(component) = render_components.get(target.component_index) else {
                 continue;
             };
             let Some(mesh) = mesh_cache.get(&target.asset_id) else {
@@ -3029,7 +3100,7 @@ fn draw_internal(
                     else {
                         continue;
                     };
-                    let Some(component) = project.components.get(component_index) else {
+                    let Some(component) = render_components.get(component_index) else {
                         continue;
                     };
                     let Some(asset_id) = component.geometry_asset_id else {
@@ -3271,7 +3342,7 @@ fn draw_internal(
         Align2::LEFT_TOP,
         format!(
             "{} components · {} / {} source triangles shown · {} mesh asset(s) unavailable",
-            project.components.len(),
+            render_components.len(),
             if gpu.is_some() {
                 gpu_triangle_count
             } else {
