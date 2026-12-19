@@ -78,7 +78,7 @@ A feature is design intent. Its B-rep and display mesh are immutable derived ass
 - Feature results are exposed to the renderer as ephemeral component occurrences; they are not inserted into the persistent component tree or project manifest.
 - A body-local result occurrence is parented to its owning body's component with an identity local transform. This reuses the normal component-world-transform path and keeps assembly placement out of the immutable geometry asset.
 - Global-plane feature results are rendered as root occurrences.
-- Only UpToDate features with a matching source sketch, current result asset, and resolvable body/reference-frame chain are included. Stale, orphaned, or incomplete feature results are omitted from the render scene.
+- UpToDate feature results are rendered normally. Stale or failed features retain their last valid result occurrence with an amber per-instance appearance; they remain display-only and cannot be used as current Pocket targets. Features without a result, or with an orphaned/incompatible body/reference-frame chain, are omitted.
 - Mesh cache references and asynchronous decode acceptance include these ephemeral feature occurrences, so generated meshes are not discarded as unreferenced.
 - A failed or stale recompute leaves the last valid preview visible and clearly marked.
 - No per-frame B-rep load, kernel call, or tessellation occurs.
