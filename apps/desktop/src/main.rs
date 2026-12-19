@@ -7,18 +7,17 @@ pub mod geometry_snap;
 mod viewport;
 mod viewport_gpu;
 use mecha_application::{
-    DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
-    FeatureEvaluationSnapshot, FeatureFingerprintContext, MatingFrameCorrectionProposal,
-    OccurrenceDecision, ReconciliationAction, ReconciliationDisposition,
-    ReconciliationPreview, ReconciliationTarget, ReconciliationTolerance, SketchProfileAnalysis,
-    SketchProfileDiagnostic, SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings,
-    analyze_project_mobility, compute_feature_fingerprint, resolve_feature_plane,
+    DocumentCommand, DocumentSession, DocumentSnapshot, FeatureEvaluationSnapshot,
+    FeatureFingerprintContext, ImportLineageApproval, MatingFrameCorrectionProposal,
+    OccurrenceDecision, ReconciliationAction, ReconciliationDisposition, ReconciliationPreview,
+    ReconciliationTarget, ReconciliationTolerance, SketchProfileAnalysis, SketchProfileDiagnostic,
+    SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,
     analyze_sketch_profiles, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
-    build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature,
-    create_pocket_feature,
-    hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
-    preview_sketch_translation, preview_sketch_translation_geometry, snap_workplane_coordinates,
+    build_import_detachment_preview, build_reconciliation_preview, compute_feature_fingerprint,
+    create_extrude_feature, create_pocket_feature, hit_test_sketch_entities,
+    preview_mating_frame_correction, preview_session_sketch_solve, preview_sketch_translation,
+    preview_sketch_translation_geometry, resolve_feature_plane, snap_workplane_coordinates,
     validate_project_mating_frames,
 };
 use mecha_domain::{
@@ -3365,7 +3364,8 @@ impl MechaLabApp {
                     .iter()
                     .find(|asset| asset.id == asset_id)
                 else {
-                    self.status = "Pocket target geometry asset is missing from the document.".to_owned();
+                    self.status =
+                        "Pocket target geometry asset is missing from the document.".to_owned();
                     return;
                 };
                 let (
@@ -3398,8 +3398,8 @@ impl MechaLabApp {
                     if object.bytes.len() as u64 != expected_length
                         || mecha_project::sha256_hex(&object.bytes) != expected_sha
                     {
-                        self.status = "Staged pocket target BREP failed its digest/length check."
-                            .to_owned();
+                        self.status =
+                            "Staged pocket target BREP failed its digest/length check.".to_owned();
                         return;
                     }
                     object.as_ref().clone()
@@ -3419,7 +3419,8 @@ impl MechaLabApp {
                             return;
                         }
                         Err(error) => {
-                            self.status = format!("Could not load verified pocket target BREP: {error}");
+                            self.status =
+                                format!("Could not load verified pocket target BREP: {error}");
                             return;
                         }
                     }
@@ -3432,8 +3433,8 @@ impl MechaLabApp {
                     || object.bytes.len() as u64 != expected_length
                     || mecha_project::sha256_hex(&object.bytes) != expected_sha
                 {
-                    self.status = "Pocket target BREP failed content-address verification."
-                        .to_owned();
+                    self.status =
+                        "Pocket target BREP failed content-address verification.".to_owned();
                     return;
                 }
                 (
@@ -3521,36 +3522,32 @@ impl MechaLabApp {
             }
             self.auto_recompute_revision = Some(revision);
             let document = self.session.document();
-            let next_feature_id = document
-                .extrude_features
-                .iter()
-                .find_map(|feature| {
-                    if !matches!(
-                        feature.state,
-                        ExtrudeFeatureState::NeedsRecompute | ExtrudeFeatureState::Stale
-                    ) {
-                        return None;
+            let next_feature_id = document.extrude_features.iter().find_map(|feature| {
+                if !matches!(
+                    feature.state,
+                    ExtrudeFeatureState::NeedsRecompute | ExtrudeFeatureState::Stale
+                ) {
+                    return None;
+                }
+                let dependency_ready = match &feature.operation {
+                    ExtrudeOperation::NewSolid => true,
+                    ExtrudeOperation::Pocket { target_feature_id } => {
+                        document.extrude_features.iter().any(|target| {
+                            target.id == *target_feature_id
+                                && target.state == ExtrudeFeatureState::UpToDate
+                                && target.result_geometry_asset_id.is_some()
+                        })
                     }
-                    let dependency_ready = match &feature.operation {
-                        ExtrudeOperation::NewSolid => true,
-                        ExtrudeOperation::Pocket { target_feature_id } => document
-                            .extrude_features
-                            .iter()
-                            .any(|target| {
-                                target.id == *target_feature_id
-                                    && target.state == ExtrudeFeatureState::UpToDate
-                                    && target.result_geometry_asset_id.is_some()
-                            }),
-                    };
-                    if !dependency_ready {
-                        return None;
-                    }
-                    document
-                        .sketches
-                        .iter()
-                        .any(|sketch| sketch.id == feature.source_sketch_id)
-                        .then_some(feature.id)
-                });
+                };
+                if !dependency_ready {
+                    return None;
+                }
+                document
+                    .sketches
+                    .iter()
+                    .any(|sketch| sketch.id == feature.source_sketch_id)
+                    .then_some(feature.id)
+            });
             if let Some(feature_id) = next_feature_id {
                 self.request_extrude_recompute(feature_id);
             }
@@ -3577,9 +3574,7 @@ impl MechaLabApp {
             self.feature_recompute_ticket = None;
             return;
         };
-        let descriptor = mecha_application::TruckKernel::new()
-            .descriptor()
-            .clone();
+        let descriptor = mecha_application::TruckKernel::new().descriptor().clone();
         let fingerprint = match compute_feature_fingerprint(
             document,
             ticket.feature_id,
@@ -5259,9 +5254,13 @@ impl eframe::App for MechaLabApp {
         let document_locked = self.busy || self.pending_reconciliation.is_some();
         let feature_recompute_pending = {
             #[cfg(feature = "truck-kernel")]
-            { self.feature_recompute_ticket.is_some() }
+            {
+                self.feature_recompute_ticket.is_some()
+            }
             #[cfg(not(feature = "truck-kernel"))]
-            { false }
+            {
+                false
+            }
         };
         if self.busy || feature_recompute_pending {
             ctx.request_repaint_after(Duration::from_millis(50));
