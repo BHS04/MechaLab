@@ -3325,7 +3325,13 @@ impl MechaLabApp {
         let descriptor = mecha_application::TruckKernel::new()
             .descriptor()
             .clone();
-        let plane = match resolve_feature_plane(document, feature_id) {\n            Ok(plane) => plane,\n            Err(error) => {\n                self.status = format!("Could not resolve feature sketch placement: {error}");\n                return;\n            }\n        };
+        let plane = match resolve_feature_plane(document, feature_id) {
+            Ok(plane) => plane,
+            Err(error) => {
+                self.status = format!("Could not resolve feature sketch placement: {error}");
+                return;
+            }
+        };
 
         // Pocket evaluation consumes the upstream feature's real, hash-verified
         // native BREP. Prefer the unsaved staging area; otherwise load it from
@@ -3578,7 +3584,17 @@ impl MechaLabApp {
             document,
             ticket.feature_id,
             FeatureFingerprintContext {
-                plane: match resolve_feature_plane(document, ticket.feature_id) {\n                    Ok(plane) => plane,\n                    Err(error) => {\n                        if let Some(service) = self.feature_recompute_service.as_mut() {\n                            service.cancel();\n                        }\n                        self.feature_recompute_ticket = None;\n                        self.status = format!("Feature placement changed: {error}");\n                        return;\n                    }\n                },
+                plane: match resolve_feature_plane(document, ticket.feature_id) {
+                    Ok(plane) => plane,
+                    Err(error) => {
+                        if let Some(service) = self.feature_recompute_service.as_mut() {
+                            service.cancel();
+                        }
+                        self.feature_recompute_ticket = None;
+                        self.status = format!("Feature placement changed: {error}");
+                        return;
+                    }
+                },
                 kernel: &descriptor,
                 brep_format: "truck-solid-json-v1",
                 linear_tolerance_m: 1.0e-9,
