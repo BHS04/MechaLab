@@ -151,7 +151,7 @@ fn resolve_reference_frame(
 
 #[derive(Clone, Copy, Debug)]
 pub struct FeatureFingerprintContext<'a> {
-    /// Sketch-local plane resolved into the target solid's local coordinates.
+    /// Sketch-local plane resolved into the owning body's coordinates, or global project coordinates for unplaced sketches.
     pub plane: PlaneFrame3,
     pub kernel: &'a KernelDescriptor,
     /// Backend serialization format selected for newly generated BREP objects.
