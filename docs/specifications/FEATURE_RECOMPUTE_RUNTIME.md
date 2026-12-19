@@ -122,9 +122,10 @@ and explicit face/attachment references are part of the feature contract.
 ## Automatic stale-feature scheduling
 
 The desktop frame loop now watches the document revision when no feature job is
-active. Once per revision it selects the first stale or not-yet-evaluated
-new-solid Extrude whose source sketch has a resolvable global or body-local plane and submits it
-to the geometry worker. After publication advances the document revision, the
+active. Once per revision it selects the first stale or not-yet-evaluated feature
+whose source sketch has a resolvable global or body-local plane and submits it
+to the geometry worker. Pocket candidates are eligible only after their upstream
+solid is current and their source/target coordinate spaces are compatible. After publication advances the document revision, the
 scheduler checks again, allowing multiple stale independent solids to be
 rebuilt in sequence without blocking the UI.
 
@@ -135,5 +136,6 @@ invalidation continues to preserve the last valid result and mark dependent
 features stale; the desktop scheduler consumes that state rather than
 reimplementing dependency rules.
 
-Placed sketches and Pocket jobs are intentionally excluded from this automatic
-queue until their plane-resolution and upstream-BREP loading paths are wired.
+Unresolvable, non-rigid, cross-body, and global-to-body placements are rejected
+before queue submission. Face-attached sketch creation and cross-body assembly
+placement remain outside this runtime slice.
