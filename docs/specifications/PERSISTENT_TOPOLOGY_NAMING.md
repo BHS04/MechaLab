@@ -63,3 +63,11 @@ The support frame is resolved in the owning body's local coordinates. Component 
 6. Add recompute tests for unchanged, uniquely remapped, missing, and ambiguous faces.
 
 Do not implement step 5 with face indices or a nearest-face heuristic. The first release should support planar faces only and fail closed for every unsupported or ambiguous case.
+
+## Truck planar-face query slice
+
+The geometry adapter now exposes a read-only `PlanarFaceQuery` capability. Truck enumerates planar faces from the exact in-memory B-rep snapshot and returns backend-neutral plane frames, boundary-loop counts, boundary-edge counts, and a traversal hint.
+
+The traversal hint is strictly transient: it is valid only against the same shape snapshot and is not a persistent face reference. The current descriptor intentionally does not claim stable topology naming. In particular, coplanar adjacent faces may share the same plane and must remain separate candidates; this query does not merge them or choose one implicitly.
+
+This slice enables accurate planar-face inspection and selection groundwork. Persistent attachment remains blocked until canonical boundary and adjacency descriptors, exact-snapshot BREP digests, and unique remapping are implemented. The OCCT adapter must implement the same neutral contract before cross-backend support can be advertised.
