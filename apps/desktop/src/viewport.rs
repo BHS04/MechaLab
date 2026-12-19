@@ -5207,7 +5207,9 @@ mod tests {
         let asset_id = Uuid::new_v4();
         project.sketches.push(sketch.clone());
         project.geometry_assets.push(feature_asset(asset_id));
-        project.extrude_features.push(current_feature(&sketch, asset_id));
+        project
+            .extrude_features
+            .push(current_feature(&sketch, asset_id));
 
         assert!(build_feature_render_components(&project).is_empty());
     }
