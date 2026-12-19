@@ -3346,7 +3346,6 @@ impl MechaLabApp {
         }
     }
 
-
     fn draw_extrude_workbench(&mut self, ctx: &egui::Context) {
         if !self.show_extrude_workbench {
             return;
@@ -4491,7 +4490,9 @@ impl MechaLabApp {
                         });
                     })
             } else {
-                let Some(path) = project_path else { continue };
+                let Some(path) = project_path else {
+                    continue;
+                };
                 thread::Builder::new()
                     .name("mechalab-viewport-mesh-load-decode".to_owned())
                     .spawn(move || {
@@ -4503,7 +4504,11 @@ impl MechaLabApp {
                                 .map_err(|error| error.to_string())
                         }
                         .and_then(|(_, object)| {
-                            decode_viewport_mesh_asset(asset_for_worker, Arc::new(object), budget)
+                            decode_viewport_mesh_asset(
+                                asset_for_worker,
+                                Arc::new(object),
+                                budget,
+                            )
                         });
                         let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
                             asset_id,
@@ -4521,6 +4526,7 @@ impl MechaLabApp {
             }
         }
     }
+
     fn draw_viewport(&mut self, ui: &mut egui::Ui) {
         self.viewport_camera.sketch_editing =
             self.show_sketch_workbench && self.sketch_viewport_tool == SketchViewportTool::Select;
