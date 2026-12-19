@@ -3365,7 +3365,7 @@ impl MechaLabApp {
                     self.status = "Pocket target has no complete native BREP metadata; mesh fallback is disabled.".to_owned();
                     return;
                 };
-                if backend_id != descriptor.backend_id {
+                if backend_id != descriptor.backend_id.as_str() {
                     self.status = "Pocket target BREP belongs to a different geometry backend.".to_owned();
                     return;
                 }
@@ -3409,7 +3409,7 @@ impl MechaLabApp {
                 (
                     Some(target),
                     Some(SerializedShape {
-                        backend_id: backend_id.to_owned(),
+                        backend_id: descriptor.backend_id.clone(),
                         format: format.to_owned(),
                         backend_version: backend_version.to_owned(),
                         bytes: object.bytes,
