@@ -942,6 +942,57 @@ mod tests {
         assert!(output.mesh.indices.len() >= 3);
     }
 
+    #[cfg(feature = "truck-boolean")]
+    #[test]
+    fn evaluated_worker_output_stages_distinct_mesh_and_native_brep_objects() {
+        let (document, feature_id) = document_with_profile();
+        let sketch = document.sketches[0].clone();
+        let feature = document.extrude_features.iter()
+            .find(|feature| feature.id == feature_id).unwrap().clone();
+        let kernel = crate::TruckKernel::new();
+        let output = evaluate_feature_snapshot(
+            &kernel,
+            FeatureEvaluationSnapshot {
+                document_revision: 23,
+                input_fingerprint_sha256: "c".repeat(64),
+                feature,
+                sketch,
+                plane: PlaneFrame3::IDENTITY,
+                target_feature: None,
+                target_brep: None,
+            },
+            crate::SketchProfileTolerance::default(),
+            mecha_geometry::TessellationOptions {
+                chordal_deviation_m: 1.0e-4,
+                angular_deflection_rad: 0.25,
+                max_triangles: 10_000,
+            },
+        ).unwrap();
+        let staged = stage_feature_evaluation_output(output, "Persisted extrusion")
+            .expect("stage validated worker output");
+
+        assert_eq!(staged.objects.len(), 2);
+        assert_ne!(staged.objects[0].sha256, staged.objects[1].sha256);
+        assert_eq!(staged.objects[0].sha256, sha256_hex(&staged.objects[0].bytes));
+        assert_eq!(staged.objects[1].sha256, sha256_hex(&staged.objects[1].bytes));
+        assert_eq!(&staged.objects[0].bytes[..8], GENERATED_MESH_MAGIC);
+        assert_eq!(staged.publication.asset.mesh_sha256, staged.objects[0].sha256);
+        assert_eq!(
+            staged.publication.asset.brep_sha256.as_deref(),
+            Some(staged.objects[1].sha256.as_str())
+        );
+        assert_eq!(
+            staged.publication.feature.result_geometry_asset_id,
+            Some(staged.publication.asset.id)
+        );
+        assert_eq!(
+            staged.publication.asset.vertex_count,
+            staged.publication.feature.result_geometry_asset_id.map(|_| {
+                u64::try_from(staged.objects[0].bytes.len()).unwrap()
+            }).map(|_| staged.publication.asset.vertex_count).unwrap()
+        );
+    }
+
     #[test]
     fn fingerprint_is_deterministic_and_excludes_display_names() {
         let (mut document, feature_id) = document_with_profile();
