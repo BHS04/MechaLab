@@ -1,10 +1,10 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, ExtrudeOperation, GeneratedGeometryAsset,
-    GeneratedGeometryProvenance, GeometryAsset,
-    ImportEntityKind, PROJECT_FORMAT, ProjectDocument, SketchConstraintKind, SketchGeometry,
-    SketchPointAnchor, SketchPointReference, Transform,
+    CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, ExtrudeOperation,
+    GeneratedGeometryAsset, GeneratedGeometryProvenance, GeometryAsset, ImportEntityKind,
+    PROJECT_FORMAT, ProjectDocument, SketchConstraintKind, SketchGeometry, SketchPointAnchor,
+    SketchPointReference, Transform,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
