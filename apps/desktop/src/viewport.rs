@@ -6716,9 +6716,13 @@ mod tests {
         bytes.extend_from_slice(&3_u64.to_le_bytes());
         bytes.extend_from_slice(&3_u64.to_le_bytes());
         for vertex in [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
-            for value in vertex { bytes.extend_from_slice(&value.to_le_bytes()); }
+            for value in vertex {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
         }
-        for index in [0_u32, 1, 2] { bytes.extend_from_slice(&index.to_le_bytes()); }
+        for index in [0_u32, 1, 2] {
+            bytes.extend_from_slice(&index.to_le_bytes());
+        }
         let asset = mecha_domain::GeneratedGeometryAsset {
             id: Uuid::new_v4(),
             name: "Generated triangle".to_owned(),
