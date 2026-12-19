@@ -227,7 +227,6 @@ pub struct GeometryAsset {
     pub cylindrical_features: Vec<GeometryCylindricalFeature>,
 }
 
-
 /// Immutable geometry produced by a native parametric feature evaluator.
 ///
 /// Unlike GeometryAsset, this record deliberately contains no external source
