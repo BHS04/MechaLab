@@ -487,17 +487,23 @@ impl MechaLabApp {
 
     fn retain_valid_selection(&mut self) {
         if self.selected_component.is_some_and(|selected_id| {
-            !self
+            let is_component = self
                 .session
                 .document()
                 .components
                 .iter()
-                .any(|component| component.id == selected_id)
-                || self.session.document().extrude_features.iter().any(|feature| {
+                .any(|component| component.id == selected_id);
+            let is_feature_result = self
+                .session
+                .document()
+                .extrude_features
+                .iter()
+                .any(|feature| {
                     feature.result_geometry_asset_id.is_some()
                         && feature.state != ExtrudeFeatureState::NeedsRecompute
                         && viewport::feature_render_instance_id(feature.id) == selected_id
-                })
+                });
+            !is_component && !is_feature_result
         }) {
             self.selected_component = None;
         }
