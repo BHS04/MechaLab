@@ -36,7 +36,7 @@ pub use feature_recompute::{
     FeatureEvaluationSnapshot, FeatureFingerprintContext, FeatureFingerprintError,
     FeaturePublicationError, FeatureRecomputeAction, FeatureRecomputeCoordinator,
     FeatureRecomputePlanningError, FeatureRecomputeTicket, FeatureResultPublication,
-    compute_feature_fingerprint, evaluate_feature_snapshot, next_feature_recompute_action,
+    compute_feature_fingerprint, evaluate_feature_snapshot, next_feature_recompute_action,\n    resolve_feature_plane, FeaturePlaneResolutionError,
     publish_feature_results,
 };
 pub use geometry_query::{
