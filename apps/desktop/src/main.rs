@@ -4415,7 +4415,9 @@ impl MechaLabApp {
                 self.viewport_mesh_last_used.remove(&asset_id);
             }
             if let Some(requested_digest) = self.viewport_mesh_requested.get(&asset_id)
-                && (requested_digest == &mesh_sha256 || self.viewport_mesh_inflight.contains(&asset_id)) {
+                && (requested_digest == &mesh_sha256
+                    || self.viewport_mesh_inflight.contains(&asset_id))
+            {
                 continue;
             }
             self.viewport_mesh_requested.remove(&asset_id);
@@ -4428,12 +4430,22 @@ impl MechaLabApp {
                 continue;
             }
 
-            let staged_object = self.staged_asset_objects.iter()
-                .find(|object| object.sha256 == mesh_sha256).cloned();
-            let project_path = if staged_object.is_none() { self.current_file.clone() } else { None };
-            if staged_object.is_none() && project_path.is_none() { continue; }
+            let staged_object = self
+                .staged_asset_objects
+                .iter()
+                .find(|object| object.sha256 == mesh_sha256)
+                .cloned();
+            let project_path = if staged_object.is_none() {
+                self.current_file.clone()
+            } else {
+                None
+            };
+            if staged_object.is_none() && project_path.is_none() {
+                continue;
+            }
 
-            let mut budget = viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
+            let mut budget =
+                viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
             let target_asset_budget = viewport::viewport_mesh_target_triangle_budget(index_count);
             while budget < target_asset_budget {
                 let victim_id = viewport::least_recently_visible_asset(
@@ -4441,11 +4453,16 @@ impl MechaLabApp {
                     &self.viewport_mesh_last_used,
                     selected_asset_id,
                 );
-                let Some(victim_id) = victim_id else { break };
-                let Some(victim_mesh) = self.viewport_mesh_cache.remove(&victim_id) else { break };
+                let Some(victim_id) = victim_id else {
+                    break;
+                };
+                let Some(victim_mesh) = self.viewport_mesh_cache.remove(&victim_id) else {
+                    break;
+                };
                 cached_triangles = cached_triangles.saturating_sub(victim_mesh.triangle_count());
                 self.viewport_mesh_last_used.remove(&victim_id);
-                budget = viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
+                budget =
+                    viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
             }
             if budget == 0 {
                 self.status = "Viewport preview cache is full; remaining geometry stays available in the project and is not loaded into memory.".to_owned();
@@ -4453,8 +4470,10 @@ impl MechaLabApp {
             }
 
             let requested_mesh_sha256 = mesh_sha256.clone();
-            self.viewport_mesh_requested.insert(asset_id, requested_mesh_sha256.clone());
-            self.viewport_mesh_reserved_triangles.insert(asset_id, budget);
+            self.viewport_mesh_requested
+                .insert(asset_id, requested_mesh_sha256.clone());
+            self.viewport_mesh_reserved_triangles
+                .insert(asset_id, budget);
             reserved_triangles = reserved_triangles.saturating_add(budget);
             self.viewport_mesh_inflight.insert(asset_id);
             let task_tx = self.task_tx.clone();
@@ -4487,7 +4506,9 @@ impl MechaLabApp {
                             decode_viewport_mesh_asset(asset_for_worker, Arc::new(object), budget)
                         });
                         let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
-                            asset_id, requested_mesh_sha256, result: Box::new(result),
+                            asset_id,
+                            requested_mesh_sha256,
+                            result: Box::new(result),
                         });
                     })
             };
