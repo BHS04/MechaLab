@@ -42,7 +42,7 @@ pub struct ProjectDocument {
     /// Required persistent feature-history records in schema v11.
     pub extrude_features: Vec<ExtrudeFeature>,
     /// Links immutable feature-generated geometry to its producing feature and
-    /// exact evaluation inputs. Empty for imported-only and pre-v14 projects.
+    /// exact evaluation inputs. Empty for imported-only and pre-v15 projects.
     #[serde(default)]
     pub generated_geometry_assets: Vec<GeneratedGeometryAsset>,
     #[serde(default)]
