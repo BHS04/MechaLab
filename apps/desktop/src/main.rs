@@ -5491,7 +5491,7 @@ impl eframe::App for MechaLabApp {
                                 "Showing last valid geometry; recompute required.",
                             );
                         }
-
+                    }
                 } else {
                     ui.weak("Select a component to inspect its properties.");
                 }
