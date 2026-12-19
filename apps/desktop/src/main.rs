@@ -1736,26 +1736,21 @@ impl MechaLabApp {
                     };
 
                     match *result {
-                        Ok((asset, mesh)) => {
-                            let referenced_by_component = self
-                                .session
-                                .document()
-                                .components
-                                .iter()
+                        Ok(mesh) => {
+                            let document = self.session.document();
+                            let referenced_by_component = document.components.iter()
                                 .any(|component| component.geometry_asset_id == Some(asset_id));
+                            let current_metadata = document.geometry_assets.iter()
+                                .find(|current| current.id == asset_id)
+                                .map(|asset| (asset.mesh_sha256.as_str(), asset.mesh_byte_length))
+                                .or_else(|| document.generated_geometry_assets.iter()
+                                    .find(|current| current.id == asset_id)
+                                    .map(|asset| (asset.mesh_sha256.as_str(), asset.mesh_byte_length)));
                             let still_current = request_is_current
                                 && referenced_by_component
-                                && asset.mesh_sha256 == requested_mesh_sha256
-                                && self
-                                    .session
-                                    .document()
-                                    .geometry_assets
-                                    .iter()
-                                    .find(|current| current.id == asset_id)
-                                    .is_some_and(|current| {
-                                        current.mesh_sha256 == requested_mesh_sha256
-                                            && current.mesh_byte_length == asset.mesh_byte_length
-                                    });
+                                && current_metadata.is_some_and(|(digest, _)| {
+                                    digest == requested_mesh_sha256
+                                });
                             if still_current {
                                 let cached_triangles: usize = self
                                     .viewport_mesh_cache
