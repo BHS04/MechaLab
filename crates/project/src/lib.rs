@@ -1877,8 +1877,14 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                                 .generated_geometry_assets
                                 .iter()
                                 .find(|asset| asset.id == asset_id)
+                                .map(|asset| asset.brep_sha256.is_some())
+                                .or_else(|| {
+                                    project.geometry_assets.iter()
+                                        .find(|asset| asset.id == asset_id)
+                                        .map(|asset| asset.brep_sha256.is_some())
+                                })
                         })
-                        .is_none_or(|asset| asset.brep_sha256.is_none()) =>
+                        .is_none_or(|has_brep| !has_brep) =>
             {
                 return Err(ProjectError::InvalidProject(format!(
                     "up-to-date extrude feature {} is missing its result or evaluation fingerprint",
