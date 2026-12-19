@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 13;
+pub const CURRENT_SCHEMA_VERSION: u32 = 14;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph; schema v9 adds native planar sketches,
@@ -41,6 +41,10 @@ pub struct ProjectDocument {
     pub sketches: Vec<Sketch>,
     /// Required persistent feature-history records in schema v11.
     pub extrude_features: Vec<ExtrudeFeature>,
+    /// Links immutable feature-generated geometry to its producing feature and
+    /// exact evaluation inputs. Empty for imported-only and pre-v14 projects.
+    #[serde(default)]
+    pub generated_geometry_provenance: Vec<GeneratedGeometryProvenance>,
 }
 
 impl ProjectDocument {
@@ -73,6 +77,7 @@ impl ProjectDocument {
             import_lineages: Vec::new(),
             sketches: Vec::new(),
             extrude_features: Vec::new(),
+            generated_geometry_provenance: Vec::new(),
         }
     }
 }
@@ -566,6 +571,24 @@ pub enum ExtrudeFeatureState {
     UpToDate,
     Stale,
     Failed,
+}
+
+/// Provenance for an immutable geometry asset produced by parametric feature evaluation.
+///
+/// This is deliberately separate from import lineage: generated geometry has no
+/// external source file or importer. The asset remains the shared content-addressed
+/// mesh/BREP payload, while this record explains how the feature result was made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeneratedGeometryProvenance {
+    pub geometry_asset_id: Uuid,
+    pub feature_id: Uuid,
+    pub input_fingerprint_sha256: String,
+    pub evaluator_version: String,
+    #[serde(default)]
+    pub upstream_geometry_asset_id: Option<Uuid>,
+    #[serde(default)]
+    pub upstream_feature_id: Option<Uuid>,
 }
 
 /// One persistent sketch primitive. Coordinates and radii are in metres.
