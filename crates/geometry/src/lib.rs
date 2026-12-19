@@ -57,6 +57,8 @@ pub enum KernelCapability {
     Tessellation,
     /// Enumerate planar B-rep faces for interactive support selection.
     PlanarFaceQuery,
+    /// Enumerate planar faces with structural boundary signatures.
+    FaceTopologySignatureQuery,
 }
 
 /// Versioned information about one loaded kernel implementation.
@@ -695,6 +697,30 @@ impl ShapeValidation {
 /// native topology and must reject shape handles created by another backend.
 /// A kernel instance and its BackendShape values stay on the worker that owns
 /// them; only owned neutral results and serialized bytes cross worker queues.
+/// Backend-neutral planar face plus its structural boundary signature.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedPlanarFaceDescriptor {
+    pub face: PlanarFaceDescriptor,
+    pub signature: FaceTopologySignature,
+}
+
+impl SignedPlanarFaceDescriptor {
+    pub fn validate(&self) -> Result<(), KernelError> {
+        self.face.validate()?;
+        if self.signature.boundary_loops.is_empty() {
+            return Err(KernelError::InvalidKernelResult);
+        }
+        for boundary in &self.signature.boundary_loops {
+            BoundaryLoopDescriptor {
+                edges: boundary.clone(),
+            }
+            .validate()?;
+        }
+        Ok(())
+    }
+}
+
 pub trait GeometryKernel {
     fn descriptor(&self) -> &KernelDescriptor;
 
@@ -734,6 +760,16 @@ pub trait GeometryKernel {
     ) -> Result<Vec<PlanarFaceDescriptor>, KernelError> {
         Err(KernelError::UnsupportedCapability(
             KernelCapability::PlanarFaceQuery,
+        ))
+    }
+
+    /// Enumerate planar faces and deterministic structural boundary signatures.
+    fn enumerate_signed_planar_faces(
+        &self,
+        _shape: &BackendShape,
+    ) -> Result<Vec<SignedPlanarFaceDescriptor>, KernelError> {
+        Err(KernelError::UnsupportedCapability(
+            KernelCapability::FaceTopologySignatureQuery,
         ))
     }
 
