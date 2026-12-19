@@ -1097,6 +1097,7 @@ pub struct ViewportScratch {
     /// Current non-committed solid preview; independent of document history.
     pub transient_preview: Option<ViewportTransientPreview>,
     /// Monotonic token used to reject late geometry-worker preview results.
+    #[allow(dead_code)] // Activated when the feature preview worker is wired into the desktop.
     transient_preview_token: u64,
     sketch_radial_menu: Option<SketchRadialMenu>,
     /// Persistent pointer-move ghost; cleared by the caller when the gesture ends.
@@ -1117,6 +1118,7 @@ pub struct ViewportScratch {
     cpu_render_mesh: Arc<egui::epaint::Mesh>,
 }
 
+#[allow(dead_code)] // The preview token API is tested now; the desktop worker hookup is the next slice.
 impl ViewportScratch {
     /// Starts a new transient-preview request and invalidates every older result.
     ///
