@@ -183,24 +183,37 @@ pub fn compute_feature_fingerprint(
             let asset_id = target
                 .result_geometry_asset_id
                 .ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
-            let asset = document
+            let asset_brep = document
                 .generated_geometry_assets
                 .iter()
                 .find(|asset| asset.id == asset_id)
+                .map(|asset| (
+                    asset.brep_sha256.as_deref(),
+                    asset.brep_format.as_deref(),
+                    asset.brep_kernel_version.as_deref(),
+                    asset.brep_kernel_id.as_deref(),
+                ))
+                .or_else(|| document.geometry_assets.iter()
+                    .find(|asset| asset.id == asset_id)
+                    .map(|asset| (
+                        asset.brep_sha256.as_deref(),
+                        asset.brep_format.as_deref(),
+                        asset.brep_kernel_version.as_deref(),
+                        asset.brep_kernel_id.as_deref(),
+                    )))
                 .ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
-            if asset.brep_kernel_id.as_deref() != Some(context.kernel.backend_id.as_str()) {
+            let (brep_sha256, brep_format, brep_kernel_version, brep_kernel_id) = asset_brep;
+            if brep_kernel_id != Some(context.kernel.backend_id.as_str()) {
                 return Err(FeatureFingerprintError::TargetKernelMismatch);
             }
-            let brep_sha256 = asset
-                .brep_sha256
-                .as_deref()
+            let brep_sha256 = brep_sha256
                 .ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
             json!({
                 "feature_id": target.id,
                 "input_fingerprint_sha256": target.input_fingerprint_sha256,
                 "brep_sha256": brep_sha256,
-                "brep_format": asset.brep_format,
-                "brep_kernel_version": asset.brep_kernel_version,
+                "brep_format": brep_format,
+                "brep_kernel_version": brep_kernel_version,
             })
         }),
     };
