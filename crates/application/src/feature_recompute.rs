@@ -986,10 +986,12 @@ mod tests {
             Some(staged.publication.asset.id)
         );
         assert_eq!(
-            staged.publication.asset.vertex_count,
-            staged.publication.feature.result_geometry_asset_id.map(|_| {
-                u64::try_from(staged.objects[0].bytes.len()).unwrap()
-            }).map(|_| staged.publication.asset.vertex_count).unwrap()
+            u64::from_le_bytes(staged.objects[0].bytes[8..16].try_into().unwrap()),
+            staged.publication.asset.vertex_count
+        );
+        assert_eq!(
+            u64::from_le_bytes(staged.objects[0].bytes[16..24].try_into().unwrap()),
+            staged.publication.asset.index_count
         );
     }
 
