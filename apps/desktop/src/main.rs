@@ -190,6 +190,8 @@ struct MechaLabApp {
     viewport_mesh_inflight: HashSet<Uuid>,
     viewport_referenced_asset_ids: HashSet<Uuid>,
     viewport_required_asset_indices: Vec<usize>,
+    viewport_render_components: Vec<Component>,
+    viewport_render_revision: Option<u64>,
     viewport_scratch: viewport::ViewportScratch,
     viewport_camera: viewport::ViewportCamera,
     viewport_gpu: Option<viewport_gpu::GpuViewportRenderer>,
@@ -292,6 +294,8 @@ impl Default for MechaLabApp {
             viewport_mesh_inflight: HashSet::new(),
             viewport_referenced_asset_ids: HashSet::new(),
             viewport_required_asset_indices: Vec::new(),
+            viewport_render_components: Vec::new(),
+            viewport_render_revision: None,
             viewport_scratch: viewport::ViewportScratch::default(),
             viewport_camera: viewport::ViewportCamera::default(),
             viewport_gpu: None,
@@ -4737,10 +4741,16 @@ impl MechaLabApp {
 
     fn ensure_viewport_meshes(&mut self) {
         let document = self.session.document();
+        let revision = self.session.revision();
+        if self.viewport_render_revision != Some(revision) {
+            let mut components = document.components.clone();
+            components.extend(viewport::build_feature_render_components(document));
+            self.viewport_render_components = components;
+            self.viewport_render_revision = Some(revision);
+        }
         self.viewport_referenced_asset_ids.clear();
         self.viewport_referenced_asset_ids.extend(
-            document
-                .components
+            self.viewport_render_components
                 .iter()
                 .filter_map(|component| component.geometry_asset_id),
         );
@@ -4773,8 +4783,7 @@ impl MechaLabApp {
         let selected_asset_id = self
             .selected_component
             .and_then(|selected_id| {
-                document
-                    .components
+                self.viewport_render_components
                     .iter()
                     .find(|item| item.id == selected_id)
             })
@@ -5006,6 +5015,7 @@ impl MechaLabApp {
             viewport::draw_gpu_with_scratch(
                 ui,
                 self.session.document(),
+                &self.viewport_render_components,
                 &self.viewport_mesh_cache,
                 &mut self.viewport_camera,
                 &mut self.selected_component,
@@ -5016,6 +5026,7 @@ impl MechaLabApp {
             viewport::draw_with_scratch(
                 ui,
                 self.session.document(),
+                &self.viewport_render_components,
                 &self.viewport_mesh_cache,
                 &mut self.viewport_camera,
                 &mut self.selected_component,
