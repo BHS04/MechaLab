@@ -12,9 +12,9 @@ use mecha_application::{
 #[cfg(test)]
 use mecha_domain::SketchEntity;
 use mecha_domain::{
-    AssemblyBody, Component, ComponentAppearance, ComponentKind, ExtrudeFeatureState, GeometryAsset,
-    GeometryFaceAppearance, GeometryFormat, ProjectDocument, Sketch, SketchConstraint,
-    SketchConstraintKind, SketchGeometry, SketchPointReference, Transform,
+    AssemblyBody, Component, ComponentAppearance, ComponentKind, ExtrudeFeatureState,
+    GeometryAsset, GeometryFaceAppearance, GeometryFormat, ProjectDocument, Sketch,
+    SketchConstraint, SketchConstraintKind, SketchGeometry, SketchPointReference, Transform,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -1923,11 +1923,9 @@ pub(crate) fn build_feature_render_components(project: &ProjectDocument) -> Vec<
     for feature in &project.extrude_features {
         let appearance = match feature.state {
             ExtrudeFeatureState::UpToDate => None,
-            ExtrudeFeatureState::Stale | ExtrudeFeatureState::Failed => {
-                Some(ComponentAppearance {
-                    base_color_srgba: [0.95, 0.58, 0.18, 1.0],
-                })
-            }
+            ExtrudeFeatureState::Stale | ExtrudeFeatureState::Failed => Some(ComponentAppearance {
+                base_color_srgba: [0.95, 0.58, 0.18, 1.0],
+            }),
             ExtrudeFeatureState::NeedsRecompute => continue,
         };
         let Some(asset_id) = feature.result_geometry_asset_id else {
@@ -5147,7 +5145,9 @@ mod tests {
         project.reference_frames.push(frame);
         project.sketches.push(sketch.clone());
         project.geometry_assets.push(feature_asset(asset_id));
-        project.extrude_features.push(current_feature(&sketch, asset_id));
+        project
+            .extrude_features
+            .push(current_feature(&sketch, asset_id));
 
         let instances = build_feature_render_components(&project);
         assert_eq!(instances.len(), 1);
@@ -5186,7 +5186,9 @@ mod tests {
         feature.state = ExtrudeFeatureState::Stale;
         project.components.push(body_component.clone());
         project.bodies.push(body);
-        project.reference_frames.extend([original_frame, changed_frame]);
+        project
+            .reference_frames
+            .extend([original_frame, changed_frame]);
         project.sketches.push(sketch);
         project.geometry_assets.push(feature_asset(asset_id));
         project.extrude_features.push(feature);
