@@ -528,7 +528,7 @@ impl ViewportMesh {
     ) -> Result<Self, String> {
         Self::decode_metadata_with_budget(
             &asset.mesh_sha256,
-            mesh_byte_length,
+            asset.mesh_byte_length,
             asset.vertex_count,
             asset.index_count,
             &asset.face_appearances,
@@ -566,12 +566,12 @@ impl ViewportMesh {
             return Err("viewport triangle budget is zero".to_owned());
         }
         let triangle_budget = triangle_budget.min(MAX_VIEWPORT_TRIANGLES_PER_ASSET);
-        if bytes.len() as u64 != asset.mesh_byte_length {
+        if bytes.len() as u64 != mesh_byte_length {
             return Err(format!(
                 "mesh {} has {} bytes; manifest expects {}",
                 mesh_sha256,
                 bytes.len(),
-                asset.mesh_byte_length
+                mesh_byte_length
             ));
         }
         if bytes.get(..8) != Some(MESH_MAGIC) || bytes.len() < MESH_HEADER_BYTES {
@@ -613,7 +613,7 @@ impl ViewportMesh {
         }
 
         for appearance in face_appearances {
-            if !appearance.is_valid(asset.index_count) {
+            if !appearance.is_valid(index_count_expected) {
                 return Err(format!(
                     "geometry asset contains an invalid face-appearance range: {}",
                     appearance.source_id
@@ -700,8 +700,8 @@ impl ViewportMesh {
 
         let bvh = TriangleBvh::build(&triangles);
         Ok(Self {
-            source_sha256: asset.mesh_sha256.clone(),
-            face_appearance_sha256: face_appearance_digest(&asset.face_appearances),
+            source_sha256: mesh_sha256.to_owned(),
+            face_appearance_sha256: face_appearance_digest(face_appearances),
             triangles,
             bvh,
             source_triangle_count,
