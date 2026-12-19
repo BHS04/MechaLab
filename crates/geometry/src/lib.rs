@@ -565,7 +565,12 @@ impl BoundaryLoopDescriptor {
 
     fn canonical_edges(&self) -> Vec<BoundaryEdgeDescriptor> {
         let forward = self.edges.clone();
-        let reverse = self.edges.iter().rev().map(BoundaryEdgeDescriptor::reversed).collect();
+        let reverse = self
+            .edges
+            .iter()
+            .rev()
+            .map(BoundaryEdgeDescriptor::reversed)
+            .collect();
         canonical_rotation(forward).min(canonical_rotation(reverse))
     }
 }
@@ -597,7 +602,8 @@ impl FaceTopologySignature {
         loops: &[BoundaryLoopDescriptor],
         adjacent_surface_families: &[AdjacentSurfaceFamily],
     ) -> Result<Self, KernelError> {
-        if loops.is_empty() || loops.len() > 100_000 || adjacent_surface_families.len() > 1_000_000 {
+        if loops.is_empty() || loops.len() > 100_000 || adjacent_surface_families.len() > 1_000_000
+        {
             return Err(KernelError::InvalidKernelResult);
         }
         let mut boundary_loops = Vec::with_capacity(loops.len());
@@ -899,9 +905,17 @@ mod tests {
             ],
         };
         let reversed = BoundaryLoopDescriptor {
-            edges: original.edges.iter().rev().map(BoundaryEdgeDescriptor::reversed).collect(),
+            edges: original
+                .edges
+                .iter()
+                .rev()
+                .map(BoundaryEdgeDescriptor::reversed)
+                .collect(),
         };
-        let adjacency = [AdjacentSurfaceFamily::Plane, AdjacentSurfaceFamily::Cylinder];
+        let adjacency = [
+            AdjacentSurfaceFamily::Plane,
+            AdjacentSurfaceFamily::Cylinder,
+        ];
         let first = FaceTopologySignature::new(&[original], &adjacency).unwrap();
         let second = FaceTopologySignature::new(&[rotated], &adjacency).unwrap();
         let third = FaceTopologySignature::new(&[reversed], &adjacency).unwrap();
@@ -911,11 +925,9 @@ mod tests {
 
     #[test]
     fn face_signature_resolution_reports_missing_unique_and_ambiguous_matches() {
-        let signature = FaceTopologySignature::new(
-            &[triangle_boundary()],
-            &[AdjacentSurfaceFamily::Plane],
-        )
-        .unwrap();
+        let signature =
+            FaceTopologySignature::new(&[triangle_boundary()], &[AdjacentSurfaceFamily::Plane])
+                .unwrap();
         assert_eq!(
             resolve_face_signature(&signature, &[]),
             FaceSignatureMatch::NotFound
