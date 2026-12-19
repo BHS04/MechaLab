@@ -4264,6 +4264,33 @@ impl MechaLabApp {
         }
     }
 
+    /// Publish a stale-checked worker result into the undoable document
+    /// session and retain its immutable objects for the next project save.
+    fn publish_staged_feature_result(
+        &mut self,
+        expected_revision: u64,
+        staged: mecha_application::StagedFeatureResult,
+    ) -> Result<(), String> {
+        let asset_id = staged.publication.asset.id;
+        let (receipt, objects) = mecha_application::publish_staged_feature_result(
+            &mut self.session,
+            expected_revision,
+            staged,
+        ).map_err(|error| error.to_string())?;
+        if receipt.changed {
+            for object in objects {
+                if !self.staged_asset_objects.iter().any(|existing| existing.sha256 == object.sha256) {
+                    self.staged_asset_objects.push(Arc::new(object));
+                }
+            }
+            self.viewport_mesh_cache.remove(&asset_id);
+            self.viewport_mesh_requested.remove(&asset_id);
+            self.viewport_mesh_last_used.remove(&asset_id);
+            self.status = "Feature result published. Save the project to persist its generated mesh and native BREP.".to_owned();
+        }
+        Ok(())
+    }
+
     fn ensure_viewport_meshes(&mut self) {
         let document = self.session.document();
         self.viewport_referenced_asset_ids.clear();
