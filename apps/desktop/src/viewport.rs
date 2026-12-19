@@ -2030,8 +2030,7 @@ fn draw_internal(
         // A click result can arrive one frame later. Never restore a selection
         // for a component that has since been removed from the document.
         *selected_component = picked_component.filter(|component_id| {
-            project
-                .components
+            render_components
                 .iter()
                 .any(|component| component.id == *component_id)
         });
@@ -2201,8 +2200,7 @@ fn draw_internal(
 
     let basis = camera_basis(camera);
     scratch.component_indices.extend(
-        project
-            .components
+        render_components
             .iter()
             .enumerate()
             .map(|(index, component)| (component.id, index)),
@@ -2221,15 +2219,14 @@ fn draw_internal(
         .transform_root_ids
         .extend(project.bodies.iter().map(|body| body.component_id));
     scratch.transform_root_ids.extend(
-        project
-            .components
+        render_components
             .iter()
             .filter(|component| component.geometry_asset_id.is_some())
             .map(|component| component.id),
     );
     build_component_world_transform_cache_from_indices_into(
         scratch.transform_root_ids.iter().copied(),
-        &render_components,
+        render_components,
         &scratch.component_indices,
         &mut scratch.world_transform_cache,
         &mut scratch.transform_path,
@@ -3061,8 +3058,7 @@ fn draw_internal(
         visible_instances.retain(|instance| available_meshes.contains(&instance.key));
         for instance in &visible_instances {
             if let Some(component_index) = scratch.component_indices.get(&instance.component_id)
-                && let Some(asset_id) = project
-                    .components
+                && let Some(asset_id) = render_components
                     .get(*component_index)
                     .and_then(|component| component.geometry_asset_id)
             {
