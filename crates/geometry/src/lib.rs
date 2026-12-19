@@ -481,29 +481,29 @@ impl Aabb3 {
 
 /// Backend-neutral planar face data for interactive selection and inspection.
 
- /// `traversal_hint` is valid only for the exact in-memory shape snapshot that
- /// produced this result. It is never a persistent face identity and must not
- /// be serialized into a sketch attachment or reused after recompute.
- #[derive(Clone, Debug, PartialEq)]
- pub struct PlanarFaceDescriptor {
-     pub traversal_hint: u32,
-     pub plane: PlaneFrame3,
-     pub boundary_loop_count: u32,
-     pub boundary_edge_count: u32,
- }
+/// `traversal_hint` is valid only for the exact in-memory shape snapshot that
+/// produced this result. It is never a persistent face identity and must not
+/// be serialized into a sketch attachment or reused after recompute.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanarFaceDescriptor {
+    pub traversal_hint: u32,
+    pub plane: PlaneFrame3,
+    pub boundary_loop_count: u32,
+    pub boundary_edge_count: u32,
+}
 
- impl PlanarFaceDescriptor {
-     pub fn validate(&self) -> Result<(), KernelError> {
-         self.plane.validate()?;
-         if self.boundary_loop_count == 0
-             || self.boundary_edge_count < self.boundary_loop_count
-             || self.boundary_edge_count > 1_000_000
-         {
-             return Err(KernelError::InvalidKernelResult);
-         }
-         Ok(())
-     }
- }
+impl PlanarFaceDescriptor {
+    pub fn validate(&self) -> Result<(), KernelError> {
+        self.plane.validate()?;
+        if self.boundary_loop_count == 0
+            || self.boundary_edge_count < self.boundary_loop_count
+            || self.boundary_edge_count > 1_000_000
+        {
+            return Err(KernelError::InvalidKernelResult);
+        }
+        Ok(())
+    }
+}
 
 /// Kernel-computed validity and neutral physical measurements.
 #[derive(Clone, Debug, PartialEq)]
