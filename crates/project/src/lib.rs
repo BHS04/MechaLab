@@ -1544,6 +1544,11 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         }
     }
 
+    if project.generated_geometry_assets.len() > 100_000 {
+        return Err(ProjectError::InvalidProject(
+            "project exceeds the generated geometry asset limit".to_owned(),
+        ));
+    }
     for asset in &project.generated_geometry_assets {
         validate_name(&asset.name, "generated geometry asset")?;
         insert_id(&mut ids, asset.id)?;
@@ -1593,15 +1598,40 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 asset.id
             )));
         }
-        if asset.face_appearances.len() > 100_000
-            || asset.face_appearances.iter().any(|face| !face.is_valid(asset.index_count))
-            || asset.cylindrical_features.len() > 4096
-            || asset.cylindrical_features.iter().any(|feature| !feature.is_valid())
-        {
+        if asset.face_appearances.len() > 100_000 {
             return Err(ProjectError::InvalidProject(format!(
-                "generated asset {} has invalid analytic or appearance metadata",
+                "generated asset {} exceeds the face appearance limit",
                 asset.id
             )));
+        }
+        let mut face_ids = HashSet::with_capacity(asset.face_appearances.len());
+        let mut previous_face_end = 0_u64;
+        for face in &asset.face_appearances {
+            if !face.is_valid(asset.index_count)
+                || face.first_index < previous_face_end
+                || !face_ids.insert(face.source_id.as_str())
+            {
+                return Err(ProjectError::InvalidProject(format!(
+                    "generated asset {} has invalid, overlapping, or duplicate face appearance {}",
+                    asset.id, face.source_id
+                )));
+            }
+            previous_face_end = face.first_index + face.index_count;
+        }
+        if asset.cylindrical_features.len() > 4096 {
+            return Err(ProjectError::InvalidProject(format!(
+                "generated asset {} exceeds the cylindrical feature limit",
+                asset.id
+            )));
+        }
+        let mut cylindrical_ids = HashSet::with_capacity(asset.cylindrical_features.len());
+        for feature in &asset.cylindrical_features {
+            if !feature.is_valid() || !cylindrical_ids.insert(feature.source_id.as_str()) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "generated asset {} has invalid or duplicate cylindrical feature {}",
+                    asset.id, feature.source_id
+                )));
+            }
         }
     }
 
