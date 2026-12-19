@@ -1094,6 +1094,7 @@ pub struct ViewportScratch {
     /// Current non-committed solid preview; independent of document history.
     pub transient_preview: Option<ViewportTransientPreview>,
     /// Monotonic token used to reject late geometry-worker preview results.
+    transient_preview_token: u64,
     sketch_radial_menu: Option<SketchRadialMenu>,
     /// Persistent pointer-move ghost; cleared by the caller when the gesture ends.
     pub sketch_drag_preview: Option<SketchDragPreview>,
@@ -1114,6 +1115,52 @@ pub struct ViewportScratch {
 }
 
 impl ViewportScratch {
+    /// Starts a new transient-preview request and invalidates every older result.
+    ///
+    /// The token is copied into the worker request and must be supplied when
+    /// publishing its result. A later request or cancellation makes it stale.
+    pub fn begin_transient_preview(&mut self) -> u64 {
+        self.transient_preview_token = self.transient_preview_token.wrapping_add(1);
+        self.transient_preview = None;
+        self.transient_preview_token
+    }
+
+    /// Publishes a worker result only when it belongs to the latest request.
+    /// Invalid coordinates and blank labels are rejected without replacing
+    /// the currently visible preview.
+    pub fn publish_transient_preview(
+        &mut self,
+        token: u64,
+        triangles: Vec<[[f64; 3]; 3]>,
+        valid: bool,
+        label: impl Into<String>,
+    ) -> bool {
+        let label = label.into();
+        if token != self.transient_preview_token
+            || label.trim().is_empty()
+            || triangles
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|coordinate| !coordinate.is_finite())
+        {
+            return false;
+        }
+
+        self.transient_preview = Some(ViewportTransientPreview {
+            triangles,
+            valid,
+            label,
+        });
+        true
+    }
+
+    /// Cancels the current preview and invalidates any result still in flight.
+    pub fn cancel_transient_preview(&mut self) {
+        self.transient_preview_token = self.transient_preview_token.wrapping_add(1);
+        self.transient_preview = None;
+    }
+
     /// Assets whose cached meshes intersected the viewport and were submitted
     /// for display in the most recently built frame.
     pub fn visible_asset_ids(&self) -> &[Uuid] {
@@ -2021,6 +2068,7 @@ pub fn draw_with_scratch(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_gpu_with_scratch(
     ui: &mut egui::Ui,
     project: &ProjectDocument,
@@ -2043,6 +2091,7 @@ pub fn draw_gpu_with_scratch(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_internal(
     ui: &mut egui::Ui,
     project: &ProjectDocument,
