@@ -3953,6 +3953,51 @@ mod tests {
     }
 
     #[test]
+    fn schema_v14_migrates_to_separate_generated_asset_collection() {
+        let project = ProjectDocument::new("Generated geometry migration");
+        let mut legacy = serde_json::to_value(&project).expect("serialize current project");
+        legacy["schema_version"] = Value::from(14);
+        legacy.as_object_mut()
+            .expect("project object")
+            .remove("generated_geometry_assets");
+
+        let migrated = deserialize_project(
+            &serde_json::to_string(&legacy).expect("encode schema-v14 project"),
+        )
+        .expect("migrate schema v14");
+
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(migrated.generated_geometry_assets.is_empty());
+        assert!(migrated.generated_geometry_provenance.is_empty());
+    }
+
+    #[test]
+    fn generated_asset_serialization_has_no_import_only_metadata() {
+        let asset = GeneratedGeometryAsset {
+            id: Uuid::new_v4(),
+            name: "Extrude result".to_owned(),
+            mesh_sha256: "a".repeat(64),
+            mesh_byte_length: 96,
+            brep_sha256: None,
+            brep_byte_length: None,
+            brep_kernel_id: None,
+            brep_format: None,
+            brep_kernel_version: None,
+            vertex_count: 8,
+            index_count: 36,
+            face_appearances: Vec::new(),
+            cylindrical_features: Vec::new(),
+        };
+        let value = serde_json::to_value(&asset).expect("serialize generated asset");
+        assert!(value.get("source_file_name").is_none());
+        assert!(value.get("source_sha256").is_none());
+        assert!(value.get("importer").is_none());
+        let decoded: GeneratedGeometryAsset =
+            serde_json::from_value(value).expect("deserialize generated asset");
+        assert_eq!(decoded, asset);
+    }
+
+    #[test]
     fn geometry_asset_rejects_invalid_or_duplicate_cylindrical_features() {
         let (asset, _) = asset_fixture();
         let component = Component::imported_part("Part", asset.id, Transform::identity());
