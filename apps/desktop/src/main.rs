@@ -88,9 +88,6 @@ impl ViewportAssetMetadata {
     fn mesh_sha256(&self) -> &str {
         match self { Self::Imported(asset) => &asset.mesh_sha256, Self::Generated(asset) => &asset.mesh_sha256 }
     }
-    fn mesh_byte_length(&self) -> u64 {
-        match self { Self::Imported(asset) => asset.mesh_byte_length, Self::Generated(asset) => asset.mesh_byte_length }
-    }
     fn index_count(&self) -> u64 {
         match self { Self::Imported(asset) => asset.index_count, Self::Generated(asset) => asset.index_count }
     }
@@ -1752,7 +1749,7 @@ impl MechaLabApp {
                             let still_current = request_is_current
                                 && referenced_by_component
                                 && current_metadata.is_some_and(|(digest, _)| {
-                                    digest == requested_mesh_sha256
+                                    digest == requested_mesh_sha256.as_str()
                                 });
                             if still_current {
                                 let cached_triangles: usize = self
