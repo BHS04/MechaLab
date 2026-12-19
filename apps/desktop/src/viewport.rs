@@ -526,6 +526,42 @@ impl ViewportMesh {
         bytes: &[u8],
         triangle_budget: usize,
     ) -> Result<Self, String> {
+        Self::decode_metadata_with_budget(
+            &asset.mesh_sha256,
+            mesh_byte_length,
+            asset.vertex_count,
+            asset.index_count,
+            &asset.face_appearances,
+            bytes,
+            triangle_budget,
+        )
+    }
+
+    pub fn decode_generated_with_budget(
+        asset: &mecha_domain::GeneratedGeometryAsset,
+        bytes: &[u8],
+        triangle_budget: usize,
+    ) -> Result<Self, String> {
+        Self::decode_metadata_with_budget(
+            &asset.mesh_sha256,
+            asset.mesh_byte_length,
+            asset.vertex_count,
+            asset.index_count,
+            &asset.face_appearances,
+            bytes,
+            triangle_budget,
+        )
+    }
+
+    fn decode_metadata_with_budget(
+        mesh_sha256: &str,
+        mesh_byte_length: u64,
+        vertex_count_expected: u64,
+        index_count_expected: u64,
+        face_appearances: &[mecha_domain::FaceAppearance],
+        bytes: &[u8],
+        triangle_budget: usize,
+    ) -> Result<Self, String> {
         if triangle_budget == 0 {
             return Err("viewport triangle budget is zero".to_owned());
         }
@@ -533,7 +569,7 @@ impl ViewportMesh {
         if bytes.len() as u64 != asset.mesh_byte_length {
             return Err(format!(
                 "mesh {} has {} bytes; manifest expects {}",
-                asset.mesh_sha256,
+                mesh_sha256,
                 bytes.len(),
                 asset.mesh_byte_length
             ));
@@ -551,8 +587,8 @@ impl ViewportMesh {
             || !index_count.is_multiple_of(3)
             || vertex_count > MAX_VIEWPORT_VERTICES
             || index_count > MAX_VIEWPORT_INDICES
-            || vertex_count as u64 != asset.vertex_count
-            || index_count as u64 != asset.index_count
+            || vertex_count as u64 != vertex_count_expected
+            || index_count as u64 != index_count_expected
         {
             return Err("mesh counts do not match the validated geometry asset".to_owned());
         }
@@ -576,7 +612,7 @@ impl ViewportMesh {
             ));
         }
 
-        for appearance in &asset.face_appearances {
+        for appearance in face_appearances {
             if !appearance.is_valid(asset.index_count) {
                 return Err(format!(
                     "geometry asset contains an invalid face-appearance range: {}",
@@ -584,7 +620,7 @@ impl ViewportMesh {
                 ));
             }
         }
-        let mut appearance_ranges: Vec<_> = asset.face_appearances.iter().collect();
+        let mut appearance_ranges: Vec<_> = face_appearances.iter().collect();
         appearance_ranges.sort_unstable_by_key(|appearance| appearance.first_index);
 
         let source_triangle_count = index_count / 3;
