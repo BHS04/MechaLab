@@ -5016,7 +5016,7 @@ fn normalize(vector: [f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests {
-    use mecha_domain::{AssemblyBody, ExtrudeFeature, GeometryAsset, LengthUnit, ReferenceFrame, UpAxis};
+    use mecha_domain::{ExtrudeFeature, LengthUnit, ReferenceFrame, UpAxis};
 
     use super::*;
     use crate::geometry_snap::SnapFeatureKind;
@@ -5102,7 +5102,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_or_unresolvable_feature_results_are_not_rendered() {
+    fn stale_feature_results_are_not_rendered() {
         let mut project = ProjectDocument::new("Viewport");
         let sketch = Sketch::new("Body sketch", Some(Uuid::new_v4()));
         let asset_id = Uuid::new_v4();
@@ -5111,6 +5111,19 @@ mod tests {
         project.sketches.push(sketch);
         project.geometry_assets.push(feature_asset(asset_id));
         project.extrude_features.push(feature);
+        assert!(build_feature_render_components(&project).is_empty());
+    }
+
+    #[test]
+    fn body_local_feature_without_a_resolvable_reference_frame_is_not_rendered() {
+        let mut project = ProjectDocument::new("Viewport");
+        let frame_id = Uuid::new_v4();
+        let sketch = Sketch::new("Missing frame sketch", Some(frame_id));
+        let asset_id = Uuid::new_v4();
+        project.sketches.push(sketch.clone());
+        project.geometry_assets.push(feature_asset(asset_id));
+        project.extrude_features.push(current_feature(&sketch, asset_id));
+
         assert!(build_feature_render_components(&project).is_empty());
     }
 
