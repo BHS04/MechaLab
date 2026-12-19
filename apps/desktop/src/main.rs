@@ -15,7 +15,7 @@ use mecha_application::{
     analyze_project_mobility, compute_feature_fingerprint,
     analyze_sketch_profiles, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
-    build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature, create_pocket_feature,
+    build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature,\n    create_pocket_feature,
     hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
     preview_sketch_translation, preview_sketch_translation_geometry, snap_workplane_coordinates,
     validate_project_mating_frames,
@@ -3351,7 +3351,7 @@ impl MechaLabApp {
                     self.status = "Pocket target has no published solid asset.".to_owned();
                     return;
                 };
-                let Some(asset) = document.geometry_assets.iter().find(|asset| asset.id == asset_id) else {
+                let Some(asset) = document\n                    .geometry_assets\n                    .iter()\n                    .find(|asset| asset.id == asset_id)\n                else {
                     self.status = "Pocket target geometry asset is missing from the document.".to_owned();
                     return;
                 };
@@ -3362,19 +3362,19 @@ impl MechaLabApp {
                     asset.brep_format.as_deref(),
                     asset.brep_kernel_version.as_deref(),
                 ) else {
-                    self.status = "Pocket target has no complete native BREP metadata; mesh fallback is disabled.".to_owned();
+                    self.status = "Pocket target has no complete native BREP metadata; mesh fallback is disabled."\n                        .to_owned();
                     return;
                 };
                 if backend_id != descriptor.backend_id.as_str() {
                     self.status = "Pocket target BREP belongs to a different geometry backend.".to_owned();
                     return;
                 }
-                let staged = self.staged_asset_objects.iter().find(|object| object.sha256 == expected_sha);
+                let staged = self\n                    .staged_asset_objects\n                    .iter()\n                    .find(|object| object.sha256 == expected_sha);
                 let object = if let Some(object) = staged {
                     if object.bytes.len() as u64 != expected_length
                         || mecha_project::sha256_hex(&object.bytes) != expected_sha
                     {
-                        self.status = "Staged pocket target BREP failed its digest/length check.".to_owned();
+                        self.status = "Staged pocket target BREP failed its digest/length check."\n                            .to_owned();
                         return;
                     }
                     object.as_ref().clone()
@@ -3385,7 +3385,7 @@ impl MechaLabApp {
                                 && loaded_asset.brep_byte_length == Some(expected_length)
                                 && loaded_asset.brep_kernel_id.as_deref() == Some(backend_id)
                                 && loaded_asset.brep_format.as_deref() == Some(format)
-                                && loaded_asset.brep_kernel_version.as_deref() == Some(backend_version) => object,
+                                && loaded_asset.brep_kernel_version.as_deref()\n                                    == Some(backend_version) =>\n                        {\n                            object\n                        },
                         Ok(_) => {
                             self.status = "Loaded pocket BREP metadata does not match the active document.".to_owned();
                             return;
@@ -3403,7 +3403,7 @@ impl MechaLabApp {
                     || object.bytes.len() as u64 != expected_length
                     || mecha_project::sha256_hex(&object.bytes) != expected_sha
                 {
-                    self.status = "Pocket target BREP failed content-address verification.".to_owned();
+                    self.status = "Pocket target BREP failed content-address verification."\n                        .to_owned();
                     return;
                 }
                 (
