@@ -5129,7 +5129,7 @@ mod tests {
     #[test]
     fn stale_feature_results_keep_the_last_valid_viewport_geometry() {
         let mut project = ProjectDocument::new("Viewport");
-        let sketch = Sketch::new("Body sketch", Some(Uuid::new_v4()));
+        let sketch = Sketch::new("Global sketch", None);
         let asset_id = Uuid::new_v4();
         let mut feature = current_feature(&sketch, asset_id);
         feature.state = ExtrudeFeatureState::Stale;
