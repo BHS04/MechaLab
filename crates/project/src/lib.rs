@@ -4037,6 +4037,52 @@ mod tests {
     }
 
     #[test]
+    fn generated_geometry_mesh_and_brep_roundtrip_through_sidecar_store() {
+        let mesh = AssetObject::from_bytes(b"generated-mesh-payload".to_vec());
+        let brep = AssetObject::from_bytes(b"generated-native-brep".to_vec());
+        let asset = GeneratedGeometryAsset {
+            id: Uuid::new_v4(),
+            name: "Generated plate".to_owned(),
+            mesh_sha256: mesh.sha256.clone(),
+            mesh_byte_length: mesh.bytes.len() as u64,
+            brep_sha256: Some(brep.sha256.clone()),
+            brep_byte_length: Some(brep.bytes.len() as u64),
+            brep_kernel_id: Some("truck".to_owned()),
+            brep_format: Some("truck-solid-json-v1".to_owned()),
+            brep_kernel_version: Some("truck-test".to_owned()),
+            vertex_count: 3,
+            index_count: 3,
+            face_appearances: Vec::new(),
+            cylindrical_features: Vec::new(),
+        };
+        let mut project = ProjectDocument::new("Generated asset sidecar");
+        project.components.push(Component::imported_part(
+            "Generated part",
+            asset.id,
+            Transform::identity(),
+        ));
+        project.generated_geometry_assets.push(asset.clone());
+
+        let path = temp_path();
+        save_project_with_assets(&path, &project, &[mesh.clone(), brep.clone()])
+            .expect("save generated sidecar objects");
+        let (loaded_asset, loaded_mesh) =
+            load_project_generated_geometry_mesh(&path, asset.id)
+                .expect("load generated display mesh");
+        assert_eq!(loaded_asset, asset);
+        assert_eq!(loaded_mesh.sha256, mesh.sha256);
+        assert_eq!(loaded_mesh.bytes, mesh.bytes);
+
+        let (loaded_asset, loaded_brep) =
+            load_project_generated_geometry_brep(&path, asset.id)
+                .expect("load generated native BREP");
+        assert_eq!(loaded_asset, asset);
+        assert_eq!(loaded_brep.sha256, brep.sha256);
+        assert_eq!(loaded_brep.bytes, brep.bytes);
+        cleanup_project(&path);
+    }
+
+    #[test]
     fn geometry_asset_rejects_invalid_or_duplicate_cylindrical_features() {
         let (asset, _) = asset_fixture();
         let component = Component::imported_part("Part", asset.id, Transform::identity());
