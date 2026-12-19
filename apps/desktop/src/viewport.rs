@@ -12,7 +12,7 @@ use mecha_application::{
 #[cfg(test)]
 use mecha_domain::SketchEntity;
 use mecha_domain::{
-    AssemblyBody, Component, ComponentKind, ExtrudeFeatureState, GeometryAsset,
+    AssemblyBody, Component, ComponentAppearance, ComponentKind, ExtrudeFeatureState, GeometryAsset,
     GeometryFaceAppearance, GeometryFormat, ProjectDocument, Sketch, SketchConstraint,
     SketchConstraintKind, SketchGeometry, SketchPointReference, Transform,
 };
@@ -1907,9 +1907,15 @@ pub(crate) fn build_feature_render_components(project: &ProjectDocument) -> Vec<
     let mut component_ids: HashSet<_> = project.components.iter().map(|item| item.id).collect();
 
     for feature in &project.extrude_features {
-        if feature.state != ExtrudeFeatureState::UpToDate {
-            continue;
-        }
+        let appearance = match feature.state {
+            ExtrudeFeatureState::UpToDate => None,
+            ExtrudeFeatureState::Stale | ExtrudeFeatureState::Failed => {
+                Some(ComponentAppearance {
+                    base_color_srgba: [0.95, 0.58, 0.18, 1.0],
+                })
+            }
+            ExtrudeFeatureState::NeedsRecompute => continue,
+        };
         let Some(asset_id) = feature.result_geometry_asset_id else {
             continue;
         };
@@ -1964,12 +1970,16 @@ pub(crate) fn build_feature_render_components(project: &ProjectDocument) -> Vec<
         }
         render_components.push(Component {
             id: instance_id,
-            name: format!("{} result", feature.name),
+            name: if appearance.is_some() {
+                format!("{} result (last valid)", feature.name)
+            } else {
+                format!("{} result", feature.name)
+            },
             kind: ComponentKind::Part,
             transform: Transform::identity(),
             parent_component_id,
             geometry_asset_id: Some(asset_id),
-            appearance: None,
+            appearance,
         });
     }
 
@@ -5117,7 +5127,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_feature_results_are_not_rendered() {
+    fn stale_feature_results_keep_the_last_valid_viewport_geometry() {
         let mut project = ProjectDocument::new("Viewport");
         let sketch = Sketch::new("Body sketch", Some(Uuid::new_v4()));
         let asset_id = Uuid::new_v4();
@@ -5126,7 +5136,11 @@ mod tests {
         project.sketches.push(sketch);
         project.geometry_assets.push(feature_asset(asset_id));
         project.extrude_features.push(feature);
-        assert!(build_feature_render_components(&project).is_empty());
+        let instances = build_feature_render_components(&project);
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].geometry_asset_id, Some(asset_id));
+        assert!(instances[0].appearance.is_some());
+        assert!(instances[0].name.contains("last valid"));
     }
 
     #[test]
