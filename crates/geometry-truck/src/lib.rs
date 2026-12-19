@@ -112,7 +112,12 @@ fn describe_boundary_loop(wire: &Wire) -> Result<BoundaryLoopDescriptor, KernelE
     let mut edges = Vec::with_capacity(wire.len());
     for edge in wire.iter() {
         let curve = edge.oriented_curve();
-        let (start, end) = curve.range_tuple();
+        let (start, end) = curve
+            .try_range_tuple()
+            .ok_or(KernelError::InvalidKernelResult)?;
+        if !start.is_finite() || !end.is_finite() || end <= start {
+            return Err(KernelError::InvalidKernelResult);
+        }
         let points = (0..=SIGNATURE_SAMPLE_INTERVALS)
             .map(|sample| {
                 let fraction = sample as f64 / SIGNATURE_SAMPLE_INTERVALS as f64;
