@@ -553,8 +553,12 @@ impl BoundaryLoopDescriptor {
         if self.edges.is_empty() || self.edges.len() > 1_000_000 {
             return Err(KernelError::InvalidKernelResult);
         }
-        for edge in &self.edges {
+        for (index, edge) in self.edges.iter().enumerate() {
             edge.validate()?;
+            let next = &self.edges[(index + 1) % self.edges.len()];
+            if edge.sampled_points_nm.last() != next.sampled_points_nm.first() {
+                return Err(KernelError::InvalidKernelResult);
+            }
         }
         Ok(())
     }
@@ -924,6 +928,17 @@ mod tests {
             resolve_face_signature(&signature, &[signature.clone(), signature.clone()]),
             FaceSignatureMatch::Ambiguous(2)
         );
+    }
+
+    #[test]
+    fn face_signature_rejects_disconnected_boundary_edges() {
+        let invalid = BoundaryLoopDescriptor {
+            edges: vec![
+                boundary_edge([0, 0, 0], [1, 0, 0]),
+                boundary_edge([2, 0, 0], [0, 0, 0]),
+            ],
+        };
+        assert!(FaceTopologySignature::new(&[invalid], &[]).is_err());
     }
 
     #[test]
