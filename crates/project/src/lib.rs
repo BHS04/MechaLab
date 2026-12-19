@@ -1063,16 +1063,32 @@ fn migrate_v13_value(mut value: Value) -> Result<Value, ProjectError> {
         });
     }
     const PROJECT_FIELDS_V13: &[&str] = &[
-        "format", "schema_version", "project_id", "name", "created_at_unix_ms",
-        "components", "geometry_assets", "bodies", "reference_frames", "joints",
-        "import_lineages", "sketches", "extrude_features",
+        "format",
+        "schema_version",
+        "project_id",
+        "name",
+        "created_at_unix_ms",
+        "components",
+        "geometry_assets",
+        "bodies",
+        "reference_frames",
+        "joints",
+        "import_lineages",
+        "sketches",
+        "extrude_features",
     ];
-    if object.keys().any(|key| !PROJECT_FIELDS_V13.contains(&key.as_str())) {
+    if object
+        .keys()
+        .any(|key| !PROJECT_FIELDS_V13.contains(&key.as_str()))
+    {
         return Err(ProjectError::InvalidProject(
             "schema v13 contains an unknown field".to_owned(),
         ));
     }
-    object.insert("generated_geometry_provenance".to_owned(), Value::Array(Vec::new()));
+    object.insert(
+        "generated_geometry_provenance".to_owned(),
+        Value::Array(Vec::new()),
+    );
     object.insert("schema_version".to_owned(), Value::from(14));
     Ok(value)
 }
@@ -2009,8 +2025,14 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 provenance.geometry_asset_id
             )));
         }
-        let asset = project.geometry_assets.iter().find(|asset| asset.id == provenance.geometry_asset_id);
-        let feature = project.extrude_features.iter().find(|feature| feature.id == provenance.feature_id);
+        let asset = project
+            .geometry_assets
+            .iter()
+            .find(|asset| asset.id == provenance.geometry_asset_id);
+        let feature = project
+            .extrude_features
+            .iter()
+            .find(|feature| feature.id == provenance.feature_id);
         if asset.is_none() || feature.is_none() {
             return Err(ProjectError::InvalidProject(format!(
                 "generated geometry provenance references a missing asset or feature ({}, {})",
@@ -2028,7 +2050,8 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         }
         let feature = feature.expect("checked above");
         if feature.result_geometry_asset_id != Some(provenance.geometry_asset_id)
-            || feature.input_fingerprint_sha256.as_deref() != Some(provenance.input_fingerprint_sha256.as_str())
+            || feature.input_fingerprint_sha256.as_deref()
+                != Some(provenance.input_fingerprint_sha256.as_str())
             || feature.evaluator_version.as_deref() != Some(provenance.evaluator_version.as_str())
         {
             return Err(ProjectError::InvalidProject(format!(
@@ -2036,12 +2059,19 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                 provenance.feature_id
             )));
         }
-        match (provenance.upstream_geometry_asset_id, provenance.upstream_feature_id) {
+        match (
+            provenance.upstream_geometry_asset_id,
+            provenance.upstream_feature_id,
+        ) {
             (None, None) => {}
             (Some(upstream_asset_id), Some(upstream_feature_id)) => {
-                let upstream_feature = project.extrude_features.iter().find(|item| item.id == upstream_feature_id);
+                let upstream_feature = project
+                    .extrude_features
+                    .iter()
+                    .find(|item| item.id == upstream_feature_id);
                 if !asset_ids.contains(&upstream_asset_id)
-                    || upstream_feature.is_none_or(|item| item.result_geometry_asset_id != Some(upstream_asset_id))
+                    || upstream_feature
+                        .is_none_or(|item| item.result_geometry_asset_id != Some(upstream_asset_id))
                 {
                     return Err(ProjectError::InvalidProject(format!(
                         "generated geometry provenance for asset {} has an invalid upstream result",
@@ -2049,10 +2079,12 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                     )));
                 }
             }
-            _ => return Err(ProjectError::InvalidProject(format!(
-                "generated geometry provenance for asset {} must provide both upstream references or neither",
-                provenance.geometry_asset_id
-            ))),
+            _ => {
+                return Err(ProjectError::InvalidProject(format!(
+                    "generated geometry provenance for asset {} must provide both upstream references or neither",
+                    provenance.geometry_asset_id
+                )));
+            }
         }
     }
 
@@ -3728,17 +3760,21 @@ mod tests {
         let mesh_hash = asset.mesh_sha256.clone();
         let mut project = ProjectDocument::new("Legacy schema v13 asset");
         project.components.push(Component::imported_part(
-            "Imported part", asset_id, Transform::identity(),
+            "Imported part",
+            asset_id,
+            Transform::identity(),
         ));
         project.geometry_assets.push(asset);
 
         let mut value = serde_json::to_value(&project).expect("serialize v13 fixture");
         value["schema_version"] = Value::from(13);
-        value.as_object_mut().expect("project object")
+        value
+            .as_object_mut()
+            .expect("project object")
             .remove("generated_geometry_provenance");
-        let migrated = deserialize_project(
-            &serde_json::to_string(&value).expect("encode v13 manifest")
-        ).expect("migrate v13");
+        let migrated =
+            deserialize_project(&serde_json::to_string(&value).expect("encode v13 manifest"))
+                .expect("migrate v13");
 
         assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(migrated.geometry_assets[0].id, asset_id);
