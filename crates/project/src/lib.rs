@@ -4257,7 +4257,22 @@ mod tests {
             ExtrudeFeature, ExtrudeFeatureState, Sketch, SketchEntity, SketchGeometry,
         };
 
-        let (mut asset, mut objects) = asset_fixture();
+        let (import_asset, mut objects) = asset_fixture();
+        let mut asset = GeneratedGeometryAsset {
+            id: import_asset.id,
+            name: "Persistent plate result".to_owned(),
+            mesh_sha256: import_asset.mesh_sha256.clone(),
+            mesh_byte_length: import_asset.mesh_byte_length,
+            brep_sha256: None,
+            brep_byte_length: None,
+            brep_kernel_id: None,
+            brep_format: None,
+            brep_kernel_version: None,
+            vertex_count: import_asset.vertex_count,
+            index_count: import_asset.index_count,
+            face_appearances: import_asset.face_appearances.clone(),
+            cylindrical_features: import_asset.cylindrical_features.clone(),
+        };
         let mut sketch = Sketch::new("Feature profile", None);
         let points = [[0.0, 0.0], [0.03, 0.0], [0.03, 0.02], [0.0, 0.02]];
         for (start_m, end_m) in points
@@ -4293,7 +4308,7 @@ mod tests {
 
         let mut project = ProjectDocument::new("Feature persistence");
         project.sketches.push(sketch);
-        project.geometry_assets.push(asset.clone());
+        project.generated_geometry_assets.push(asset.clone());
         project.extrude_features.push(feature.clone());
 
         assert!(
@@ -4308,7 +4323,15 @@ mod tests {
         asset.brep_format = Some("occt-brep-v1".to_owned());
         asset.brep_kernel_id = Some("occt".to_owned());
         asset.brep_kernel_version = Some("OCCT-test".to_owned());
-        project.geometry_assets[0] = asset;
+        project.generated_geometry_assets[0] = asset.clone();
+        project.generated_geometry_provenance.push(GeneratedGeometryProvenance {
+            geometry_asset_id: asset.id,
+            feature_id: feature.id,
+            input_fingerprint_sha256: "b".repeat(64),
+            evaluator_version: "mechalab-occt-prism-v1".to_owned(),
+            upstream_geometry_asset_id: None,
+            upstream_feature_id: None,
+        });
         validate_project(&project).expect("feature with a native BREP result validates");
 
         let encoded = serde_json::to_string(&project).expect("serialize feature document");
