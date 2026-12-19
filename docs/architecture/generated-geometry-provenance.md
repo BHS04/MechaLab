@@ -2,7 +2,7 @@
 
 ## Status
 
-Architecture contract for the schema-v14 generated-geometry work. This document
+Architecture contract for the schema-v15 generated-geometry work. This document
 does not claim that generated geometry publication is implemented.
 
 ## Why a separate provenance contract is required
@@ -19,7 +19,7 @@ available to undo/history and to any other references.
 
 ## Schema-v14 contract
 
-Schema v14 must distinguish imported and generated geometry explicitly. The
+Schema v15 must distinguish imported and generated geometry explicitly. The
 migration from v13 must preserve every existing project, component, asset,
 feature, import-lineage UUID and content digest. Every existing geometry asset
 must migrate as imported; the migration must not infer generated origin from
@@ -53,19 +53,20 @@ assets.
 5. Kernel ID, BREP format and kernel version are non-empty, bounded identifiers.
 6. Pocket provenance references the target feature's committed result asset;
    no transient kernel handles are persisted.
-7. Imported assets remain valid without generated provenance. A v13 migration
+7. Imported assets remain valid without generated provenance. A v13/v14 migration
    must not change their serialized source metadata or object digests.
 8. A failed recompute must leave the last committed result asset and provenance
    untouched. Publication replaces the feature/result association atomically.
 
 ## Implementation sequence
 
-1. Introduce origin-specific asset records and a v13-to-v14 migration.
+1. Introduce origin-specific asset records and the v14-to-v15 migration. **Implemented.**
 2. Add strict validation and migration tests, including v13 imported-asset
-   identity/digest preservation and rejection of dangling or mismatched feature
-   provenance.
-3. Update project sidecar reference collection, save/load, Save As and undo/redo
-   handling to include generated BREP and mesh objects.
+   identity/digest preservation and v14 generated-asset migration. **Implemented in part; broader provenance rejection tests remain.**
+3. Update project sidecar reference collection, verification, Save As copying,
+   and lazy generated mesh/BREP loading. **Implemented.** Undoable application
+   commands for generated asset records are in place; end-to-end transaction
+   coverage remains.
 4. Add a constructor that accepts only validated feature-worker output.
 5. Wire the worker to atomic feature-result publication and the CPU viewport.
 6. Add end-to-end Truck extrusion and Pocket save/reopen tests.
