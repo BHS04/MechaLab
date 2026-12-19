@@ -714,6 +714,10 @@ pub fn publish_feature_results(
                 .find(|feature| feature.id == publication.feature.id)
                 .and_then(|feature| feature.result_geometry_asset_id)
                 .filter(|asset_id| *asset_id != publication.asset.id)
+                .filter(|asset_id| {
+                    session.document().generated_geometry_assets.iter()
+                        .any(|asset| asset.id == *asset_id)
+                })
         })
         .collect();
 
