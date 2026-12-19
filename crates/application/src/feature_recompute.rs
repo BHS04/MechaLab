@@ -7,7 +7,8 @@
 //! until this transaction succeeds or the objects are safely collectible.
 
 use mecha_domain::{
-    ExtrudeFeature, ExtrudeFeatureState, ExtrudeOperation, GeneratedGeometryAsset,\n    GeneratedGeometryProvenance, ProjectDocument, Sketch,
+    ExtrudeFeature, ExtrudeFeatureState, ExtrudeOperation, GeneratedGeometryAsset,
+    GeneratedGeometryProvenance, ProjectDocument, Sketch,
 };
 use mecha_geometry::{
     BackendShape, GeometryKernel, KernelDescriptor, KernelError, PlaneFrame3, SerializedShape,
@@ -563,7 +564,7 @@ pub fn publish_feature_results(
 
     let mut feature_ids = HashSet::with_capacity(publications.len());
     let mut asset_ids = HashSet::with_capacity(publications.len());
-    let mut commands = Vec::with_capacity(publications.len() * 2);
+    let mut commands = Vec::with_capacity(publications.len() * 4);
 
     for publication in &publications {
         let feature = &publication.feature;
@@ -612,27 +613,73 @@ pub fn publish_feature_results(
         })
         .collect();
 
-    // Register every immutable asset before updating any feature reference.
-    // execute_batch validates only after all commands have been applied.
-    for publication in publications {
+    // Remove old provenance before inserting the replacement record. The
+    // enclosing batch makes this invisible until every new result is valid.
+    for publication in &publications {
+        if let Some(previous_asset_id) = session.document().extrude_features.iter()
+            .find(|feature| feature.id == publication.feature.id)
+            .and_then(|feature| feature.result_geometry_asset_id)
+            && session.document().generated_geometry_provenance.iter()
+                .any(|item| item.geometry_asset_id == previous_asset_id)
+        {
+            commands.push(DocumentCommand::RemoveGeneratedGeometryProvenance {
+                geometry_asset_id: previous_asset_id,
+            });
+        }
+    }
+
+    // Register assets, feature references, and provenance as one atomic batch.
+    for publication in &publications {
+        let upstream = match publication.feature.operation {
+            ExtrudeOperation::NewSolid => (None, None),
+            ExtrudeOperation::Pocket { target_feature_id } => {
+                let target = session.document().extrude_features.iter()
+                    .find(|feature| feature.id == target_feature_id)
+                    .ok_or(FeaturePublicationError::InvalidResult(publication.feature.id))?;
+                let asset_id = publications.iter()
+                    .find(|candidate| candidate.feature.id == target_feature_id)
+                    .map(|candidate| candidate.asset.id)
+                    .or(target.result_geometry_asset_id)
+                    .ok_or(FeaturePublicationError::InvalidResult(publication.feature.id))?;
+                (Some(asset_id), Some(target_feature_id))
+            }
+        };
+        let provenance = GeneratedGeometryProvenance {
+            geometry_asset_id: publication.asset.id,
+            feature_id: publication.feature.id,
+            input_fingerprint_sha256: publication.feature.input_fingerprint_sha256.clone()
+                .expect("validated feature fingerprint"),
+            evaluator_version: publication.feature.evaluator_version.clone()
+                .expect("validated evaluator version"),
+            upstream_geometry_asset_id: upstream.0,
+            upstream_feature_id: upstream.1,
+        };
         commands.push(DocumentCommand::AddGeneratedGeometryAsset {
-            asset: Box::new(publication.asset),
+            asset: Box::new(publication.asset.clone()),
             index: None,
         });
         commands.push(DocumentCommand::UpdateExtrudeFeature {
-            feature: Box::new(publication.feature),
+            feature: Box::new(publication.feature.clone()),
+        });
+        commands.push(DocumentCommand::AddGeneratedGeometryProvenance {
+            provenance: Box::new(provenance),
+            index: None,
         });
     }
 
-    let mut retained_asset_ids: HashSet<_> = session
-        .document()
-        .components
-        .iter()
+    let mut retained_asset_ids: HashSet<_> = session.document().components.iter()
         .filter_map(|component| component.geometry_asset_id)
         .collect();
     for feature in &session.document().extrude_features {
         if !feature_ids.contains(&feature.id)
             && let Some(asset_id) = feature.result_geometry_asset_id
+        {
+            retained_asset_ids.insert(asset_id);
+        }
+    }
+    for provenance in &session.document().generated_geometry_provenance {
+        if !feature_ids.contains(&provenance.feature_id)
+            && let Some(asset_id) = provenance.upstream_geometry_asset_id
         {
             retained_asset_ids.insert(asset_id);
         }
@@ -1298,8 +1345,8 @@ mod tests {
         assert!(session.document().generated_geometry_assets.is_empty());
     }
 
-    fn test_asset() -> GeometryAsset {
-        GeometryAsset {
+    fn test_asset() -> GeneratedGeometryAsset {
+        GeneratedGeometryAsset {
             id: Uuid::new_v4(),
             name: "Feature result".to_owned(),
             mesh_sha256: "1".repeat(64),
