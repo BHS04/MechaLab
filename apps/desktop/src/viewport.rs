@@ -1898,6 +1898,20 @@ struct CpuRenderTarget {
     camera_bounds: CameraSpaceBounds,
 }
 
+/// Derive a stable, domain-separated UUID for a feature's transient render occurrence.
+fn feature_render_instance_id(feature_id: Uuid) -> Uuid {
+    let mut hasher = Sha256::new();
+    hasher.update(b"mechalab/feature-render-instance/v1");
+    hasher.update(feature_id.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    // UUIDv8 marks this as a project-specific deterministic identifier.
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
 /// Build ephemeral viewport occurrences for current parametric feature results.
 /// Their geometry is expressed in the source sketch's owning-body coordinates,
 /// so a body-local result is parented to that body's component without baking
@@ -1966,7 +1980,7 @@ pub(crate) fn build_feature_render_components(project: &ProjectDocument) -> Vec<
             }
         };
 
-        let instance_id = Uuid::new_v4();
+        let instance_id = feature_render_instance_id(feature.id);
         if !component_ids.insert(instance_id) {
             continue;
         }
@@ -5046,6 +5060,19 @@ mod tests {
 
     use super::*;
     use crate::geometry_snap::SnapFeatureKind;
+
+    #[test]
+    fn feature_render_instance_ids_are_stable_and_domain_separated() {
+        let feature_id = Uuid::new_v4();
+        assert_eq!(
+            feature_render_instance_id(feature_id),
+            feature_render_instance_id(feature_id)
+        );
+        assert_ne!(
+            feature_render_instance_id(feature_id),
+            feature_render_instance_id(Uuid::new_v4())
+        );
+    }
 
     fn feature_asset(asset_id: Uuid) -> GeometryAsset {
         GeometryAsset {
