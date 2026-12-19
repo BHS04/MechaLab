@@ -3304,7 +3304,6 @@ impl MechaLabApp {
         }
     }
 
-
     #[cfg(feature = "truck-kernel")]
     fn request_extrude_recompute(&mut self, feature_id: Uuid) {
         use mecha_application::geometry::{GeometryKernel, SerializedShape};
@@ -3377,7 +3376,8 @@ impl MechaLabApp {
                     asset.brep_kernel_id.as_deref(),
                     asset.brep_format.as_deref(),
                     asset.brep_kernel_version.as_deref(),
-                ) else {
+                )
+                else {
                     self.status = "Pocket target has no complete native BREP metadata; mesh fallback is disabled."
                         .to_owned();
                     return;
