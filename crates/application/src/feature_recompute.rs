@@ -44,6 +44,110 @@ fn is_kernel_format_identifier(value: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug)]
+/// Resolve a feature's sketch plane into the coordinate space used by its BREP.
+///
+/// An attached reference frame maps sketch-local coordinates into its owning
+/// body's local coordinates. Feature solids are therefore stored in body-local
+/// coordinates, while unplaced sketches remain in project coordinates. A
+/// Pocket may use a different reference frame from its target only when both
+/// frames belong to the same body.
+#[derive(Debug, Error)]
+pub enum FeaturePlaneResolutionError {
+    #[error("feature {0} does not exist")]
+    FeatureNotFound(Uuid),
+    #[error("feature source sketch {0} does not exist")]
+    SketchNotFound(Uuid),
+    #[error("feature source sketch and feature reference-frame IDs do not match")]
+    SketchReferenceMismatch,
+    #[error("reference frame {0} does not exist")]
+    ReferenceFrameNotFound(Uuid),
+    #[error("reference frame {0} has no owning body")]
+    ReferenceFrameBodyNotFound(Uuid),
+    #[error("pocket target feature {0} does not exist")]
+    PocketTargetNotFound(Uuid),
+    #[error("pocket sketch and target solid are not in the same coordinate space")]
+    IncompatiblePocketCoordinateSpace,
+    #[error(transparent)]
+    Placement(#[from] crate::SketchPlacementError),
+}
+
+/// Resolve the local sketch plane used to generate this feature's BREP.
+/// For a Pocket, also validates that its target solid belongs to the same
+/// project coordinate space or the same owning body.
+pub fn resolve_feature_plane(
+    document: &ProjectDocument,
+    feature_id: Uuid,
+) -> Result<PlaneFrame3, FeaturePlaneResolutionError> {
+    let feature = document
+        .extrude_features
+        .iter()
+        .find(|feature| feature.id == feature_id)
+        .ok_or(FeaturePlaneResolutionError::FeatureNotFound(feature_id))?;
+    let sketch = document
+        .sketches
+        .iter()
+        .find(|sketch| sketch.id == feature.source_sketch_id)
+        .ok_or(FeaturePlaneResolutionError::SketchNotFound(
+            feature.source_sketch_id,
+        ))?;
+    if sketch.reference_frame_id != feature.source_reference_frame_id {
+        return Err(FeaturePlaneResolutionError::SketchReferenceMismatch);
+    }
+
+    let source_frame = resolve_reference_frame(document, feature.source_reference_frame_id)?;
+    if let ExtrudeOperation::Pocket { target_feature_id } = feature.operation {
+        let target = document
+            .extrude_features
+            .iter()
+            .find(|candidate| candidate.id == target_feature_id)
+            .ok_or(FeaturePlaneResolutionError::PocketTargetNotFound(
+                target_feature_id,
+            ))?;
+        let target_frame = resolve_reference_frame(document, target.source_reference_frame_id)?;
+        match (source_frame.as_ref(), target_frame.as_ref()) {
+            (None, None) => {}
+            (Some(source), Some(target)) if source.0 == target.0 => {}
+            _ => {
+                return Err(
+                    FeaturePlaneResolutionError::IncompatiblePocketCoordinateSpace,
+                );
+            }
+        }
+    }
+
+    match source_frame {
+        None => Ok(PlaneFrame3::IDENTITY),
+        Some((_, transform)) => Ok(transform.sketch_plane().to_kernel_frame()?),
+    }
+}
+
+fn resolve_reference_frame(
+    document: &ProjectDocument,
+    frame_id: Option<Uuid>,
+) -> Result<Option<(Uuid, crate::RigidTransform)>, FeaturePlaneResolutionError> {
+    let Some(frame_id) = frame_id else {
+        return Ok(None);
+    };
+    let frame = document
+        .reference_frames
+        .iter()
+        .find(|frame| frame.id == frame_id)
+        .ok_or(FeaturePlaneResolutionError::ReferenceFrameNotFound(
+            frame_id,
+        ))?;
+    if !document
+        .bodies
+        .iter()
+        .any(|body| body.id == frame.body_id)
+    {
+        return Err(FeaturePlaneResolutionError::ReferenceFrameBodyNotFound(
+            frame.id,
+        ));
+    }
+    let transform = crate::RigidTransform::from_transform(&frame.transform)?;
+    Ok(Some((frame.body_id, transform)))
+}
+
 pub struct FeatureFingerprintContext<'a> {
     /// Sketch-local plane resolved into the target solid's local coordinates.
     pub plane: PlaneFrame3,
@@ -1323,5 +1427,121 @@ mod tests {
             face_appearances: Vec::new(),
             cylindrical_features: Vec::new(),
         }
+    }
+}
+
+
+#[cfg(test)]
+mod feature_plane_resolution_tests {
+    use super::*;
+    use mecha_domain::{
+        AssemblyBody, ExtrudeFeature, ExtrudeOperation, ReferenceFrame, Sketch, Transform,
+    };
+
+    fn feature(id: Uuid, sketch_id: Uuid, frame_id: Option<Uuid>) -> ExtrudeFeature {
+        ExtrudeFeature {
+            id,
+            name: "Feature".to_owned(),
+            source_sketch_id: sketch_id,
+            source_reference_frame_id: frame_id,
+            profile_entity_ids: Vec::new(),
+            profile_signature_sha256: "0".repeat(64),
+            distance_m: 0.01,
+            direction: mecha_domain::ExtrudeDirection::SketchNormalPositive,
+            operation: ExtrudeOperation::NewSolid,
+            state: ExtrudeFeatureState::NeedsRecompute,
+            result_geometry_asset_id: None,
+            input_fingerprint_sha256: None,
+            evaluator_version: None,
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn unplaced_feature_resolves_to_global_xy() {
+        let mut document = ProjectDocument::new("Placement test");
+        let sketch = Sketch::new("Global", None);
+        let feature = feature(Uuid::new_v4(), sketch.id, None);
+        document.sketches.push(sketch);
+        document.extrude_features.push(feature.clone());
+        assert_eq!(
+            resolve_feature_plane(&document, feature.id).unwrap(),
+            PlaneFrame3::IDENTITY
+        );
+    }
+
+    #[test]
+    fn attached_feature_resolves_frame_transform_into_body_coordinates() {
+        let mut document = ProjectDocument::new("Placement test");
+        let component_id = Uuid::new_v4();
+        let body = AssemblyBody::new("Body", component_id, false);
+        let mut transform = Transform::identity();
+        transform.position_m = [0.1, -0.2, 0.3];
+        let frame = ReferenceFrame::new("Sketch plane", body.id, transform);
+        let sketch = Sketch::new("Attached", Some(frame.id));
+        let feature = feature(Uuid::new_v4(), sketch.id, Some(frame.id));
+        document.bodies.push(body);
+        document.reference_frames.push(frame);
+        document.sketches.push(sketch);
+        document.extrude_features.push(feature.clone());
+
+        let plane = resolve_feature_plane(&document, feature.id).unwrap();
+        assert_eq!(plane.origin_m, [0.1, -0.2, 0.3]);
+        assert_eq!(plane.x_axis_unit, [1.0, 0.0, 0.0]);
+        assert_eq!(plane.y_axis_unit, [0.0, 1.0, 0.0]);
+        assert_eq!(plane.normal_unit, [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn pocket_allows_distinct_reference_frames_on_the_same_body() {
+        let mut document = ProjectDocument::new("Placement test");
+        let body = AssemblyBody::new("Body", Uuid::new_v4(), false);
+        let target_frame = ReferenceFrame::new("Target frame", body.id, Transform::identity());
+        let mut sketch_transform = Transform::identity();
+        sketch_transform.position_m = [0.0, 0.0, 0.02];
+        let sketch_frame =
+            ReferenceFrame::new("Pocket frame", body.id, sketch_transform);
+        let target_sketch = Sketch::new("Target", Some(target_frame.id));
+        let pocket_sketch = Sketch::new("Pocket", Some(sketch_frame.id));
+        let mut target = feature(Uuid::new_v4(), target_sketch.id, Some(target_frame.id));
+        target.state = ExtrudeFeatureState::UpToDate;
+        let mut pocket = feature(Uuid::new_v4(), pocket_sketch.id, Some(sketch_frame.id));
+        pocket.operation = ExtrudeOperation::Pocket {
+            target_feature_id: target.id,
+        };
+        document.bodies.push(body);
+        document.reference_frames.extend([target_frame, sketch_frame]);
+        document.sketches.extend([target_sketch, pocket_sketch]);
+        document.extrude_features.extend([target, pocket.clone()]);
+
+        let plane = resolve_feature_plane(&document, pocket.id).unwrap();
+        assert_eq!(plane.origin_m, [0.0, 0.0, 0.02]);
+    }
+
+    #[test]
+    fn pocket_rejects_frames_from_different_bodies() {
+        let mut document = ProjectDocument::new("Placement test");
+        let first_body = AssemblyBody::new("First", Uuid::new_v4(), false);
+        let second_body = AssemblyBody::new("Second", Uuid::new_v4(), false);
+        let target_frame =
+            ReferenceFrame::new("Target frame", first_body.id, Transform::identity());
+        let sketch_frame =
+            ReferenceFrame::new("Pocket frame", second_body.id, Transform::identity());
+        let target_sketch = Sketch::new("Target", Some(target_frame.id));
+        let pocket_sketch = Sketch::new("Pocket", Some(sketch_frame.id));
+        let target = feature(Uuid::new_v4(), target_sketch.id, Some(target_frame.id));
+        let mut pocket = feature(Uuid::new_v4(), pocket_sketch.id, Some(sketch_frame.id));
+        pocket.operation = ExtrudeOperation::Pocket {
+            target_feature_id: target.id,
+        };
+        document.bodies.extend([first_body, second_body]);
+        document.reference_frames.extend([target_frame, sketch_frame]);
+        document.sketches.extend([target_sketch, pocket_sketch]);
+        document.extrude_features.extend([target, pocket.clone()]);
+
+        assert!(matches!(
+            resolve_feature_plane(&document, pocket.id),
+            Err(FeaturePlaneResolutionError::IncompatiblePocketCoordinateSpace)
+        ));
     }
 }
