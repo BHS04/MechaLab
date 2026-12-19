@@ -71,7 +71,6 @@ assets.
 5. Share the bounded CPU viewport decoder between imported and generated mesh assets, including lazy sidecar loading, cache accounting, and a generated-mesh decoder test. **Implemented.**
 6. Add a stale-safe desktop worker completion staging API and an application publication helper that commits feature/provenance history while returning immutable objects to the desktop save queue. **Implemented; the live workbench request/poll UI path remains pending.**
 7. Add end-to-end Truck extrusion and Pocket save/reopen tests.
-6. Add end-to-end Truck extrusion and Pocket save/reopen tests.
 
 Do not implement mesh-boolean fallback, do not treat display tessellation as
 authoritative geometry, and do not couple this contract to an embedded AI model.
