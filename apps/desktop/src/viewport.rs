@@ -13,8 +13,8 @@ use mecha_application::{
 use mecha_domain::SketchEntity;
 use mecha_domain::{
     AssemblyBody, Component, ComponentKind, ExtrudeFeatureState, GeometryAsset,
-    GeometryFaceAppearance, GeometryFormat, ProjectDocument, Sketch,
-    SketchConstraint, SketchConstraintKind, SketchGeometry, SketchPointReference, Transform,
+    GeometryFaceAppearance, GeometryFormat, ProjectDocument, Sketch, SketchConstraint,
+    SketchConstraintKind, SketchGeometry, SketchPointReference, Transform,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -1913,13 +1913,20 @@ pub(crate) fn build_feature_render_components(project: &ProjectDocument) -> Vec<
         let Some(asset_id) = feature.result_geometry_asset_id else {
             continue;
         };
-        let Some(asset) = project.geometry_assets.iter().find(|asset| asset.id == asset_id) else {
+        let Some(asset) = project
+            .geometry_assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+        else {
             continue;
         };
         if asset.source_format != GeometryFormat::NativeFeature {
             continue;
         }
-        let Some(sketch) = project.sketches.iter().find(|sketch| sketch.id == feature.source_sketch_id)
+        let Some(sketch) = project
+            .sketches
+            .iter()
+            .find(|sketch| sketch.id == feature.source_sketch_id)
         else {
             continue;
         };
@@ -1930,14 +1937,21 @@ pub(crate) fn build_feature_render_components(project: &ProjectDocument) -> Vec<
         let parent_component_id = match feature.source_reference_frame_id {
             None => None,
             Some(frame_id) => {
-                let Some(frame) = project.reference_frames.iter().find(|frame| frame.id == frame_id)
+                let Some(frame) = project
+                    .reference_frames
+                    .iter()
+                    .find(|frame| frame.id == frame_id)
                 else {
                     continue;
                 };
                 let Some(body) = project.bodies.iter().find(|body| body.id == frame.body_id) else {
                     continue;
                 };
-                if !project.components.iter().any(|component| component.id == body.component_id) {
+                if !project
+                    .components
+                    .iter()
+                    .any(|component| component.id == body.component_id)
+                {
                     continue;
                 }
                 Some(body.component_id)
@@ -5070,7 +5084,9 @@ mod tests {
         let asset_id = Uuid::new_v4();
         project.sketches.push(sketch.clone());
         project.geometry_assets.push(feature_asset(asset_id));
-        project.extrude_features.push(current_feature(&sketch, asset_id));
+        project
+            .extrude_features
+            .push(current_feature(&sketch, asset_id));
 
         let instances = build_feature_render_components(&project);
         assert_eq!(instances.len(), 1);
