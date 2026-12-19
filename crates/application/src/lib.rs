@@ -34,11 +34,10 @@ pub use feature_graph::{FeatureEvaluationPlan, FeatureGraphError};
 pub use feature_recompute::{
     FEATURE_EVALUATOR_VERSION, FeatureEvaluationError, FeatureEvaluationOutput,
     FeatureEvaluationSnapshot, FeatureFingerprintContext, FeatureFingerprintError,
-    FeaturePublicationError, FeatureRecomputeAction, FeatureRecomputeCoordinator,
-    FeatureRecomputePlanningError, FeatureRecomputeTicket, FeatureResultPublication,
-    compute_feature_fingerprint, evaluate_feature_snapshot, next_feature_recompute_action,
-    resolve_feature_plane, FeaturePlaneResolutionError,
-    publish_feature_results,
+    FeaturePlaneResolutionError, FeaturePublicationError, FeatureRecomputeAction,
+    FeatureRecomputeCoordinator, FeatureRecomputePlanningError, FeatureRecomputeTicket,
+    FeatureResultPublication, compute_feature_fingerprint, evaluate_feature_snapshot,
+    next_feature_recompute_action, publish_feature_results, resolve_feature_plane,
 };
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
