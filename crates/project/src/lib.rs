@@ -3598,6 +3598,48 @@ pub fn load_project_geometry_brep(
     Ok((asset, object))
 }
 
+/// Load one generated geometry mesh object from the project's content-addressed sidecar.
+pub fn load_project_generated_geometry_mesh(
+    path: &Path,
+    asset_id: Uuid,
+) -> Result<(GeneratedGeometryAsset, AssetObject), ProjectError> {
+    let _lock = ProjectWriteLock::acquire(path)?;
+    recover_project_transactions_locked(path)?;
+    let project = load_manifest_without_recovery(path)?;
+    validate_project(&project)?;
+    let asset = project.generated_geometry_assets.iter()
+        .find(|asset| asset.id == asset_id)
+        .cloned()
+        .ok_or(ProjectError::GeometryAssetNotFound(asset_id))?;
+    let object = read_verified_object(
+        &asset_store_path(path),
+        &asset.mesh_sha256,
+        asset.mesh_byte_length,
+    )?;
+    Ok((asset, object))
+}
+
+/// Load and verify a generated native BREP without reconstructing it from a mesh.
+pub fn load_project_generated_geometry_brep(
+    path: &Path,
+    asset_id: Uuid,
+) -> Result<(GeneratedGeometryAsset, AssetObject), ProjectError> {
+    let _lock = ProjectWriteLock::acquire(path)?;
+    recover_project_transactions_locked(path)?;
+    let project = load_manifest_without_recovery(path)?;
+    validate_project(&project)?;
+    let asset = project.generated_geometry_assets.iter()
+        .find(|asset| asset.id == asset_id)
+        .cloned()
+        .ok_or(ProjectError::GeometryAssetNotFound(asset_id))?;
+    let (digest, byte_length) = match (&asset.brep_sha256, asset.brep_byte_length) {
+        (Some(digest), Some(byte_length)) => (digest, byte_length),
+        _ => return Err(ProjectError::GeometryBrepNotFound(asset_id)),
+    };
+    let object = read_verified_object(&asset_store_path(path), digest, byte_length)?;
+    Ok((asset, object))
+}
+
 /// Load and verify a project while excluding concurrent writers. Incomplete
 /// transactions are resolved before the manifest is exposed to the caller.
 /// Inspect the target manifest under lock and return the state a later
