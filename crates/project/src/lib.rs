@@ -1,7 +1,7 @@
 //! Project validation, schema migration, and durable geometry sidecar storage.
 
 use mecha_domain::{
-    CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset,
+    CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, ExtrudeOperation, GeneratedGeometryProvenance, GeometryAsset,
     ImportEntityKind, PROJECT_FORMAT, ProjectDocument, SketchConstraintKind, SketchGeometry,
     SketchPointAnchor, SketchPointReference, Transform,
 };
@@ -1045,7 +1045,39 @@ fn migrate_v12_value(mut value: Value) -> Result<Value, ProjectError> {
     Ok(value)
 }
 
-/// Parse schema v1-v13 data and return a current schema-v13 in-memory project.
+/// Upgrade a strict schema-v13 manifest with an empty generated-geometry
+/// provenance collection. Existing v13 geometry remains imported; no origin is
+/// inferred from names, importer strings, or feature references.
+fn migrate_v13_value(mut value: Value) -> Result<Value, ProjectError> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::InvalidProject("project root must be an object".to_owned()))?;
+    let version = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProjectError::InvalidProject("missing numeric schema_version".to_owned()))?;
+    if version != 13 {
+        return Err(ProjectError::UnsupportedSchema {
+            found: u32::try_from(version).unwrap_or(u32::MAX),
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    const PROJECT_FIELDS_V13: &[&str] = &[
+        "format", "schema_version", "project_id", "name", "created_at_unix_ms",
+        "components", "geometry_assets", "bodies", "reference_frames", "joints",
+        "import_lineages", "sketches", "extrude_features",
+    ];
+    if object.keys().any(|key| !PROJECT_FIELDS_V13.contains(&key.as_str())) {
+        return Err(ProjectError::InvalidProject(
+            "schema v13 contains an unknown field".to_owned(),
+        ));
+    }
+    object.insert("generated_geometry_provenance".to_owned(), Value::Array(Vec::new()));
+    object.insert("schema_version".to_owned(), Value::from(14));
+    Ok(value)
+}
+
+/// Parse schema v1-v14 data and return a current schema-v14 in-memory project.
 pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectError> {
     let value: Value = serde_json::from_str(contents)?;
     let version = value
@@ -1077,7 +1109,8 @@ pub fn deserialize_project(contents: &str) -> Result<ProjectDocument, ProjectErr
         10 => value,
         11 => value,
         12 => value,
-        13 => value,
+        13 => migrate_v13_value(value)?,
+        14 => value,
         other => {
             return Err(ProjectError::UnsupportedSchema {
                 found: u32::try_from(other).unwrap_or(u32::MAX),
@@ -1958,6 +1991,63 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                     mapping.source_id, definition_source_id
                 )));
             }
+        }
+    }
+
+    // Generated feature results carry their own provenance. Imported geometry
+    // intentionally has no such record and retains its original import lineage.
+    let mut generated_asset_ids = HashSet::new();
+    for provenance in &project.generated_geometry_provenance {
+        if !generated_asset_ids.insert(provenance.geometry_asset_id) {
+            return Err(ProjectError::InvalidProject(format!(
+                "geometry asset {} has duplicate generated provenance",
+                provenance.geometry_asset_id
+            )));
+        }
+        let asset = project.geometry_assets.iter().find(|asset| asset.id == provenance.geometry_asset_id);
+        let feature = project.extrude_features.iter().find(|feature| feature.id == provenance.feature_id);
+        if asset.is_none() || feature.is_none() {
+            return Err(ProjectError::InvalidProject(format!(
+                "generated geometry provenance references a missing asset or feature ({}, {})",
+                provenance.geometry_asset_id, provenance.feature_id
+            )));
+        }
+        if !is_sha256(&provenance.input_fingerprint_sha256)
+            || provenance.evaluator_version.trim().is_empty()
+            || provenance.evaluator_version.len() > 128
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "generated geometry provenance for asset {} has invalid evaluation metadata",
+                provenance.geometry_asset_id
+            )));
+        }
+        let feature = feature.expect("checked above");
+        if feature.result_geometry_asset_id != Some(provenance.geometry_asset_id)
+            || feature.input_fingerprint_sha256.as_deref() != Some(provenance.input_fingerprint_sha256.as_str())
+            || feature.evaluator_version.as_deref() != Some(provenance.evaluator_version.as_str())
+        {
+            return Err(ProjectError::InvalidProject(format!(
+                "generated geometry provenance does not match feature {} result and evaluation inputs",
+                provenance.feature_id
+            )));
+        }
+        match (provenance.upstream_geometry_asset_id, provenance.upstream_feature_id) {
+            (None, None) => {}
+            (Some(upstream_asset_id), Some(upstream_feature_id)) => {
+                let upstream_feature = project.extrude_features.iter().find(|item| item.id == upstream_feature_id);
+                if !asset_ids.contains(&upstream_asset_id)
+                    || upstream_feature.is_none_or(|item| item.result_geometry_asset_id != Some(upstream_asset_id))
+                {
+                    return Err(ProjectError::InvalidProject(format!(
+                        "generated geometry provenance for asset {} has an invalid upstream result",
+                        provenance.geometry_asset_id
+                    )));
+                }
+            }
+            _ => return Err(ProjectError::InvalidProject(format!(
+                "generated geometry provenance for asset {} must provide both upstream references or neither",
+                provenance.geometry_asset_id
+            ))),
         }
     }
 
