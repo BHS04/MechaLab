@@ -1874,7 +1874,7 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                         .result_geometry_asset_id
                         .and_then(|asset_id| {
                             project
-                                .geometry_assets
+                                .generated_geometry_assets
                                 .iter()
                                 .find(|asset| asset.id == asset_id)
                         })
