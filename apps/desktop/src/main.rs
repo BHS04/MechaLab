@@ -3505,12 +3505,24 @@ impl MechaLabApp {
                 .extrude_features
                 .iter()
                 .find_map(|feature| {
-                    if !matches!(feature.operation, ExtrudeOperation::NewSolid)
-                        || !matches!(
-                            feature.state,
-                            ExtrudeFeatureState::NeedsRecompute | ExtrudeFeatureState::Stale
-                        )
-                    {
+                    if !matches!(
+                        feature.state,
+                        ExtrudeFeatureState::NeedsRecompute | ExtrudeFeatureState::Stale
+                    ) {
+                        return None;
+                    }
+                    let dependency_ready = match &feature.operation {
+                        ExtrudeOperation::NewSolid => true,
+                        ExtrudeOperation::Pocket { target_feature_id } => document
+                            .extrude_features
+                            .iter()
+                            .any(|target| {
+                                target.id == *target_feature_id
+                                    && target.state == ExtrudeFeatureState::UpToDate
+                                    && target.result_geometry_asset_id.is_some()
+                            }),
+                    };
+                    if !dependency_ready {
                         return None;
                     }
                     let sketch = document
@@ -3534,7 +3546,7 @@ impl MechaLabApp {
                 service.cancel();
             }
             self.feature_recompute_ticket = None;
-            self.status = "Discarded stale Extrude result after a document edit.".to_owned();
+            self.status = "Discarded stale feature result after a document edit.".to_owned();
             return;
         }
 
@@ -3569,7 +3581,7 @@ impl MechaLabApp {
                     service.cancel();
                 }
                 self.feature_recompute_ticket = None;
-                self.status = format!("Extrude recompute invalidated: {error}");
+                self.status = format!("Feature recompute invalidated: {error}");
                 return;
             }
         };
@@ -3596,20 +3608,20 @@ impl MechaLabApp {
                         self.staged_asset_objects
                             .extend(objects.into_iter().map(Arc::new));
                         self.status = format!(
-                            "Extrude geometry evaluated and published (revision {}). Save the project to persist its BREP and viewport mesh.",
+                            "Feature geometry evaluated and published (revision {}). Save the project to persist its BREP and viewport mesh.",
                             receipt.revision
                         );
                     }
                     Err(error) => {
-                        self.status = format!("Extrude publication rejected: {error}");
+                        self.status = format!("Feature publication rejected: {error}");
                     }
                 },
                 Err(error) => {
-                    self.status = format!("Extrude result failed asset validation: {error}");
+                    self.status = format!("Feature result failed asset validation: {error}");
                 }
             },
             Err(error) => {
-                self.status = format!("Extrude geometry evaluation failed: {error}");
+                self.status = format!("Feature geometry evaluation failed: {error}");
             }
         }
     }
