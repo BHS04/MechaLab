@@ -43,7 +43,6 @@ fn is_kernel_format_identifier(value: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(byte))
 }
 
-#[derive(Clone, Copy, Debug)]
 /// Resolve a feature's sketch plane into the coordinate space used by its BREP.
 ///
 /// An attached reference frame maps sketch-local coordinates into its owning
@@ -150,6 +149,7 @@ fn resolve_reference_frame(
     Ok(Some((frame.body_id, transform)))
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct FeatureFingerprintContext<'a> {
     /// Sketch-local plane resolved into the target solid's local coordinates.
     pub plane: PlaneFrame3,
