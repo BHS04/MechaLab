@@ -638,6 +638,22 @@ pub struct FeatureResultPublication {
     pub asset: GeneratedGeometryAsset,
 }
 
+/// Publish one staged worker result and return its immutable objects to the
+/// desktop save queue. The caller retains those objects until the project
+/// manifest has been committed successfully.
+pub fn publish_staged_feature_result(
+    session: &mut DocumentSession,
+    expected_revision: u64,
+    staged: StagedFeatureResult,
+) -> Result<(crate::CommandReceipt, Vec<AssetObject>), FeaturePublicationError> {
+    let receipt = publish_feature_results(
+        session,
+        expected_revision,
+        vec![staged.publication],
+    )?;
+    Ok((receipt, staged.objects))
+}
+
 /// Atomically publish a complete recompute result set as one undoable history
 /// entry. All binary objects must already be staged under immutable content
 /// hashes; this function changes only the project manifest/session state.
