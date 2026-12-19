@@ -609,8 +609,17 @@ impl FaceTopologySignature {
             return Err(KernelError::InvalidKernelResult);
         }
         let mut boundary_loops = Vec::with_capacity(loops.len());
+        let mut total_samples = 0_usize;
         for boundary in loops {
             boundary.validate()?;
+            for edge in &boundary.edges {
+                total_samples = total_samples
+                    .checked_add(edge.sampled_points_nm.len())
+                    .ok_or(KernelError::InvalidKernelResult)?;
+                if total_samples > 1_000_000 {
+                    return Err(KernelError::InvalidKernelResult);
+                }
+            }
             boundary_loops.push(boundary.canonical_edges());
         }
         boundary_loops.sort();
@@ -654,18 +663,43 @@ pub fn resolve_face_signature(
 }
 
 fn canonical_rotation<T: Clone + Ord>(items: Vec<T>) -> Vec<T> {
-    let mut best = items.clone();
-    for offset in 1..items.len() {
-        let rotated = items[offset..]
-            .iter()
-            .chain(items[..offset].iter())
-            .cloned()
-            .collect::<Vec<_>>();
-        if rotated < best {
-            best = rotated;
+    let len = items.len();
+    if len < 2 {
+        return items;
+    }
+
+    // Booth's algorithm finds the lexicographically minimal cyclic rotation
+    // in linear time, avoiding quadratic work on large B-rep boundary loops.
+    let mut left = 0_usize;
+    let mut right = 1_usize;
+    let mut matched = 0_usize;
+    while left < len && right < len && matched < len {
+        let lhs = &items[(left + matched) % len];
+        let rhs = &items[(right + matched) % len];
+        match lhs.cmp(rhs) {
+            std::cmp::Ordering::Equal => matched += 1,
+            std::cmp::Ordering::Less => {
+                right += matched + 1;
+                if right == left {
+                    right += 1;
+                }
+                matched = 0;
+            }
+            std::cmp::Ordering::Greater => {
+                left += matched + 1;
+                if left == right {
+                    left += 1;
+                }
+                matched = 0;
+            }
         }
     }
-    best
+    let start = left.min(right);
+    items[start..]
+        .iter()
+        .chain(items[..start].iter())
+        .cloned()
+        .collect()
 }
 
 /// Kernel-computed validity and neutral physical measurements.
