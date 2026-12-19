@@ -6710,6 +6710,38 @@ mod tests {
     }
 
     #[test]
+    fn generated_geometry_asset_uses_the_same_bounded_cpu_mesh_decoder() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MESH_MAGIC);
+        bytes.extend_from_slice(&3_u64.to_le_bytes());
+        bytes.extend_from_slice(&3_u64.to_le_bytes());
+        for vertex in [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for value in vertex { bytes.extend_from_slice(&value.to_le_bytes()); }
+        }
+        for index in [0_u32, 1, 2] { bytes.extend_from_slice(&index.to_le_bytes()); }
+        let asset = mecha_domain::GeneratedGeometryAsset {
+            id: Uuid::new_v4(),
+            name: "Generated triangle".to_owned(),
+            mesh_sha256: "c".repeat(64),
+            mesh_byte_length: bytes.len() as u64,
+            brep_sha256: None,
+            brep_byte_length: None,
+            brep_kernel_id: None,
+            brep_format: None,
+            brep_kernel_version: None,
+            vertex_count: 3,
+            index_count: 3,
+            face_appearances: Vec::new(),
+            cylindrical_features: Vec::new(),
+        };
+        let mesh = ViewportMesh::decode_generated_with_budget(&asset, &bytes, 1)
+            .expect("generated mesh should use the shared CPU decoder");
+        assert_eq!(mesh.source_triangle_count(), 1);
+        assert_eq!(mesh.triangle_count(), 1);
+        assert_eq!(mesh.triangles[0].points[1], [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
     fn face_appearance_digest_is_order_independent_and_distinguishes_colors() {
         let red = GeometryFaceAppearance {
             source_id: "face/red".to_owned(),
