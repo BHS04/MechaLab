@@ -4271,10 +4271,7 @@ impl MechaLabApp {
         let document = self.session.document();
         self.viewport_referenced_asset_ids.clear();
         self.viewport_referenced_asset_ids.extend(
-            document
-                .components
-                .iter()
-                .filter_map(|component| component.geometry_asset_id),
+            document.components.iter().filter_map(|component| component.geometry_asset_id),
         );
         self.viewport_mesh_cache
             .retain(|asset_id, _| self.viewport_referenced_asset_ids.contains(asset_id));
@@ -4282,20 +4279,15 @@ impl MechaLabApp {
             self.viewport_referenced_asset_ids.contains(asset_id)
                 || self.viewport_mesh_inflight.contains(asset_id)
         });
-        // In-flight decode reservations survive asset removal until the worker
-        // returns; this keeps temporary decoder memory inside the global cap.
         self.viewport_mesh_reserved_triangles
             .retain(|asset_id, _| self.viewport_mesh_inflight.contains(asset_id));
         self.viewport_mesh_last_used
             .retain(|asset_id, _| self.viewport_referenced_asset_ids.contains(asset_id));
 
-        // Collect unique document asset indices into retained scratch storage.
-        // Repeated component occurrences share one decoded mesh and must not
-        // create duplicate work items or clone GeometryAsset records each frame.
         self.viewport_required_asset_indices.clear();
         self.viewport_required_asset_indices.extend(
             document.geometry_assets.iter().enumerate()
-                .filter(|(_, asset)| self.viewport_referenced_asset_ids.contains(&asset_id))
+                .filter(|(_, asset)| self.viewport_referenced_asset_ids.contains(&asset.id))
                 .map(|(index, _)| index),
         );
         let generated_offset = document.geometry_assets.len();
@@ -4305,183 +4297,108 @@ impl MechaLabApp {
                 .map(|(index, _)| generated_offset + index),
         );
 
-        let selected_asset_id = self
-            .selected_component
-            .and_then(|selected_id| {
-                document
-                    .components
-                    .iter()
-                    .find(|item| item.id == selected_id)
-            })
+        let selected_asset_id = self.selected_component
+            .and_then(|selected_id| document.components.iter().find(|item| item.id == selected_id))
             .and_then(|component| component.geometry_asset_id);
         if let Some(selected_asset_id) = selected_asset_id {
-            self.viewport_required_asset_indices
-                .sort_unstable_by_key(|&index| {
-                    viewport_asset_at(document, index)
-                        .is_none_or(|asset| asset.id() != selected_asset_id)
-                });
+            self.viewport_required_asset_indices.sort_unstable_by_key(|&index| {
+                viewport_asset_at(document, index)
+                    .is_none_or(|asset| asset.id() != selected_asset_id)
+            });
         }
 
-        // Calculate cache occupancy once. Update these totals as new decode
-        // reservations are scheduled instead of rescanning every mesh per asset.
-        let mut cached_triangles: usize = self
-            .viewport_mesh_cache
-            .values()
-            .map(|mesh| mesh.triangle_count())
-            .fold(0usize, usize::saturating_add);
-        let mut reserved_triangles: usize = self
-            .viewport_mesh_reserved_triangles
-            .values()
-            .copied()
-            .fold(0usize, usize::saturating_add);
+        let mut cached_triangles: usize = self.viewport_mesh_cache.values()
+            .map(|mesh| mesh.triangle_count()).fold(0usize, usize::saturating_add);
+        let mut reserved_triangles: usize = self.viewport_mesh_reserved_triangles.values()
+            .copied().fold(0usize, usize::saturating_add);
 
         for asset_index in self.viewport_required_asset_indices.iter().copied() {
-            let Some(asset) = viewport_asset_at(document, asset_index) else {
-                continue;
-            };
+            let Some(asset) = viewport_asset_at(document, asset_index) else { continue };
             let asset_id = asset.id();
-            let mesh_sha256 = mesh_sha256().to_owned();
-            let mesh_byte_length = mesh_byte_length();
-            let index_count = index_count();
+            let mesh_sha256 = asset.mesh_sha256().to_owned();
+            let index_count = asset.index_count();
             let generated_asset = asset.is_generated();
-            if self
-                .viewport_mesh_cache
-                .get(&asset.id)
-                .is_some_and(|mesh| mesh.source_sha256 == asset.mesh_sha256)
-            {
+
+            if self.viewport_mesh_cache.get(&asset_id)
+                .is_some_and(|mesh| mesh.source_sha256 == mesh_sha256) {
                 continue;
             }
-            if let Some(stale_mesh) = self.viewport_mesh_cache.remove(&asset.id) {
+            if let Some(stale_mesh) = self.viewport_mesh_cache.remove(&asset_id) {
                 cached_triangles = cached_triangles.saturating_sub(stale_mesh.triangle_count());
-                self.viewport_mesh_last_used.remove(&asset.id);
+                self.viewport_mesh_last_used.remove(&asset_id);
             }
-            if let Some(requested_digest) = self.viewport_mesh_requested.get(&asset.id)
-                && (requested_digest == &asset.mesh_sha256
-                    || self.viewport_mesh_inflight.contains(&asset.id))
-            {
-                // Keep an older in-flight digest and its reservation until
-                // that worker returns; never launch overlapping decoders
-                // for the same logical asset ID.
+            if let Some(requested_digest) = self.viewport_mesh_requested.get(&asset_id)
+                && (requested_digest == &mesh_sha256 || self.viewport_mesh_inflight.contains(&asset_id)) {
                 continue;
             }
-            self.viewport_mesh_requested.remove(&asset.id);
-            if let Some(stale_reservation) = self.viewport_mesh_reserved_triangles.remove(&asset.id)
-            {
+            self.viewport_mesh_requested.remove(&asset_id);
+            if let Some(stale_reservation) = self.viewport_mesh_reserved_triangles.remove(&asset_id) {
                 reserved_triangles = reserved_triangles.saturating_sub(stale_reservation);
             }
             if self.viewport_mesh_inflight.len() >= MAX_CONCURRENT_VIEWPORT_MESH_DECODERS {
                 continue;
             }
 
-            let staged_object = self
-                .staged_asset_objects
-                .iter()
-                .find(|object| object.sha256 == asset.mesh_sha256)
-                .cloned();
-            let project_path = if staged_object.is_none() {
-                self.current_file.clone()
-            } else {
-                None
-            };
-            if staged_object.is_none() && project_path.is_none() {
-                continue;
-            }
+            let staged_object = self.staged_asset_objects.iter()
+                .find(|object| object.sha256 == mesh_sha256).cloned();
+            let project_path = if staged_object.is_none() { self.current_file.clone() } else { None };
+            if staged_object.is_none() && project_path.is_none() { continue; }
 
-            let mut budget =
-                viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
-            // Make room for a full per-asset display mesh where possible. Evict
-            // the least-recently-visible cached asset, but never the asset the
-            // user has selected. If no victim remains, use the smaller budget
-            // still available under the hard global triangle cap.
-            let target_asset_budget =
-                viewport::viewport_mesh_target_triangle_budget(asset.index_count);
+            let mut budget = viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
+            let target_asset_budget = viewport::viewport_mesh_target_triangle_budget(index_count);
             while budget < target_asset_budget {
                 let victim_id = viewport::least_recently_visible_asset(
                     self.viewport_mesh_cache.keys().copied(),
                     &self.viewport_mesh_last_used,
                     selected_asset_id,
                 );
-                let Some(victim_id) = victim_id else {
-                    break;
-                };
-                let Some(victim_mesh) = self.viewport_mesh_cache.remove(&victim_id) else {
-                    break;
-                };
+                let Some(victim_id) = victim_id else { break };
+                let Some(victim_mesh) = self.viewport_mesh_cache.remove(&victim_id) else { break };
                 cached_triangles = cached_triangles.saturating_sub(victim_mesh.triangle_count());
                 self.viewport_mesh_last_used.remove(&victim_id);
-                budget =
-                    viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
+                budget = viewport::viewport_mesh_decode_budget(cached_triangles, reserved_triangles);
             }
             if budget == 0 {
                 self.status = "Viewport preview cache is full; remaining geometry stays available in the project and is not loaded into memory.".to_owned();
                 continue;
             }
 
-            if let Some(object) = staged_object {
-                let asset_id = asset.id;
-                let requested_mesh_sha256 = asset.mesh_sha256.clone();
-                let asset_for_worker = asset.clone();
-                self.viewport_mesh_requested
-                    .insert(asset_id, requested_mesh_sha256.clone());
-                self.viewport_mesh_reserved_triangles
-                    .insert(asset_id, budget);
-                reserved_triangles = reserved_triangles.saturating_add(budget);
-                self.viewport_mesh_inflight.insert(asset_id);
-                let task_tx = self.task_tx.clone();
-                let spawn_result = thread::Builder::new()
+            let requested_mesh_sha256 = mesh_sha256.clone();
+            self.viewport_mesh_requested.insert(asset_id, requested_mesh_sha256.clone());
+            self.viewport_mesh_reserved_triangles.insert(asset_id, budget);
+            reserved_triangles = reserved_triangles.saturating_add(budget);
+            self.viewport_mesh_inflight.insert(asset_id);
+            let task_tx = self.task_tx.clone();
+            let asset_for_worker = asset.clone();
+
+            let spawn_result = if let Some(object) = staged_object {
+                thread::Builder::new()
                     .name("mechalab-viewport-staged-mesh-decode".to_owned())
                     .spawn(move || {
                         let result = decode_viewport_mesh_asset(asset_for_worker, object, budget);
                         let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
-                            asset_id,
-                            requested_mesh_sha256,
-                            result: Box::new(result),
+                            asset_id, requested_mesh_sha256, result: Box::new(result),
                         });
-                    });
-                if let Err(error) = spawn_result {
-                    self.viewport_mesh_requested.remove(&asset_id);
-                    self.viewport_mesh_reserved_triangles.remove(&asset_id);
-                    reserved_triangles = reserved_triangles.saturating_sub(budget);
-                    self.viewport_mesh_inflight.remove(&asset_id);
-                    self.status = format!("Could not start viewport mesh decoder: {error}");
-                }
-                continue;
-            }
-
-            let Some(path) = project_path else {
-                continue;
+                    })
+            } else {
+                let Some(path) = project_path else { continue };
+                thread::Builder::new()
+                    .name("mechalab-viewport-mesh-load-decode".to_owned())
+                    .spawn(move || {
+                        let result = if generated_asset {
+                            mecha_project::load_project_generated_geometry_mesh(&path, asset_id)
+                                .map_err(|error| error.to_string())
+                        } else {
+                            mecha_project::load_project_geometry_mesh(&path, asset_id)
+                                .map_err(|error| error.to_string())
+                        }.and_then(|(_, object)| {
+                            decode_viewport_mesh_asset(asset_for_worker, Arc::new(object), budget)
+                        });
+                        let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
+                            asset_id, requested_mesh_sha256, result: Box::new(result),
+                        });
+                    })
             };
-            let asset_id = asset.id;
-            let requested_mesh_sha256 = asset.mesh_sha256.clone();
-            self.viewport_mesh_requested
-                .insert(asset_id, requested_mesh_sha256.clone());
-            self.viewport_mesh_reserved_triangles
-                .insert(asset_id, budget);
-            reserved_triangles = reserved_triangles.saturating_add(budget);
-            self.viewport_mesh_inflight.insert(asset_id);
-            let task_tx = self.task_tx.clone();
-            let spawn_result = thread::Builder::new()
-                .name("mechalab-viewport-mesh-load-decode".to_owned())
-                .spawn(move || {
-                    let result = if generated_asset {
-                        mecha_project::load_project_generated_geometry_mesh(&path, asset_id)
-                            .map_err(|error| error.to_string())
-                            .and_then(|(_, object)| decode_viewport_mesh_asset(
-                                asset_for_worker, Arc::new(object), budget,
-                            ))
-                    } else {
-                        mecha_project::load_project_geometry_mesh(&path, asset_id)
-                            .map_err(|error| error.to_string())
-                            .and_then(|(_, object)| decode_viewport_mesh_asset(
-                                asset_for_worker, Arc::new(object), budget,
-                            ))
-                    };
-                    let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
-                        asset_id,
-                        requested_mesh_sha256,
-                        result: Box::new(result),
-                    });
-                });
             if let Err(error) = spawn_result {
                 self.viewport_mesh_requested.remove(&asset_id);
                 self.viewport_mesh_reserved_triangles.remove(&asset_id);
