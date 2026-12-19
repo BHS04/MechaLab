@@ -346,10 +346,9 @@ impl GeometryKernel for TruckKernel {
                 let boundaries = face.boundaries();
                 let boundary_loop_count = u32::try_from(boundaries.len())
                     .map_err(|_| KernelError::InvalidKernelResult)?;
-                let boundary_edge_count = u32::try_from(
-                    boundaries.iter().map(|wire| wire.len()).sum::<usize>(),
-                )
-                .map_err(|_| KernelError::InvalidKernelResult)?;
+                let boundary_edge_count =
+                    u32::try_from(boundaries.iter().map(|wire| wire.len()).sum::<usize>())
+                        .map_err(|_| KernelError::InvalidKernelResult)?;
 
                 let descriptor = PlanarFaceDescriptor {
                     traversal_hint: current_hint,
