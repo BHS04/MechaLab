@@ -1793,6 +1793,10 @@ impl MechaLabApp {
                                 self.project_name_input = session.document().name.clone();
                                 self.selected_component = None;
                                 self.session = session;
+                    self.viewport_render_revision = None;
+                    self.viewport_render_components.clear();
+                                self.viewport_render_revision = None;
+                                self.viewport_render_components.clear();
                                 self.current_file = Some(path.clone());
                                 self.current_file_sha256 = Some(manifest_sha256);
                                 self.staged_asset_objects.clear();
