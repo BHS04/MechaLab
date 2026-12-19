@@ -558,7 +558,7 @@ impl ViewportMesh {
         mesh_byte_length: u64,
         vertex_count_expected: u64,
         index_count_expected: u64,
-        face_appearances: &[mecha_domain::FaceAppearance],
+        face_appearances: &[mecha_domain::GeometryFaceAppearance],
         bytes: &[u8],
         triangle_budget: usize,
     ) -> Result<Self, String> {
