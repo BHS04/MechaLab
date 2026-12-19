@@ -15,7 +15,8 @@ use mecha_application::{
     analyze_project_mobility, compute_feature_fingerprint,
     analyze_sketch_profiles, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
-    build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature,\n    create_pocket_feature,
+    build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature,
+    create_pocket_feature,
     hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
     preview_sketch_translation, preview_sketch_translation_geometry, snap_workplane_coordinates,
     validate_project_mating_frames,
@@ -3351,7 +3352,11 @@ impl MechaLabApp {
                     self.status = "Pocket target has no published solid asset.".to_owned();
                     return;
                 };
-                let Some(asset) = document\n                    .geometry_assets\n                    .iter()\n                    .find(|asset| asset.id == asset_id)\n                else {
+                let Some(asset) = document
+                    .geometry_assets
+                    .iter()
+                    .find(|asset| asset.id == asset_id)
+                else {
                     self.status = "Pocket target geometry asset is missing from the document.".to_owned();
                     return;
                 };
@@ -3362,7 +3367,8 @@ impl MechaLabApp {
                     asset.brep_format.as_deref(),
                     asset.brep_kernel_version.as_deref(),
                 ) else {
-                    self.status = "Pocket target has no complete native BREP metadata; mesh fallback is disabled."\n                        .to_owned();
+                    self.status = "Pocket target has no complete native BREP metadata; mesh fallback is disabled."
+                        .to_owned();
                     return;
                 };
                 if backend_id != descriptor.backend_id.as_str() {
