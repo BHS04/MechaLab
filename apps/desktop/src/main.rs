@@ -12,7 +12,7 @@ use mecha_application::{
     OccurrenceDecision, ReconciliationAction, ReconciliationDisposition,
     ReconciliationPreview, ReconciliationTarget, ReconciliationTolerance, SketchProfileAnalysis,
     SketchProfileDiagnostic, SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings,
-    analyze_project_mobility, compute_feature_fingerprint,
+    analyze_project_mobility, compute_feature_fingerprint, resolve_feature_plane,
     analyze_sketch_profiles, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
     build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature,
@@ -3309,7 +3309,7 @@ impl MechaLabApp {
 
     #[cfg(feature = "truck-kernel")]
     fn request_extrude_recompute(&mut self, feature_id: Uuid) {
-        use mecha_application::geometry::{GeometryKernel, PlaneFrame3, SerializedShape};
+        use mecha_application::geometry::{GeometryKernel, SerializedShape};
 
         self.auto_recompute_revision = Some(self.session.revision());
         let document = self.session.document();
@@ -3325,7 +3325,7 @@ impl MechaLabApp {
         let descriptor = mecha_application::TruckKernel::new()
             .descriptor()
             .clone();
-        let plane = PlaneFrame3::IDENTITY;
+        let plane = match resolve_feature_plane(document, feature_id) {\n            Ok(plane) => plane,\n            Err(error) => {\n                self.status = format!("Could not resolve feature sketch placement: {error}");\n                return;\n            }\n        };
 
         // Pocket evaluation consumes the upstream feature's real, hash-verified
         // native BREP. Prefer the unsaved staging area; otherwise load it from
@@ -3451,19 +3451,6 @@ impl MechaLabApp {
             self.status = "Feature source sketch no longer exists.".to_owned();
             return;
         };
-        if sketch.reference_frame_id.is_some() || feature.source_reference_frame_id.is_some() {
-            self.status = "Placed-sketch recompute is not enabled in this runtime pass; use an unplaced sketch."
-                .to_owned();
-            return;
-        }
-        if let Some(target) = target_feature.as_ref()
-            && target.source_reference_frame_id != feature.source_reference_frame_id
-        {
-            self.status = "Pocket and target solid must currently share the same unplaced reference frame."
-                .to_owned();
-            return;
-        }
-
         let fingerprint = match compute_feature_fingerprint(
             document,
             feature_id,
@@ -3519,7 +3506,7 @@ impl MechaLabApp {
 
     #[cfg(feature = "truck-kernel")]
     fn collect_feature_recompute(&mut self) {
-        use mecha_application::geometry::{GeometryKernel, PlaneFrame3};
+        use mecha_application::geometry::GeometryKernel;
 
         let Some(ticket) = self.feature_recompute_ticket.clone() else {
             let revision = self.session.revision();
@@ -3552,16 +3539,11 @@ impl MechaLabApp {
                     if !dependency_ready {
                         return None;
                     }
-                    let sketch = document
+                    document
                         .sketches
                         .iter()
-                        .find(|sketch| sketch.id == feature.source_sketch_id)?;
-                    if sketch.reference_frame_id.is_some()
-                        || feature.source_reference_frame_id.is_some()
-                    {
-                        return None;
-                    }
-                    Some(feature.id)
+                        .any(|sketch| sketch.id == feature.source_sketch_id)
+                        .then_some(feature.id)
                 });
             if let Some(feature_id) = next_feature_id {
                 self.request_extrude_recompute(feature_id);
@@ -3596,7 +3578,7 @@ impl MechaLabApp {
             document,
             ticket.feature_id,
             FeatureFingerprintContext {
-                plane: PlaneFrame3::IDENTITY,
+                plane: match resolve_feature_plane(document, ticket.feature_id) {\n                    Ok(plane) => plane,\n                    Err(error) => {\n                        if let Some(service) = self.feature_recompute_service.as_mut() {\n                            service.cancel();\n                        }\n                        self.feature_recompute_ticket = None;\n                        self.status = format!("Feature placement changed: {error}");\n                        return;\n                    }\n                },
                 kernel: &descriptor,
                 brep_format: "truck-solid-json-v1",
                 linear_tolerance_m: 1.0e-9,
@@ -3722,15 +3704,44 @@ impl MechaLabApp {
                     );
                 });
 
-                let ready_targets: Vec<(Uuid, String)> = self
-                    .session
-                    .document()
+                let document = self.session.document();
+                let selected_source_frame_id = self.extrude_source_sketch_id.and_then(|sketch_id| {
+                    document
+                        .sketches
+                        .iter()
+                        .find(|sketch| sketch.id == sketch_id)
+                        .and_then(|sketch| sketch.reference_frame_id)
+                });
+                let selected_source_body_id = selected_source_frame_id.and_then(|frame_id| {
+                    document
+                        .reference_frames
+                        .iter()
+                        .find(|frame| frame.id == frame_id)
+                        .map(|frame| frame.body_id)
+                });
+                let ready_targets: Vec<(Uuid, String)> = document
                     .extrude_features
                     .iter()
                     .filter(|feature| {
-                        feature.state == ExtrudeFeatureState::UpToDate
-                            && feature.result_geometry_asset_id.is_some()
-                            && matches!(feature.operation, ExtrudeOperation::NewSolid)
+                        if feature.state != ExtrudeFeatureState::UpToDate
+                            || feature.result_geometry_asset_id.is_none()
+                            || !matches!(feature.operation, ExtrudeOperation::NewSolid)
+                        {
+                            return false;
+                        }
+                        match (selected_source_frame_id, feature.source_reference_frame_id) {
+                            (None, None) => true,
+                            (Some(_), Some(target_frame_id)) => {
+                                let target_body_id = document
+                                    .reference_frames
+                                    .iter()
+                                    .find(|frame| frame.id == target_frame_id)
+                                    .map(|frame| frame.body_id);
+                                selected_source_body_id.is_some()
+                                    && selected_source_body_id == target_body_id
+                            }
+                            _ => false,
+                        }
                     })
                     .map(|feature| (feature.id, feature.name.clone()))
                     .collect();
