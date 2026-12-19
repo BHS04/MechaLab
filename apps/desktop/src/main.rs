@@ -3345,7 +3345,9 @@ impl MechaLabApp {
                 if target.state != ExtrudeFeatureState::UpToDate
                     || target.input_fingerprint_sha256.is_none()
                 {
-                    self.status =\n                        "Pocket target is not up to date; recompute its upstream feature first."\n                            .to_owned();
+                    self.status =
+                        "Pocket target is not up to date; recompute its upstream feature first."
+                            .to_owned();
                     return;
                 }
                 let Some(asset_id) = target.result_geometry_asset_id else {
@@ -3360,7 +3362,13 @@ impl MechaLabApp {
                     self.status = "Pocket target geometry asset is missing from the document.".to_owned();
                     return;
                 };
-                let (\n                    Some(expected_sha),\n                    Some(expected_length),\n                    Some(backend_id),\n                    Some(format),\n                    Some(backend_version),\n                ) = (
+                let (
+                    Some(expected_sha),
+                    Some(expected_length),
+                    Some(backend_id),
+                    Some(format),
+                    Some(backend_version),
+                ) = (
                     asset.brep_sha256.as_deref(),
                     asset.brep_byte_length,
                     asset.brep_kernel_id.as_deref(),
@@ -3372,7 +3380,8 @@ impl MechaLabApp {
                     return;
                 };
                 if backend_id != descriptor.backend_id.as_str() {
-                    self.status =\n                        "Pocket target BREP belongs to a different geometry backend.".to_owned();
+                    self.status =
+                        "Pocket target BREP belongs to a different geometry backend.".to_owned();
                     return;
                 }
                 let staged = self
@@ -3398,7 +3407,9 @@ impl MechaLabApp {
                                 && loaded_asset.brep_kernel_version.as_deref()
                                 == Some(backend_version) => object,
                         Ok(_) => {
-                            self.status =\n                                "Loaded pocket BREP metadata does not match the active document."\n                                    .to_owned();
+                            self.status =
+                                "Loaded pocket BREP metadata does not match the active document."
+                                    .to_owned();
                             return;
                         }
                         Err(error) => {
@@ -3407,7 +3418,8 @@ impl MechaLabApp {
                         }
                     }
                 } else {
-                    self.status = "Save the upstream solid first or recompute it in this session before creating a Pocket."\n                        .to_owned();
+                    self.status = "Save the upstream solid first or recompute it in this session before creating a Pocket."
+                        .to_owned();
                     return;
                 };
                 if object.sha256 != expected_sha
@@ -3447,7 +3459,8 @@ impl MechaLabApp {
         if let Some(target) = target_feature.as_ref()
             && target.source_reference_frame_id != feature.source_reference_frame_id
         {
-            self.status = "Pocket and target solid must currently share the same unplaced reference frame."\n                .to_owned();
+            self.status = "Pocket and target solid must currently share the same unplaced reference frame."
+                .to_owned();
             return;
         }
 
@@ -3848,16 +3861,20 @@ impl MechaLabApp {
                                         self.request_extrude_recompute(feature_id);
                                     }
                                     Err(error) => {
-                                        self.status =\n                                            format!("Could not create Pocket feature: {error}");
+                                        self.status =
+                                            format!("Could not create Pocket feature: {error}");
                                     }
                                 }
                             }
                             Err(error) => {
-                                self.status =\n                                    format!("Sketch cannot produce this Pocket: {error}");
+                                self.status =
+                                    format!("Sketch cannot produce this Pocket: {error}");
                             }
                         }
                     } else {
-                        self.status =\n                            "Select a source sketch and an up-to-date target solid first."\n                                .to_owned();
+                        self.status =
+                            "Select a source sketch and an up-to-date target solid first."
+                                .to_owned();
                     }
                 }
 
