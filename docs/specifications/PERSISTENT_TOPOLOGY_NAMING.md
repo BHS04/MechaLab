@@ -83,3 +83,31 @@ The geometry contract now contains a structural signature prototype:
 - Matching returns `NotFound`, `Unique(index)`, or `Ambiguous(count)`. It never selects the first duplicate candidate.
 
 This is deliberately a structural comparison value, not yet the final persistent face hash. Adapter implementations must define the sampling and quantization policy and bind it to a versioned naming contract. The prototype does not yet include full surface parameters, geometric area/extent, a cryptographic digest, or feature-successor remapping. Do not persist it as a production attachment ID or advertise persistent naming as complete.
+
+
+## Truck signed planar-face query
+
+The Truck adapter now exposes the prototype through the neutral
+`FaceTopologySignatureQuery` capability. For each planar face it samples each
+oriented boundary curve at nine uniformly spaced parameter values, quantizes
+coordinates to integer nanometres, records the edge curve family, and passes
+the resulting loops through the canonical loop builder. A regression test
+compares signatures before and after Truck shape serialization/deserialization.
+
+Important constraints remain:
+
+- Uniform parameter sampling is a first-pass structural fingerprint, not an
+  exact curve identity. It is not invariant under arbitrary reparameterization
+  or changes in curve representation.
+- Truck's currently used public face API does not provide the stable
+  edge-to-adjacent-face mapping required for adjacency signatures. The adapter
+  therefore leaves adjacency context empty instead of inventing it.
+- The signature query is read-only and does not create persistent sketch
+  attachments. Duplicate signatures remain ambiguous.
+- The adapter must reject non-finite/out-of-range samples and invalid loops.
+  Cross-kernel naming is not supported by this prototype.
+
+Before production use, replace uniform samples with a versioned canonical
+curve representation (or a rigorously bounded adaptive signature), add
+adjacency and geometric context, and test feature edits that split, merge, or
+replace faces.
