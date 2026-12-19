@@ -19,7 +19,7 @@ use mecha_application::{
     validate_project_mating_frames,
 };
 use mecha_domain::{
-    AssemblyBody, Component, ExtrudeFeatureState, GeometryAsset, ImportEntityKind,
+    AssemblyBody, Component, ExtrudeFeatureState, GeneratedGeometryAsset, GeometryAsset, ImportEntityKind,
     ImportIdentityStability, JointType, LengthUnit, ProjectDocument, ReferenceFrame, Sketch,
     SketchConstraint, SketchConstraintKind,
     SketchEntity, SketchGeometry, SketchPointAnchor, SketchPointReference, Transform, UpAxis,
@@ -75,16 +75,52 @@ fn discard_import_journal(journal: &Option<(PathBuf, Uuid)>) {
 
 const MAX_CONCURRENT_VIEWPORT_MESH_DECODERS: usize = 1;
 
+#[derive(Clone)]
+enum ViewportAssetMetadata {
+    Imported(GeometryAsset),
+    Generated(GeneratedGeometryAsset),
+}
+
+impl ViewportAssetMetadata {
+    fn id(&self) -> Uuid {
+        match self { Self::Imported(asset) => asset.id, Self::Generated(asset) => asset.id }
+    }
+    fn mesh_sha256(&self) -> &str {
+        match self { Self::Imported(asset) => &asset.mesh_sha256, Self::Generated(asset) => &asset.mesh_sha256 }
+    }
+    fn mesh_byte_length(&self) -> u64 {
+        match self { Self::Imported(asset) => asset.mesh_byte_length, Self::Generated(asset) => asset.mesh_byte_length }
+    }
+    fn index_count(&self) -> u64 {
+        match self { Self::Imported(asset) => asset.index_count, Self::Generated(asset) => asset.index_count }
+    }
+    fn decode(&self, bytes: &[u8], triangle_budget: usize) -> Result<viewport::ViewportMesh, String> {
+        match self {
+            Self::Imported(asset) => viewport::ViewportMesh::decode_with_budget(asset, bytes, triangle_budget),
+            Self::Generated(asset) => viewport::ViewportMesh::decode_generated_with_budget(asset, bytes, triangle_budget),
+        }
+    }
+}
+
+fn viewport_asset_at(document: &ProjectDocument, index: usize) -> Option<ViewportAssetMetadata> {
+    if let Some(asset) = document.geometry_assets.get(index) {
+        return Some(ViewportAssetMetadata::Imported(asset.clone()));
+    }
+    document.generated_geometry_assets
+        .get(index.checked_sub(document.geometry_assets.len())?)
+        .cloned()
+        .map(ViewportAssetMetadata::Generated)
+}
+
 fn decode_viewport_mesh_asset(
-    asset: GeometryAsset,
+    asset: ViewportAssetMetadata,
     object: Arc<AssetObject>,
     triangle_budget: usize,
-) -> Result<(GeometryAsset, viewport::ViewportMesh), String> {
-    if object.sha256 != asset.mesh_sha256 {
+) -> Result<viewport::ViewportMesh, String> {
+    if object.sha256 != asset.mesh_sha256() {
         return Err("viewport mesh object digest does not match its manifest asset".to_owned());
     }
-    let mesh = viewport::ViewportMesh::decode_with_budget(&asset, &object.bytes, triangle_budget)?;
-    Ok((asset, mesh))
+    asset.decode(&object.bytes, triangle_budget)
 }
 
 enum ProjectTaskResult {
@@ -109,7 +145,7 @@ enum ProjectTaskResult {
     GeometryDecoded {
         asset_id: Uuid,
         requested_mesh_sha256: String,
-        result: Box<Result<(GeometryAsset, viewport::ViewportMesh), String>>,
+        result: Box<Result<viewport::ViewportMesh, String>>,
     },
 }
 
