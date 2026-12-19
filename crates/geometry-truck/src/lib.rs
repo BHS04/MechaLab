@@ -5,11 +5,11 @@
 //! display meshes are generated separately through Truck's tessellator.
 
 use mecha_geometry::{
-    AdjacentSurfaceFamily, BackendId, BackendShape, BoundaryCurveFamily,
-    BoundaryEdgeDescriptor, BoundaryLoopDescriptor, BooleanOperation, ExtrudeRequest,
-    FaceTopologySignature, GeometryKernel, KernelCapability, KernelDescriptor, KernelError,
-    PlanarFaceDescriptor, PlaneFrame3, SerializedShape, ShapeValidation,
-    SignedPlanarFaceDescriptor, TessellationOptions, TriangleMesh,
+    AdjacentSurfaceFamily, BackendId, BackendShape, BooleanOperation, BoundaryCurveFamily,
+    BoundaryEdgeDescriptor, BoundaryLoopDescriptor, ExtrudeRequest, FaceTopologySignature,
+    GeometryKernel, KernelCapability, KernelDescriptor, KernelError, PlanarFaceDescriptor,
+    PlaneFrame3, SerializedShape, ShapeValidation, SignedPlanarFaceDescriptor,
+    TessellationOptions, TriangleMesh,
 };
 use truck_meshalgo::tessellation::{MeshableShape, MeshedShape};
 use truck_modeling::{Curve, Face, Point3, Solid, Surface, Vector3, Vertex, Wire, builder};
@@ -452,10 +452,9 @@ impl GeometryKernel for TruckKernel {
                 let boundaries = face.boundaries();
                 let boundary_loop_count = u32::try_from(boundaries.len())
                     .map_err(|_| KernelError::InvalidKernelResult)?;
-                let boundary_edge_count = u32::try_from(
-                    boundaries.iter().map(|wire| wire.len()).sum::<usize>(),
-                )
-                .map_err(|_| KernelError::InvalidKernelResult)?;
+                let boundary_edge_count =
+                    u32::try_from(boundaries.iter().map(|wire| wire.len()).sum::<usize>())
+                        .map_err(|_| KernelError::InvalidKernelResult)?;
                 let face_descriptor = PlanarFaceDescriptor {
                     traversal_hint: current_hint,
                     plane: plane_frame,
