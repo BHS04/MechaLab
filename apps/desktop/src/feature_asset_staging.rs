@@ -108,8 +108,6 @@ pub(crate) fn build_feature_publication(
     })
 }
 
-
-
 /// Publish only if the worker ticket still describes the live document.
 /// Binary objects are returned to the caller for the project's durable save
 /// transaction; the document transaction itself remains one undoable batch.
@@ -140,6 +138,6 @@ pub(crate) fn publish_staged_feature(
     }
 
     let receipt = publish_feature_results(session, live_revision, vec![staged.publication])
-    .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?;
     Ok((receipt, vec![staged.mesh_object, staged.brep_object]))
 }
