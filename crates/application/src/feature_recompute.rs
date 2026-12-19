@@ -1537,7 +1537,9 @@ mod feature_plane_resolution_tests {
             target_feature_id: target.id,
         };
         document.bodies.extend([first_body, second_body]);
-        document.reference_frames.extend([target_frame, sketch_frame]);
+        document
+            .reference_frames
+            .extend([target_frame, sketch_frame]);
         document.sketches.extend([target_sketch, pocket_sketch]);
         document.extrude_features.extend([target, pocket.clone()]);
 
