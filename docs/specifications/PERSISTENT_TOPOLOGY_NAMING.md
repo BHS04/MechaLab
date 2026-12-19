@@ -71,3 +71,15 @@ The geometry adapter now exposes a read-only `PlanarFaceQuery` capability. Truck
 The traversal hint is strictly transient: it is valid only against the same shape snapshot and is not a persistent face reference. The current descriptor intentionally does not claim stable topology naming. In particular, coplanar adjacent faces may share the same plane and must remain separate candidates; this query does not merge them or choose one implicitly.
 
 This slice enables accurate planar-face inspection and selection groundwork. Persistent attachment remains blocked until canonical boundary and adjacency descriptors, exact-snapshot BREP digests, and unique remapping are implemented. The OCCT adapter must implement the same neutral contract before cross-backend support can be advertised.
+
+
+## Backend-neutral boundary signature prototype
+
+The geometry contract now contains a structural signature prototype:
+
+- Each boundary edge records an analytic curve family and ordered, integer-nanometre point samples.
+- Each loop is canonicalized against every cyclic start position in both traversal directions. The resulting loop keys are sorted, so loop ordering, start edge, and orientation do not affect equality.
+- Adjacent analytic surface families are sorted and included as local topology context.
+- Matching returns `NotFound`, `Unique(index)`, or `Ambiguous(count)`. It never selects the first duplicate candidate.
+
+This is deliberately a structural comparison value, not yet the final persistent face hash. Adapter implementations must define the sampling and quantization policy and bind it to a versioned naming contract. The prototype does not yet include full surface parameters, geometric area/extent, a cryptographic digest, or feature-successor remapping. Do not persist it as a production attachment ID or advertise persistent naming as complete.
