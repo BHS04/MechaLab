@@ -4388,8 +4388,7 @@ impl MechaLabApp {
                 continue;
             }
             self.viewport_mesh_requested.remove(&asset_id);
-            if let Some(stale_reservation) =
-                self.viewport_mesh_reserved_triangles.remove(&asset_id)
+            if let Some(stale_reservation) = self.viewport_mesh_reserved_triangles.remove(&asset_id)
             {
                 reserved_triangles = reserved_triangles.saturating_sub(stale_reservation);
             }
@@ -4472,11 +4471,7 @@ impl MechaLabApp {
                                 .map_err(|error| error.to_string())
                         }
                         .and_then(|(_, object)| {
-                            decode_viewport_mesh_asset(
-                                asset_for_worker,
-                                Arc::new(object),
-                                budget,
-                            )
+                            decode_viewport_mesh_asset(asset_for_worker, Arc::new(object), budget)
                         });
                         let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
                             asset_id,
