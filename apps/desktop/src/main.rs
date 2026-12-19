@@ -493,6 +493,11 @@ impl MechaLabApp {
                 .components
                 .iter()
                 .any(|component| component.id == selected_id)
+                || self.session.document().extrude_features.iter().any(|feature| {
+                    feature.result_geometry_asset_id.is_some()
+                        && feature.state != ExtrudeFeatureState::NeedsRecompute
+                        && viewport::feature_render_instance_id(feature.id) == selected_id
+                })
         }) {
             self.selected_component = None;
         }
@@ -5257,9 +5262,7 @@ impl MechaLabApp {
         let selected_asset_id = self
             .selected_component
             .and_then(|selected_id| {
-                self.session
-                    .document()
-                    .components
+                self.viewport_render_components
                     .iter()
                     .find(|component| component.id == selected_id)
             })
@@ -5471,7 +5474,24 @@ impl eframe::App for MechaLabApp {
                         ui.weak(
                             "Geometry and joint properties will be added in later workstreams.",
                         );
-                    }
+                    } else if let Some(feature) = self
+                        .session
+                        .document()
+                        .extrude_features
+                        .iter()
+                        .find(|feature| viewport::feature_render_instance_id(feature.id) == selected_id)
+                    {
+                        ui.label("Parametric feature result");
+                        ui.strong(feature.name.as_str());
+                        ui.label(format!("State: {:?}", feature.state));
+                        ui.label(format!("Feature ID: {}", feature.id));
+                        if feature.state != ExtrudeFeatureState::UpToDate {
+                            ui.colored_label(
+                                Color32::from_rgb(220, 145, 55),
+                                "Showing last valid geometry; recompute required.",
+                            );
+                        }
+
                 } else {
                     ui.weak("Select a component to inspect its properties.");
                 }
