@@ -13,9 +13,8 @@ use mecha_application::{
 use mecha_domain::SketchEntity;
 use mecha_domain::{
     AssemblyBody, Component, ComponentKind, ExtrudeFeatureState, GeometryAsset,
-    GeometryFaceAppearance, GeometryFormat, LengthUnit, ProjectDocument, Sketch,
+    GeometryFaceAppearance, GeometryFormat, ProjectDocument, Sketch,
     SketchConstraint, SketchConstraintKind, SketchGeometry, SketchPointReference, Transform,
-    UpAxis,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -67,7 +66,7 @@ pub fn viewport_mesh_decode_budget(cached_triangles: usize, reserved_triangles: 
 /// Encode a validated worker mesh into the immutable viewport sidecar format.
 /// This is deliberately CPU-only and deterministic: positions are little-endian
 /// f32 metres, followed by little-endian u32 triangle indices.
-#[cfg(feature = "truck-kernel")]
+#[cfg(any(feature = "truck-kernel", test))]
 pub(crate) fn encode_feature_mesh(
     mesh: &mecha_application::geometry::TriangleMesh,
 ) -> Result<Vec<u8>, String> {
@@ -1945,7 +1944,7 @@ pub(crate) fn build_feature_render_components(project: &ProjectDocument) -> Vec<
             }
         };
 
-        let instance_id = Uuid::new_v5(&Uuid::NAMESPACE_OID, feature.id.as_bytes());
+        let instance_id = Uuid::new_v4();
         if !component_ids.insert(instance_id) {
             continue;
         }
@@ -5021,10 +5020,103 @@ fn normalize(vector: [f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests {
-    use mecha_domain::ReferenceFrame;
+    use mecha_domain::{AssemblyBody, ExtrudeFeature, GeometryAsset, LengthUnit, ReferenceFrame, UpAxis};
 
     use super::*;
     use crate::geometry_snap::SnapFeatureKind;
+
+
+    fn feature_asset(asset_id: Uuid) -> GeometryAsset {
+        GeometryAsset {
+            id: asset_id,
+            name: "Feature result".to_owned(),
+            source_file_name: "feature-result.mechafeature".to_owned(),
+            source_format: GeometryFormat::NativeFeature,
+            source_sha256: "a".repeat(64),
+            source_byte_length: 32,
+            mesh_sha256: "b".repeat(64),
+            mesh_byte_length: 60,
+            brep_sha256: Some("c".repeat(64)),
+            brep_byte_length: Some(128),
+            brep_kernel_id: Some("truck".to_owned()),
+            brep_format: Some("truck-solid-json-v1".to_owned()),
+            brep_kernel_version: Some("test".to_owned()),
+            vertex_count: 3,
+            index_count: 3,
+            source_unit: LengthUnit::Meter,
+            source_up_axis: UpAxis::Z,
+            importer: "mechalab-feature-evaluator".to_owned(),
+            importer_version: "test".to_owned(),
+            warnings: Vec::new(),
+            face_appearances: Vec::new(),
+            cylindrical_features: Vec::new(),
+        }
+    }
+
+    fn current_feature(sketch: &Sketch, asset_id: Uuid) -> ExtrudeFeature {
+        let mut feature = ExtrudeFeature::new(
+            "Extrusion",
+            sketch.id,
+            sketch.reference_frame_id,
+            Vec::new(),
+            "d".repeat(64),
+            0.01,
+        );
+        feature.state = ExtrudeFeatureState::UpToDate;
+        feature.result_geometry_asset_id = Some(asset_id);
+        feature
+    }
+
+    #[test]
+    fn feature_result_render_instance_is_created_in_global_coordinates() {
+        let mut project = ProjectDocument::new("Viewport");
+        let sketch = Sketch::new("Global sketch", None);
+        let asset_id = Uuid::new_v4();
+        project.sketches.push(sketch.clone());
+        project.geometry_assets.push(feature_asset(asset_id));
+        project.extrude_features.push(current_feature(&sketch, asset_id));
+
+        let instances = build_feature_render_components(&project);
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].geometry_asset_id, Some(asset_id));
+        assert_eq!(instances[0].parent_component_id, None);
+        assert_eq!(instances[0].transform, Transform::identity());
+    }
+
+    #[test]
+    fn body_local_feature_result_is_parented_to_its_body_component() {
+        let mut project = ProjectDocument::new("Viewport");
+        let mut body_component = Component::placeholder("Chassis");
+        body_component.kind = ComponentKind::Part;
+        let body = AssemblyBody::new("Chassis body", body_component.id, true);
+        let frame = ReferenceFrame::new("Sketch frame", body.id, Transform::identity());
+        let sketch = Sketch::new("Body sketch", Some(frame.id));
+        let asset_id = Uuid::new_v4();
+        project.components.push(body_component.clone());
+        project.bodies.push(body);
+        project.reference_frames.push(frame);
+        project.sketches.push(sketch.clone());
+        project.geometry_assets.push(feature_asset(asset_id));
+        project.extrude_features.push(current_feature(&sketch, asset_id));
+
+        let instances = build_feature_render_components(&project);
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].parent_component_id, Some(body_component.id));
+        assert_eq!(instances[0].transform, Transform::identity());
+    }
+
+    #[test]
+    fn stale_or_unresolvable_feature_results_are_not_rendered() {
+        let mut project = ProjectDocument::new("Viewport");
+        let sketch = Sketch::new("Body sketch", Some(Uuid::new_v4()));
+        let asset_id = Uuid::new_v4();
+        let mut feature = current_feature(&sketch, asset_id);
+        feature.state = ExtrudeFeatureState::Stale;
+        project.sketches.push(sketch);
+        project.geometry_assets.push(feature_asset(asset_id));
+        project.extrude_features.push(feature);
+        assert!(build_feature_render_components(&project).is_empty());
+    }
 
     #[test]
     fn feature_mesh_encoder_matches_viewport_sidecar_layout() {
