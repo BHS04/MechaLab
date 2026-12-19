@@ -68,7 +68,9 @@ assets.
    commands for generated asset records are in place; end-to-end transaction
    coverage remains.
 4. Add a staging API that validates worker output and produces content-addressed generated mesh/BREP objects without mutating the document. **Implemented.**
-5. Wire the desktop worker to atomic feature-result publication and make the CPU viewport load generated assets. **Pending.**
+5. Share the bounded CPU viewport decoder between imported and generated mesh assets, including lazy sidecar loading, cache accounting, and a generated-mesh decoder test. **Implemented.**
+6. Add a stale-safe desktop worker completion staging API and an application publication helper that commits feature/provenance history while returning immutable objects to the desktop save queue. **Implemented; the live workbench request/poll UI path remains pending.**
+7. Add end-to-end Truck extrusion and Pocket save/reopen tests.
 6. Add end-to-end Truck extrusion and Pocket save/reopen tests.
 
 Do not implement mesh-boolean fallback, do not treat display tessellation as
