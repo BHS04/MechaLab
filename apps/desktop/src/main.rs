@@ -3306,7 +3306,7 @@ impl MechaLabApp {
 
     #[cfg(feature = "truck-kernel")]
     fn request_extrude_recompute(&mut self, feature_id: Uuid) {
-        use mecha_application::geometry::{GeometryKernel, PlaneFrame3};
+        use mecha_application::geometry::{GeometryKernel, PlaneFrame3, SerializedShape};
 
         self.auto_recompute_revision = Some(self.session.revision());
         let document = self.session.document();
@@ -3319,33 +3319,124 @@ impl MechaLabApp {
             self.status = "Feature no longer exists; recompute was cancelled.".to_owned();
             return;
         };
-        if !matches!(feature.operation, ExtrudeOperation::NewSolid) {
-            self.status =
-                "This runtime step currently evaluates new-solid Extrude features only."
-                    .to_owned();
-            return;
-        }
+        let descriptor = mecha_application::TruckKernel::new()
+            .descriptor()
+            .clone();
+        let plane = PlaneFrame3::IDENTITY;
+
+        // Pocket evaluation consumes the upstream feature's real, hash-verified
+        // native BREP. Prefer the unsaved staging area; otherwise load it from
+        // the active project sidecar. Never derive a solid from its display mesh.
+        let (target_feature, target_brep) = match &feature.operation {
+            ExtrudeOperation::NewSolid => (None, None),
+            ExtrudeOperation::Pocket { target_feature_id } => {
+                let Some(target) = document
+                    .extrude_features
+                    .iter()
+                    .find(|item| item.id == *target_feature_id)
+                    .cloned()
+                else {
+                    self.status = "Pocket target feature no longer exists.".to_owned();
+                    return;
+                };
+                if target.state != ExtrudeFeatureState::UpToDate
+                    || target.input_fingerprint_sha256.is_none()
+                {
+                    self.status = "Pocket target is not up to date; recompute its upstream feature first.".to_owned();
+                    return;
+                }
+                let Some(asset_id) = target.result_geometry_asset_id else {
+                    self.status = "Pocket target has no published solid asset.".to_owned();
+                    return;
+                };
+                let Some(asset) = document.geometry_assets.iter().find(|asset| asset.id == asset_id) else {
+                    self.status = "Pocket target geometry asset is missing from the document.".to_owned();
+                    return;
+                };
+                let (Some(expected_sha), Some(expected_length), Some(backend_id), Some(format), Some(backend_version)) = (
+                    asset.brep_sha256.as_deref(),
+                    asset.brep_byte_length,
+                    asset.brep_kernel_id.as_deref(),
+                    asset.brep_format.as_deref(),
+                    asset.brep_kernel_version.as_deref(),
+                ) else {
+                    self.status = "Pocket target has no complete native BREP metadata; mesh fallback is disabled.".to_owned();
+                    return;
+                };
+                if backend_id != descriptor.backend_id {
+                    self.status = "Pocket target BREP belongs to a different geometry backend.".to_owned();
+                    return;
+                }
+                let staged = self.staged_asset_objects.iter().find(|object| object.sha256 == expected_sha);
+                let object = if let Some(object) = staged {
+                    if object.bytes.len() as u64 != expected_length
+                        || mecha_project::sha256_hex(&object.bytes) != expected_sha
+                    {
+                        self.status = "Staged pocket target BREP failed its digest/length check.".to_owned();
+                        return;
+                    }
+                    object.as_ref().clone()
+                } else if let Some(path) = self.current_file.as_deref() {
+                    match mecha_project::load_project_geometry_brep(path, asset_id) {
+                        Ok((loaded_asset, object))
+                            if loaded_asset.brep_sha256.as_deref() == Some(expected_sha)
+                                && loaded_asset.brep_byte_length == Some(expected_length)
+                                && loaded_asset.brep_kernel_id.as_deref() == Some(backend_id)
+                                && loaded_asset.brep_format.as_deref() == Some(format)
+                                && loaded_asset.brep_kernel_version.as_deref() == Some(backend_version) => object,
+                        Ok(_) => {
+                            self.status = "Loaded pocket BREP metadata does not match the active document.".to_owned();
+                            return;
+                        }
+                        Err(error) => {
+                            self.status = format!("Could not load verified pocket target BREP: {error}");
+                            return;
+                        }
+                    }
+                } else {
+                    self.status = "Save the upstream solid first or recompute it in this session before creating a Pocket.".to_owned();
+                    return;
+                };
+                if object.sha256 != expected_sha
+                    || object.bytes.len() as u64 != expected_length
+                    || mecha_project::sha256_hex(&object.bytes) != expected_sha
+                {
+                    self.status = "Pocket target BREP failed content-address verification.".to_owned();
+                    return;
+                }
+                (
+                    Some(target),
+                    Some(SerializedShape {
+                        backend_id: backend_id.to_owned(),
+                        format: format.to_owned(),
+                        backend_version: backend_version.to_owned(),
+                        bytes: object.bytes,
+                    }),
+                )
+            }
+        };
+
         let Some(sketch) = document
             .sketches
             .iter()
             .find(|item| item.id == feature.source_sketch_id)
             .cloned()
         else {
-            self.status = "Extrude source sketch no longer exists.".to_owned();
+            self.status = "Feature source sketch no longer exists.".to_owned();
             return;
         };
         if sketch.reference_frame_id.is_some() || feature.source_reference_frame_id.is_some() {
-            self.status = "Placed-sketch recompute is not enabled in this first runtime pass; use an unplaced sketch."
+            self.status = "Placed-sketch recompute is not enabled in this runtime pass; use an unplaced sketch."
                 .to_owned();
             return;
         }
+        if let Some(target) = target_feature.as_ref()
+            && target.source_reference_frame_id != feature.source_reference_frame_id
+        {
+            self.status = "Pocket and target solid must currently share the same unplaced reference frame.".to_owned();
+            return;
+        }
 
-        // Only the immutable descriptor crosses into fingerprinting. The
-        // worker constructs and owns the actual Truck kernel for evaluation.
-        let descriptor = mecha_application::TruckKernel::new()
-            .descriptor()
-            .clone();
-        let plane = PlaneFrame3::IDENTITY;
         let fingerprint = match compute_feature_fingerprint(
             document,
             feature_id,
@@ -3358,7 +3449,7 @@ impl MechaLabApp {
         ) {
             Ok(value) => value,
             Err(error) => {
-                self.status = format!("Could not fingerprint Extrude inputs: {error}");
+                self.status = format!("Could not fingerprint feature inputs: {error}");
                 return;
             }
         };
@@ -3368,8 +3459,8 @@ impl MechaLabApp {
             feature,
             sketch,
             plane,
-            target_feature: None,
-            target_brep: None,
+            target_feature,
+            target_brep,
         };
         if self.feature_recompute_service.is_none() {
             match crate::feature_worker::FeatureRecomputeService::start() {
@@ -3380,6 +3471,7 @@ impl MechaLabApp {
                 }
             }
         }
+        let is_pocket = matches!(snapshot.feature.operation, ExtrudeOperation::Pocket { .. });
         let result = self
             .feature_recompute_service
             .as_mut()
@@ -3388,9 +3480,13 @@ impl MechaLabApp {
         match result {
             Ok(ticket) => {
                 self.feature_recompute_ticket = Some(ticket);
-                self.status = "Extrude recompute queued on the CPU geometry worker…".to_owned();
+                self.status = if is_pocket {
+                    "Pocket Boolean Difference queued on the CPU geometry worker…".to_owned()
+                } else {
+                    "Extrude recompute queued on the CPU geometry worker…".to_owned()
+                };
             }
-            Err(error) => self.status = format!("Could not queue Extrude recompute: {error}"),
+            Err(error) => self.status = format!("Could not queue feature recompute: {error}"),
         }
     }
 
