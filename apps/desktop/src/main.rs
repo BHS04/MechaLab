@@ -7,18 +7,22 @@ pub mod geometry_snap;
 mod viewport;
 mod viewport_gpu;
 use mecha_application::{
-    DocumentCommand, DocumentSession, DocumentSnapshot, FeatureEvaluationSnapshot,
-    FeatureFingerprintContext, ImportLineageApproval, MatingFrameCorrectionProposal,
-    OccurrenceDecision, ReconciliationAction, ReconciliationDisposition, ReconciliationPreview,
-    ReconciliationTarget, ReconciliationTolerance, SketchProfileAnalysis, SketchProfileDiagnostic,
+    DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
+    MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
+    ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
+    ReconciliationTolerance, SketchProfileAnalysis, SketchProfileDiagnostic,
     SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,
     analyze_sketch_profiles, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
-    build_import_detachment_preview, build_reconciliation_preview, compute_feature_fingerprint,
-    create_extrude_feature, create_pocket_feature, hit_test_sketch_entities,
-    preview_mating_frame_correction, preview_session_sketch_solve, preview_sketch_translation,
-    preview_sketch_translation_geometry, resolve_feature_plane, snap_workplane_coordinates,
-    validate_project_mating_frames,
+    build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature,
+    create_pocket_feature, hit_test_sketch_entities, preview_mating_frame_correction,
+    preview_session_sketch_solve, preview_sketch_translation, preview_sketch_translation_geometry,
+    snap_workplane_coordinates, validate_project_mating_frames,
+};
+#[cfg(feature = "truck-kernel")]
+use mecha_application::{
+    FeatureEvaluationSnapshot, FeatureFingerprintContext, compute_feature_fingerprint,
+    resolve_feature_plane,
 };
 use mecha_domain::{
     AssemblyBody, Component, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset,
@@ -3807,6 +3811,7 @@ impl MechaLabApp {
                             SketchProfileTolerance::default(),
                         ) {
                             Ok(feature) => {
+                                #[cfg(feature = "truck-kernel")]
                                 let feature_id = feature.id;
                                 let feature_name = feature.name.clone();
                                 match self.session.execute(
