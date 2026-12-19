@@ -93,9 +93,9 @@ pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordi
 
 use mecha_domain::{
     AssemblyBody, AssemblyJoint, Component, ExtrudeFeature, ExtrudeFeatureState,
-    GeneratedGeometryAsset, GeneratedGeometryProvenance, GeometryAsset,
-    ImportEntityKind, ImportLineage, ProjectDocument, ReferenceFrame, Sketch, SketchConstraint,
-    SketchEntity, Transform,
+    GeneratedGeometryAsset, GeneratedGeometryProvenance, GeometryAsset, ImportEntityKind,
+    ImportLineage, ProjectDocument, ReferenceFrame, Sketch, SketchConstraint, SketchEntity,
+    Transform,
 };
 use mecha_project::{ProjectError, validate_project};
 use std::collections::{HashMap, HashSet};
