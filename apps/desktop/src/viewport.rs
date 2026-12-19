@@ -5154,10 +5154,8 @@ mod tests {
         let changed_frame = ReferenceFrame::new("New plane", body.id, Transform::identity());
         let sketch = Sketch::new("Moved sketch", Some(changed_frame.id));
         let asset_id = Uuid::new_v4();
-        let mut feature = current_feature(
-            &Sketch::new("Original sketch", Some(original_frame.id)),
-            asset_id,
-        );
+        let mut feature = current_feature(&sketch, asset_id);
+        feature.source_reference_frame_id = Some(original_frame.id);
         feature.state = ExtrudeFeatureState::Stale;
         project.components.push(body_component.clone());
         project.bodies.push(body);
