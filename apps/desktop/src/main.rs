@@ -10,19 +10,18 @@ use mecha_application::{
     ReconciliationDisposition, ReconciliationPreview, ReconciliationTarget,
     ReconciliationTolerance, SketchProfileAnalysis, SketchProfileDiagnostic,
     SketchProfileTolerance, SketchSolvePreview, SketchSolveSettings, analyze_project_mobility,
-    create_extrude_feature,
     analyze_sketch_profiles, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
-    build_import_detachment_preview, build_reconciliation_preview, hit_test_sketch_entities,
-    preview_mating_frame_correction, preview_session_sketch_solve, preview_sketch_translation,
-    preview_sketch_translation_geometry, snap_workplane_coordinates,
+    build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature,
+    hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
+    preview_sketch_translation, preview_sketch_translation_geometry, snap_workplane_coordinates,
     validate_project_mating_frames,
 };
 use mecha_domain::{
-    AssemblyBody, Component, ExtrudeFeatureState, GeneratedGeometryAsset, GeometryAsset, ImportEntityKind,
-    ImportIdentityStability, JointType, LengthUnit, ProjectDocument, ReferenceFrame, Sketch,
-    SketchConstraint, SketchConstraintKind,
-    SketchEntity, SketchGeometry, SketchPointAnchor, SketchPointReference, Transform, UpAxis,
+    AssemblyBody, Component, ExtrudeFeatureState, GeneratedGeometryAsset, GeometryAsset,
+    ImportEntityKind, ImportIdentityStability, JointType, LengthUnit, ProjectDocument,
+    ReferenceFrame, Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry,
+    SketchPointAnchor, SketchPointReference, Transform, UpAxis,
 };
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
@@ -83,21 +82,38 @@ enum ViewportAssetMetadata {
 
 impl ViewportAssetMetadata {
     fn id(&self) -> Uuid {
-        match self { Self::Imported(asset) => asset.id, Self::Generated(asset) => asset.id }
+        match self {
+            Self::Imported(asset) => asset.id,
+            Self::Generated(asset) => asset.id,
+        }
     }
     fn mesh_sha256(&self) -> &str {
-        match self { Self::Imported(asset) => &asset.mesh_sha256, Self::Generated(asset) => &asset.mesh_sha256 }
+        match self {
+            Self::Imported(asset) => &asset.mesh_sha256,
+            Self::Generated(asset) => &asset.mesh_sha256,
+        }
     }
     fn index_count(&self) -> u64 {
-        match self { Self::Imported(asset) => asset.index_count, Self::Generated(asset) => asset.index_count }
+        match self {
+            Self::Imported(asset) => asset.index_count,
+            Self::Generated(asset) => asset.index_count,
+        }
     }
     fn is_generated(&self) -> bool {
         matches!(self, Self::Generated(_))
     }
-    fn decode(&self, bytes: &[u8], triangle_budget: usize) -> Result<viewport::ViewportMesh, String> {
+    fn decode(
+        &self,
+        bytes: &[u8],
+        triangle_budget: usize,
+    ) -> Result<viewport::ViewportMesh, String> {
         match self {
-            Self::Imported(asset) => viewport::ViewportMesh::decode_with_budget(asset, bytes, triangle_budget),
-            Self::Generated(asset) => viewport::ViewportMesh::decode_generated_with_budget(asset, bytes, triangle_budget),
+            Self::Imported(asset) => {
+                viewport::ViewportMesh::decode_with_budget(asset, bytes, triangle_budget)
+            }
+            Self::Generated(asset) => {
+                viewport::ViewportMesh::decode_generated_with_budget(asset, bytes, triangle_budget)
+            }
         }
     }
 }
@@ -106,7 +122,8 @@ fn viewport_asset_at(document: &ProjectDocument, index: usize) -> Option<Viewpor
     if let Some(asset) = document.geometry_assets.get(index) {
         return Some(ViewportAssetMetadata::Imported(asset.clone()));
     }
-    document.generated_geometry_assets
+    document
+        .generated_geometry_assets
         .get(index.checked_sub(document.geometry_assets.len())?)
         .cloned()
         .map(ViewportAssetMetadata::Generated)
@@ -1738,14 +1755,24 @@ impl MechaLabApp {
                     match *result {
                         Ok(mesh) => {
                             let document = self.session.document();
-                            let referenced_by_component = document.components.iter()
+                            let referenced_by_component = document
+                                .components
+                                .iter()
                                 .any(|component| component.geometry_asset_id == Some(asset_id));
-                            let current_metadata = document.geometry_assets.iter()
+                            let current_metadata = document
+                                .geometry_assets
+                                .iter()
                                 .find(|current| current.id == asset_id)
                                 .map(|asset| (asset.mesh_sha256.as_str(), asset.mesh_byte_length))
-                                .or_else(|| document.generated_geometry_assets.iter()
-                                    .find(|current| current.id == asset_id)
-                                    .map(|asset| (asset.mesh_sha256.as_str(), asset.mesh_byte_length)));
+                                .or_else(|| {
+                                    document
+                                        .generated_geometry_assets
+                                        .iter()
+                                        .find(|current| current.id == asset_id)
+                                        .map(|asset| {
+                                            (asset.mesh_sha256.as_str(), asset.mesh_byte_length)
+                                        })
+                                });
                             let still_current = request_is_current
                                 && referenced_by_component
                                 && current_metadata.is_some_and(|(digest, _)| {
@@ -3333,8 +3360,12 @@ impl MechaLabApp {
                 .iter()
                 .any(|sketch| Some(sketch.id) == self.extrude_source_sketch_id)
         {
-            self.extrude_source_sketch_id =
-                self.session.document().sketches.first().map(|sketch| sketch.id);
+            self.extrude_source_sketch_id = self
+                .session
+                .document()
+                .sketches
+                .first()
+                .map(|sketch| sketch.id);
         }
 
         let mut open = self.show_extrude_workbench;
@@ -4276,10 +4307,15 @@ impl MechaLabApp {
             &mut self.session,
             expected_revision,
             staged,
-        ).map_err(|error| error.to_string())?;
+        )
+        .map_err(|error| error.to_string())?;
         if receipt.changed {
             for object in objects {
-                if !self.staged_asset_objects.iter().any(|existing| existing.sha256 == object.sha256) {
+                if !self
+                    .staged_asset_objects
+                    .iter()
+                    .any(|existing| existing.sha256 == object.sha256)
+                {
                     self.staged_asset_objects.push(Arc::new(object));
                 }
             }
@@ -4295,7 +4331,10 @@ impl MechaLabApp {
         let document = self.session.document();
         self.viewport_referenced_asset_ids.clear();
         self.viewport_referenced_asset_ids.extend(
-            document.components.iter().filter_map(|component| component.geometry_asset_id),
+            document
+                .components
+                .iter()
+                .filter_map(|component| component.geometry_asset_id),
         );
         self.viewport_mesh_cache
             .retain(|asset_id, _| self.viewport_referenced_asset_ids.contains(asset_id));
@@ -4310,41 +4349,65 @@ impl MechaLabApp {
 
         self.viewport_required_asset_indices.clear();
         self.viewport_required_asset_indices.extend(
-            document.geometry_assets.iter().enumerate()
+            document
+                .geometry_assets
+                .iter()
+                .enumerate()
                 .filter(|(_, asset)| self.viewport_referenced_asset_ids.contains(&asset.id))
                 .map(|(index, _)| index),
         );
         let generated_offset = document.geometry_assets.len();
         self.viewport_required_asset_indices.extend(
-            document.generated_geometry_assets.iter().enumerate()
+            document
+                .generated_geometry_assets
+                .iter()
+                .enumerate()
                 .filter(|(_, asset)| self.viewport_referenced_asset_ids.contains(&asset.id))
                 .map(|(index, _)| generated_offset + index),
         );
 
-        let selected_asset_id = self.selected_component
-            .and_then(|selected_id| document.components.iter().find(|item| item.id == selected_id))
+        let selected_asset_id = self
+            .selected_component
+            .and_then(|selected_id| {
+                document
+                    .components
+                    .iter()
+                    .find(|item| item.id == selected_id)
+            })
             .and_then(|component| component.geometry_asset_id);
         if let Some(selected_asset_id) = selected_asset_id {
-            self.viewport_required_asset_indices.sort_unstable_by_key(|&index| {
-                viewport_asset_at(document, index)
-                    .is_none_or(|asset| asset.id() != selected_asset_id)
-            });
+            self.viewport_required_asset_indices
+                .sort_unstable_by_key(|&index| {
+                    viewport_asset_at(document, index)
+                        .is_none_or(|asset| asset.id() != selected_asset_id)
+                });
         }
 
-        let mut cached_triangles: usize = self.viewport_mesh_cache.values()
-            .map(|mesh| mesh.triangle_count()).fold(0usize, usize::saturating_add);
-        let mut reserved_triangles: usize = self.viewport_mesh_reserved_triangles.values()
-            .copied().fold(0usize, usize::saturating_add);
+        let mut cached_triangles: usize = self
+            .viewport_mesh_cache
+            .values()
+            .map(|mesh| mesh.triangle_count())
+            .fold(0usize, usize::saturating_add);
+        let mut reserved_triangles: usize = self
+            .viewport_mesh_reserved_triangles
+            .values()
+            .copied()
+            .fold(0usize, usize::saturating_add);
 
         for asset_index in self.viewport_required_asset_indices.iter().copied() {
-            let Some(asset) = viewport_asset_at(document, asset_index) else { continue };
+            let Some(asset) = viewport_asset_at(document, asset_index) else {
+                continue;
+            };
             let asset_id = asset.id();
             let mesh_sha256 = asset.mesh_sha256().to_owned();
             let index_count = asset.index_count();
             let generated_asset = asset.is_generated();
 
-            if self.viewport_mesh_cache.get(&asset_id)
-                .is_some_and(|mesh| mesh.source_sha256 == mesh_sha256) {
+            if self
+                .viewport_mesh_cache
+                .get(&asset_id)
+                .is_some_and(|mesh| mesh.source_sha256 == mesh_sha256)
+            {
                 continue;
             }
             if let Some(stale_mesh) = self.viewport_mesh_cache.remove(&asset_id) {
@@ -4356,7 +4419,9 @@ impl MechaLabApp {
                 continue;
             }
             self.viewport_mesh_requested.remove(&asset_id);
-            if let Some(stale_reservation) = self.viewport_mesh_reserved_triangles.remove(&asset_id) {
+            if let Some(stale_reservation) =
+                self.viewport_mesh_reserved_triangles.remove(&asset_id)
+            {
                 reserved_triangles = reserved_triangles.saturating_sub(stale_reservation);
             }
             if self.viewport_mesh_inflight.len() >= MAX_CONCURRENT_VIEWPORT_MESH_DECODERS {
@@ -4401,7 +4466,9 @@ impl MechaLabApp {
                     .spawn(move || {
                         let result = decode_viewport_mesh_asset(asset_for_worker, object, budget);
                         let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
-                            asset_id, requested_mesh_sha256, result: Box::new(result),
+                            asset_id,
+                            requested_mesh_sha256,
+                            result: Box::new(result),
                         });
                     })
             } else {
@@ -4415,7 +4482,8 @@ impl MechaLabApp {
                         } else {
                             mecha_project::load_project_geometry_mesh(&path, asset_id)
                                 .map_err(|error| error.to_string())
-                        }.and_then(|(_, object)| {
+                        }
+                        .and_then(|(_, object)| {
                             decode_viewport_mesh_asset(asset_for_worker, Arc::new(object), budget)
                         });
                         let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
