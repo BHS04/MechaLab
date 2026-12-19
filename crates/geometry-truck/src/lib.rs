@@ -570,7 +570,8 @@ mod tests {
         hints.dedup();
         assert_eq!(hints.len(), faces.len());
 
-        for face in faces {
+        let face_count = faces.len();
+        for face in &faces {
             face.validate().unwrap();
             assert!(face.boundary_loop_count >= 1);
             assert!(face.boundary_edge_count >= 4);
@@ -579,7 +580,7 @@ mod tests {
         let serialized = kernel.serialize_shape(&solid).unwrap();
         let reopened = kernel.deserialize_shape(&serialized).unwrap();
         let reopened_faces = kernel.enumerate_planar_faces(&reopened).unwrap();
-        assert_eq!(faces.len(), reopened_faces.len());
+        assert_eq!(face_count, reopened_faces.len());
     }
 
     #[test]
