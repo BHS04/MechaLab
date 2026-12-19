@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const PROJECT_FORMAT: &str = "mechalab-project";
-pub const CURRENT_SCHEMA_VERSION: u32 = 14;
+pub const CURRENT_SCHEMA_VERSION: u32 = 15;
 
 /// A persistent project document. Schema v2 adds explicit geometry references
 /// and a rigid-body assembly graph; schema v9 adds native planar sketches,
@@ -44,6 +44,8 @@ pub struct ProjectDocument {
     /// Links immutable feature-generated geometry to its producing feature and
     /// exact evaluation inputs. Empty for imported-only and pre-v14 projects.
     #[serde(default)]
+    pub generated_geometry_assets: Vec<GeneratedGeometryAsset>,
+    #[serde(default)]
     pub generated_geometry_provenance: Vec<GeneratedGeometryProvenance>,
 }
 
@@ -77,6 +79,7 @@ impl ProjectDocument {
             import_lineages: Vec::new(),
             sketches: Vec::new(),
             extrude_features: Vec::new(),
+            generated_geometry_assets: Vec::new(),
             generated_geometry_provenance: Vec::new(),
         }
     }
@@ -220,6 +223,36 @@ pub struct GeometryAsset {
     /// Analytic, definition-local geometry descriptors extracted from the
     /// immutable source shape. These are reusable with this mesh asset across
     /// every placed component occurrence.
+    #[serde(default)]
+    pub cylindrical_features: Vec<GeometryCylindricalFeature>,
+}
+
+
+/// Immutable geometry produced by a native parametric feature evaluator.
+///
+/// Unlike GeometryAsset, this record deliberately contains no external source
+/// filename, source digest, importer, or import-unit metadata.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeneratedGeometryAsset {
+    pub id: Uuid,
+    pub name: String,
+    pub mesh_sha256: String,
+    pub mesh_byte_length: u64,
+    #[serde(default)]
+    pub brep_sha256: Option<String>,
+    #[serde(default)]
+    pub brep_byte_length: Option<u64>,
+    #[serde(default)]
+    pub brep_kernel_id: Option<String>,
+    #[serde(default)]
+    pub brep_format: Option<String>,
+    #[serde(default)]
+    pub brep_kernel_version: Option<String>,
+    pub vertex_count: u64,
+    pub index_count: u64,
+    #[serde(default)]
+    pub face_appearances: Vec<GeometryFaceAppearance>,
     #[serde(default)]
     pub cylindrical_features: Vec<GeometryCylindricalFeature>,
 }
