@@ -109,8 +109,14 @@ feature evaluation.
 The Extrude workbench exposes Pocket creation against an up-to-date NewSolid
 target. Pocket evaluation still requires the optional `truck-boolean` build
 feature; a Truck build without Boolean Difference reports the kernel capability
-error rather than publishing a fake result. The current desktop Pocket path is
-limited to unplaced sketches sharing the same global reference frame.
+error rather than publishing a fake result. The desktop resolves rigid body-local reference frames into body-local
+kernel planes. NewSolid features store BREP geometry in their owning body's
+local coordinates. Pocket sketches may use a different reference frame from
+the target feature when both frames belong to the same body; the sketch plane
+is resolved into that body's coordinates before fingerprinting and evaluation.
+Global sketches may only cut global-coordinate solids. Cross-body and
+global-to-body Pocket operations fail closed until assembly-space transforms
+and explicit face/attachment references are part of the feature contract.
 
 
 ## Automatic stale-feature scheduling
