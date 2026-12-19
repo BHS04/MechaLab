@@ -486,7 +486,8 @@ impl Aabb3 {
 /// `traversal_hint` is valid only for the exact in-memory shape snapshot that
 /// produced this result. It is never a persistent face identity and must not
 /// be serialized into a sketch attachment or reused after recompute.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlanarFaceDescriptor {
     pub traversal_hint: u32,
     pub plane: PlaneFrame3,
