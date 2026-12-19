@@ -94,6 +94,9 @@ impl ViewportAssetMetadata {
     fn index_count(&self) -> u64 {
         match self { Self::Imported(asset) => asset.index_count, Self::Generated(asset) => asset.index_count }
     }
+    fn is_generated(&self) -> bool {
+        matches!(self, Self::Generated(_))
+    }
     fn decode(&self, bytes: &[u8], triangle_budget: usize) -> Result<viewport::ViewportMesh, String> {
         match self {
             Self::Imported(asset) => viewport::ViewportMesh::decode_with_budget(asset, bytes, triangle_budget),
@@ -4291,12 +4294,15 @@ impl MechaLabApp {
         // create duplicate work items or clone GeometryAsset records each frame.
         self.viewport_required_asset_indices.clear();
         self.viewport_required_asset_indices.extend(
-            document
-                .geometry_assets
-                .iter()
-                .enumerate()
-                .filter(|(_, asset)| self.viewport_referenced_asset_ids.contains(&asset.id))
+            document.geometry_assets.iter().enumerate()
+                .filter(|(_, asset)| self.viewport_referenced_asset_ids.contains(&asset_id))
                 .map(|(index, _)| index),
+        );
+        let generated_offset = document.geometry_assets.len();
+        self.viewport_required_asset_indices.extend(
+            document.generated_geometry_assets.iter().enumerate()
+                .filter(|(_, asset)| self.viewport_referenced_asset_ids.contains(&asset.id))
+                .map(|(index, _)| generated_offset + index),
         );
 
         let selected_asset_id = self
@@ -4311,10 +4317,8 @@ impl MechaLabApp {
         if let Some(selected_asset_id) = selected_asset_id {
             self.viewport_required_asset_indices
                 .sort_unstable_by_key(|&index| {
-                    document
-                        .geometry_assets
-                        .get(index)
-                        .is_none_or(|asset| asset.id != selected_asset_id)
+                    viewport_asset_at(document, index)
+                        .is_none_or(|asset| asset.id() != selected_asset_id)
                 });
         }
 
@@ -4332,9 +4336,14 @@ impl MechaLabApp {
             .fold(0usize, usize::saturating_add);
 
         for asset_index in self.viewport_required_asset_indices.iter().copied() {
-            let Some(asset) = document.geometry_assets.get(asset_index) else {
+            let Some(asset) = viewport_asset_at(document, asset_index) else {
                 continue;
             };
+            let asset_id = asset.id();
+            let mesh_sha256 = mesh_sha256().to_owned();
+            let mesh_byte_length = mesh_byte_length();
+            let index_count = index_count();
+            let generated_asset = asset.is_generated();
             if self
                 .viewport_mesh_cache
                 .get(&asset.id)
@@ -4454,11 +4463,19 @@ impl MechaLabApp {
             let spawn_result = thread::Builder::new()
                 .name("mechalab-viewport-mesh-load-decode".to_owned())
                 .spawn(move || {
-                    let result = mecha_project::load_project_geometry_mesh(&path, asset_id)
-                        .map_err(|error| error.to_string())
-                        .and_then(|(asset, object)| {
-                            decode_viewport_mesh_asset(asset, Arc::new(object), budget)
-                        });
+                    let result = if generated_asset {
+                        mecha_project::load_project_generated_geometry_mesh(&path, asset_id)
+                            .map_err(|error| error.to_string())
+                            .and_then(|(_, object)| decode_viewport_mesh_asset(
+                                asset_for_worker, Arc::new(object), budget,
+                            ))
+                    } else {
+                        mecha_project::load_project_geometry_mesh(&path, asset_id)
+                            .map_err(|error| error.to_string())
+                            .and_then(|(_, object)| decode_viewport_mesh_asset(
+                                asset_for_worker, Arc::new(object), budget,
+                            ))
+                    };
                     let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
                         asset_id,
                         requested_mesh_sha256,
