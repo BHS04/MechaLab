@@ -555,6 +555,7 @@ const GENERATED_MESH_HEADER_BYTES: usize = 24;
 /// the manifest metadata needed for one atomic DocumentSession publication.
 #[derive(Clone, Debug)]
 pub struct StagedFeatureResult {
+    pub document_revision: u64,
     pub publication: FeatureResultPublication,
     pub objects: Vec<AssetObject>,
 }
@@ -635,6 +636,7 @@ pub fn stage_feature_evaluation_output(
         bytes: output.serialized_shape.bytes,
     };
     Ok(StagedFeatureResult {
+        document_revision: output.document_revision,
         publication: FeatureResultPublication {
             feature: output.feature,
             asset,
@@ -659,6 +661,12 @@ pub fn publish_staged_feature_result(
     expected_revision: u64,
     staged: StagedFeatureResult,
 ) -> Result<(crate::CommandReceipt, Vec<AssetObject>), FeaturePublicationError> {
+    if staged.document_revision != expected_revision {
+        return Err(FeaturePublicationError::StaleWorkerResult {
+            worker_revision: staged.document_revision,
+            current_revision: expected_revision,
+        });
+    }
     let receipt = publish_feature_results(session, expected_revision, vec![staged.publication])?;
     Ok((receipt, staged.objects))
 }
@@ -864,6 +872,11 @@ pub enum FeaturePublicationError {
     InvalidResult(Uuid),
     #[error("publication references a feature that is not in the active document")]
     UnknownFeature,
+    #[error("worker result belongs to revision {worker_revision}, but the active document is revision {current_revision}")]
+    StaleWorkerResult {
+        worker_revision: u64,
+        current_revision: u64,
+    },
     #[error(transparent)]
     Graph(#[from] crate::FeatureGraphError),
     #[error(transparent)]
@@ -1058,6 +1071,46 @@ mod tests {
             u64::from_le_bytes(staged.objects[0].bytes[16..24].try_into().unwrap()),
             staged.publication.asset.index_count
         );
+    }
+
+    #[test]
+    fn staged_publication_rejects_worker_output_from_an_old_revision() {
+        let (document, feature_id) = document_with_profile();
+        let sketch = document.sketches[0].clone();
+        let feature = document.extrude_features.iter()
+            .find(|feature| feature.id == feature_id).unwrap().clone();
+        let kernel = crate::TruckKernel::new();
+        let output = evaluate_feature_snapshot(
+            &kernel,
+            FeatureEvaluationSnapshot {
+                document_revision: 23,
+                input_fingerprint_sha256: "d".repeat(64),
+                feature,
+                sketch,
+                plane: PlaneFrame3::IDENTITY,
+                target_feature: None,
+                target_brep: None,
+            },
+            crate::SketchProfileTolerance::default(),
+            mecha_geometry::TessellationOptions {
+                chordal_deviation_m: 1.0e-4,
+                angular_deflection_rad: 0.25,
+                max_triangles: 10_000,
+            },
+        ).unwrap();
+        let staged = stage_feature_evaluation_output(output, "Stale extrusion").unwrap();
+        let mut session = DocumentSession::new_unsaved(document).unwrap();
+
+        let error = publish_staged_feature_result(&mut session, session.revision(), staged)
+            .expect_err("stale worker output must not mutate the document");
+        assert!(matches!(
+            error,
+            FeaturePublicationError::StaleWorkerResult {
+                worker_revision: 23,
+                current_revision: 0,
+            }
+        ));
+        assert!(session.document().generated_geometry_assets.is_empty());
     }
 
     #[test]
