@@ -92,7 +92,8 @@ pub use sketch_solver::{
 pub use workplane::{WorkplaneFrame, WorkplaneIntersection, snap_workplane_coordinates};
 
 use mecha_domain::{
-    AssemblyBody, AssemblyJoint, Component, ExtrudeFeature, ExtrudeFeatureState, GeometryAsset,
+    AssemblyBody, AssemblyJoint, Component, ExtrudeFeature, ExtrudeFeatureState,
+    GeneratedGeometryProvenance, GeometryAsset,
     ImportEntityKind, ImportLineage, ProjectDocument, ReferenceFrame, Sketch, SketchConstraint,
     SketchEntity, Transform,
 };
@@ -245,6 +246,17 @@ pub enum DocumentCommand {
     RemoveExtrudeFeature {
         feature_id: Uuid,
     },
+    /// Register provenance for an immutable feature-generated result. This
+    /// command is intended to share an execute_batch transaction with the
+    /// feature result and geometry asset updates.
+    AddGeneratedGeometryProvenance {
+        provenance: Box<GeneratedGeometryProvenance>,
+        index: Option<usize>,
+    },
+    /// Remove generated provenance while retaining it for undo.
+    RemoveGeneratedGeometryProvenance {
+        geometry_asset_id: Uuid,
+    },
     /// Register an approved source-import lineage as part of the same undoable
     /// transaction as the imported component/asset records.
     AddImportLineage {
@@ -294,6 +306,8 @@ impl DocumentCommand {
             Self::AddExtrudeFeature { .. } => "Create extrude feature",
             Self::UpdateExtrudeFeature { .. } => "Edit extrude feature",
             Self::RemoveExtrudeFeature { .. } => "Remove extrude feature",
+            Self::AddGeneratedGeometryProvenance { .. } => "Register generated geometry provenance",
+            Self::RemoveGeneratedGeometryProvenance { .. } => "Remove generated geometry provenance",
             Self::AddImportLineage { .. } => "Register import lineage",
             Self::UpdateImportLineage { .. } => "Update import lineage",
             Self::RemoveImportLineage { .. } => "Detach import lineage",
@@ -1984,6 +1998,59 @@ fn apply_command(
                     index: Some(index),
                 },
                 affected_ids: extrude_feature_affected_ids(&feature),
+            })
+        }
+        DocumentCommand::AddGeneratedGeometryProvenance { provenance, index } => {
+            let provenance = (**provenance).clone();
+            let insertion_index = index.unwrap_or(document.generated_geometry_provenance.len());
+            if insertion_index > document.generated_geometry_provenance.len() {
+                return Err(ProjectError::InvalidProject(format!(
+                    "generated provenance insertion index {insertion_index} is outside the provenance list (length {})",
+                    document.generated_geometry_provenance.len()
+                ))
+                .into());
+            }
+            if document.generated_geometry_provenance.iter().any(|existing| {
+                existing.geometry_asset_id == provenance.geometry_asset_id
+            }) {
+                return Err(ProjectError::InvalidProject(format!(
+                    "geometry asset {} already has generated provenance",
+                    provenance.geometry_asset_id
+                ))
+                .into());
+            }
+            let affected_ids = vec![
+                provenance.geometry_asset_id,
+                provenance.feature_id,
+            ];
+            let geometry_asset_id = provenance.geometry_asset_id;
+            document
+                .generated_geometry_provenance
+                .insert(insertion_index, provenance);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::RemoveGeneratedGeometryProvenance {
+                    geometry_asset_id,
+                },
+                affected_ids,
+            })
+        }
+        DocumentCommand::RemoveGeneratedGeometryProvenance { geometry_asset_id } => {
+            let index = document
+                .generated_geometry_provenance
+                .iter()
+                .position(|item| item.geometry_asset_id == *geometry_asset_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidProject(format!(
+                        "generated geometry provenance for asset {geometry_asset_id} does not exist"
+                    ))
+                })?;
+            let provenance = document.generated_geometry_provenance.remove(index);
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::AddGeneratedGeometryProvenance {
+                    provenance: Box::new(provenance.clone()),
+                    index: Some(index),
+                },
+                affected_ids: vec![provenance.geometry_asset_id, provenance.feature_id],
             })
         }
         DocumentCommand::AddImportLineage { lineage, index } => {
