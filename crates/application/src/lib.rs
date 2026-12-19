@@ -1299,14 +1299,16 @@ fn apply_command(
                 return Err(ProjectError::InvalidProject(format!(
                     "geometry asset {} is already registered",
                     asset.id
-                )).into());
+                ))
+                .into());
             }
             let insertion_index = index.unwrap_or(document.generated_geometry_assets.len());
             if insertion_index > document.generated_geometry_assets.len() {
                 return Err(ProjectError::InvalidProject(format!(
                     "generated geometry insertion index {insertion_index} is outside the asset list (length {})",
                     document.generated_geometry_assets.len()
-                )).into());
+                ))
+                .into());
             }
             let asset_id = asset.id;
             document
@@ -1337,7 +1339,8 @@ fn apply_command(
             if referenced {
                 return Err(ProjectError::InvalidProject(format!(
                     "generated geometry asset {asset_id} is still referenced by the project"
-                )).into());
+                ))
+                .into());
             }
             let index = document
                 .generated_geometry_assets
