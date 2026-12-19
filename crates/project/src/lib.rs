@@ -2295,6 +2295,12 @@ fn project_object_references(project: &ProjectDocument) -> Vec<JournalObject> {
             objects.insert(digest.clone(), byte_length);
         }
     }
+    for asset in &project.generated_geometry_assets {
+        objects.insert(asset.mesh_sha256.clone(), asset.mesh_byte_length);
+        if let (Some(digest), Some(byte_length)) = (&asset.brep_sha256, asset.brep_byte_length) {
+            objects.insert(digest.clone(), byte_length);
+        }
+    }
     for lineage in &project.import_lineages {
         objects.insert(lineage.source_sha256.clone(), lineage.source_byte_length);
     }
@@ -2824,6 +2830,12 @@ fn verify_project_objects(path: &Path, project: &ProjectDocument) -> Result<(), 
             verify_object(&store, digest, *byte_length)?;
         }
     }
+    for asset in &project.generated_geometry_assets {
+        verify_object(&store, &asset.mesh_sha256, asset.mesh_byte_length)?;
+        if let (Some(digest), Some(byte_length)) = (&asset.brep_sha256, asset.brep_byte_length) {
+            verify_object(&store, digest, byte_length)?;
+        }
+    }
     for lineage in &project.import_lineages {
         verify_object(&store, &lineage.source_sha256, lineage.source_byte_length)?;
     }
@@ -2993,6 +3005,36 @@ pub fn save_project_with_assets_from_checked(
                     (&asset.source_sha256, asset.source_byte_length),
                     (&asset.mesh_sha256, asset.mesh_byte_length),
                 ] {
+                    let destination = object_path(&store, digest);
+                    if !destination.exists() {
+                        copy_object_for_transaction(
+                            &store,
+                            &source_store,
+                            digest,
+                            byte_length,
+                            &journal_file,
+                            &mut journal,
+                        )?;
+                    }
+                }
+                if let (Some(digest), Some(byte_length)) =
+                    (&asset.brep_sha256, asset.brep_byte_length)
+                {
+                    let destination = object_path(&store, digest);
+                    if !destination.exists() {
+                        copy_object_for_transaction(
+                            &store,
+                            &source_store,
+                            digest,
+                            byte_length,
+                            &journal_file,
+                            &mut journal,
+                        )?;
+                    }
+                }
+            }
+            for asset in &project.generated_geometry_assets {
+                for (digest, byte_length) in [(&asset.mesh_sha256, asset.mesh_byte_length)] {
                     let destination = object_path(&store, digest);
                     if !destination.exists() {
                         copy_object_for_transaction(
