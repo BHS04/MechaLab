@@ -493,16 +493,16 @@ impl MechaLabApp {
                 .components
                 .iter()
                 .any(|component| component.id == selected_id);
-            let is_feature_result = self
-                .session
-                .document()
-                .extrude_features
-                .iter()
-                .any(|feature| {
-                    feature.result_geometry_asset_id.is_some()
-                        && feature.state != ExtrudeFeatureState::NeedsRecompute
-                        && viewport::feature_render_instance_id(feature.id) == selected_id
-                });
+            let is_feature_result =
+                self.session
+                    .document()
+                    .extrude_features
+                    .iter()
+                    .any(|feature| {
+                        feature.result_geometry_asset_id.is_some()
+                            && feature.state != ExtrudeFeatureState::NeedsRecompute
+                            && viewport::feature_render_instance_id(feature.id) == selected_id
+                    });
             !is_component && !is_feature_result
         }) {
             self.selected_component = None;
@@ -5485,7 +5485,9 @@ impl eframe::App for MechaLabApp {
                         .document()
                         .extrude_features
                         .iter()
-                        .find(|feature| viewport::feature_render_instance_id(feature.id) == selected_id)
+                        .find(|feature| {
+                            viewport::feature_render_instance_id(feature.id) == selected_id
+                        })
                     {
                         ui.label("Parametric feature result");
                         ui.strong(feature.name.as_str());
