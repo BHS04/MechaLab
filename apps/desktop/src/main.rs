@@ -3829,6 +3829,7 @@ impl MechaLabApp {
                         ) {
                             Ok(feature) => {
                                 #[cfg(feature = "truck-kernel")]
+                                #[cfg(feature = "truck-kernel")]
                                 let feature_id = feature.id;
                                 let feature_name = feature.name.clone();
                                 match self.session.execute(
