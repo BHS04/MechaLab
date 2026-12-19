@@ -4750,7 +4750,10 @@ impl MechaLabApp {
             self.viewport_render_components = components;
             self.viewport_render_revision = Some(revision);
             if self.selected_component.is_some_and(|selected_id| {
-                !self.viewport_render_components.iter().any(|component| component.id == selected_id)
+                !self
+                    .viewport_render_components
+                    .iter()
+                    .any(|component| component.id == selected_id)
             }) {
                 self.selected_component = None;
             }
