@@ -15,7 +15,7 @@ use mecha_application::{
     analyze_project_mobility, compute_feature_fingerprint,
     analyze_sketch_profiles, apply_mating_frame_correction,
     apply_reconciliation_preview_with_lineage, apply_session_sketch_solve,
-    build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature,
+    build_import_detachment_preview, build_reconciliation_preview, create_extrude_feature, create_pocket_feature,
     hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
     preview_sketch_translation, preview_sketch_translation_geometry, snap_workplane_coordinates,
     validate_project_mating_frames,
@@ -200,6 +200,7 @@ struct MechaLabApp {
     show_sketch_workbench: bool,
     show_extrude_workbench: bool,
     extrude_source_sketch_id: Option<Uuid>,
+    pocket_target_feature_id: Option<Uuid>,
     extrude_feature_name: String,
     extrude_distance_mm: f64,
     sketch_name_input: String,
@@ -301,6 +302,7 @@ impl Default for MechaLabApp {
             show_sketch_workbench: false,
             show_extrude_workbench: false,
             extrude_source_sketch_id: None,
+            pocket_target_feature_id: None,
             extrude_feature_name: "Extrusion".to_owned(),
             extrude_distance_mm: 10.0,
             sketch_name_input: "Sketch".to_owned(),
@@ -3695,6 +3697,39 @@ impl MechaLabApp {
                     );
                 });
 
+                let ready_targets: Vec<(Uuid, String)> = self
+                    .session
+                    .document()
+                    .extrude_features
+                    .iter()
+                    .filter(|feature| {
+                        feature.state == ExtrudeFeatureState::UpToDate
+                            && feature.result_geometry_asset_id.is_some()
+                            && matches!(feature.operation, ExtrudeOperation::NewSolid)
+                    })
+                    .map(|feature| (feature.id, feature.name.clone()))
+                    .collect();
+                if self.pocket_target_feature_id.is_none_or(|selected| {
+                    !ready_targets.iter().any(|(id, _)| *id == selected)
+                }) {
+                    self.pocket_target_feature_id = ready_targets.first().map(|(id, _)| *id);
+                }
+                let selected_target_name = ready_targets
+                    .iter()
+                    .find(|(id, _)| Some(*id) == self.pocket_target_feature_id)
+                    .map_or("Select an up-to-date solid", |(_, name)| name.as_str());
+                egui::ComboBox::from_label("Pocket target solid")
+                    .selected_text(selected_target_name)
+                    .show_ui(ui, |ui| {
+                        for (id, name) in &ready_targets {
+                            ui.selectable_value(
+                                &mut self.pocket_target_feature_id,
+                                Some(*id),
+                                name,
+                            );
+                        }
+                    });
+
                 let can_create = self.extrude_source_sketch_id.is_some()
                     && self.extrude_distance_mm.is_finite()
                     && self.extrude_distance_mm > 0.0
@@ -3752,6 +3787,65 @@ impl MechaLabApp {
                         }
                     } else {
                         self.status = "Select an existing source sketch first.".to_owned();
+                    }
+                }
+
+                let can_create_pocket = self.extrude_source_sketch_id.is_some()
+                    && self.pocket_target_feature_id.is_some()
+                    && self.extrude_distance_mm.is_finite()
+                    && self.extrude_distance_mm > 0.0
+                    && !self.extrude_feature_name.trim().is_empty()
+                    && !self.busy
+                    && self.pending_reconciliation.is_none();
+                if ui
+                    .add_enabled(
+                        can_create_pocket,
+                        egui::Button::new("Create parametric Pocket"),
+                    )
+                    .clicked()
+                {
+                    let source_sketch = self.extrude_source_sketch_id.and_then(|id| {
+                        self.session.document().sketches.iter().find(|sketch| sketch.id == id)
+                    }).cloned();
+                    if let (Some(sketch), Some(target_id)) =
+                        (source_sketch, self.pocket_target_feature_id)
+                    {
+                        match create_pocket_feature(
+                            &sketch,
+                            self.extrude_feature_name.trim(),
+                            self.extrude_distance_mm * 0.001,
+                            target_id,
+                            SketchProfileTolerance::default(),
+                        ) {
+                            Ok(feature) => {
+                                let feature_id = feature.id;
+                                let feature_name = feature.name.clone();
+                                match self.session.execute(
+                                    DocumentCommand::AddExtrudeFeature {
+                                        feature: Box::new(feature),
+                                        index: None,
+                                    },
+                                    self.session.revision(),
+                                ) {
+                                    Ok(receipt) => {
+                                        self.status = format!(
+                                            "{}: {feature_name}. Starting Pocket evaluation…",
+                                            receipt.command
+                                        );
+                                        #[cfg(feature = "truck-kernel")]
+                                        self.request_extrude_recompute(feature_id);
+                                    }
+                                    Err(error) => {
+                                        self.status = format!("Could not create Pocket feature: {error}");
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                self.status = format!("Sketch cannot produce this Pocket: {error}");
+                            }
+                        }
+                    } else {
+                        self.status = "Select a source sketch and an up-to-date target solid first.".to_owned();
                     }
                 }
 
