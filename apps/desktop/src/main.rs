@@ -23,9 +23,8 @@ use mecha_application::{
 use mecha_domain::{
     AssemblyBody, Component, ExtrudeFeatureState, ExtrudeOperation, GeometryAsset,
     ImportEntityKind, ImportIdentityStability, JointType, LengthUnit, ProjectDocument,
-    ReferenceFrame, Sketch,
-    SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry, SketchPointAnchor,
-    SketchPointReference, Transform, UpAxis,
+    ReferenceFrame, Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry,
+    SketchPointAnchor, SketchPointReference, Transform, UpAxis,
 };
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
@@ -3321,9 +3320,7 @@ impl MechaLabApp {
             self.status = "Feature no longer exists; recompute was cancelled.".to_owned();
             return;
         };
-        let descriptor = mecha_application::TruckKernel::new()
-            .descriptor()
-            .clone();
+        let descriptor = mecha_application::TruckKernel::new().descriptor().clone();
         let plane = match resolve_feature_plane(document, feature_id) {
             Ok(plane) => plane,
             Err(error) => {
@@ -3411,7 +3408,10 @@ impl MechaLabApp {
                                 && loaded_asset.brep_kernel_id.as_deref() == Some(backend_id)
                                 && loaded_asset.brep_format.as_deref() == Some(format)
                                 && loaded_asset.brep_kernel_version.as_deref()
-                                == Some(backend_version) => object,
+                                    == Some(backend_version) =>
+                        {
+                            object
+                        }
                         Ok(_) => {
                             self.status =
                                 "Loaded pocket BREP metadata does not match the active document."
