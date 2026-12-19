@@ -65,6 +65,7 @@ pub fn viewport_mesh_decode_budget(cached_triangles: usize, reserved_triangles: 
 /// Encode a validated worker mesh into the immutable viewport sidecar format.
 /// This is deliberately CPU-only and deterministic: positions are little-endian
 /// f32 metres, followed by little-endian u32 triangle indices.
+#[cfg(feature = "truck-kernel")]
 pub(crate) fn encode_feature_mesh(
     mesh: &mecha_application::geometry::TriangleMesh,
 ) -> Result<Vec<u8>, String> {
@@ -1092,7 +1093,6 @@ pub struct ViewportScratch {
     /// Current non-committed solid preview; independent of document history.
     pub transient_preview: Option<ViewportTransientPreview>,
     /// Monotonic token used to reject late geometry-worker preview results.
-    transient_preview_generation: u64,
     sketch_radial_menu: Option<SketchRadialMenu>,
     /// Persistent pointer-move ghost; cleared by the caller when the gesture ends.
     pub sketch_drag_preview: Option<SketchDragPreview>,
@@ -1113,48 +1113,6 @@ pub struct ViewportScratch {
 }
 
 impl ViewportScratch {
-    /// Start a preview request. Any result carrying an older token is rejected.
-    pub fn begin_transient_preview(&mut self) -> u64 {
-        self.transient_preview_generation = self.transient_preview_generation.wrapping_add(1);
-        self.transient_preview = None;
-        self.transient_preview_generation
-    }
-
-    /// Publish worker-produced world-space triangles only if the request is current.
-    /// The cap prevents an interactive preview from monopolizing low-end CPUs.
-    pub fn publish_transient_preview(
-        &mut self,
-        generation: u64,
-        triangles: Vec<[[f64; 3]; 3]>,
-        valid: bool,
-        label: impl Into<String>,
-    ) -> bool {
-        const MAX_TRANSIENT_PREVIEW_TRIANGLES: usize = 5_000;
-        if generation != self.transient_preview_generation
-            || triangles.is_empty()
-            || triangles.len() > MAX_TRANSIENT_PREVIEW_TRIANGLES
-            || triangles
-                .iter()
-                .flatten()
-                .flatten()
-                .any(|value| !value.is_finite())
-        {
-            return false;
-        }
-        self.transient_preview = Some(ViewportTransientPreview {
-            triangles,
-            valid,
-            label: label.into(),
-        });
-        true
-    }
-
-    /// Cancel the active preview and invalidate every outstanding worker token.
-    pub fn cancel_transient_preview(&mut self) {
-        self.transient_preview_generation = self.transient_preview_generation.wrapping_add(1);
-        self.transient_preview = None;
-    }
-
     /// Assets whose cached meshes intersected the viewport and were submitted
     /// for display in the most recently built frame.
     pub fn visible_asset_ids(&self) -> &[Uuid] {
