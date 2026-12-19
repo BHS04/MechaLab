@@ -115,6 +115,12 @@ pub struct FeatureGeometryWorker {
     results: Receiver<FeatureWorkerResult>,
 }
 
+/// Worker completion after validation and content-addressed sidecar staging.
+pub struct StagedFeatureWorkerResult {
+    pub ticket: FeatureRecomputeTicket,
+    pub staged: mecha_application::StagedFeatureResult,
+}
+
 /// UI-thread orchestration for bounded worker requests and stale-result rejection.
 pub struct FeatureRecomputeService {
     worker: FeatureGeometryWorker,
@@ -195,6 +201,28 @@ impl FeatureRecomputeService {
             }
             self.coordinator.complete(&result.ticket);
         }
+    }
+
+    /// Drain only a completion matching the live revision, feature, and
+    /// fingerprint, then stage its neutral mesh and native BREP bytes.
+    pub fn try_receive_staged_current(
+        &mut self,
+        current_document_revision: u64,
+        current_feature_id: Uuid,
+        current_input_fingerprint_sha256: &str,
+        name: impl Into<String>,
+    ) -> Option<Result<StagedFeatureWorkerResult, String>> {
+        self.try_receive_current(
+            current_document_revision,
+            current_feature_id,
+            current_input_fingerprint_sha256,
+        ).map(|result| {
+            let ticket = result.ticket.clone();
+            result.stage_persistent(name).map(|staged| StagedFeatureWorkerResult {
+                ticket,
+                staged,
+            })
+        })
     }
 
     pub fn cancel(&mut self) {
