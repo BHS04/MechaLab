@@ -67,8 +67,8 @@ assets.
    and lazy generated mesh/BREP loading. **Implemented.** Undoable application
    commands for generated asset records are in place; end-to-end transaction
    coverage remains.
-4. Add a constructor that accepts only validated feature-worker output.
-5. Wire the worker to atomic feature-result publication and the CPU viewport.
+4. Add a staging API that validates worker output and produces content-addressed generated mesh/BREP objects without mutating the document. **Implemented.**
+5. Wire the desktop worker to atomic feature-result publication and make the CPU viewport load generated assets. **Pending.**
 6. Add end-to-end Truck extrusion and Pocket save/reopen tests.
 
 Do not implement mesh-boolean fallback, do not treat display tessellation as
