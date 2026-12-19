@@ -36,9 +36,9 @@ pub use feature_recompute::{
     FeatureEvaluationSnapshot, FeatureFingerprintContext, FeatureFingerprintError,
     FeaturePublicationError, FeatureRecomputeAction, FeatureRecomputeCoordinator,
     FeatureRecomputePlanningError, FeatureRecomputeTicket, FeatureResultPublication,
-    compute_feature_fingerprint, evaluate_feature_snapshot, next_feature_recompute_action,
-    publish_feature_results, publish_staged_feature_result, stage_feature_evaluation_output,
-    StagedFeatureResult,
+    StagedFeatureResult, compute_feature_fingerprint, evaluate_feature_snapshot,
+    next_feature_recompute_action, publish_feature_results, publish_staged_feature_result,
+    stage_feature_evaluation_output,
 };
 pub use geometry_query::{
     CoaxialCandidateTolerance, CoaxialCylindricalCandidate, CylindricalFeatureOccurrence,
