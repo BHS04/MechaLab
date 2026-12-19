@@ -1104,7 +1104,10 @@ fn migrate_v14_value(mut value: Value) -> Result<Value, ProjectError> {
             "schema v14 contains schema-v15 generated geometry assets".to_owned(),
         ));
     }
-    object.insert("generated_geometry_assets".to_owned(), Value::Array(Vec::new()));
+    object.insert(
+        "generated_geometry_assets".to_owned(),
+        Value::Array(Vec::new()),
+    );
     object.insert("schema_version".to_owned(), Value::from(15));
     Ok(value)
 }
@@ -1659,7 +1662,10 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
         }
     }
     for asset_id in project.geometry_assets.iter().map(|asset| asset.id).chain(
-        project.generated_geometry_assets.iter().map(|asset| asset.id),
+        project
+            .generated_geometry_assets
+            .iter()
+            .map(|asset| asset.id),
     ) {
         if !referenced_assets.contains(&asset_id) {
             return Err(ProjectError::InvalidProject(format!(
@@ -1879,7 +1885,9 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
                                 .find(|asset| asset.id == asset_id)
                                 .map(|asset| asset.brep_sha256.is_some())
                                 .or_else(|| {
-                                    project.geometry_assets.iter()
+                                    project
+                                        .geometry_assets
+                                        .iter()
                                         .find(|asset| asset.id == asset_id)
                                         .map(|asset| asset.brep_sha256.is_some())
                                 })
@@ -3643,7 +3651,9 @@ pub fn load_project_generated_geometry_mesh(
     recover_project_transactions_locked(path)?;
     let project = load_manifest_without_recovery(path)?;
     validate_project(&project)?;
-    let asset = project.generated_geometry_assets.iter()
+    let asset = project
+        .generated_geometry_assets
+        .iter()
         .find(|asset| asset.id == asset_id)
         .cloned()
         .ok_or(ProjectError::GeometryAssetNotFound(asset_id))?;
@@ -3996,7 +4006,8 @@ mod tests {
         let project = ProjectDocument::new("Generated geometry migration");
         let mut legacy = serde_json::to_value(&project).expect("serialize current project");
         legacy["schema_version"] = Value::from(14);
-        legacy.as_object_mut()
+        legacy
+            .as_object_mut()
             .expect("project object")
             .remove("generated_geometry_assets");
 
@@ -4066,16 +4077,14 @@ mod tests {
         let path = temp_path();
         save_project_with_assets(&path, &project, &[mesh.clone(), brep.clone()])
             .expect("save generated sidecar objects");
-        let (loaded_asset, loaded_mesh) =
-            load_project_generated_geometry_mesh(&path, asset.id)
-                .expect("load generated display mesh");
+        let (loaded_asset, loaded_mesh) = load_project_generated_geometry_mesh(&path, asset.id)
+            .expect("load generated display mesh");
         assert_eq!(loaded_asset, asset);
         assert_eq!(loaded_mesh.sha256, mesh.sha256);
         assert_eq!(loaded_mesh.bytes, mesh.bytes);
 
-        let (loaded_asset, loaded_brep) =
-            load_project_generated_geometry_brep(&path, asset.id)
-                .expect("load generated native BREP");
+        let (loaded_asset, loaded_brep) = load_project_generated_geometry_brep(&path, asset.id)
+            .expect("load generated native BREP");
         assert_eq!(loaded_asset, asset);
         assert_eq!(loaded_brep.sha256, brep.sha256);
         assert_eq!(loaded_brep.bytes, brep.bytes);
@@ -4376,14 +4385,16 @@ mod tests {
         asset.brep_kernel_id = Some("occt".to_owned());
         asset.brep_kernel_version = Some("OCCT-test".to_owned());
         project.generated_geometry_assets[0] = asset.clone();
-        project.generated_geometry_provenance.push(GeneratedGeometryProvenance {
-            geometry_asset_id: asset.id,
-            feature_id: feature.id,
-            input_fingerprint_sha256: "b".repeat(64),
-            evaluator_version: "mechalab-occt-prism-v1".to_owned(),
-            upstream_geometry_asset_id: None,
-            upstream_feature_id: None,
-        });
+        project
+            .generated_geometry_provenance
+            .push(GeneratedGeometryProvenance {
+                geometry_asset_id: asset.id,
+                feature_id: feature.id,
+                input_fingerprint_sha256: "b".repeat(64),
+                evaluator_version: "mechalab-occt-prism-v1".to_owned(),
+                upstream_geometry_asset_id: None,
+                upstream_feature_id: None,
+            });
         validate_project(&project).expect("feature with a native BREP result validates");
 
         let encoded = serde_json::to_string(&project).expect("serialize feature document");
