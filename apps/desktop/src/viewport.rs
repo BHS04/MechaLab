@@ -1058,6 +1058,9 @@ pub struct ViewportTransientPreview {
     pub label: String,
 }
 
+/// Hard memory/paint budget for an interactive, non-committed solid preview.
+const MAX_TRANSIENT_PREVIEW_TRIANGLES: usize = 50_000;
+
 /// Retained CPU-side viewport working memory. Keep one per desktop viewport so
 /// large projected-triangle and hierarchy-cache allocations are reused across frames. Keep one per desktop viewport so
 /// large projected-triangle and hierarchy-cache allocations are reused across frames.
@@ -1138,6 +1141,8 @@ impl ViewportScratch {
         let label = label.into();
         if token != self.transient_preview_token
             || label.trim().is_empty()
+            || triangles.is_empty()
+            || triangles.len() > MAX_TRANSIENT_PREVIEW_TRIANGLES
             || triangles
                 .iter()
                 .flatten()
@@ -6142,6 +6147,18 @@ mod tests {
             vec![[[f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]],
             true,
             "invalid",
+        ));
+        assert!(!scratch.publish_transient_preview(
+            current,
+            Vec::new(),
+            true,
+            "empty",
+        ));
+        assert!(!scratch.publish_transient_preview(
+            current,
+            vec![[[0.0; 3]; 3]; MAX_TRANSIENT_PREVIEW_TRIANGLES + 1],
+            true,
+            "over budget",
         ));
         assert!(scratch.publish_transient_preview(current, triangle, true, "Extrude preview"));
         assert_eq!(
