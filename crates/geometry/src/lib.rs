@@ -634,9 +634,8 @@ pub fn resolve_face_signature(
         return FaceSignatureMatch::NotFound;
     };
     if matches.next().is_some() {
-        FaceSignatureMatch::Ambiguous(
-            1 + candidates.iter().filter(|candidate| *candidate == saved).count() - 1,
-        )
+        let count = 2 + matches.count();
+        FaceSignatureMatch::Ambiguous(count)
     } else {
         FaceSignatureMatch::Unique(first)
     }
@@ -866,6 +865,76 @@ mod tests {
         descriptor.validate().unwrap();
         descriptor.boundary_edge_count = 0;
         assert!(descriptor.validate().is_err());
+    }
+
+    fn boundary_edge(a: [i64; 3], b: [i64; 3]) -> BoundaryEdgeDescriptor {
+        BoundaryEdgeDescriptor {
+            curve_family: BoundaryCurveFamily::Line,
+            sampled_points_nm: vec![a, b],
+        }
+    }
+
+    fn triangle_boundary() -> BoundaryLoopDescriptor {
+        BoundaryLoopDescriptor {
+            edges: vec![
+                boundary_edge([0, 0, 0], [1_000_000_000, 0, 0]),
+                boundary_edge([1_000_000_000, 0, 0], [0, 1_000_000_000, 0]),
+                boundary_edge([0, 1_000_000_000, 0], [0, 0, 0]),
+            ],
+        }
+    }
+
+    #[test]
+    fn face_signature_is_invariant_to_loop_rotation_and_reversal() {
+        let original = triangle_boundary();
+        let rotated = BoundaryLoopDescriptor {
+            edges: vec![
+                original.edges[1].clone(),
+                original.edges[2].clone(),
+                original.edges[0].clone(),
+            ],
+        };
+        let reversed = BoundaryLoopDescriptor {
+            edges: original.edges.iter().rev().map(BoundaryEdgeDescriptor::reversed).collect(),
+        };
+        let adjacency = [AdjacentSurfaceFamily::Plane, AdjacentSurfaceFamily::Cylinder];
+        let first = FaceTopologySignature::new(&[original], &adjacency).unwrap();
+        let second = FaceTopologySignature::new(&[rotated], &adjacency).unwrap();
+        let third = FaceTopologySignature::new(&[reversed], &adjacency).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first, third);
+    }
+
+    #[test]
+    fn face_signature_resolution_reports_missing_unique_and_ambiguous_matches() {
+        let signature = FaceTopologySignature::new(
+            &[triangle_boundary()],
+            &[AdjacentSurfaceFamily::Plane],
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_face_signature(&signature, &[]),
+            FaceSignatureMatch::NotFound
+        );
+        assert_eq!(
+            resolve_face_signature(&signature, &[signature.clone()]),
+            FaceSignatureMatch::Unique(0)
+        );
+        assert_eq!(
+            resolve_face_signature(&signature, &[signature.clone(), signature.clone()]),
+            FaceSignatureMatch::Ambiguous(2)
+        );
+    }
+
+    #[test]
+    fn face_signature_rejects_edges_without_enough_samples() {
+        let invalid = BoundaryLoopDescriptor {
+            edges: vec![BoundaryEdgeDescriptor {
+                curve_family: BoundaryCurveFamily::Spline,
+                sampled_points_nm: vec![[0, 0, 0]],
+            }],
+        };
+        assert!(FaceTopologySignature::new(&[invalid], &[]).is_err());
     }
 
     #[test]
