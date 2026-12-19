@@ -5,7 +5,7 @@
 //! returned publication to the revision-checked application transaction.
 
 use mecha_application::{
-    FEATURE_EVALUATOR_VERSION, DocumentSession, FeatureEvaluationOutput, FeatureRecomputeTicket,
+    DocumentSession, FEATURE_EVALUATOR_VERSION, FeatureEvaluationOutput, FeatureRecomputeTicket,
     FeatureResultPublication, publish_feature_results,
 };
 use mecha_domain::{GeometryAsset, GeometryFormat, LengthUnit, UpAxis};
@@ -126,7 +126,11 @@ pub(crate) fn publish_staged_feature(
         || ticket.input_fingerprint_sha256 != staged.input_fingerprint_sha256
         || current_fingerprint_sha256 != staged.input_fingerprint_sha256
         || staged.publication.feature.id != staged.feature_id
-        || staged.publication.feature.input_fingerprint_sha256.as_deref()
+        || staged
+            .publication
+            .feature
+            .input_fingerprint_sha256
+            .as_deref()
             != Some(staged.input_fingerprint_sha256.as_str())
     {
         return Err(
