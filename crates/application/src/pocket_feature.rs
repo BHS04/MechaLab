@@ -122,8 +122,8 @@ pub fn evaluate_pocket(
     )
 }
 
-/// Evaluate a pocket whose sketch plane has been resolved into target-solid-local
-/// coordinates. The plane origin and basis are applied by the selected kernel;
+/// Evaluate a pocket whose sketch plane has been resolved into the target solid's
+/// owning coordinate space. The plane origin and basis are applied by the selected kernel;
 /// no component/world transform is baked into the target solid or feature data.
 pub fn evaluate_pocket_on_plane(
     kernel: &dyn GeometryKernel,
