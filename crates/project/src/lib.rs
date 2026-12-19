@@ -2,9 +2,8 @@
 
 use mecha_domain::{
     CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, ExtrudeOperation,
-    GeneratedGeometryAsset, GeometryAsset, ImportEntityKind,
-    PROJECT_FORMAT, ProjectDocument, SketchConstraintKind, SketchGeometry, SketchPointAnchor,
-    SketchPointReference, Transform,
+    GeneratedGeometryAsset, GeometryAsset, ImportEntityKind, PROJECT_FORMAT, ProjectDocument,
+    SketchConstraintKind, SketchGeometry, SketchPointAnchor, SketchPointReference, Transform,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
