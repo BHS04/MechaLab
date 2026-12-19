@@ -5,12 +5,14 @@
 //! display meshes are generated separately through Truck's tessellator.
 
 use mecha_geometry::{
-    BackendId, BackendShape, BooleanOperation, ExtrudeRequest, GeometryKernel, KernelCapability,
-    KernelDescriptor, KernelError, PlanarFaceDescriptor, PlaneFrame3, SerializedShape,
-    ShapeValidation, TessellationOptions, TriangleMesh,
+    AdjacentSurfaceFamily, BackendId, BackendShape, BoundaryCurveFamily,
+    BoundaryEdgeDescriptor, BoundaryLoopDescriptor, BooleanOperation, ExtrudeRequest,
+    FaceTopologySignature, GeometryKernel, KernelCapability, KernelDescriptor, KernelError,
+    PlanarFaceDescriptor, PlaneFrame3, SerializedShape, ShapeValidation,
+    SignedPlanarFaceDescriptor, TessellationOptions, TriangleMesh,
 };
 use truck_meshalgo::tessellation::{MeshableShape, MeshedShape};
-use truck_modeling::{Face, Point3, Solid, Surface, Vector3, Vertex, Wire, builder};
+use truck_modeling::{Curve, Face, Point3, Solid, Surface, Vector3, Vertex, Wire, builder};
 
 const TRUCK_BACKEND_ID: &str = "truck";
 const TRUCK_SHAPE_FORMAT: &str = "truck-solid-json-v1";
@@ -53,6 +55,7 @@ impl TruckKernel {
             KernelCapability::ShapeValidation,
             KernelCapability::Tessellation,
             KernelCapability::PlanarFaceQuery,
+            KernelCapability::FaceTopologySignatureQuery,
         ];
         #[cfg(feature = "boolean-ops")]
         let capabilities = {
@@ -83,6 +86,62 @@ impl TruckKernel {
         shape.downcast_ref::<TruckSolid>().ok_or_else(|| {
             KernelError::BackendFailure("shape handle does not contain a Truck solid".to_owned())
         })
+    }
+}
+
+const SIGNATURE_SAMPLE_INTERVALS: usize = 8;
+const NANOMETRES_PER_METRE: f64 = 1_000_000_000.0;
+
+fn quantize_coordinate_nm(value_m: f64) -> Result<i64, KernelError> {
+    let scaled = value_m * NANOMETRES_PER_METRE;
+    if !scaled.is_finite() || scaled < i64::MIN as f64 || scaled > i64::MAX as f64 {
+        return Err(KernelError::InvalidKernelResult);
+    }
+    Ok(scaled.round() as i64)
+}
+
+fn curve_family(curve: &Curve) -> BoundaryCurveFamily {
+    match curve {
+        Curve::Line(_) => BoundaryCurveFamily::Line,
+        Curve::BSplineCurve(_) | Curve::NurbsCurve(_) => BoundaryCurveFamily::Spline,
+        Curve::IntersectionCurve(_) => BoundaryCurveFamily::Other,
+    }
+}
+
+fn describe_boundary_loop(wire: &Wire) -> Result<BoundaryLoopDescriptor, KernelError> {
+    let mut edges = Vec::with_capacity(wire.len());
+    for edge in wire.iter() {
+        let curve = edge.oriented_curve();
+        let (start, end) = curve.range_tuple();
+        let points = (0..=SIGNATURE_SAMPLE_INTERVALS)
+            .map(|sample| {
+                let fraction = sample as f64 / SIGNATURE_SAMPLE_INTERVALS as f64;
+                let point = curve.subs(start + (end - start) * fraction);
+                Ok([
+                    quantize_coordinate_nm(point.x)?,
+                    quantize_coordinate_nm(point.y)?,
+                    quantize_coordinate_nm(point.z)?,
+                ])
+            })
+            .collect::<Result<Vec<_>, KernelError>>()?;
+        edges.push(BoundaryEdgeDescriptor {
+            curve_family: curve_family(&curve),
+            sampled_points_nm: points,
+        });
+    }
+    let descriptor = BoundaryLoopDescriptor { edges };
+    descriptor.validate()?;
+    Ok(descriptor)
+}
+
+fn surface_family(surface: &Surface) -> AdjacentSurfaceFamily {
+    match surface {
+        Surface::Plane(_) => AdjacentSurfaceFamily::Plane,
+        Surface::Cylinder(_) => AdjacentSurfaceFamily::Cylinder,
+        Surface::Cone(_) => AdjacentSurfaceFamily::Cone,
+        Surface::Sphere(_) => AdjacentSurfaceFamily::Sphere,
+        Surface::Torus(_) => AdjacentSurfaceFamily::Torus,
+        _ => AdjacentSurfaceFamily::Other,
     }
 }
 
@@ -361,6 +420,76 @@ impl GeometryKernel for TruckKernel {
             }
         }
 
+        Ok(descriptors)
+    }
+
+    fn enumerate_signed_planar_faces(
+        &self,
+        shape: &BackendShape,
+    ) -> Result<Vec<SignedPlanarFaceDescriptor>, KernelError> {
+        let solid = self.truck_shape(shape)?;
+        let mut descriptors = Vec::new();
+        let mut traversal_hint = 0_u32;
+
+        for shell in solid.boundaries() {
+            for face in shell.iter() {
+                let current_hint = traversal_hint;
+                traversal_hint = traversal_hint
+                    .checked_add(1)
+                    .ok_or(KernelError::InvalidKernelResult)?;
+                let surface = face.oriented_surface();
+                if !matches!(surface, Surface::Plane(_)) {
+                    continue;
+                }
+
+                let origin = match &surface {
+                    Surface::Plane(plane) => plane.origin(),
+                    _ => unreachable!("planar surface was checked above"),
+                };
+                let plane = match &surface {
+                    Surface::Plane(plane) => plane,
+                    _ => unreachable!("planar surface was checked above"),
+                };
+                let normal = plane.normal().normalize();
+                let x_axis = plane.u_axis().normalize();
+                let y_axis = normal.cross(x_axis).normalize();
+                let plane_frame = PlaneFrame3 {
+                    origin_m: [origin.x, origin.y, origin.z],
+                    x_axis_unit: [x_axis.x, x_axis.y, x_axis.z],
+                    y_axis_unit: [y_axis.x, y_axis.y, y_axis.z],
+                    normal_unit: [normal.x, normal.y, normal.z],
+                };
+                let boundaries = face.boundaries();
+                let boundary_loop_count = u32::try_from(boundaries.len())
+                    .map_err(|_| KernelError::InvalidKernelResult)?;
+                let boundary_edge_count = u32::try_from(
+                    boundaries.iter().map(|wire| wire.len()).sum::<usize>(),
+                )
+                .map_err(|_| KernelError::InvalidKernelResult)?;
+                let face_descriptor = PlanarFaceDescriptor {
+                    traversal_hint: current_hint,
+                    plane: plane_frame,
+                    boundary_loop_count,
+                    boundary_edge_count,
+                };
+                face_descriptor.validate()?;
+
+                let loops = boundaries
+                    .iter()
+                    .map(describe_boundary_loop)
+                    .collect::<Result<Vec<_>, _>>()?;
+                // Truck's public face API does not currently expose a stable
+                // edge-to-adjacent-face map. Keep adjacency empty rather than
+                // fabricate it; the naming contract remains explicitly partial.
+                let signature = FaceTopologySignature::new(&loops, &[])?;
+                let descriptor = SignedPlanarFaceDescriptor {
+                    face: face_descriptor,
+                    signature,
+                };
+                descriptor.validate()?;
+                descriptors.push(descriptor);
+            }
+        }
         Ok(descriptors)
     }
 
