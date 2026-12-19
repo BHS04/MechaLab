@@ -55,6 +55,8 @@ pub enum KernelCapability {
     BooleanDifference,
     ShapeValidation,
     Tessellation,
+    /// Enumerate planar B-rep faces for interactive support selection.
+    PlanarFaceQuery,
 }
 
 /// Versioned information about one loaded kernel implementation.
@@ -477,6 +479,32 @@ impl Aabb3 {
     }
 }
 
+/// Backend-neutral planar face data for interactive selection and inspection.
+ ///
+ /// `traversal_hint` is valid only for the exact in-memory shape snapshot that
+ /// produced this result. It is never a persistent face identity and must not
+ /// be serialized into a sketch attachment or reused after recompute.
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct PlanarFaceDescriptor {
+     pub traversal_hint: u32,
+     pub plane: PlaneFrame3,
+     pub boundary_loop_count: u32,
+     pub boundary_edge_count: u32,
+ }
+
+ impl PlanarFaceDescriptor {
+     pub fn validate(&self) -> Result<(), KernelError> {
+         self.plane.validate()?;
+         if self.boundary_loop_count == 0
+             || self.boundary_edge_count < self.boundary_loop_count
+             || self.boundary_edge_count > 1_000_000
+         {
+             return Err(KernelError::InvalidKernelResult);
+         }
+         Ok(())
+     }
+ }
+
 /// Kernel-computed validity and neutral physical measurements.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeValidation {
@@ -536,6 +564,17 @@ pub trait GeometryKernel {
     ) -> Result<BackendShape, KernelError>;
 
     fn validate_shape(&self, shape: &BackendShape) -> Result<ShapeValidation, KernelError>;
+
+    /// Enumerate planar faces from one exact shape snapshot. The returned
+    /// traversal hints are transient and must never become persistent IDs.
+    fn enumerate_planar_faces(
+        &self,
+        _shape: &BackendShape,
+    ) -> Result<Vec<PlanarFaceDescriptor>, KernelError> {
+        Err(KernelError::UnsupportedCapability(
+            KernelCapability::PlanarFaceQuery,
+        ))
+    }
 
     fn tessellate(
         &self,
