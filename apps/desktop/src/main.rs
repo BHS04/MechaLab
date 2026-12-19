@@ -3369,12 +3369,16 @@ impl MechaLabApp {
                     self.status = "Pocket target BREP belongs to a different geometry backend.".to_owned();
                     return;
                 }
-                let staged = self\n                    .staged_asset_objects\n                    .iter()\n                    .find(|object| object.sha256 == expected_sha);
+                let staged = self
+                    .staged_asset_objects
+                    .iter()
+                    .find(|object| object.sha256 == expected_sha);
                 let object = if let Some(object) = staged {
                     if object.bytes.len() as u64 != expected_length
                         || mecha_project::sha256_hex(&object.bytes) != expected_sha
                     {
-                        self.status = "Staged pocket target BREP failed its digest/length check."\n                            .to_owned();
+                        self.status = "Staged pocket target BREP failed its digest/length check."
+                            .to_owned();
                         return;
                     }
                     object.as_ref().clone()
@@ -3385,7 +3389,8 @@ impl MechaLabApp {
                                 && loaded_asset.brep_byte_length == Some(expected_length)
                                 && loaded_asset.brep_kernel_id.as_deref() == Some(backend_id)
                                 && loaded_asset.brep_format.as_deref() == Some(format)
-                                && loaded_asset.brep_kernel_version.as_deref()\n                                    == Some(backend_version) =>\n                        {\n                            object\n                        },
+                                && loaded_asset.brep_kernel_version.as_deref()
+                                == Some(backend_version) => object,
                         Ok(_) => {
                             self.status = "Loaded pocket BREP metadata does not match the active document.".to_owned();
                             return;
@@ -3403,7 +3408,8 @@ impl MechaLabApp {
                     || object.bytes.len() as u64 != expected_length
                     || mecha_project::sha256_hex(&object.bytes) != expected_sha
                 {
-                    self.status = "Pocket target BREP failed content-address verification."\n                        .to_owned();
+                    self.status = "Pocket target BREP failed content-address verification."
+                        .to_owned();
                     return;
                 }
                 (
