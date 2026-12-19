@@ -187,27 +187,35 @@ pub fn compute_feature_fingerprint(
                 .generated_geometry_assets
                 .iter()
                 .find(|asset| asset.id == asset_id)
-                .map(|asset| (
-                    asset.brep_sha256.as_deref(),
-                    asset.brep_format.as_deref(),
-                    asset.brep_kernel_version.as_deref(),
-                    asset.brep_kernel_id.as_deref(),
-                ))
-                .or_else(|| document.geometry_assets.iter()
-                    .find(|asset| asset.id == asset_id)
-                    .map(|asset| (
+                .map(|asset| {
+                    (
                         asset.brep_sha256.as_deref(),
                         asset.brep_format.as_deref(),
                         asset.brep_kernel_version.as_deref(),
                         asset.brep_kernel_id.as_deref(),
-                    )))
+                    )
+                })
+                .or_else(|| {
+                    document
+                        .geometry_assets
+                        .iter()
+                        .find(|asset| asset.id == asset_id)
+                        .map(|asset| {
+                            (
+                                asset.brep_sha256.as_deref(),
+                                asset.brep_format.as_deref(),
+                                asset.brep_kernel_version.as_deref(),
+                                asset.brep_kernel_id.as_deref(),
+                            )
+                        })
+                })
                 .ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
             let (brep_sha256, brep_format, brep_kernel_version, brep_kernel_id) = asset_brep;
             if brep_kernel_id != Some(context.kernel.backend_id.as_str()) {
                 return Err(FeatureFingerprintError::TargetKernelMismatch);
             }
-            let brep_sha256 = brep_sha256
-                .ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
+            let brep_sha256 =
+                brep_sha256.ok_or(FeatureFingerprintError::TargetNotReady(target_feature_id))?;
             json!({
                 "feature_id": target.id,
                 "input_fingerprint_sha256": target.input_fingerprint_sha256,
@@ -562,7 +570,10 @@ pub fn stage_feature_evaluation_output(
         return Err("generated geometry name must contain 1 to 256 characters".to_owned());
     }
     output.mesh.validate().map_err(|error| error.to_string())?;
-    output.serialized_shape.validate().map_err(|error| error.to_string())?;
+    output
+        .serialized_shape
+        .validate()
+        .map_err(|error| error.to_string())?;
     if output.feature.id != output.feature_id
         || output.feature.state != ExtrudeFeatureState::UpToDate
         || output.feature.input_fingerprint_sha256.as_deref()
@@ -570,7 +581,9 @@ pub fn stage_feature_evaluation_output(
         || output.feature.evaluator_version.as_deref() != Some(FEATURE_EVALUATOR_VERSION)
         || output.mesh.indices.len() / 3 > 100_000
     {
-        return Err("worker output does not match its feature ticket or evaluator contract".to_owned());
+        return Err(
+            "worker output does not match its feature ticket or evaluator contract".to_owned(),
+        );
     }
 
     let vertex_count = u64::try_from(output.mesh.positions_m.len())
@@ -646,11 +659,7 @@ pub fn publish_staged_feature_result(
     expected_revision: u64,
     staged: StagedFeatureResult,
 ) -> Result<(crate::CommandReceipt, Vec<AssetObject>), FeaturePublicationError> {
-    let receipt = publish_feature_results(
-        session,
-        expected_revision,
-        vec![staged.publication],
-    )?;
+    let receipt = publish_feature_results(session, expected_revision, vec![staged.publication])?;
     Ok((receipt, staged.objects))
 }
 
@@ -731,7 +740,10 @@ pub fn publish_feature_results(
                 .and_then(|feature| feature.result_geometry_asset_id)
                 .filter(|asset_id| *asset_id != publication.asset.id)
                 .filter(|asset_id| {
-                    session.document().generated_geometry_assets.iter()
+                    session
+                        .document()
+                        .generated_geometry_assets
+                        .iter()
                         .any(|asset| asset.id == *asset_id)
                 })
         })
@@ -740,10 +752,16 @@ pub fn publish_feature_results(
     // Remove old provenance before inserting the replacement record. The
     // enclosing batch makes this invisible until every new result is valid.
     for publication in &publications {
-        if let Some(previous_asset_id) = session.document().extrude_features.iter()
+        if let Some(previous_asset_id) = session
+            .document()
+            .extrude_features
+            .iter()
             .find(|feature| feature.id == publication.feature.id)
             .and_then(|feature| feature.result_geometry_asset_id)
-            && session.document().generated_geometry_provenance.iter()
+            && session
+                .document()
+                .generated_geometry_provenance
+                .iter()
                 .any(|item| item.geometry_asset_id == previous_asset_id)
         {
             commands.push(DocumentCommand::RemoveGeneratedGeometryProvenance {
@@ -757,23 +775,37 @@ pub fn publish_feature_results(
         let upstream = match publication.feature.operation {
             ExtrudeOperation::NewSolid => (None, None),
             ExtrudeOperation::Pocket { target_feature_id } => {
-                let target = session.document().extrude_features.iter()
+                let target = session
+                    .document()
+                    .extrude_features
+                    .iter()
                     .find(|feature| feature.id == target_feature_id)
-                    .ok_or(FeaturePublicationError::InvalidResult(publication.feature.id))?;
-                let asset_id = publications.iter()
+                    .ok_or(FeaturePublicationError::InvalidResult(
+                        publication.feature.id,
+                    ))?;
+                let asset_id = publications
+                    .iter()
                     .find(|candidate| candidate.feature.id == target_feature_id)
                     .map(|candidate| candidate.asset.id)
                     .or(target.result_geometry_asset_id)
-                    .ok_or(FeaturePublicationError::InvalidResult(publication.feature.id))?;
+                    .ok_or(FeaturePublicationError::InvalidResult(
+                        publication.feature.id,
+                    ))?;
                 (Some(asset_id), Some(target_feature_id))
             }
         };
         let provenance = GeneratedGeometryProvenance {
             geometry_asset_id: publication.asset.id,
             feature_id: publication.feature.id,
-            input_fingerprint_sha256: publication.feature.input_fingerprint_sha256.clone()
+            input_fingerprint_sha256: publication
+                .feature
+                .input_fingerprint_sha256
+                .clone()
                 .expect("validated feature fingerprint"),
-            evaluator_version: publication.feature.evaluator_version.clone()
+            evaluator_version: publication
+                .feature
+                .evaluator_version
+                .clone()
                 .expect("validated evaluator version"),
             upstream_geometry_asset_id: upstream.0,
             upstream_feature_id: upstream.1,
@@ -791,7 +823,10 @@ pub fn publish_feature_results(
         });
     }
 
-    let mut retained_asset_ids: HashSet<_> = session.document().components.iter()
+    let mut retained_asset_ids: HashSet<_> = session
+        .document()
+        .components
+        .iter()
         .filter_map(|component| component.geometry_asset_id)
         .collect();
     for feature in &session.document().extrude_features {
@@ -963,8 +998,12 @@ mod tests {
     fn evaluated_worker_output_stages_distinct_mesh_and_native_brep_objects() {
         let (document, feature_id) = document_with_profile();
         let sketch = document.sketches[0].clone();
-        let feature = document.extrude_features.iter()
-            .find(|feature| feature.id == feature_id).unwrap().clone();
+        let feature = document
+            .extrude_features
+            .iter()
+            .find(|feature| feature.id == feature_id)
+            .unwrap()
+            .clone();
         let kernel = crate::TruckKernel::new();
         let output = evaluate_feature_snapshot(
             &kernel,
@@ -983,16 +1022,26 @@ mod tests {
                 angular_deflection_rad: 0.25,
                 max_triangles: 10_000,
             },
-        ).unwrap();
+        )
+        .unwrap();
         let staged = stage_feature_evaluation_output(output, "Persisted extrusion")
             .expect("stage validated worker output");
 
         assert_eq!(staged.objects.len(), 2);
         assert_ne!(staged.objects[0].sha256, staged.objects[1].sha256);
-        assert_eq!(staged.objects[0].sha256, sha256_hex(&staged.objects[0].bytes));
-        assert_eq!(staged.objects[1].sha256, sha256_hex(&staged.objects[1].bytes));
+        assert_eq!(
+            staged.objects[0].sha256,
+            sha256_hex(&staged.objects[0].bytes)
+        );
+        assert_eq!(
+            staged.objects[1].sha256,
+            sha256_hex(&staged.objects[1].bytes)
+        );
         assert_eq!(&staged.objects[0].bytes[..8], GENERATED_MESH_MAGIC);
-        assert_eq!(staged.publication.asset.mesh_sha256, staged.objects[0].sha256);
+        assert_eq!(
+            staged.publication.asset.mesh_sha256,
+            staged.objects[0].sha256
+        );
         assert_eq!(
             staged.publication.asset.brep_sha256.as_deref(),
             Some(staged.objects[1].sha256.as_str())
@@ -1313,14 +1362,16 @@ mod tests {
         feature.input_fingerprint_sha256 = Some("a".repeat(64));
         feature.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
         document.generated_geometry_assets.push(old_asset.clone());
-        document.generated_geometry_provenance.push(GeneratedGeometryProvenance {
-            geometry_asset_id: old_asset.id,
-            feature_id,
-            input_fingerprint_sha256: "a".repeat(64),
-            evaluator_version: FEATURE_EVALUATOR_VERSION.to_owned(),
-            upstream_geometry_asset_id: None,
-            upstream_feature_id: None,
-        });
+        document
+            .generated_geometry_provenance
+            .push(GeneratedGeometryProvenance {
+                geometry_asset_id: old_asset.id,
+                feature_id,
+                input_fingerprint_sha256: "a".repeat(64),
+                evaluator_version: FEATURE_EVALUATOR_VERSION.to_owned(),
+                upstream_geometry_asset_id: None,
+                upstream_feature_id: None,
+            });
         let mut session = DocumentSession::new_unsaved(document).unwrap();
 
         let mut updated_feature = session.document().extrude_features[0].clone();
@@ -1338,7 +1389,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(session.document().generated_geometry_assets.len(), 1);
-        assert_eq!(session.document().generated_geometry_assets[0].id, new_asset.id);
+        assert_eq!(
+            session.document().generated_geometry_assets[0].id,
+            new_asset.id
+        );
         assert_eq!(
             session.document().extrude_features[0].result_geometry_asset_id,
             Some(new_asset.id)
