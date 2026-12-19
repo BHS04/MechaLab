@@ -97,10 +97,20 @@ in the desktop save staging list; the user must save the project to persist
 those immutable sidecar objects. The feature history exposes an explicit
 Recompute action as well as recomputing immediately after feature creation.
 
-This first desktop slice intentionally supports unplaced, new-solid Extrude
-features. Placed sketches and Pocket target-BREP loading are not silently
-approximated; they remain explicit follow-up integration work. No GPU is
-required for feature evaluation.
+The desktop runtime now supports unplaced NewSolid Extrude and Pocket feature
+requests. Pocket snapshots include the upstream feature record and the exact
+serialized BREP bytes. The desktop resolves those bytes from unsaved staged
+objects first, then from the active project's verified content-addressed
+sidecar; backend identity, BREP format/version, digest, and byte length are
+checked before the snapshot is queued. Missing or incompatible BREP data fails
+closed. No display-mesh-to-solid fallback exists. No GPU is required for
+feature evaluation.
+
+The Extrude workbench exposes Pocket creation against an up-to-date NewSolid
+target. Pocket evaluation still requires the optional `truck-boolean` build
+feature; a Truck build without Boolean Difference reports the kernel capability
+error rather than publishing a fake result. The current desktop Pocket path is
+limited to unplaced sketches sharing the same global reference frame.
 
 
 ## Automatic stale-feature scheduling
