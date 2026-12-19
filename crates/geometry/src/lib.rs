@@ -743,14 +743,21 @@ pub struct SignedPlanarFaceDescriptor {
 impl SignedPlanarFaceDescriptor {
     pub fn validate(&self) -> Result<(), KernelError> {
         self.face.validate()?;
-        if self.signature.boundary_loops.is_empty() {
+        if self.signature.boundary_loops.len() != self.face.boundary_loop_count as usize {
             return Err(KernelError::InvalidKernelResult);
         }
+        let mut edge_count = 0_usize;
         for boundary in &self.signature.boundary_loops {
             BoundaryLoopDescriptor {
                 edges: boundary.clone(),
             }
             .validate()?;
+            edge_count = edge_count
+                .checked_add(boundary.len())
+                .ok_or(KernelError::InvalidKernelResult)?;
+        }
+        if edge_count != self.face.boundary_edge_count as usize {
+            return Err(KernelError::InvalidKernelResult);
         }
         Ok(())
     }
