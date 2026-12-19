@@ -1073,12 +1073,17 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "truck-boolean")]
     #[test]
     fn staged_publication_rejects_worker_output_from_an_old_revision() {
         let (document, feature_id) = document_with_profile();
         let sketch = document.sketches[0].clone();
-        let feature = document.extrude_features.iter()
-            .find(|feature| feature.id == feature_id).unwrap().clone();
+        let feature = document
+            .extrude_features
+            .iter()
+            .find(|feature| feature.id == feature_id)
+            .unwrap()
+            .clone();
         let kernel = crate::TruckKernel::new();
         let output = evaluate_feature_snapshot(
             &kernel,
@@ -1097,11 +1102,13 @@ mod tests {
                 angular_deflection_rad: 0.25,
                 max_triangles: 10_000,
             },
-        ).unwrap();
+        )
+        .unwrap();
         let staged = stage_feature_evaluation_output(output, "Stale extrusion").unwrap();
         let mut session = DocumentSession::new_unsaved(document).unwrap();
+        let current_revision = session.revision();
 
-        let error = publish_staged_feature_result(&mut session, session.revision(), staged)
+        let error = publish_staged_feature_result(&mut session, current_revision, staged)
             .expect_err("stale worker output must not mutate the document");
         assert!(matches!(
             error,
