@@ -1936,7 +1936,9 @@ pub(crate) fn build_feature_render_components(project: &ProjectDocument) -> Vec<
         else {
             continue;
         };
-        if sketch.reference_frame_id != feature.source_reference_frame_id {
+        if feature.state == ExtrudeFeatureState::UpToDate
+            && sketch.reference_frame_id != feature.source_reference_frame_id
+        {
             continue;
         }
 
@@ -5141,6 +5143,33 @@ mod tests {
         assert_eq!(instances[0].geometry_asset_id, Some(asset_id));
         assert!(instances[0].appearance.is_some());
         assert!(instances[0].name.contains("last valid"));
+    }
+
+    #[test]
+    fn stale_body_local_result_keeps_its_original_body_attachment() {
+        let mut project = ProjectDocument::new("Viewport");
+        let body_component = Component::placeholder("Original body");
+        let body = AssemblyBody::new("Original body", body_component.id, true);
+        let original_frame = ReferenceFrame::new("Original plane", body.id, Transform::identity());
+        let changed_frame = ReferenceFrame::new("New plane", body.id, Transform::identity());
+        let sketch = Sketch::new("Moved sketch", Some(changed_frame.id));
+        let asset_id = Uuid::new_v4();
+        let mut feature = current_feature(
+            &Sketch::new("Original sketch", Some(original_frame.id)),
+            asset_id,
+        );
+        feature.state = ExtrudeFeatureState::Stale;
+        project.components.push(body_component.clone());
+        project.bodies.push(body);
+        project.reference_frames.extend([original_frame, changed_frame]);
+        project.sketches.push(sketch);
+        project.geometry_assets.push(feature_asset(asset_id));
+        project.extrude_features.push(feature);
+
+        let instances = build_feature_render_components(&project);
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].parent_component_id, Some(body_component.id));
+        assert!(instances[0].appearance.is_some());
     }
 
     #[test]
