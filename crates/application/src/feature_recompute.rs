@@ -550,6 +550,15 @@ pub fn stage_feature_evaluation_output(
     }
     output.mesh.validate().map_err(|error| error.to_string())?;
     output.serialized_shape.validate().map_err(|error| error.to_string())?;
+    if output.feature.id != output.feature_id
+        || output.feature.state != ExtrudeFeatureState::UpToDate
+        || output.feature.input_fingerprint_sha256.as_deref()
+            != Some(output.input_fingerprint_sha256.as_str())
+        || output.feature.evaluator_version.as_deref() != Some(FEATURE_EVALUATOR_VERSION)
+        || output.mesh.indices.len() / 3 > 100_000
+    {
+        return Err("worker output does not match its feature ticket or evaluator contract".to_owned());
+    }
 
     let vertex_count = u64::try_from(output.mesh.positions_m.len())
         .map_err(|_| "generated mesh vertex count overflow".to_owned())?;
