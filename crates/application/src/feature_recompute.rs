@@ -1400,7 +1400,10 @@ mod tests {
 
         session.undo(session.revision()).unwrap();
         assert_eq!(session.document().generated_geometry_assets.len(), 1);
-        assert_eq!(session.document().generated_geometry_assets[0].id, old_asset.id);
+        assert_eq!(
+            session.document().generated_geometry_assets[0].id,
+            old_asset.id
+        );
         assert_eq!(
             session.document().extrude_features[0].result_geometry_asset_id,
             Some(old_asset.id)
@@ -1409,7 +1412,10 @@ mod tests {
 
         session.redo(session.revision()).unwrap();
         assert_eq!(session.document().generated_geometry_assets.len(), 1);
-        assert_eq!(session.document().generated_geometry_assets[0].id, new_asset.id);
+        assert_eq!(
+            session.document().generated_geometry_assets[0].id,
+            new_asset.id
+        );
     }
 
     #[test]
