@@ -704,6 +704,19 @@ mod tests {
     }
 
     #[test]
+    fn planar_face_descriptor_rejects_invalid_topology_counts() {
+        let mut descriptor = PlanarFaceDescriptor {
+            traversal_hint: 0,
+            plane: PlaneFrame3::IDENTITY,
+            boundary_loop_count: 1,
+            boundary_edge_count: 4,
+        };
+        descriptor.validate().unwrap();
+        descriptor.boundary_edge_count = 0;
+        assert!(descriptor.validate().is_err());
+    }
+
+    #[test]
     fn plane_frame_validates_right_handed_orthonormal_basis() {
         let plane = PlaneFrame3::IDENTITY;
         plane.validate().unwrap();
