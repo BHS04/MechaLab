@@ -3674,7 +3674,9 @@ pub fn load_project_generated_geometry_brep(
     recover_project_transactions_locked(path)?;
     let project = load_manifest_without_recovery(path)?;
     validate_project(&project)?;
-    let asset = project.generated_geometry_assets.iter()
+    let asset = project
+        .generated_geometry_assets
+        .iter()
         .find(|asset| asset.id == asset_id)
         .cloned()
         .ok_or(ProjectError::GeometryAssetNotFound(asset_id))?;
