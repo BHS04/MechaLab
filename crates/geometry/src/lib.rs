@@ -680,15 +680,15 @@ fn canonical_rotation<T: Clone + Ord>(items: Vec<T>) -> Vec<T> {
             std::cmp::Ordering::Equal => matched += 1,
             std::cmp::Ordering::Less => {
                 right += matched + 1;
-                if right == left {
-                    right += 1;
+                if right <= left {
+                    right = left + 1;
                 }
                 matched = 0;
             }
             std::cmp::Ordering::Greater => {
                 left += matched + 1;
-                if left == right {
-                    left += 1;
+                if left <= right {
+                    left = right + 1;
                 }
                 matched = 0;
             }
@@ -961,6 +961,36 @@ mod tests {
                 boundary_edge([1_000_000_000, 0, 0], [0, 1_000_000_000, 0]),
                 boundary_edge([0, 1_000_000_000, 0], [0, 0, 0]),
             ],
+        }
+    }
+
+    #[test]
+    fn linear_canonical_rotation_matches_brute_force_reference() {
+        fn check_sequences(prefix: &mut Vec<u8>, remaining: usize) {
+            if remaining == 0 {
+                let actual = canonical_rotation(prefix.clone());
+                let expected = (0..prefix.len())
+                    .map(|offset| {
+                        prefix[offset..]
+                            .iter()
+                            .chain(prefix[..offset].iter())
+                            .copied()
+                            .collect::<Vec<_>>()
+                    })
+                    .min()
+                    .unwrap_or_default();
+                assert_eq!(actual, expected, "input: {prefix:?}");
+                return;
+            }
+            for value in 0..3 {
+                prefix.push(value);
+                check_sequences(prefix, remaining - 1);
+                prefix.pop();
+            }
+        }
+
+        for length in 0..=7 {
+            check_sequences(&mut Vec::new(), length);
         }
     }
 
