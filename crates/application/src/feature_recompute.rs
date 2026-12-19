@@ -103,6 +103,16 @@ pub fn resolve_feature_plane(
             .ok_or(FeaturePlaneResolutionError::PocketTargetNotFound(
                 target_feature_id,
             ))?;
+        let target_sketch = document
+            .sketches
+            .iter()
+            .find(|candidate| candidate.id == target.source_sketch_id)
+            .ok_or(FeaturePlaneResolutionError::SketchNotFound(
+                target.source_sketch_id,
+            ))?;
+        if target_sketch.reference_frame_id != target.source_reference_frame_id {
+            return Err(FeaturePlaneResolutionError::SketchReferenceMismatch);
+        }
         let target_frame = resolve_reference_frame(document, target.source_reference_frame_id)?;
         match (source_frame.as_ref(), target_frame.as_ref()) {
             (None, None) => {}
