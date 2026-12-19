@@ -216,12 +216,12 @@ impl FeatureRecomputeService {
             current_document_revision,
             current_feature_id,
             current_input_fingerprint_sha256,
-        ).map(|result| {
+        )
+        .map(|result| {
             let ticket = result.ticket.clone();
-            result.stage_persistent(name).map(|staged| StagedFeatureWorkerResult {
-                ticket,
-                staged,
-            })
+            result
+                .stage_persistent(name)
+                .map(|staged| StagedFeatureWorkerResult { ticket, staged })
         })
     }
 
