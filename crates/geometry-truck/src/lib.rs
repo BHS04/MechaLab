@@ -584,6 +584,24 @@ mod tests {
     }
 
     #[test]
+    fn planar_face_query_excludes_cylindrical_side_surfaces() {
+        let kernel = TruckKernel::new();
+        let mut circular_request = request();
+        circular_request.outer_boundary = ProfileLoop2d {
+            segments: vec![ProfileSegment2d::CircularArc {
+                center_m: [0.5, 0.5],
+                radius_m: 0.25,
+                start_angle_rad: 0.0,
+                sweep_angle_rad: std::f64::consts::TAU,
+            }],
+        };
+        let solid = kernel.create_extrusion(&circular_request).unwrap();
+        let faces = kernel.enumerate_planar_faces(&solid).unwrap();
+        assert_eq!(faces.len(), 2);
+        assert!(faces.iter().all(|face| face.boundary_loop_count == 1));
+    }
+
+    #[test]
     fn placed_extrusion_respects_translated_and_rotated_sketch_plane() {
         let kernel = TruckKernel::new();
         let plane = PlaneFrame3 {
