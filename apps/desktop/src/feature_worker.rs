@@ -31,6 +31,16 @@ pub struct FeatureWorkerResult {
 }
 
 impl FeatureWorkerResult {
+    /// Convert a successful worker result into staged content-addressed
+    /// mesh/BREP objects and generated-asset publication metadata.
+    pub fn stage_persistent(
+        self,
+        name: impl Into<String>,
+    ) -> Result<mecha_application::StagedFeatureResult, String> {
+        let output = self.result?;
+        mecha_application::stage_feature_evaluation_output(output, name)
+    }
+
     /// Convert the neutral indexed mesh to a bounded local-space preview.
     /// The viewport caller remains responsible for applying the owning
     /// component's world transform before publishing world-space triangles.
