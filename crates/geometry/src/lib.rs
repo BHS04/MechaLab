@@ -505,6 +505,158 @@ impl PlanarFaceDescriptor {
     }
 }
 
+/// Analytic family recorded for one edge in a persistent-topology candidate.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundaryCurveFamily {
+    Line,
+    Circle,
+    Ellipse,
+    Spline,
+    Other,
+}
+
+/// Quantized, ordered samples along an edge. Coordinates are integer
+/// nanometres in the owning shape's local frame; adapters choose and document
+/// their quantization policy before constructing this backend-neutral value.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundaryEdgeDescriptor {
+    pub curve_family: BoundaryCurveFamily,
+    pub sampled_points_nm: Vec<[i64; 3]>,
+}
+
+impl BoundaryEdgeDescriptor {
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if self.sampled_points_nm.len() < 2 || self.sampled_points_nm.len() > 4096 {
+            return Err(KernelError::InvalidKernelResult);
+        }
+        Ok(())
+    }
+
+    fn reversed(&self) -> Self {
+        let mut reversed = self.clone();
+        reversed.sampled_points_nm.reverse();
+        reversed
+    }
+}
+
+/// One closed boundary loop. Edge order follows the loop's traversal direction.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundaryLoopDescriptor {
+    pub edges: Vec<BoundaryEdgeDescriptor>,
+}
+
+impl BoundaryLoopDescriptor {
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if self.edges.is_empty() || self.edges.len() > 1_000_000 {
+            return Err(KernelError::InvalidKernelResult);
+        }
+        for edge in &self.edges {
+            edge.validate()?;
+        }
+        Ok(())
+    }
+
+    fn canonical_edges(&self) -> Vec<BoundaryEdgeDescriptor> {
+        let forward = self.edges.clone();
+        let reverse = self.edges.iter().rev().map(BoundaryEdgeDescriptor::reversed).collect();
+        canonical_rotation(forward).min(canonical_rotation(reverse))
+    }
+}
+
+/// Coarse analytic family of a face adjacent across one of its boundary edges.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdjacentSurfaceFamily {
+    Plane,
+    Cylinder,
+    Cone,
+    Sphere,
+    Torus,
+    Spline,
+    Other,
+}
+
+/// Deterministic structural face key, not a cryptographic digest or guaranteed
+/// unique identifier. Duplicate keys must be reported as ambiguous.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FaceTopologySignature {
+    pub boundary_loops: Vec<Vec<BoundaryEdgeDescriptor>>,
+    pub adjacent_surface_families: Vec<AdjacentSurfaceFamily>,
+}
+
+impl FaceTopologySignature {
+    pub fn new(
+        loops: &[BoundaryLoopDescriptor],
+        adjacent_surface_families: &[AdjacentSurfaceFamily],
+    ) -> Result<Self, KernelError> {
+        if loops.is_empty() || loops.len() > 100_000 || adjacent_surface_families.len() > 1_000_000 {
+            return Err(KernelError::InvalidKernelResult);
+        }
+        let mut boundary_loops = Vec::with_capacity(loops.len());
+        for boundary in loops {
+            boundary.validate()?;
+            boundary_loops.push(boundary.canonical_edges());
+        }
+        boundary_loops.sort();
+        let mut adjacency = adjacent_surface_families.to_vec();
+        adjacency.sort();
+        Ok(Self {
+            boundary_loops,
+            adjacent_surface_families: adjacency,
+        })
+    }
+}
+
+/// Result of matching a saved structural signature against a recomputed shape.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FaceSignatureMatch {
+    NotFound,
+    Unique(usize),
+    Ambiguous(usize),
+}
+
+/// Resolve only exact structural matches. Never silently pick the first
+/// candidate: symmetric/repeated faces require a stronger naming context.
+#[must_use]
+pub fn resolve_face_signature(
+    saved: &FaceTopologySignature,
+    candidates: &[FaceTopologySignature],
+) -> FaceSignatureMatch {
+    let mut matches = candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(index, candidate)| (candidate == saved).then_some(index));
+    let Some(first) = matches.next() else {
+        return FaceSignatureMatch::NotFound;
+    };
+    if matches.next().is_some() {
+        FaceSignatureMatch::Ambiguous(
+            1 + candidates.iter().filter(|candidate| *candidate == saved).count() - 1,
+        )
+    } else {
+        FaceSignatureMatch::Unique(first)
+    }
+}
+
+fn canonical_rotation<T: Clone + Ord>(items: Vec<T>) -> Vec<T> {
+    let mut best = items.clone();
+    for offset in 1..items.len() {
+        let rotated = items[offset..]
+            .iter()
+            .chain(items[..offset].iter())
+            .cloned()
+            .collect::<Vec<_>>();
+        if rotated < best {
+            best = rotated;
+        }
+    }
+    best
+}
+
 /// Kernel-computed validity and neutral physical measurements.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeValidation {
