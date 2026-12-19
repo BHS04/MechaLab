@@ -6,11 +6,11 @@
 
 use mecha_geometry::{
     BackendId, BackendShape, BooleanOperation, ExtrudeRequest, GeometryKernel, KernelCapability,
-    KernelDescriptor, KernelError, PlaneFrame3, SerializedShape, ShapeValidation,
-    TessellationOptions, TriangleMesh,
+    KernelDescriptor, KernelError, PlanarFaceDescriptor, PlaneFrame3, SerializedShape,
+    ShapeValidation, TessellationOptions, TriangleMesh,
 };
 use truck_meshalgo::tessellation::{MeshableShape, MeshedShape};
-use truck_modeling::{Face, Point3, Solid, Vector3, Vertex, Wire, builder};
+use truck_modeling::{Face, Point3, Solid, Surface, Vector3, Vertex, Wire, builder};
 
 const TRUCK_BACKEND_ID: &str = "truck";
 const TRUCK_SHAPE_FORMAT: &str = "truck-solid-json-v1";
@@ -52,6 +52,7 @@ impl TruckKernel {
             KernelCapability::PlacedExtrusion,
             KernelCapability::ShapeValidation,
             KernelCapability::Tessellation,
+            KernelCapability::PlanarFaceQuery,
         ];
         #[cfg(feature = "boolean-ops")]
         let capabilities = {
@@ -312,6 +313,58 @@ impl GeometryKernel for TruckKernel {
         })
     }
 
+    fn enumerate_planar_faces(
+        &self,
+        shape: &BackendShape,
+    ) -> Result<Vec<PlanarFaceDescriptor>, KernelError> {
+        let solid = self.truck_shape(shape)?;
+        let mut descriptors = Vec::new();
+        let mut traversal_hint = 0_u32;
+
+        for shell in solid.boundaries() {
+            for face in shell.iter() {
+                let current_hint = traversal_hint;
+                traversal_hint = traversal_hint
+                    .checked_add(1)
+                    .ok_or(KernelError::InvalidKernelResult)?;
+
+                let Surface::Plane(plane) = face.oriented_surface() else {
+                    continue;
+                };
+
+                let origin = plane.origin();
+                let normal = plane.normal().normalize();
+                let x_axis = plane.u_axis().normalize();
+                let y_axis = normal.cross(x_axis).normalize();
+                let plane_frame = PlaneFrame3 {
+                    origin_m: [origin.x, origin.y, origin.z],
+                    x_axis_unit: [x_axis.x, x_axis.y, x_axis.z],
+                    y_axis_unit: [y_axis.x, y_axis.y, y_axis.z],
+                    normal_unit: [normal.x, normal.y, normal.z],
+                };
+
+                let boundaries = face.boundaries();
+                let boundary_loop_count = u32::try_from(boundaries.len())
+                    .map_err(|_| KernelError::InvalidKernelResult)?;
+                let boundary_edge_count = u32::try_from(
+                    boundaries.iter().map(|wire| wire.len()).sum::<usize>(),
+                )
+                .map_err(|_| KernelError::InvalidKernelResult)?;
+
+                let descriptor = PlanarFaceDescriptor {
+                    traversal_hint: current_hint,
+                    plane: plane_frame,
+                    boundary_loop_count,
+                    boundary_edge_count,
+                };
+                descriptor.validate()?;
+                descriptors.push(descriptor);
+            }
+        }
+
+        Ok(descriptors)
+    }
+
     fn tessellate(
         &self,
         shape: &BackendShape,
@@ -500,6 +553,33 @@ mod tests {
             .unwrap();
         assert_eq!(mesh.indices, reopened_mesh.indices);
         assert_eq!(mesh.positions_m, reopened_mesh.positions_m);
+    }
+
+    #[test]
+    fn planar_face_query_enumerates_only_planar_faces_with_valid_frames() {
+        let kernel = TruckKernel::new();
+        let solid = kernel.create_extrusion(&request()).unwrap();
+        let faces = kernel.enumerate_planar_faces(&solid).unwrap();
+
+        assert_eq!(faces.len(), 6);
+        let mut hints = faces
+            .iter()
+            .map(|face| face.traversal_hint)
+            .collect::<Vec<_>>();
+        hints.sort_unstable();
+        hints.dedup();
+        assert_eq!(hints.len(), faces.len());
+
+        for face in faces {
+            face.validate().unwrap();
+            assert!(face.boundary_loop_count >= 1);
+            assert!(face.boundary_edge_count >= 4);
+        }
+
+        let serialized = kernel.serialize_shape(&solid).unwrap();
+        let reopened = kernel.deserialize_shape(&serialized).unwrap();
+        let reopened_faces = kernel.enumerate_planar_faces(&reopened).unwrap();
+        assert_eq!(faces.len(), reopened_faces.len());
     }
 
     #[test]
