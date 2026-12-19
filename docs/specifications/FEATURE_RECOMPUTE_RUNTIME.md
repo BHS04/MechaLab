@@ -97,8 +97,8 @@ in the desktop save staging list; the user must save the project to persist
 those immutable sidecar objects. The feature history exposes an explicit
 Recompute action as well as recomputing immediately after feature creation.
 
-The desktop runtime now supports unplaced NewSolid Extrude and Pocket feature
-requests. Pocket snapshots include the upstream feature record and the exact
+The desktop runtime supports NewSolid Extrude and Pocket feature requests on
+global XY sketches and rigid body-local reference-frame sketches. Pocket snapshots include the upstream feature record and the exact
 serialized BREP bytes. The desktop resolves those bytes from unsaved staged
 objects first, then from the active project's verified content-addressed
 sidecar; backend identity, BREP format/version, digest, and byte length are
@@ -123,7 +123,7 @@ and explicit face/attachment references are part of the feature contract.
 
 The desktop frame loop now watches the document revision when no feature job is
 active. Once per revision it selects the first stale or not-yet-evaluated
-new-solid Extrude whose source sketch is on the global XY plane and submits it
+new-solid Extrude whose source sketch has a resolvable global or body-local plane and submits it
 to the geometry worker. After publication advances the document revision, the
 scheduler checks again, allowing multiple stale independent solids to be
 rebuilt in sequence without blocking the UI.
