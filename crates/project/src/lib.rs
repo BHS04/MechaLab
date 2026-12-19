@@ -2,7 +2,7 @@
 
 use mecha_domain::{
     CURRENT_SCHEMA_VERSION, Component, ExtrudeFeatureState, ExtrudeOperation,
-    GeneratedGeometryAsset, GeneratedGeometryProvenance, GeometryAsset, ImportEntityKind,
+    GeneratedGeometryAsset, GeometryAsset, ImportEntityKind,
     PROJECT_FORMAT, ProjectDocument, SketchConstraintKind, SketchGeometry, SketchPointAnchor,
     SketchPointReference, Transform,
 };
@@ -3078,18 +3078,17 @@ pub fn save_project_with_assets_from_checked(
                 }
             }
             for asset in &project.generated_geometry_assets {
-                for (digest, byte_length) in [(&asset.mesh_sha256, asset.mesh_byte_length)] {
-                    let destination = object_path(&store, digest);
-                    if !destination.exists() {
-                        copy_object_for_transaction(
-                            &store,
-                            &source_store,
-                            digest,
-                            byte_length,
-                            &journal_file,
-                            &mut journal,
-                        )?;
-                    }
+                let (digest, byte_length) = (&asset.mesh_sha256, asset.mesh_byte_length);
+                let destination = object_path(&store, digest);
+                if !destination.exists() {
+                    copy_object_for_transaction(
+                        &store,
+                        &source_store,
+                        digest,
+                        byte_length,
+                        &journal_file,
+                        &mut journal,
+                    )?;
                 }
                 if let (Some(digest), Some(byte_length)) =
                     (&asset.brep_sha256, asset.brep_byte_length)
