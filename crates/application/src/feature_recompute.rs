@@ -1101,9 +1101,15 @@ mod tests {
             session.document().extrude_features[0].result_geometry_asset_id,
             Some(asset.id)
         );
+        assert_eq!(session.document().generated_geometry_provenance.len(), 1);
+        assert_eq!(
+            session.document().generated_geometry_provenance[0].geometry_asset_id,
+            asset.id
+        );
 
         session.undo(session.revision()).unwrap();
         assert!(session.document().generated_geometry_assets.is_empty());
+        assert!(session.document().generated_geometry_provenance.is_empty());
         assert_eq!(
             session.document().extrude_features[0].state,
             ExtrudeFeatureState::NeedsRecompute
@@ -1111,6 +1117,7 @@ mod tests {
 
         session.redo(session.revision()).unwrap();
         assert_eq!(session.document().generated_geometry_assets.len(), 1);
+        assert_eq!(session.document().generated_geometry_provenance.len(), 1);
         assert_eq!(
             session.document().extrude_features[0].result_geometry_asset_id,
             Some(asset.id)
@@ -1129,6 +1136,14 @@ mod tests {
         feature.input_fingerprint_sha256 = Some("a".repeat(64));
         feature.evaluator_version = Some(FEATURE_EVALUATOR_VERSION.to_owned());
         document.generated_geometry_assets.push(old_asset.clone());
+        document.generated_geometry_provenance.push(GeneratedGeometryProvenance {
+            geometry_asset_id: old_asset.id,
+            feature_id,
+            input_fingerprint_sha256: "a".repeat(64),
+            evaluator_version: FEATURE_EVALUATOR_VERSION.to_owned(),
+            upstream_geometry_asset_id: None,
+            upstream_feature_id: None,
+        });
         let mut session = DocumentSession::new_unsaved(document).unwrap();
 
         let mut updated_feature = session.document().extrude_features[0].clone();
