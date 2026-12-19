@@ -3676,11 +3676,11 @@ impl MechaLabApp {
 
         let mut open = self.show_extrude_workbench;
         let mut recompute_feature_id = None;
-        egui::Window::new("Extrude Feature")
+        egui::Window::new("Parametric Feature Workbench")
             .open(&mut open)
             .default_width(360.0)
             .show(ctx, |ui| {
-                ui.label("Create an editable parametric feature from a closed sketch profile.");
+                ui.label("Create editable Extrude and Pocket features from closed sketch profiles.");
                 ui.separator();
 
                 let selected_name = self
@@ -3911,7 +3911,10 @@ impl MechaLabApp {
                 }
                 ui.separator();
                 ui.weak(
-                    "This step stores design intent only. It does not fabricate a placeholder solid or block the viewport.",
+                    "Pocket Boolean Difference requires a build with the truck-boolean feature enabled.",
+                );
+                ui.weak(
+                    "Current Pocket placement is limited to the unplaced global XY plane; face-attached and offset sketch planes are the next geometry-placement step.",
                 );
             });
         self.show_extrude_workbench = open;
