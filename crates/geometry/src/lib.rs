@@ -480,7 +480,7 @@ impl Aabb3 {
 }
 
 /// Backend-neutral planar face data for interactive selection and inspection.
- ///
+
  /// `traversal_hint` is valid only for the exact in-memory shape snapshot that
  /// produced this result. It is never a persistent face identity and must not
  /// be serialized into a sketch attachment or reused after recompute.
