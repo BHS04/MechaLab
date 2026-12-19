@@ -14,7 +14,7 @@ use mecha_geometry::{
     BackendShape, GeometryKernel, KernelDescriptor, KernelError, PlaneFrame3, SerializedShape,
     ShapeValidation, TessellationOptions, TriangleMesh,
 };
-use mecha_project::sha256_hex;
+use mecha_project::{AssetObject, sha256_hex};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
@@ -523,6 +523,88 @@ pub fn evaluate_feature_snapshot(
         serialized_shape,
         mesh,
         validation,
+    })
+}
+
+/// Binary mesh sidecar encoding shared with the desktop viewport decoder.
+const GENERATED_MESH_MAGIC: &[u8; 8] = b"MLMESH01";
+const GENERATED_MESH_HEADER_BYTES: usize = 24;
+
+/// A worker result converted into immutable content-addressed objects plus
+/// the manifest metadata needed for one atomic DocumentSession publication.
+#[derive(Clone, Debug)]
+pub struct StagedFeatureResult {
+    pub publication: FeatureResultPublication,
+    pub objects: Vec<AssetObject>,
+}
+
+/// Validate and stage a worker result without touching the active document.
+/// The caller must persist the returned objects before publishing the manifest.
+pub fn stage_feature_evaluation_output(
+    mut output: FeatureEvaluationOutput,
+    name: impl Into<String>,
+) -> Result<StagedFeatureResult, String> {
+    let name = name.into();
+    if name.trim().is_empty() || name.len() > 256 {
+        return Err("generated geometry name must contain 1 to 256 characters".to_owned());
+    }
+    output.mesh.validate().map_err(|error| error.to_string())?;
+    output.serialized_shape.validate().map_err(|error| error.to_string())?;
+
+    let vertex_count = u64::try_from(output.mesh.positions_m.len())
+        .map_err(|_| "generated mesh vertex count overflow".to_owned())?;
+    let index_count = u64::try_from(output.mesh.indices.len())
+        .map_err(|_| "generated mesh index count overflow".to_owned())?;
+    let mut mesh_bytes = Vec::with_capacity(
+        GENERATED_MESH_HEADER_BYTES
+            .saturating_add(output.mesh.positions_m.len().saturating_mul(12))
+            .saturating_add(output.mesh.indices.len().saturating_mul(4)),
+    );
+    mesh_bytes.extend_from_slice(GENERATED_MESH_MAGIC);
+    mesh_bytes.extend_from_slice(&vertex_count.to_le_bytes());
+    mesh_bytes.extend_from_slice(&index_count.to_le_bytes());
+    for position in &output.mesh.positions_m {
+        for coordinate in position {
+            mesh_bytes.extend_from_slice(&coordinate.to_le_bytes());
+        }
+    }
+    for index in &output.mesh.indices {
+        mesh_bytes.extend_from_slice(&index.to_le_bytes());
+    }
+
+    let mesh_sha256 = sha256_hex(&mesh_bytes);
+    let brep_sha256 = sha256_hex(&output.serialized_shape.bytes);
+    let asset_id = Uuid::new_v4();
+    output.feature.result_geometry_asset_id = Some(asset_id);
+    let asset = GeneratedGeometryAsset {
+        id: asset_id,
+        name: name.trim().to_owned(),
+        mesh_sha256: mesh_sha256.clone(),
+        mesh_byte_length: mesh_bytes.len() as u64,
+        brep_sha256: Some(brep_sha256.clone()),
+        brep_byte_length: Some(output.serialized_shape.bytes.len() as u64),
+        brep_kernel_id: Some(output.serialized_shape.backend_id.to_string()),
+        brep_format: Some(output.serialized_shape.format.clone()),
+        brep_kernel_version: Some(output.serialized_shape.backend_version.clone()),
+        vertex_count,
+        index_count,
+        face_appearances: Vec::new(),
+        cylindrical_features: Vec::new(),
+    };
+    let mesh_object = AssetObject {
+        sha256: mesh_sha256,
+        bytes: mesh_bytes,
+    };
+    let brep_object = AssetObject {
+        sha256: brep_sha256,
+        bytes: output.serialized_shape.bytes,
+    };
+    Ok(StagedFeatureResult {
+        publication: FeatureResultPublication {
+            feature: output.feature,
+            asset,
+        },
+        objects: vec![mesh_object, brep_object],
     })
 }
 
