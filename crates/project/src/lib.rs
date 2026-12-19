@@ -3716,6 +3716,34 @@ mod tests {
     }
 
     #[test]
+    fn v13_migration_preserves_imported_asset_identity_and_hashes() {
+        let (asset, _) = asset_fixture();
+        let asset_id = asset.id;
+        let source_hash = asset.source_sha256.clone();
+        let mesh_hash = asset.mesh_sha256.clone();
+        let mut project = ProjectDocument::new("Legacy schema v13 asset");
+        project.components.push(Component::imported_part(
+            "Imported part", asset_id, Transform::identity(),
+        ));
+        project.geometry_assets.push(asset);
+
+        let mut value = serde_json::to_value(&project).expect("serialize v13 fixture");
+        value["schema_version"] = Value::from(13);
+        value.as_object_mut().expect("project object")
+            .remove("generated_geometry_provenance");
+        let migrated = deserialize_project(
+            &serde_json::to_string(&value).expect("encode v13 manifest")
+        ).expect("migrate v13");
+
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(migrated.geometry_assets[0].id, asset_id);
+        assert_eq!(migrated.geometry_assets[0].source_sha256, source_hash);
+        assert_eq!(migrated.geometry_assets[0].mesh_sha256, mesh_hash);
+        assert!(migrated.generated_geometry_provenance.is_empty());
+        validate_project(&migrated).expect("migrated imported asset remains valid");
+    }
+
+    #[test]
     fn geometry_asset_rejects_invalid_or_duplicate_cylindrical_features() {
         let (asset, _) = asset_fixture();
         let component = Component::imported_part("Part", asset.id, Transform::identity());
@@ -3824,7 +3852,7 @@ mod tests {
 
         let contents = serde_json::to_string(&value).expect("encode schema-v7 manifest");
         let migrated = deserialize_project(&contents).expect("migrate schema v7");
-        assert_eq!(migrated.schema_version, 13);
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(migrated.geometry_assets[0].id, asset_id);
         assert_eq!(migrated.geometry_assets[0].source_sha256, source_hash);
         assert_eq!(migrated.geometry_assets[0].mesh_sha256, mesh_hash);
@@ -3895,7 +3923,7 @@ mod tests {
 
         let contents = serde_json::to_string(&value).expect("encode schema-v6 manifest");
         let migrated = deserialize_project(&contents).expect("migrate schema v6");
-        assert_eq!(migrated.schema_version, 13);
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(migrated.project_id, project.project_id);
         assert_eq!(migrated.components[0].id, component_id);
         assert_eq!(migrated.components[0].geometry_asset_id, Some(asset_id));
@@ -4042,7 +4070,7 @@ mod tests {
             asset.as_object_mut().unwrap().remove("brep_kernel_id");
         }
         let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v11");
-        assert_eq!(migrated.schema_version, 13);
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(
             migrated.geometry_assets[0].brep_kernel_id.as_deref(),
             Some("occt")
@@ -4066,7 +4094,7 @@ mod tests {
             asset.as_object_mut().unwrap().remove("brep_kernel_id");
         }
         let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v10");
-        assert_eq!(migrated.schema_version, 13);
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
         assert!(migrated.extrude_features.is_empty());
     }
 
@@ -4099,7 +4127,7 @@ mod tests {
             asset.remove(field);
         }
         let migrated = deserialize_project(&legacy.to_string()).expect("migrate schema v9");
-        assert_eq!(migrated.schema_version, 13);
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
         assert!(migrated.geometry_assets[0].brep_sha256.is_none());
         assert!(migrated.geometry_assets[0].brep_byte_length.is_none());
     }
@@ -4893,7 +4921,7 @@ mod tests {
         let contents = serde_json::to_string(&value).expect("encode schema-v8 manifest");
 
         let migrated = deserialize_project(&contents).expect("migrate schema v8");
-        assert_eq!(migrated.schema_version, 13);
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(migrated.project_id, project_id);
         assert!(migrated.sketches.is_empty());
     }
