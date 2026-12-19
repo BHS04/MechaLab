@@ -6150,12 +6150,7 @@ mod tests {
             true,
             "invalid",
         ));
-        assert!(!scratch.publish_transient_preview(
-            current,
-            Vec::new(),
-            true,
-            "empty",
-        ));
+        assert!(!scratch.publish_transient_preview(current, Vec::new(), true, "empty",));
         assert!(!scratch.publish_transient_preview(
             current,
             vec![[[0.0; 3]; 3]; MAX_TRANSIENT_PREVIEW_TRIANGLES + 1],
