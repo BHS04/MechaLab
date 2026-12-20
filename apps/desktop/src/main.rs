@@ -235,7 +235,7 @@ struct MechaLabApp {
     #[cfg(feature = "truck-kernel")]
     feature_recompute_service: Option<feature_worker::FeatureRecomputeService>,
     #[cfg(feature = "truck-kernel")]
-    pending_feature_recompute: Option<(Uuid, u64)>,
+    pending_feature_recompute: Option<(Uuid, u64, String)>,
     viewport_mesh_cache: HashMap<Uuid, viewport::ViewportMesh>,
     viewport_mesh_requested: HashMap<Uuid, String>,
     viewport_mesh_reserved_triangles: HashMap<Uuid, usize>,
@@ -3430,7 +3430,7 @@ impl MechaLabApp {
         };
         match service.request(snapshot) {
             Ok(_) => {
-                self.pending_feature_recompute = Some((feature_id, revision));
+                self.pending_feature_recompute = Some((feature_id, revision, snapshot.input_fingerprint_sha256.clone()));
                 self.status = "Recomputing feature on the bounded CPU geometry worker…".to_owned();
             }
             Err(error) => self.status = format!("Could not queue feature recompute: {error}"),
@@ -3439,7 +3439,7 @@ impl MechaLabApp {
 
     #[cfg(feature = "truck-kernel")]
     fn poll_feature_recompute(&mut self, ctx: &egui::Context) {
-        let Some((feature_id, requested_revision)) = self.pending_feature_recompute else {
+        let Some((feature_id, requested_revision, requested_fingerprint)) = self.pending_feature_recompute.clone() else {
             return;
         };
         if self.session.revision() != requested_revision {
@@ -3481,11 +3481,19 @@ impl MechaLabApp {
                 return;
             }
         };
+        if fingerprint != requested_fingerprint {
+            if let Some(service) = self.feature_recompute_service.as_mut() {
+                service.cancel();
+            }
+            self.pending_feature_recompute = None;
+            self.status = "Discarded recompute because the feature inputs changed.".to_owned();
+            return;
+        }
         let result = self.feature_recompute_service.as_mut().and_then(|service| {
             service.try_receive_staged_current(
                 requested_revision,
                 feature_id,
-                &fingerprint,
+                &requested_fingerprint,
                 feature.name.clone(),
             )
         });
