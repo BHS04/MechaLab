@@ -4240,6 +4240,7 @@ mod tests {
         project.schema_version = 7;
 
         let mut value = serde_json::to_value(&project).expect("encode fixture");
+        remove_schema_v14_v15_fields(&mut value);
         value
             .as_object_mut()
             .expect("schema-v7 project object")
@@ -4313,6 +4314,7 @@ mod tests {
         project.schema_version = 6;
 
         let mut value = serde_json::to_value(&project).expect("encode fixture");
+        remove_schema_v14_v15_fields(&mut value);
         value
             .as_object_mut()
             .expect("schema-v6 project object")
