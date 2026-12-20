@@ -429,7 +429,7 @@ fn make_snapshot(
         plane,
         kernel: kernel.descriptor(),
         brep_format: "truck-solid-json-v1",
-        linear_tolerance_m: 1.0e-9,
+        linear_tolerance_m: SketchProfileTolerance::default().linear_m,
     };
     let fingerprint =
         compute_feature_fingerprint(inputs, id, context).map_err(|error| error.to_string())?;
@@ -621,7 +621,34 @@ mod tests {
         mecha_project::save_project_with_assets(&path, &published, &objects).unwrap();
         let reopened = mecha_project::load_project(&path).unwrap();
         assert_eq!(reopened, published);
-        mecha_project::load_project_generated_geometry_brep(&path, tip).unwrap();
+        let (asset, native) =
+            mecha_project::load_project_generated_geometry_brep(&path, tip).unwrap();
+        let kernel = mecha_application::TruckKernel::new();
+        let payload = SerializedShape {
+            backend_id: kernel.descriptor().backend_id.clone(),
+            backend_version: asset.brep_kernel_version.unwrap(),
+            format: asset.brep_format.unwrap(),
+            bytes: native.bytes,
+        };
+        let solid = kernel.deserialize_shape(&payload).unwrap();
+        let options = TessellationOptions {
+            chordal_deviation_m: 0.001,
+            angular_deflection_rad: 0.35,
+            max_triangles: 10_000,
+        };
+        let mesh = kernel.tessellate(&solid, options).unwrap();
+        // For this planar fixture the removed volume is an 80 mm cube.
+        let point = |i: u32| mesh.positions_m[i as usize].map(f64::from);
+        let mut six_volume = 0.0;
+        for triangle in mesh.indices.chunks_exact(3) {
+            let [x, y, z] = point(triangle[0]);
+            let [u, v, w] = point(triangle[1]);
+            let [p, q, r] = point(triangle[2]);
+            let cross = [v * r - w * q, w * p - u * r, u * q - v * p];
+            six_volume += x * cross[0] + y * cross[1] + z * cross[2];
+        }
+        let expected = 0.1_f64.powi(3) - 0.08_f64.powi(3);
+        assert!((six_volume.abs() / 6.0 - expected).abs() < 1.0e-8);
         std::fs::remove_dir_all(dir).unwrap();
 
         session.undo(session.revision()).unwrap();
@@ -639,6 +666,9 @@ mod tests {
         assert!(late.poll(&session, &mut service).is_err());
         let stale = session.document().clone();
         assert_eq!(stale.extrude_features[0].state, ExtrudeFeatureState::Stale);
+        // The cancelled call can still occupy its bounded queue.
+        drop(service);
+        let mut service = FeatureRecomputeService::start().unwrap();
         let mut failed = FeatureBatch::start(&session, id, &mut service).unwrap();
         assert!(finish(&mut failed, &session, &mut service).is_err());
         assert_eq!(session.document(), &stale);

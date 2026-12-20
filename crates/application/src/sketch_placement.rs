@@ -112,11 +112,7 @@ impl RigidTransform {
         {
             return Err(SketchPlacementError::NonFinite);
         }
-        if value
-            .scale
-            .iter()
-            .any(|scale| (*scale - 1.0).abs() > QUATERNION_TOLERANCE)
-        {
+        if value.scale != [1.0; 3] {
             return Err(SketchPlacementError::NonRigidScale);
         }
         let norm = value

@@ -205,7 +205,7 @@ This phase detects structurally closed analytic wires and reports open, branched
 - Lazy BREP reload, explicit missing-BREP diagnostics, schema-v9 migration, Save As copying, and corruption tests are included.
 - Schema v11 persists ExtrudeFeature design intent with ordered profile entity IDs and a deterministic profile signature.
 - Revision-checked add/update/remove commands use inverse-command history for feature undo/redo; source sketches cannot be removed while referenced.
-- Sketch and granular entity edits invalidate dependent features; deleted/invalid selected profile entities move the feature to Failed with a repair diagnostic. Undoing a full-sketch update restores its exact prior feature snapshots; undo restores the prior states of changed dependent features.
+- Sketch and granular entity edits invalidate dependent features; deleted/invalid selected profile entities move the feature to Failed with a repair diagnostic. Undo restores the prior states of changed dependent features.
 - A kernel-independent feature factory validates the selected profile and creates a stable signature without mutating the sketch or fabricating BREP.
 - Schema v14 adds generated provenance. Migration from v14 creates an empty generated asset list without recategorizing imported geometry. Validate historical projects with populated provenance separately before claiming full compatibility.
 - Run `cargo run -p mechalab-desktop --features truck-kernel` for live extrusion. The desktop explicitly recomputes a connected feature tree on demand.
