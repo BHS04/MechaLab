@@ -1794,19 +1794,14 @@ pub fn validate_project(project: &ProjectDocument) -> Result<(), ProjectError> {
             )));
         }
         if let ExtrudeOperation::Pocket { target_feature_id } = feature.operation {
-            let target_feature = extrude_features_by_id.get(&target_feature_id).copied();
-            if target_feature_id == feature.id || target_feature.is_none() {
+            // Each feature must match its own sketch frame. Placed cutters
+            // and targets resolve independently into project coordinates.
+            if target_feature_id == feature.id
+                || !extrude_features_by_id.contains_key(&target_feature_id)
+            {
                 return Err(ProjectError::InvalidProject(format!(
                     "pocket feature {} references a missing or self-referential target feature {}",
                     feature.id, target_feature_id
-                )));
-            }
-            if target_feature.is_some_and(|target| {
-                target.source_reference_frame_id != feature.source_reference_frame_id
-            }) {
-                return Err(ProjectError::InvalidProject(format!(
-                    "pocket feature {} and its target must share a reference frame",
-                    feature.id
                 )));
             }
         }
