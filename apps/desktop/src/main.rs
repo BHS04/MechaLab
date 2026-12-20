@@ -4,8 +4,6 @@ pub mod feature_worker;
 pub mod geometry_snap;
 mod viewport;
 mod viewport_gpu;
-#[cfg(feature = "truck-kernel")]
-use mecha_application::geometry::GeometryKernel;
 use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
     MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
@@ -18,11 +16,6 @@ use mecha_application::{
     hit_test_sketch_entities, preview_mating_frame_correction, preview_session_sketch_solve,
     preview_sketch_translation, preview_sketch_translation_geometry, snap_workplane_coordinates,
     validate_project_mating_frames,
-};
-#[cfg(feature = "truck-kernel")]
-use mecha_application::{
-    FeatureEvaluationSnapshot, FeatureFingerprintContext, compute_feature_fingerprint,
-    publish_staged_feature_result,
 };
 #[cfg(feature = "truck-kernel")]
 use mecha_domain::ExtrudeOperation;
@@ -235,7 +228,7 @@ struct MechaLabApp {
     #[cfg(feature = "truck-kernel")]
     feature_recompute_service: Option<feature_worker::FeatureRecomputeService>,
     #[cfg(feature = "truck-kernel")]
-    pending_feature_recompute: Option<(Uuid, u64, String)>,
+    pending_feature_recompute: Option<feature_worker::FeatureBatch>,
     viewport_mesh_cache: HashMap<Uuid, viewport::ViewportMesh>,
     viewport_mesh_requested: HashMap<Uuid, String>,
     viewport_mesh_reserved_triangles: HashMap<Uuid, usize>,
@@ -257,6 +250,7 @@ struct MechaLabApp {
     show_sketch_workbench: bool,
     show_extrude_workbench: bool,
     extrude_source_sketch_id: Option<Uuid>,
+    pocket_target: Option<Uuid>,
     extrude_feature_name: String,
     extrude_distance_mm: f64,
     sketch_name_input: String,
@@ -356,6 +350,7 @@ impl Default for MechaLabApp {
             show_sketch_workbench: false,
             show_extrude_workbench: false,
             extrude_source_sketch_id: None,
+            pocket_target: None,
             extrude_feature_name: "Extrusion".to_owned(),
             extrude_distance_mm: 10.0,
             sketch_name_input: "Sketch".to_owned(),
@@ -3368,65 +3363,6 @@ impl MechaLabApp {
         if self.busy || self.pending_reconciliation.is_some() {
             return;
         }
-        let document = self.session.document();
-        let Some(feature) = document
-            .extrude_features
-            .iter()
-            .find(|item| item.id == feature_id)
-            .cloned()
-        else {
-            self.status = "The selected feature no longer exists.".to_owned();
-            return;
-        };
-        if feature.operation != ExtrudeOperation::NewSolid
-            || feature.source_reference_frame_id.is_some()
-        {
-            self.status = "This first recompute pass supports New Solid extrusions on the global XY plane only. Pocket and placed features remain disabled until their target/placement resolvers are connected.".to_owned();
-            return;
-        }
-        let Some(sketch) = document
-            .sketches
-            .iter()
-            .find(|item| item.id == feature.source_sketch_id)
-            .cloned()
-        else {
-            self.status = "The feature's source sketch is missing.".to_owned();
-            return;
-        };
-        if sketch.reference_frame_id.is_some() {
-            self.status =
-                "This first recompute pass requires a sketch on the global XY plane.".to_owned();
-            return;
-        }
-        let kernel = mecha_application::TruckKernel::new();
-        let descriptor = kernel.descriptor().clone();
-        let plane = mecha_application::geometry::PlaneFrame3::IDENTITY;
-        let fingerprint = match compute_feature_fingerprint(
-            document,
-            feature_id,
-            FeatureFingerprintContext {
-                plane,
-                kernel: &descriptor,
-                brep_format: "truck-solid-json-v1",
-                linear_tolerance_m: 1.0e-9,
-            },
-        ) {
-            Ok(value) => value,
-            Err(error) => {
-                self.status = format!("Cannot recompute feature: {error}");
-                return;
-            }
-        };
-        let revision = self.session.revision();
-        let snapshot = FeatureEvaluationSnapshot {
-            document_revision: revision,
-            input_fingerprint_sha256: fingerprint,
-            feature,
-            sketch,
-            plane,
-            target_feature: None,
-            target_brep: None,
-        };
         let service = match self.feature_recompute_service.as_mut() {
             Some(service) => service,
             None => match feature_worker::FeatureRecomputeService::start() {
@@ -3437,126 +3373,60 @@ impl MechaLabApp {
                 }
             },
         };
-        let request_fingerprint = snapshot.input_fingerprint_sha256.clone();
-        match service.request(snapshot) {
-            Ok(_) => {
-                self.pending_feature_recompute = Some((feature_id, revision, request_fingerprint));
-                self.status = "Recomputing feature on the bounded CPU geometry worker…".to_owned();
+        match feature_worker::FeatureBatch::start(&self.session, feature_id, service) {
+            Ok(batch) => {
+                self.pending_feature_recompute = Some(batch);
+                self.status = "Evaluating connected features on the geometry worker…".to_owned();
             }
-            Err(error) => self.status = format!("Could not queue feature recompute: {error}"),
+            Err(error) => self.status = format!("Could not start recomputation: {error}"),
         }
     }
 
     #[cfg(feature = "truck-kernel")]
-    fn poll_feature_recompute(&mut self, ctx: &egui::Context) {
-        let Some((feature_id, requested_revision, requested_fingerprint)) =
-            self.pending_feature_recompute.clone()
-        else {
+    fn poll_feature_recompute(&mut self) {
+        let Some(mut batch) = self.pending_feature_recompute.take() else {
             return;
         };
-        if self.session.revision() != requested_revision {
-            if let Some(service) = self.feature_recompute_service.as_mut() {
-                service.cancel();
-            }
-            self.pending_feature_recompute = None;
-            self.status =
-                "Discarded recompute because the document changed while the worker was running."
-                    .to_owned();
-            return;
-        }
-        let document = self.session.document();
-        let Some(feature) = document
-            .extrude_features
-            .iter()
-            .find(|item| item.id == feature_id)
-        else {
-            if let Some(service) = self.feature_recompute_service.as_mut() {
-                service.cancel();
-            }
-            self.pending_feature_recompute = None;
-            self.status = "Discarded recompute because its feature was removed.".to_owned();
+        let Some(service) = self.feature_recompute_service.as_mut() else {
+            self.status = "Geometry worker unavailable".to_owned();
             return;
         };
-        let kernel = mecha_application::TruckKernel::new();
-        let descriptor = kernel.descriptor().clone();
-        let fingerprint = match compute_feature_fingerprint(
-            document,
-            feature_id,
-            FeatureFingerprintContext {
-                plane: mecha_application::geometry::PlaneFrame3::IDENTITY,
-                kernel: &descriptor,
-                brep_format: "truck-solid-json-v1",
-                linear_tolerance_m: 1.0e-9,
-            },
-        ) {
-            Ok(value) => value,
-            Err(error) => {
-                if let Some(service) = self.feature_recompute_service.as_mut() {
-                    service.cancel();
-                }
-                self.pending_feature_recompute = None;
-                self.status = format!("Recompute inputs are no longer valid: {error}");
+        match batch.poll(&self.session, service) {
+            Ok(false) => {
+                self.pending_feature_recompute = Some(batch);
                 return;
             }
-        };
-        if fingerprint != requested_fingerprint {
-            if let Some(service) = self.feature_recompute_service.as_mut() {
-                service.cancel();
-            }
-            self.pending_feature_recompute = None;
-            self.status = "Discarded recompute because the feature inputs changed.".to_owned();
-            return;
-        }
-        let result = self.feature_recompute_service.as_mut().and_then(|service| {
-            service.try_receive_staged_current(
-                requested_revision,
-                feature_id,
-                &requested_fingerprint,
-                feature.name.clone(),
-            )
-        });
-        let Some(result) = result else {
-            ctx.request_repaint_after(Duration::from_millis(40));
-            return;
-        };
-        self.pending_feature_recompute = None;
-        match result {
             Err(error) => {
-                self.status = format!("Feature evaluation failed: {error}");
+                service.cancel();
+                self.status = format!("Recompute stopped: {error}");
+                return;
             }
-            Ok(worker_result) => {
-                let staged = worker_result.staged;
-                let asset_id = staged.publication.asset.id;
-                match publish_staged_feature_result(&mut self.session, requested_revision, staged) {
-                    Ok((receipt, objects)) => {
-                        for object in objects {
-                            if !self
-                                .staged_asset_objects
-                                .iter()
-                                .any(|existing| existing.sha256 == object.sha256)
-                            {
-                                self.staged_asset_objects.push(Arc::new(object));
-                            }
-                        }
-                        self.selected_component = self
-                            .session
-                            .document()
-                            .components
-                            .iter()
-                            .find(|item| item.geometry_asset_id == Some(asset_id))
-                            .map(|item| item.id);
-                        self.viewport_mesh_cache.remove(&asset_id);
-                        self.viewport_mesh_requested.remove(&asset_id);
-                        self.status = format!(
-                            "Recomputed feature and updated its solid (revision {}).",
-                            receipt.revision
-                        );
-                    }
-                    Err(error) => {
-                        self.status = format!("Could not publish feature result: {error}");
+            Ok(true) => {}
+        }
+        match batch.publish(&mut self.session) {
+            Ok((asset_id, objects)) => {
+                for object in objects {
+                    if !self
+                        .staged_asset_objects
+                        .iter()
+                        .any(|existing| existing.sha256 == object.sha256)
+                    {
+                        self.staged_asset_objects.push(Arc::new(object));
                     }
                 }
+                self.selected_component = self
+                    .session
+                    .document()
+                    .components
+                    .iter()
+                    .find(|item| item.geometry_asset_id == Some(asset_id))
+                    .map(|item| item.id);
+                self.status = format!(
+                    "Recomputed connected features (revision {}).",
+                    self.session.revision()
+                );
             }
+            Err(error) => self.status = format!("Could not publish feature results: {error}"),
         }
     }
 
@@ -3631,7 +3501,36 @@ impl MechaLabApp {
                     );
                 });
 
-                let can_create = self.extrude_source_sketch_id.is_some()
+                let features = &self.session.document().extrude_features;
+                if cfg!(feature = "truck-boolean") {
+                    let target = features
+                        .iter()
+                        .find(|item| Some(item.id) == self.pocket_target);
+                    let label = match (self.pocket_target, target) {
+                        (None, _) => "New Solid".to_owned(),
+                        (_, Some(item)) => format!("Pocket in {}", item.name),
+                        _ => "Select a new target".to_owned(),
+                    };
+                    egui::ComboBox::from_label("Operation")
+                        .selected_text(label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.pocket_target, None, "New Solid");
+                            for item in features {
+                                let label = format!("Pocket in {} ({})", item.name, item.id);
+                                ui.selectable_value(&mut self.pocket_target, Some(item.id), label);
+                            }
+                        });
+                    if self.pocket_target.is_some() {
+                        ui.weak("Cut along the sketch normal. Use a plane that crosses the solid.");
+                    }
+                } else {
+                    ui.weak("Enable truck-boolean for Pocket operations.");
+                }
+                let target_exists = self
+                    .pocket_target
+                    .is_none_or(|id| features.iter().any(|item| item.id == id));
+                let can_create = target_exists
+                    && self.extrude_source_sketch_id.is_some()
                     && self.extrude_distance_mm.is_finite()
                     && self.extrude_distance_mm > 0.0
                     && !self.extrude_feature_name.trim().is_empty()
@@ -3639,7 +3538,7 @@ impl MechaLabApp {
                     && self.pending_reconciliation.is_none();
 
                 if ui
-                    .add_enabled(can_create, egui::Button::new("Create parametric extrusion"))
+                    .add_enabled(can_create, egui::Button::new("Create feature"))
                     .clicked()
                 {
                     let source_sketch = self
@@ -3654,12 +3553,16 @@ impl MechaLabApp {
                         .cloned();
 
                     if let Some(sketch) = source_sketch {
-                        match create_extrude_feature(
-                            &sketch,
-                            self.extrude_feature_name.trim(),
-                            self.extrude_distance_mm * 0.001,
-                            SketchProfileTolerance::default(),
-                        ) {
+                        let name = self.extrude_feature_name.trim();
+                        let depth = self.extrude_distance_mm * 0.001;
+                        let tolerance = SketchProfileTolerance::default();
+                        let created = match self.pocket_target {
+                            Some(target) => mecha_application::create_pocket_feature(
+                                &sketch, name, depth, target, tolerance,
+                            ),
+                            None => create_extrude_feature(&sketch, name, depth, tolerance),
+                        };
+                        match created {
                             Ok(feature) => {
                                 let feature_name = feature.name.clone();
                                 match self.session.execute(
@@ -3693,6 +3596,16 @@ impl MechaLabApp {
 
                 ui.separator();
                 ui.heading("Feature history");
+                #[cfg(feature = "truck-kernel")]
+                if self.pending_feature_recompute.is_some()
+                    && ui.button("Cancel recompute").clicked()
+                {
+                    if let Some(service) = self.feature_recompute_service.as_mut() {
+                        service.cancel();
+                    }
+                    self.pending_feature_recompute = None;
+                    self.status = "Cancelled pending feature results.".to_owned();
+                }
                 if self.session.document().extrude_features.is_empty() {
                     ui.weak("No parametric features have been created.");
                 } else {
@@ -3704,7 +3617,8 @@ impl MechaLabApp {
                                 .add_enabled(
                                     self.pending_feature_recompute.is_none()
                                         && !self.busy
-                                        && feature.operation == ExtrudeOperation::NewSolid,
+                                        && (feature.operation == ExtrudeOperation::NewSolid
+                                            || cfg!(feature = "truck-boolean")),
                                     egui::Button::new("Recompute"),
                                 )
                                 .clicked()
@@ -4562,6 +4476,13 @@ impl MechaLabApp {
                 .iter()
                 .filter_map(|component| component.geometry_asset_id),
         );
+        // Display the tips of committed histories. Drawing an upstream
+        // solid over the cut would fill the opening and intercept picks.
+        for item in &document.generated_geometry_provenance {
+            if let Some(upstream) = item.upstream_geometry_asset_id {
+                self.viewport_referenced_asset_ids.remove(&upstream);
+            }
+        }
         self.viewport_mesh_cache
             .retain(|asset_id, _| self.viewport_referenced_asset_ids.contains(asset_id));
         self.viewport_mesh_requested.retain(|asset_id, _| {
@@ -5060,7 +4981,7 @@ impl eframe::App for MechaLabApp {
 
         let ctx = root.ctx().clone();
         #[cfg(feature = "truck-kernel")]
-        self.poll_feature_recompute(&ctx);
+        self.poll_feature_recompute();
         let document_locked = self.busy || self.pending_reconciliation.is_some();
         if self.busy {
             ctx.request_repaint_after(Duration::from_millis(50));

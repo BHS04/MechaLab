@@ -5,11 +5,16 @@
 //! bytes leave it. Queue and result capacities are deliberately small so a
 //! slow CPU cannot accumulate an unbounded backlog during interactive edits.
 
-use mecha_application::geometry::TessellationOptions;
+use mecha_application::geometry::{GeometryKernel, SerializedShape, TessellationOptions};
+use mecha_application::sketch_placement::resolve_sketch_plane;
 use mecha_application::{
-    FeatureEvaluationOutput, FeatureEvaluationSnapshot, FeatureRecomputeCoordinator,
-    FeatureRecomputeTicket, SketchProfileTolerance, evaluate_feature_snapshot,
+    DocumentSession, FeatureEvaluationOutput, FeatureEvaluationPlan, FeatureEvaluationSnapshot,
+    FeatureFingerprintContext, FeatureRecomputeCoordinator, FeatureRecomputeTicket,
+    SketchProfileTolerance, StagedFeatureResult, compute_feature_fingerprint,
+    evaluate_feature_snapshot, publish_feature_results,
 };
+use mecha_domain::{ExtrudeOperation, ProjectDocument};
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread;
 use uuid::Uuid;
@@ -188,7 +193,15 @@ impl FeatureRecomputeService {
         loop {
             let result = match self.worker.try_receive() {
                 Ok(result) => result,
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return None,
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => {
+                    let ticket = self.coordinator.active_ticket()?.clone();
+                    self.coordinator.cancel();
+                    return Some(FeatureWorkerResult {
+                        ticket,
+                        result: Err("Geometry worker stopped".to_owned()),
+                    });
+                }
             };
             if self.coordinator.accepts(
                 &result.ticket,
@@ -230,6 +243,230 @@ impl FeatureRecomputeService {
     }
 }
 
+/// A single revision owns the entire result set. Only staged, regenerated
+/// native solids can become cutter targets. No imported mesh is substituted.
+pub struct FeatureBatch {
+    session_id: Uuid,
+    revision: u64,
+    order: Vec<Uuid>,
+    inputs: ProjectDocument,
+    staged: Vec<StagedFeatureResult>,
+    bytes: usize,
+    ticket: FeatureRecomputeTicket,
+}
+
+impl FeatureBatch {
+    pub fn start(
+        session: &DocumentSession,
+        selected: Uuid,
+        service: &mut FeatureRecomputeService,
+    ) -> Result<Self, String> {
+        let document = session.document();
+        let plan = FeatureEvaluationPlan::build(&document.extrude_features)
+            .map_err(|error| error.to_string())?;
+        let features: HashMap<_, _> = document
+            .extrude_features
+            .iter()
+            .map(|feature| (feature.id, feature))
+            .collect();
+        let mut roots = HashMap::new();
+        for &id in &plan.ordered_feature_ids {
+            let root = match features[&id].operation {
+                ExtrudeOperation::NewSolid => id,
+                ExtrudeOperation::Pocket { target_feature_id } => roots[&target_feature_id],
+            };
+            roots.insert(id, root);
+        }
+        let root = *roots.get(&selected).ok_or("Feature was removed")?;
+        let order: Vec<_> = plan
+            .ordered_feature_ids
+            .into_iter()
+            .filter(|id| roots[id] == root)
+            .collect();
+        if order.len() > 64 {
+            return Err("Recompute is limited to 64 connected features".to_owned());
+        }
+        if order.len() > 1 {
+            if !cfg!(feature = "truck-boolean") {
+                return Err("Enable truck-boolean to evaluate Pocket features".to_owned());
+            }
+            // A placed component is an occurrence, not a unique cutter space.
+            // Do not guess which transformed instance the user intended.
+            let assets: HashSet<_> = order
+                .iter()
+                .filter_map(|id| features[id].result_geometry_asset_id)
+                .collect();
+            for part in &document.components {
+                if part.geometry_asset_id.is_some_and(|id| assets.contains(&id))
+                    && (part.parent_component_id.is_some()
+                        || part.transform != mecha_domain::Transform::identity())
+                {
+                    return Err("Pocket requires untransformed result components".to_owned());
+                }
+            }
+        }
+
+        // Copy only feature definitions and their source profiles. The live
+        // session supplies placement and remains untouched until publication.
+        let mut inputs = ProjectDocument::new("Evaluation inputs");
+        let mut sketches = HashSet::new();
+        for id in &order {
+            let feature = features[id];
+            inputs.extrude_features.push(feature.clone());
+            sketches.insert(feature.source_sketch_id);
+        }
+        inputs.sketches.extend(
+            document
+                .sketches
+                .iter()
+                .filter(|item| sketches.contains(&item.id))
+                .cloned(),
+        );
+        let revision = session.revision();
+        let snapshot = make_snapshot(document, &inputs, &[], revision, root)?;
+        let ticket = service.request(snapshot).map_err(|e| e.to_string())?;
+        Ok(Self {
+            session_id: session.session_id(),
+            revision,
+            order,
+            inputs,
+            staged: Vec::new(),
+            bytes: 0,
+            ticket,
+        })
+    }
+
+    /// Advance at most one bounded worker job per UI poll.
+    pub fn poll(
+        &mut self,
+        session: &DocumentSession,
+        service: &mut FeatureRecomputeService,
+    ) -> Result<bool, String> {
+        if session.session_id() != self.session_id || session.revision() != self.revision {
+            service.cancel();
+            return Err("Document changed during recomputation".to_owned());
+        }
+        let id = self.ticket.feature_id;
+        let Some(result) = service.try_receive_current(
+            self.revision,
+            id,
+            &self.ticket.input_fingerprint_sha256,
+        ) else {
+            return Ok(false);
+        };
+        let feature = &mut self.inputs.extrude_features[self.staged.len()];
+        let staged = result.stage_persistent(feature.name.clone())?;
+        let item = &staged.publication;
+        if staged.document_revision != self.revision
+            || item.feature.id != id
+            || item.feature.input_fingerprint_sha256.as_ref()
+                != Some(&self.ticket.input_fingerprint_sha256)
+        {
+            return Err("Worker returned a stale feature result".to_owned());
+        }
+        for object in &staged.objects {
+            self.bytes = self.bytes.saturating_add(object.bytes.len());
+        }
+        if self.bytes > 128 * 1024 * 1024 {
+            return Err("Staged geometry exceeds the 128 MiB batch limit".to_owned());
+        }
+        feature.clone_from(&item.feature);
+        self.inputs.generated_geometry_assets.push(item.asset.clone());
+        self.staged.push(staged);
+        let Some(&next) = self.order.get(self.staged.len()) else {
+            return Ok(true);
+        };
+        let snapshot = make_snapshot(
+            session.document(),
+            &self.inputs,
+            &self.staged,
+            self.revision,
+            next,
+        )?;
+        self.ticket = service.request(snapshot).map_err(|e| e.to_string())?;
+        Ok(false)
+    }
+
+    pub fn publish(
+        self,
+        session: &mut DocumentSession,
+    ) -> Result<(Uuid, Vec<mecha_project::AssetObject>), String> {
+        if session.session_id() != self.session_id || self.staged.len() != self.order.len() {
+            return Err("Incomplete or obsolete feature batch".to_owned());
+        }
+        let mut publications = Vec::new();
+        let mut objects = Vec::new();
+        for staged in self.staged {
+            publications.push(staged.publication);
+            objects.extend(staged.objects);
+        }
+        let asset = publications.last().ok_or("Empty feature batch")?.asset.id;
+        publish_feature_results(session, self.revision, publications)
+            .map_err(|error| error.to_string())?;
+        Ok((asset, objects))
+    }
+}
+
+fn make_snapshot(
+    document: &ProjectDocument,
+    inputs: &ProjectDocument,
+    staged: &[StagedFeatureResult],
+    revision: u64,
+    id: Uuid,
+) -> Result<FeatureEvaluationSnapshot, String> {
+    let feature = &inputs.extrude_features[staged.len()];
+    let sketch = inputs
+        .sketches
+        .iter()
+        .find(|item| item.id == feature.source_sketch_id)
+        .ok_or("Missing source sketch")?;
+    let plane = resolve_sketch_plane(document, sketch.reference_frame_id)
+        .map_err(|error| error.to_string())?;
+    let kernel = mecha_application::TruckKernel::new();
+    let context = FeatureFingerprintContext {
+        plane,
+        kernel: kernel.descriptor(),
+        brep_format: "truck-solid-json-v1",
+        linear_tolerance_m: 1.0e-9,
+    };
+    let fingerprint = compute_feature_fingerprint(inputs, id, context)
+        .map_err(|error| error.to_string())?;
+    let mut snapshot = FeatureEvaluationSnapshot {
+        document_revision: revision,
+        input_fingerprint_sha256: fingerprint,
+        feature: feature.clone(),
+        sketch: sketch.clone(),
+        plane,
+        target_feature: None,
+        target_brep: None,
+    };
+    if let ExtrudeOperation::Pocket { target_feature_id } = feature.operation {
+        let target = staged
+            .iter()
+            .find(|item| item.publication.feature.id == target_feature_id)
+            .ok_or("Pocket requires a regenerated target")?;
+        let asset = &target.publication.asset;
+        let object = target
+            .objects
+            .iter()
+            .find(|item| Some(&item.sha256) == asset.brep_sha256.as_ref())
+            .ok_or("Missing native Pocket target")?;
+        if Some(object.bytes.len() as u64) != asset.brep_byte_length
+            || mecha_project::sha256_hex(&object.bytes) != object.sha256
+        {
+            return Err("Native Pocket target failed verification".to_owned());
+        }
+        snapshot.target_feature = Some(target.publication.feature.clone());
+        snapshot.target_brep = Some(SerializedShape {
+            backend_id: kernel.descriptor().backend_id.clone(),
+            backend_version: asset.brep_kernel_version.clone().ok_or("No kernel version")?,
+            format: asset.brep_format.clone().ok_or("No BREP format")?,
+            bytes: object.bytes.clone(),
+        });
+    }
+    Ok(snapshot)
+}
+
 impl FeatureGeometryWorker {
     /// Start one worker thread and create the CAD kernel inside that thread.
     pub fn start() -> Result<Self, String> {
@@ -250,13 +487,16 @@ impl FeatureGeometryWorker {
 
                 while let Ok(job) = request_rx.recv() {
                     let ticket = job.ticket;
-                    let result = evaluate_feature_snapshot(
-                        &kernel,
-                        job.snapshot,
-                        profile_tolerance,
-                        tessellation,
-                    )
-                    .map_err(|error| error.to_string());
+                    let result = std::panic::catch_unwind(|| {
+                        evaluate_feature_snapshot(
+                            &kernel,
+                            job.snapshot,
+                            profile_tolerance,
+                            tessellation,
+                        )
+                        .map_err(|error| error.to_string())
+                    })
+                    .unwrap_or_else(|_| Err("Geometry evaluation panicked".to_owned()));
                     if result_tx
                         .send(FeatureWorkerResult { ticket, result })
                         .is_err()

@@ -1531,7 +1531,10 @@ fn apply_command(
             if updated.transform != previous_component.transform
                 || updated.parent_component_id != previous_component.parent_component_id
             {
-                affected_ids.extend(invalidate_attached_sketches(document, previous_component.id));
+                affected_ids.extend(invalidate_attached_sketches(
+                    document,
+                    previous_component.id,
+                ));
             }
             if let Some(new_asset_id) = new_asset_id {
                 affected_ids.push(new_asset_id);
