@@ -1,9 +1,11 @@
-# Workstream: Desktop Foundation + CAD Profile Topology
+# Workstream: CAD recomputation and project integrity
 
 **Foundation branch:** `work/desktop-foundation`  
 **Priority:** P0 — foundational  
-**Active branch:** `work/cad-parametric-features`  
-**Status:** This branch inherits the desktop, viewport, import, assembly, kinematics, and sketch/profile foundations. Schema v12 separates native B-rep backend identity from serialization format. The new `mecha-geometry` contract and optional `mecha-geometry-truck` adapter are implemented: line/arc-profile extrusion, hole profiles, shape checks, tessellation, and Truck-native save/reload are covered by adapter tests; Boolean operations are a separately gated feature. Runtime backend selection, persistent ExtrudeFeature evaluation, STEP import through Truck, low-end performance benchmarks, deterministic recomputation, and dependency scheduling remain open.
+**Active branch:** `work/cad-recompute-workbench`  
+**Status:** Schema v15 separates generated meshes and native solids from imported assets. The desktop Truck worker checks the document revision and feature fingerprint before publication. Placed sketch evaluation in the desktop, Pocket controls, dependency scheduling and low-resource measurements are still open.
+
+**Integration:** Compare the recomputation branch against main before integration. At 671e8cf it was 2,081 commits ahead and four behind. Review the four main-only commits, reconcile API changes and exercise migration, reopen and desktop checks on a temporary integration branch before merging.
 
 ## Mission and boundaries
 
@@ -15,7 +17,7 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 - Rust workspace with domain, project, application, import, kinematics, and desktop crates.
 - Native egui/eframe desktop shell, native Open/Save/Save As dialogs, dirty-document protection, background file I/O, component browser/properties, and Undo/Redo.
 - Revision-checked application commands, candidate validation before commit, atomic command batches, inverse-command undo/redo, immutable snapshots, and logical savepoints.
-- Strict project schemas with sequential in-memory migrations. Current branch schema is v12; it preserves stable project/component/asset/body/frame/joint/lineage identities and backend-neutral B-rep metadata.
+- Strict project schemas with sequential in-memory migrations. The current schema is v15. It preserves stable project/component/asset/body/frame/joint/lineage identities and backend-neutral B-rep metadata.
 - Content-addressed source, display-mesh, and optional native B-rep sidecars, digest/length verification, manifest-last save, Save As copying, writer locks, recovery journal, optimistic manifest checks, and conservative sidecar garbage collection.
 - Schema v10 adds all-or-none B-rep digest, byte length, serialization format, and kernel-version metadata; lazy B-rep reload verifies exact bytes.
 - Schema v11 persists extrusion intent: source sketch/frame, selected profile entity IDs/signature, SI distance, direction/operation, state, last valid result asset, input fingerprint, evaluator version, and diagnostics.
@@ -170,4 +172,5 @@ This phase detects structurally closed analytic wires and reports open, branched
 - Revision-checked add/update/remove commands use inverse-command history for feature undo/redo; source sketches cannot be removed while referenced.
 - Sketch and granular entity edits invalidate dependent features; deleted/invalid selected profile entities move the feature to Failed with a repair diagnostic. Undoing a full-sketch update restores its exact prior feature snapshots; granular entity undo conservatively revalidates and leaves the feature stale/needs-recompute rather than falsely marking it current.
 - A kernel-independent feature factory validates the selected profile and creates a stable signature without mutating the sketch or fabricating BREP.
-- Persistent feature records are not yet evaluated into native geometry; deterministic dependency recomputation and atomic result publication remain the next implementation gates.
+- Schema v14 adds generated provenance. Migration from v14 creates an empty generated asset list without recategorizing imported geometry. Validate historical projects with populated provenance separately before claiming full compatibility.
+- Run `cargo run -p mechalab-desktop --features truck-kernel` for live extrusion. The application orders batch publications by dependency. The desktop currently requests one feature at a time.

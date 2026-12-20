@@ -56,7 +56,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 - [Native project schema v2](docs/specifications/PROJECT_SCHEMA_V2.md) — historical geometry, assembly, and sidecar persistence contract.
 - [Native project schema v3](docs/specifications/PROJECT_SCHEMA_V3.md) — historical import-lineage and source-identity contract.
 - [Native project schema v4](docs/specifications/PROJECT_SCHEMA_V4.md) — historical parent-component hierarchy contract.
-- [Native project schema v6](docs/specifications/PROJECT_SCHEMA_V6.md) — current component appearance, source-unit provenance, and strict migration contract.
+- [Native project schema v6](docs/specifications/PROJECT_SCHEMA_V6.md) — historical component appearance, source-unit provenance, and strict migration contract.
 - [Native project schema v5](docs/specifications/PROJECT_SCHEMA_V5.md) — historical source-unit provenance schema.
 - [Geometry import formats](docs/specifications/IMPORT_FORMATS.md) — supported interchange formats, unit rules, and limitations.
 - [Document commands](docs/specifications/DOCUMENT_COMMANDS.md) — revision checks, atomic mutation, undo/redo, and savepoints.
@@ -83,9 +83,9 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Capability | Status |
 |---|---|
 | Repository and architecture baseline | Initialized |
-| Desktop shell and project lifecycle | Native dialogs, schema migrations through v12, persistent import lineage, revisioned commands, undo/redo, content-addressed source/mesh/BREP sidecars, manifest-last recovery, interchange import workers, assembly/joint workbench, and four-bar kinematics |
-| 3D viewport and geometry import | CPU/WGPU mesh viewport with depth-correct selection and bounded CPU picking; OBJ/STL/glTF/GLB and optional STEP/XCAF import are implemented. The initial OCCT prism proof remains opt-in; schema v12 persists native BREP separately from display meshes and records backend identity |
-| Parametric CAD authoring | Schema v11 stores persistent ExtrudeFeature intent with deterministic profile signatures and undoable commands. The Truck adapter is implemented behind optional build features, but runtime dispatch, persistent feature evaluation and dependency recomputation remain in progress |
+| Desktop shell and project lifecycle | Native dialogs, schema migrations through v15, persistent import lineage, revisioned commands, undo/redo, content-addressed source/mesh/BREP sidecars, manifest-last recovery, interchange import workers, assembly/joint workbench, and four-bar kinematics |
+| 3D viewport and geometry import | CPU/WGPU mesh viewport with depth-correct selection and bounded CPU picking; OBJ/STL/glTF/GLB and optional STEP/XCAF import are implemented. The initial OCCT prism proof remains opt-in; schema v12 introduced support for persisting native BREP separately from display meshes with backend identity |
+| Parametric CAD authoring | Schema v15 separates generated assets from imports. The optional Truck desktop worker evaluates identity-plane NewSolid features and rejects stale results. Placed sketches, desktop Pocket and automatic dependency scheduling remain open |
 | Assembly and kinematic solver | V2 persisted bodies, reference frames, six ideal joint types, Assembly Workbench, nominal mobility analysis, and four-bar solver; no general 3D constraint solver or driven-motion timeline yet |
 | Rigid-body physics | Not started |
 | Motor and actuator models | Not started |
