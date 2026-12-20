@@ -276,16 +276,21 @@ fn occurrence_component_geometry_must_match_its_source_definition() {
     ));
 }
 
+fn remove_later_collections(value: &mut serde_json::Value) {
+    let object = value.as_object_mut().expect("legacy project object");
+    object.remove("sketches");
+    object.remove("extrude_features");
+    object.remove("generated_geometry_provenance");
+    object.remove("generated_geometry_assets");
+}
+
 #[test]
-fn schema_v4_lineages_migrate_to_v12_without_inventing_metadata() {
+fn schema_v4_lineages_migrate_to_current_without_inventing_metadata() {
     let mut project = project_with_geometry_lineage();
     project.import_lineages[0].source_file_length_units = Vec::new();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
     value["schema_version"] = serde_json::Value::from(4);
-    value
-        .as_object_mut()
-        .expect("schema-v4 project object")
-        .remove("sketches");
+    remove_later_collections(&mut value);
     for component in value["components"].as_array_mut().expect("component list") {
         component
             .as_object_mut()
@@ -322,9 +327,9 @@ fn schema_v4_lineages_migrate_to_v12_without_inventing_metadata() {
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode v4 fixture"),
     )
-    .expect("schema v4 should migrate through v5-v12");
+    .expect("schema v4 should migrate to current schema");
 
-    assert_eq!(migrated.schema_version, 12);
+    assert_eq!(migrated.schema_version, mecha_domain::CURRENT_SCHEMA_VERSION);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(
@@ -346,14 +351,11 @@ fn schema_v4_lineages_migrate_to_v12_without_inventing_metadata() {
 }
 
 #[test]
-fn schema_v5_components_migrate_through_v6_to_v12_without_changing_identity() {
+fn schema_v5_components_migrate_through_v6_to_current_without_changing_identity() {
     let project = project_with_geometry_lineage();
-    let mut value = serde_json::to_value(&project).expect("serialize current schema v8 project");
+    let mut value = serde_json::to_value(&project).expect("serialize current project");
     value["schema_version"] = serde_json::Value::from(5);
-    value
-        .as_object_mut()
-        .expect("schema-v5 project object")
-        .remove("sketches");
+    remove_later_collections(&mut value);
     for component in value["components"].as_array_mut().expect("component list") {
         component
             .as_object_mut()
@@ -381,9 +383,9 @@ fn schema_v5_components_migrate_through_v6_to_v12_without_changing_identity() {
     let migrated = mecha_project::deserialize_project(
         &serde_json::to_string(&value).expect("encode schema v5 fixture"),
     )
-    .expect("schema v5 should migrate through v6-v12");
+    .expect("schema v5 should migrate to current schema");
 
-    assert_eq!(migrated.schema_version, 12);
+    assert_eq!(migrated.schema_version, mecha_domain::CURRENT_SCHEMA_VERSION);
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(migrated.components[0].appearance, None);
@@ -427,12 +429,9 @@ fn schema_v6_component_appearance_round_trips_and_validates() {
 #[test]
 fn schema_v5_rejects_appearance_fields_from_a_future_schema() {
     let project = project_with_lineage();
-    let mut value = serde_json::to_value(&project).expect("serialize schema v6 project");
+    let mut value = serde_json::to_value(&project).expect("serialize current project");
     value["schema_version"] = serde_json::Value::from(5);
-    value
-        .as_object_mut()
-        .expect("schema-v5 project object")
-        .remove("sketches");
+    remove_later_collections(&mut value);
     value["components"][0]["appearance"] = serde_json::json!({
         "base_color_srgba": [1.0, 0.0, 0.0, 1.0]
     });
@@ -527,10 +526,7 @@ fn schema_v4_migration_rejects_unexpected_v5_unit_metadata() {
     let project = project_with_lineage();
     let mut value = serde_json::to_value(&project).expect("serialize current project");
     value["schema_version"] = serde_json::Value::from(4);
-    value
-        .as_object_mut()
-        .expect("schema-v4 project object")
-        .remove("sketches");
+    remove_later_collections(&mut value);
     assert!(matches!(
         mecha_project::deserialize_project(
             &serde_json::to_string(&value).expect("encode invalid v4 fixture")

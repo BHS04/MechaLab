@@ -75,15 +75,26 @@ fn accepts_a_pocket_targeting_an_existing_base_feature() {
     validate_project(&project).expect("valid base-to-pocket dependency");
 }
 
-#[test]
-fn migrates_schema_v12_new_solid_projects_to_v13() {
-    let project = ProjectDocument::new("Legacy v12 project");
+fn schema_v12_fixture(project: &ProjectDocument) -> serde_json::Value {
     let mut value = serde_json::to_value(project).expect("serialize project");
     value["schema_version"] = serde_json::Value::from(12);
+    let object = value.as_object_mut().expect("schema v12 object");
+    object.remove("generated_geometry_provenance");
+    object.remove("generated_geometry_assets");
+    value
+}
+
+#[test]
+fn migrates_schema_v12_new_solid_projects_to_current() {
+    let (mut project, sketch, entity_ids) = fixture();
+    let base = feature(&sketch, &entity_ids, "Base");
+    project.extrude_features.push(base.clone());
+    let value = schema_v12_fixture(&project);
     let contents = serde_json::to_string(&value).expect("encode schema v12");
 
     let migrated = mecha_project::deserialize_project(&contents).expect("migrate schema v12");
-    assert_eq!(migrated.schema_version, 13);
+    assert_eq!(migrated.schema_version, mecha_domain::CURRENT_SCHEMA_VERSION);
+    assert_eq!(migrated.extrude_features, vec![base]);
 }
 
 #[test]
@@ -95,9 +106,12 @@ fn rejects_pocket_operation_smuggled_into_schema_v12() {
         target_feature_id: base.id,
     };
     project.extrude_features.extend([base, pocket]);
-    let mut value = serde_json::to_value(project).expect("serialize project");
-    value["schema_version"] = serde_json::Value::from(12);
+    let value = schema_v12_fixture(&project);
     let contents = serde_json::to_string(&value).expect("encode invalid schema v12");
 
-    assert!(mecha_project::deserialize_project(&contents).is_err());
+    assert!(matches!(
+        mecha_project::deserialize_project(&contents),
+        Err(mecha_project::ProjectError::InvalidProject(message))
+            if message.contains("unsupported feature operation")
+    ));
 }
