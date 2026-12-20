@@ -4315,7 +4315,8 @@ mod tests {
     #[test]
     fn persistent_extrude_feature_roundtrips_and_up_to_date_requires_native_brep() {
         use mecha_domain::{
-            ExtrudeFeature, ExtrudeFeatureState, Sketch, SketchEntity, SketchGeometry,
+            ExtrudeFeature, ExtrudeFeatureState, GeneratedGeometryProvenance, Sketch, SketchEntity,
+            SketchGeometry,
         };
 
         let (import_asset, mut objects) = asset_fixture();

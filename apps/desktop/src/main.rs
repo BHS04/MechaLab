@@ -4713,12 +4713,13 @@ impl MechaLabApp {
                     .spawn(move || {
                         let result = if generated_asset {
                             mecha_project::load_project_generated_geometry_mesh(&path, asset_id)
-                                .map_err(|error| error.to_string())
+                                .map(|(_, object)| object)
                         } else {
                             mecha_project::load_project_geometry_mesh(&path, asset_id)
-                                .map_err(|error| error.to_string())
+                                .map(|(_, object)| object)
                         }
-                        .and_then(|(_, object)| {
+                        .map_err(|error| error.to_string())
+                        .and_then(|object| {
                             decode_viewport_mesh_asset(asset_for_worker, Arc::new(object), budget)
                         });
                         let _ = task_tx.send(ProjectTaskResult::GeometryDecoded {
