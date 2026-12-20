@@ -1397,6 +1397,10 @@ fn apply_command(
                         .geometry_assets
                         .iter()
                         .any(|existing| existing.id == asset_id)
+                        && !document
+                            .generated_geometry_assets
+                            .iter()
+                            .any(|existing| existing.id == asset_id)
                     {
                         return Err(ProjectError::InvalidProject(format!(
                             "replacement component references missing geometry asset {asset_id}"
@@ -1419,6 +1423,11 @@ fn apply_command(
             let previous_asset_id = previous_component.geometry_asset_id;
             let removed_asset = if let Some(previous_asset_id) = previous_asset_id
                 && Some(previous_asset_id) != new_asset_id
+                // Generated results are retired explicitly by the publication batch.
+                && !document
+                    .generated_geometry_assets
+                    .iter()
+                    .any(|asset| asset.id == previous_asset_id)
                 && !document
                     .components
                     .iter()

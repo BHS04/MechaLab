@@ -831,12 +831,50 @@ pub fn publish_feature_results(
         });
     }
 
-    let mut retained_asset_ids: HashSet<_> = session
+    use mecha_domain::{Component, ComponentKind};
+
+    // Only a proven feature result can own occurrences. Never infer ownership
+    // from a display name or from a legacy reference to an imported asset.
+    let replacements: HashMap<_, _> = session
         .document()
-        .components
+        .generated_geometry_provenance
         .iter()
-        .filter_map(|component| component.geometry_asset_id)
+        .filter(|item| feature_ids.contains(&item.feature_id))
+        .map(|item| (item.geometry_asset_id, item.feature_id))
         .collect();
+    let results: HashMap<_, _> = publications
+        .iter()
+        .map(|item| (item.feature.id, item.asset.id))
+        .collect();
+    let mut attached = HashSet::new();
+    let mut retained_asset_ids = HashSet::new();
+    for component in &session.document().components {
+        let Some(previous) = component.geometry_asset_id else {
+            continue;
+        };
+        let Some(owner) = replacements.get(&previous) else {
+            retained_asset_ids.insert(previous);
+            continue;
+        };
+        let mut updated = component.clone();
+        updated.geometry_asset_id = Some(results[owner]);
+        commands.push(DocumentCommand::SetComponentGeometry {
+            component: Box::new(updated),
+            asset: None,
+        });
+        attached.insert(*owner);
+    }
+    for publication in &publications {
+        if !attached.contains(&publication.feature.id) {
+            let mut component = Component::placeholder(publication.asset.name.clone());
+            component.kind = ComponentKind::Part;
+            component.geometry_asset_id = Some(publication.asset.id);
+            commands.push(DocumentCommand::AddComponent {
+                component,
+                index: None,
+            });
+        }
+    }
     for feature in &session.document().extrude_features {
         if !feature_ids.contains(&feature.id)
             && let Some(asset_id) = feature.result_geometry_asset_id
@@ -1384,6 +1422,9 @@ mod tests {
         )
         .unwrap();
         assert!(receipt.changed);
+        assert_eq!(session.document().components.len(), 1);
+        let part = session.document().components[0].clone();
+        assert_eq!(part.geometry_asset_id, Some(asset.id));
         assert_eq!(session.document().generated_geometry_assets.len(), 1);
         assert_eq!(
             session.document().extrude_features[0].result_geometry_asset_id,
@@ -1396,6 +1437,7 @@ mod tests {
         );
 
         session.undo(session.revision()).unwrap();
+        assert!(session.document().components.is_empty());
         assert!(session.document().generated_geometry_assets.is_empty());
         assert!(session.document().generated_geometry_provenance.is_empty());
         assert_eq!(
@@ -1404,6 +1446,7 @@ mod tests {
         );
 
         session.redo(session.revision()).unwrap();
+        assert_eq!(session.document().components, vec![part]);
         assert_eq!(session.document().generated_geometry_assets.len(), 1);
         assert_eq!(session.document().generated_geometry_provenance.len(), 1);
         assert_eq!(
@@ -1434,6 +1477,10 @@ mod tests {
                 upstream_geometry_asset_id: None,
                 upstream_feature_id: None,
             });
+        let mut part = mecha_domain::Component::placeholder("Renamed plate");
+        part.kind = mecha_domain::ComponentKind::Part;
+        part.geometry_asset_id = Some(old_asset.id);
+        document.components.push(part.clone());
         let mut session = DocumentSession::new_unsaved(document).unwrap();
 
         let mut updated_feature = session.document().extrude_features[0].clone();
@@ -1450,6 +1497,9 @@ mod tests {
         )
         .unwrap();
 
+        let mut replaced = part.clone();
+        replaced.geometry_asset_id = Some(new_asset.id);
+        assert_eq!(session.document().components, vec![replaced.clone()]);
         assert_eq!(session.document().generated_geometry_assets.len(), 1);
         assert_eq!(
             session.document().generated_geometry_assets[0].id,
@@ -1461,6 +1511,7 @@ mod tests {
         );
 
         session.undo(session.revision()).unwrap();
+        assert_eq!(session.document().components, vec![part]);
         assert_eq!(session.document().generated_geometry_assets.len(), 1);
         assert_eq!(
             session.document().generated_geometry_assets[0].id,
@@ -1473,6 +1524,7 @@ mod tests {
         assert_eq!(session.document().extrude_features[0].id, feature_id);
 
         session.redo(session.revision()).unwrap();
+        assert_eq!(session.document().components, vec![replaced]);
         assert_eq!(session.document().generated_geometry_assets.len(), 1);
         assert_eq!(
             session.document().generated_geometry_assets[0].id,

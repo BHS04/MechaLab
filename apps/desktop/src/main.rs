@@ -31,7 +31,7 @@ use mecha_domain::{
     SketchPointAnchor, SketchPointReference, Transform, UpAxis,
 };
 #[cfg(feature = "truck-kernel")]
-use mecha_domain::{ComponentKind, ExtrudeOperation};
+use mecha_domain::ExtrudeOperation;
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
 };
@@ -3527,7 +3527,6 @@ impl MechaLabApp {
             Ok(worker_result) => {
                 let staged = worker_result.staged;
                 let asset_id = staged.publication.asset.id;
-                let asset_name = staged.publication.asset.name.clone();
                 match publish_staged_feature_result(&mut self.session, requested_revision, staged) {
                     Ok((receipt, objects)) => {
                         for object in objects {
@@ -3539,32 +3538,19 @@ impl MechaLabApp {
                                 self.staged_asset_objects.push(Arc::new(object));
                             }
                         }
-                        let mut component = Component::placeholder(asset_name);
-                        component.kind = ComponentKind::Part;
-                        component.transform = Transform::identity();
-                        component.geometry_asset_id = Some(asset_id);
-                        match self.session.execute(
-                            DocumentCommand::AddComponent {
-                                component: component.clone(),
-                                index: None,
-                            },
-                            self.session.revision(),
-                        ) {
-                            Ok(component_receipt) => {
-                                self.selected_component = Some(component.id);
-                                self.viewport_mesh_cache.remove(&asset_id);
-                                self.viewport_mesh_requested.remove(&asset_id);
-                                self.status = format!(
-                                    "Recomputed feature and attached its generated solid to the viewport ({}; revision {}).",
-                                    component_receipt.command, receipt.revision
-                                );
-                            }
-                            Err(error) => {
-                                self.status = format!(
-                                    "Feature result was published and staged for saving, but viewport component creation failed: {error}"
-                                );
-                            }
-                        }
+                        self.selected_component = self
+                            .session
+                            .document()
+                            .components
+                            .iter()
+                            .find(|item| item.geometry_asset_id == Some(asset_id))
+                            .map(|item| item.id);
+                        self.viewport_mesh_cache.remove(&asset_id);
+                        self.viewport_mesh_requested.remove(&asset_id);
+                        self.status = format!(
+                            "Recomputed feature and updated its solid (revision {}).",
+                            receipt.revision
+                        );
                     }
                     Err(error) => {
                         self.status = format!("Could not publish feature result: {error}");

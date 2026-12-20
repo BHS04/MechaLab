@@ -26,7 +26,7 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 - Added `mecha-geometry-truck`, an optional adapter around the existing upstream Truck crates; no B-rep kernel is being reimplemented inside MechaLab.
 - The base `truck-kernel` feature exposes line/circular-arc profile extrusion, inner loops, closed-solid/geometric-consistency checks, tessellation, and Truck's compressed-solid JSON serialization.
 - `truck-boolean` is a separate opt-in feature for Truck's `truck-shapeops` Boolean union/intersection/difference operations. Boolean capability reporting is absent when that feature is not compiled.
-- Desktop build choices: `--features truck-kernel` or `--features truck-boolean`. These are build-time availability flags; the desktop does not yet have a runtime backend picker or route persistent extrusion features through Truck.
+- Desktop build choices: `--features truck-kernel` or `--features truck-boolean`. These are build-time availability flags; the desktop routes supported extrusions through Truck without a runtime backend picker.
 - Known limitations: Truck Boolean operations can fail for tangent/coincident face intersections; STEP import remains on the existing OCCT/XCAF path; tessellation ignores angular deflection and checks its triangle count after generation; shape validation does not yet report volume/exact bounds. No low-end CPU/RAM benchmark is claimed.
 
 ### CAD import and interoperability
@@ -174,3 +174,4 @@ This phase detects structurally closed analytic wires and reports open, branched
 - A kernel-independent feature factory validates the selected profile and creates a stable signature without mutating the sketch or fabricating BREP.
 - Schema v14 adds generated provenance. Migration from v14 creates an empty generated asset list without recategorizing imported geometry. Validate historical projects with populated provenance separately before claiming full compatibility.
 - Run `cargo run -p mechalab-desktop --features truck-kernel` for live extrusion. The application orders batch publications by dependency. The desktop currently requests one feature at a time.
+- Publication updates every occurrence of the prior generated result identified by provenance, preserving component IDs and placements. If no occurrence exists, it creates one part. The component, asset, provenance and feature change share one undo step. Older orphaned copies without provenance cannot be safely matched by name.
