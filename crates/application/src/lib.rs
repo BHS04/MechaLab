@@ -392,6 +392,7 @@ pub enum SessionError {
 
 #[derive(Clone, Debug)]
 struct HistoryEntry {
+    prior_features: Vec<ExtrudeFeature>,
     forward: Vec<DocumentCommand>,
     inverse: Vec<DocumentCommand>,
     label: String,
@@ -423,6 +424,11 @@ pub struct DocumentSession {
 }
 
 impl DocumentSession {
+    #[must_use]
+    pub const fn session_id(&self) -> Uuid {
+        self.session_id
+    }
+
     /// Create a session for a document that has not yet been saved.
     pub fn new_unsaved(document: ProjectDocument) -> Result<Self, SessionError> {
         Self::new(document, None)
@@ -555,7 +561,22 @@ impl DocumentSession {
             .ok_or(SessionError::StateIdExhausted)?;
         inverse_commands.reverse();
 
+        // Inverse commands run in reverse dependency order. Restoring an
+        // upstream result can otherwise mark an already restored cut stale.
+        let current: HashMap<_, _> = candidate
+            .extrude_features
+            .iter()
+            .map(|item| (item.id, item))
+            .collect();
+        let prior_features = self
+            .document
+            .extrude_features
+            .iter()
+            .filter(|item| current.get(&item.id).is_some_and(|next| next != item))
+            .cloned()
+            .collect();
         let entry = HistoryEntry {
+            prior_features,
             forward: commands,
             inverse: inverse_commands,
             label: label.clone(),
@@ -589,6 +610,15 @@ impl DocumentSession {
         let mut candidate = self.document.clone();
         for command in &entry.inverse {
             apply_command(&mut candidate, command)?;
+        }
+        for previous in &entry.prior_features {
+            if let Some(item) = candidate
+                .extrude_features
+                .iter_mut()
+                .find(|item| item.id == previous.id)
+            {
+                item.clone_from(previous);
+            }
         }
         validate_project(&candidate)?;
 
@@ -1055,6 +1085,51 @@ fn invalidate_dependent_pocket_features(
     affected_ids
 }
 
+fn invalidate_attached_sketches(document: &mut ProjectDocument, root: Uuid) -> Vec<Uuid> {
+    if document.extrude_features.is_empty() {
+        return Vec::new();
+    }
+    let mut children: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for item in &document.components {
+        if let Some(parent) = item.parent_component_id {
+            children.entry(parent).or_default().push(item.id);
+        }
+    }
+    let mut moved = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if moved.insert(id)
+            && let Some(ids) = children.get(&id)
+        {
+            stack.extend_from_slice(ids);
+        }
+    }
+    let bodies: HashSet<_> = document
+        .bodies
+        .iter()
+        .filter(|body| moved.contains(&body.component_id))
+        .map(|body| body.id)
+        .collect();
+    let frames: HashSet<_> = document
+        .reference_frames
+        .iter()
+        .filter(|frame| bodies.contains(&frame.body_id))
+        .map(|frame| frame.id)
+        .collect();
+    let sketches: Vec<_> = document
+        .sketches
+        .iter()
+        .filter_map(|item| {
+            let frame = item.reference_frame_id?;
+            frames.contains(&frame).then_some(item.id)
+        })
+        .collect();
+    sketches
+        .into_iter()
+        .flat_map(|id| invalidate_features_for_sketch(document, id))
+        .collect()
+}
+
 fn invalidate_features_for_sketch(document: &mut ProjectDocument, sketch_id: Uuid) -> Vec<Uuid> {
     let Some(sketch) = document
         .sketches
@@ -1210,12 +1285,16 @@ fn apply_command(
                 .find(|component| component.id == *component_id)
                 .ok_or(SessionError::ComponentNotFound(*component_id))?;
             let old_transform = std::mem::replace(&mut component.transform, transform.clone());
+            let mut affected_ids = vec![*component_id];
+            if old_transform != *transform {
+                affected_ids.extend(invalidate_attached_sketches(document, *component_id));
+            }
             Ok(AppliedCommand {
                 inverse: DocumentCommand::SetComponentTransform {
                     component_id: *component_id,
                     transform: old_transform,
                 },
-                affected_ids: vec![*component_id],
+                affected_ids,
             })
         }
         DocumentCommand::AddGeometryAsset { asset, index } => {
@@ -1448,6 +1527,12 @@ fn apply_command(
             };
 
             let mut affected_ids = vec![previous_component.id];
+            let updated = &document.components[component_index];
+            if updated.transform != previous_component.transform
+                || updated.parent_component_id != previous_component.parent_component_id
+            {
+                affected_ids.extend(invalidate_attached_sketches(document, previous_component.id));
+            }
             if let Some(new_asset_id) = new_asset_id {
                 affected_ids.push(new_asset_id);
             }
@@ -1738,6 +1823,10 @@ fn apply_command(
                 }
             }
             let mut affected_ids = sketch_affected_ids(&previous);
+            if geometry_changed {
+                let roots = previous_features.iter().map(|feature| feature.id);
+                affected_ids.extend(invalidate_dependent_pocket_features(document, roots));
+            }
             for id in sketch_affected_ids(&sketch).into_iter().chain(
                 previous_features
                     .iter()

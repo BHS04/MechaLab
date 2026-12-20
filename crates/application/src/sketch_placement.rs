@@ -42,6 +42,10 @@ impl ResolvedSketchPlane {
 
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum SketchPlacementError {
+    #[error("sketch attachment has a missing frame, body or component")]
+    MissingAttachment,
+    #[error("sketch attachment contains a component cycle")]
+    AttachmentCycle,
     #[error("sketch placement contains non-finite values")]
     NonFinite,
     #[error("sketch attachment must be rigid; scale must be exactly one")]
@@ -50,6 +54,46 @@ pub enum SketchPlacementError {
     InvalidRotation,
     #[error("resolved sketch plane is not a valid right-handed orthonormal frame")]
     InvalidPlaneFrame,
+}
+
+/// Resolve a body-local sketch to project coordinates, checking each link
+/// independently so reciprocal scales cannot cancel and pass as rigid.
+pub fn resolve_sketch_plane(
+    project: &mecha_domain::ProjectDocument,
+    frame_id: Option<uuid::Uuid>,
+) -> Result<mecha_geometry::PlaneFrame3, SketchPlacementError> {
+    let Some(id) = frame_id else {
+        return Ok(mecha_geometry::PlaneFrame3::IDENTITY);
+    };
+    let frame = project
+        .reference_frames
+        .iter()
+        .find(|item| item.id == id)
+        .ok_or(SketchPlacementError::MissingAttachment)?;
+    let body = project
+        .bodies
+        .iter()
+        .find(|item| item.id == frame.body_id)
+        .ok_or(SketchPlacementError::MissingAttachment)?;
+    let components: std::collections::HashMap<_, _> = project
+        .components
+        .iter()
+        .map(|item| (item.id, item))
+        .collect();
+    let mut current = Some(body.component_id);
+    let mut placement = RigidTransform::from_transform(&frame.transform)?;
+    let mut remaining = components.len();
+    while let Some(id) = current {
+        let component = components
+            .get(&id)
+            .ok_or(SketchPlacementError::MissingAttachment)?;
+        remaining = remaining
+            .checked_sub(1)
+            .ok_or(SketchPlacementError::AttachmentCycle)?;
+        placement = RigidTransform::from_transform(&component.transform)?.compose(placement);
+        current = component.parent_component_id;
+    }
+    placement.sketch_plane().to_kernel_frame()
 }
 
 impl RigidTransform {
@@ -193,6 +237,39 @@ mod tests {
             rotation_xyzw,
             scale: [1.0; 3],
         }
+    }
+
+    #[test]
+    fn resolves_nested_body_and_rejects_scaled_or_broken_attachments() {
+        use mecha_domain::{AssemblyBody, Component, ProjectDocument, ReferenceFrame};
+
+        let mut project = ProjectDocument::new("Placement");
+        let mut parent = Component::placeholder("Parent");
+        parent.transform = transform([1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]);
+        let mut child = Component::placeholder("Child");
+        child.parent_component_id = Some(parent.id);
+        child.transform.position_m = [0.2, 0.1, 0.0];
+        let body = AssemblyBody::new("Body", child.id, true);
+        let mut frame = ReferenceFrame::new("Top", body.id, Transform::identity());
+        frame.transform.position_m = [0.0, 0.0, 0.05];
+        let id = Some(frame.id);
+        project.components.extend([parent, child]);
+        project.bodies.push(body);
+        project.reference_frames.push(frame);
+        let plane = resolve_sketch_plane(&project, id).unwrap();
+        close(plane.origin_m, [0.8, -0.1, 0.05]);
+        close(plane.x_axis_unit, [-1.0, 0.0, 0.0]);
+        project.components[0].transform.scale = [2.0; 3];
+        project.components[1].transform.scale = [0.5; 3];
+        assert_eq!(
+            resolve_sketch_plane(&project, id),
+            Err(SketchPlacementError::NonRigidScale)
+        );
+        project.components.clear();
+        assert_eq!(
+            resolve_sketch_plane(&project, id),
+            Err(SketchPlacementError::MissingAttachment)
+        );
     }
 
     #[test]
