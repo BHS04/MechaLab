@@ -23,11 +23,13 @@ use mecha_application::{
     publish_staged_feature_result,
 };
 use mecha_domain::{
-    AssemblyBody, Component, ComponentKind, ExtrudeFeatureState, ExtrudeOperation,
-    GeneratedGeometryAsset, GeometryAsset, ImportEntityKind, ImportIdentityStability, JointType,
-    LengthUnit, ProjectDocument, ReferenceFrame, Sketch, SketchConstraint, SketchConstraintKind,
-    SketchEntity, SketchGeometry, SketchPointAnchor, SketchPointReference, Transform, UpAxis,
+    AssemblyBody, Component, ExtrudeFeatureState, GeneratedGeometryAsset, GeometryAsset,
+    ImportEntityKind, ImportIdentityStability, JointType, LengthUnit, ProjectDocument,
+    ReferenceFrame, Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry,
+    SketchPointAnchor, SketchPointReference, Transform, UpAxis,
 };
+#[cfg(feature = "truck-kernel")]
+use mecha_domain::{ComponentKind, ExtrudeOperation};
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
 };
