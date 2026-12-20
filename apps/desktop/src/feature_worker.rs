@@ -233,7 +233,8 @@ impl FeatureRecomputeService {
 impl FeatureGeometryWorker {
     /// Start one worker thread and create the CAD kernel inside that thread.
     pub fn start() -> Result<Self, String> {
-        let (request_tx, request_rx) = mpsc::sync_channel(FEATURE_JOB_QUEUE_CAPACITY);
+        let (request_tx, request_rx) =
+            mpsc::sync_channel::<FeatureWorkerJob>(FEATURE_JOB_QUEUE_CAPACITY);
         let (result_tx, result_rx) = mpsc::sync_channel(FEATURE_RESULT_QUEUE_CAPACITY);
         thread::Builder::new()
             .name("mechalab-geometry-worker".to_owned())
