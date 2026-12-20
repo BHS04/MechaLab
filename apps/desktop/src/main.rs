@@ -18,6 +18,8 @@ use mecha_application::{
     validate_project_mating_frames,
 };
 #[cfg(feature = "truck-kernel")]
+use mecha_application::geometry::GeometryKernel;
+#[cfg(feature = "truck-kernel")]
 use mecha_application::{
     FeatureEvaluationSnapshot, FeatureFingerprintContext, compute_feature_fingerprint,
     publish_staged_feature_result,
