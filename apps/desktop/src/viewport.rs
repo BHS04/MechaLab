@@ -1121,7 +1121,10 @@ fn mesh_digest_at(project: &ProjectDocument, index: usize) -> Option<&str> {
 impl ViewportScratch {
     fn index_assets(&mut self, project: &ProjectDocument) {
         let imported = project.geometry_assets.iter().map(|asset| asset.id);
-        let generated = project.generated_geometry_assets.iter().map(|asset| asset.id);
+        let generated = project
+            .generated_geometry_assets
+            .iter()
+            .map(|asset| asset.id);
         self.asset_indices.extend(
             imported
                 .chain(generated)
