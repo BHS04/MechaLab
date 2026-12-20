@@ -379,7 +379,30 @@ mod tests {
         let validation = kernel.validate_shape(&solid).unwrap();
         assert!(validation.is_valid);
         assert_eq!(validation.solid_count, 1);
-        assert!((validation.volume_m3.unwrap() - 0.04 * 0.03 * 0.012).abs() < 1.0e-8);
+        let expected = 0.04 * 0.03 * 0.012;
+        if let Some(volume) = validation.volume_m3 {
+            assert!((volume - expected).abs() < 1.0e-8);
+        }
+
+        // Truck has no native volume report. Independently check this planar
+        // fixture by summing signed tetrahedra, without publishing a mesh
+        // estimate as an engineering property of the BREP.
+        let options = mecha_geometry::TessellationOptions {
+            chordal_deviation_m: 0.001,
+            angular_deflection_rad: 0.35,
+            max_triangles: 10_000,
+        };
+        let mesh = kernel.tessellate(&solid, options).unwrap();
+        let point = |index: u32| mesh.positions_m[index as usize].map(f64::from);
+        let mut six_volume = 0.0;
+        for triangle in mesh.indices.chunks_exact(3) {
+            let [x, y, z] = point(triangle[0]);
+            let [u, v, w] = point(triangle[1]);
+            let [p, q, r] = point(triangle[2]);
+            let cross = [v * r - w * q, w * p - u * r, u * q - v * p];
+            six_volume += x * cross[0] + y * cross[1] + z * cross[2];
+        }
+        assert!((six_volume.abs() / 6.0 - expected).abs() < 1.0e-8);
     }
 
     #[test]
