@@ -4075,8 +4075,26 @@ mod tests {
         project.generated_geometry_assets.push(asset.clone());
 
         let path = temp_path();
-        save_project_with_assets(&path, &project, &[mesh.clone(), brep.clone()])
-            .expect("save generated sidecar objects");
+        let (imported, mut objects) = asset_fixture();
+        project.components.push(Component::imported_part(
+            "Imported part",
+            imported.id,
+            Transform::identity(),
+        ));
+        project.geometry_assets.push(imported.clone());
+        objects.extend([mesh.clone(), brep.clone()]);
+        save_project_with_assets(&path, &project, &objects).expect("save mixed sidecar objects");
+        let reopened = load_project(&path).expect("reopen mixed project");
+        assert_eq!(reopened.components, project.components);
+        assert_eq!(reopened.geometry_assets, project.geometry_assets);
+        assert_eq!(
+            reopened.generated_geometry_assets,
+            project.generated_geometry_assets
+        );
+        let (loaded, _) = load_project_geometry_mesh(&path, imported.id).unwrap();
+        assert_eq!(loaded, imported);
+        assert!(load_project_geometry_mesh(&path, asset.id).is_err());
+        assert!(load_project_generated_geometry_mesh(&path, imported.id).is_err());
         let (loaded_asset, loaded_mesh) = load_project_generated_geometry_mesh(&path, asset.id)
             .expect("load generated display mesh");
         assert_eq!(loaded_asset, asset);

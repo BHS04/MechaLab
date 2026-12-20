@@ -24,14 +24,14 @@ use mecha_application::{
     FeatureEvaluationSnapshot, FeatureFingerprintContext, compute_feature_fingerprint,
     publish_staged_feature_result,
 };
+#[cfg(feature = "truck-kernel")]
+use mecha_domain::ExtrudeOperation;
 use mecha_domain::{
     AssemblyBody, Component, ExtrudeFeatureState, GeneratedGeometryAsset, GeometryAsset,
     ImportEntityKind, ImportIdentityStability, JointType, LengthUnit, ProjectDocument,
     ReferenceFrame, Sketch, SketchConstraint, SketchConstraintKind, SketchEntity, SketchGeometry,
     SketchPointAnchor, SketchPointReference, Transform, UpAxis,
 };
-#[cfg(feature = "truck-kernel")]
-use mecha_domain::ExtrudeOperation;
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
 };
