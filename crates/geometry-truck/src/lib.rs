@@ -24,6 +24,36 @@ const TRUCK_BOOLEAN_TOLERANCE_M: f64 = 1.0e-6;
 
 type TruckSolid = Solid;
 
+// Truck 0.6 cannot check surface inclusion for IntersectionCurve. Two
+// transverse planes intersect in an exact line. Use the absolute endpoints
+// so both orientations of the shared topological edge agree.
+fn resolve_intersections(solid: &TruckSolid) -> Result<(), KernelError> {
+    use truck_modeling::{Curve, InnerSpace, Line, Surface};
+
+    for edge in solid.edge_iter() {
+        let Curve::IntersectionCurve(curve) = edge.curve() else {
+            continue;
+        };
+        let surfaces = (curve.surface0(), curve.surface1());
+        let (Surface::Plane(a), Surface::Plane(b)) = surfaces else {
+            return Err(KernelError::BackendFailure(
+                "Truck cannot validate non-planar intersection curves".to_owned(),
+            ));
+        };
+        let direction = a.normal().cross(b.normal());
+        let start = edge.absolute_front().point();
+        let end = edge.absolute_back().point();
+        if !direction.magnitude2().is_finite()
+            || direction.magnitude2() <= f64::EPSILON
+            || start == end
+        {
+            return Err(KernelError::InvalidKernelResult);
+        }
+        edge.set_curve(Curve::Line(Line(start, end)));
+    }
+    Ok(())
+}
+
 /// Geometry kernel adapter backed by the existing upstream Truck crates.
 ///
 /// The adapter is worker-confined because native Truck topology is deliberately
@@ -277,6 +307,10 @@ impl GeometryKernel for TruckKernel {
                     "Truck Boolean operation returned a non-manifold result: {error}"
                 ))
             })?;
+            resolve_intersections(&result)?;
+            if !result.is_geometric_consistent() {
+                return Err(KernelError::InvalidKernelResult);
+            }
             Ok(BackendShape::new(self.backend_id.clone(), result))
         }
         #[cfg(not(feature = "boolean-ops"))]
@@ -388,6 +422,7 @@ impl GeometryKernel for TruckKernel {
         })?;
         TruckSolid::try_new(solid.boundaries().clone())
             .map_err(|_| KernelError::InvalidSerializedShape)?;
+        resolve_intersections(&solid)?;
         Ok(BackendShape::new(self.backend_id.clone(), solid))
     }
 }
@@ -648,6 +683,9 @@ mod tests {
                 .boolean_operation(operation, &first, &second)
                 .unwrap();
             assert!(kernel.validate_shape(&result).unwrap().is_valid);
+            let bytes = kernel.serialize_shape(&result).unwrap();
+            let reopened = kernel.deserialize_shape(&bytes).unwrap();
+            assert!(kernel.validate_shape(&reopened).unwrap().is_valid);
         }
     }
 
