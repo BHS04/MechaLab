@@ -3449,7 +3449,9 @@ impl MechaLabApp {
 
     #[cfg(feature = "truck-kernel")]
     fn poll_feature_recompute(&mut self, ctx: &egui::Context) {
-        let Some((feature_id, requested_revision, requested_fingerprint)) = self.pending_feature_recompute.clone() else {
+        let Some((feature_id, requested_revision, requested_fingerprint)) =
+            self.pending_feature_recompute.clone()
+        else {
             return;
         };
         if self.session.revision() != requested_revision {
