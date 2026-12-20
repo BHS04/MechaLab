@@ -3570,6 +3570,7 @@ impl MechaLabApp {
                 .map(|sketch| sketch.id);
         }
 
+        #[cfg(feature = "truck-kernel")]
         let mut recompute_feature_id = None;
         let mut open = self.show_extrude_workbench;
         egui::Window::new("Extrude Feature")
