@@ -1552,12 +1552,8 @@ fn convert_mesh_payload_to_meters(
     // validate_mesh_payload has already checked the full canonical mesh,
     // finite source values and all indices. Convert only packed XYZ values;
     // the header and index buffer stay byte-identical.
-    for chunk in bytes[MESH_HEADER_BYTES..vertex_end].chunks_exact_mut(4) {
-        let source = f32::from_le_bytes(
-            chunk
-                .try_into()
-                .map_err(|_| StepXcafProtocolError::InvalidMesh(record_id.to_owned()))?,
-        );
+    for chunk in bytes[MESH_HEADER_BYTES..vertex_end].as_chunks_mut::<4>().0 {
+        let source = f32::from_le_bytes(*chunk);
         let converted = (f64::from(source) * meters_per_unit) as f32;
         if !converted.is_finite() {
             return Err(StepXcafProtocolError::InvalidMesh(record_id.to_owned()).into());
@@ -2039,22 +2035,14 @@ fn validate_mesh_payload(
         return Err(StepXcafProtocolError::InvalidMesh(record_id.to_owned()));
     }
     let vertex_end = MESH_HEADER_BYTES + vertex_bytes;
-    for chunk in bytes[MESH_HEADER_BYTES..vertex_end].chunks_exact(4) {
-        let value = f32::from_le_bytes(
-            chunk
-                .try_into()
-                .map_err(|_| StepXcafProtocolError::InvalidMesh(record_id.to_owned()))?,
-        );
+    for chunk in bytes[MESH_HEADER_BYTES..vertex_end].as_chunks::<4>().0 {
+        let value = f32::from_le_bytes(*chunk);
         if !value.is_finite() {
             return Err(StepXcafProtocolError::InvalidMesh(record_id.to_owned()));
         }
     }
-    for chunk in bytes[vertex_end..].chunks_exact(4) {
-        let index = u32::from_le_bytes(
-            chunk
-                .try_into()
-                .map_err(|_| StepXcafProtocolError::InvalidMesh(record_id.to_owned()))?,
-        );
+    for chunk in bytes[vertex_end..].as_chunks::<4>().0 {
+        let index = u32::from_le_bytes(*chunk);
         if u64::from(index) >= vertex_count {
             return Err(StepXcafProtocolError::InvalidMesh(record_id.to_owned()));
         }
