@@ -872,7 +872,9 @@ pub enum FeaturePublicationError {
     InvalidResult(Uuid),
     #[error("publication references a feature that is not in the active document")]
     UnknownFeature,
-    #[error("worker result belongs to revision {worker_revision}, but the active document is revision {current_revision}")]
+    #[error(
+        "worker result belongs to revision {worker_revision}, but the active document is revision {current_revision}"
+    )]
     StaleWorkerResult {
         worker_revision: u64,
         current_revision: u64,
