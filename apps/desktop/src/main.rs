@@ -3428,9 +3428,10 @@ impl MechaLabApp {
                 }
             }
         };
+        let request_fingerprint = snapshot.input_fingerprint_sha256.clone();
         match service.request(snapshot) {
             Ok(_) => {
-                self.pending_feature_recompute = Some((feature_id, revision, snapshot.input_fingerprint_sha256.clone()));
+                self.pending_feature_recompute = Some((feature_id, revision, request_fingerprint));
                 self.status = "Recomputing feature on the bounded CPU geometry worker…".to_owned();
             }
             Err(error) => self.status = format!("Could not queue feature recompute: {error}"),
