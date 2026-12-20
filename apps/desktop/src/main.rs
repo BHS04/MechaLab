@@ -4,6 +4,8 @@ pub mod feature_worker;
 pub mod geometry_snap;
 mod viewport;
 mod viewport_gpu;
+#[cfg(feature = "truck-kernel")]
+use mecha_application::geometry::GeometryKernel;
 use mecha_application::{
     DocumentCommand, DocumentSession, DocumentSnapshot, ImportLineageApproval,
     MatingFrameCorrectionProposal, OccurrenceDecision, ReconciliationAction,
@@ -17,8 +19,6 @@ use mecha_application::{
     preview_sketch_translation, preview_sketch_translation_geometry, snap_workplane_coordinates,
     validate_project_mating_frames,
 };
-#[cfg(feature = "truck-kernel")]
-use mecha_application::geometry::GeometryKernel;
 #[cfg(feature = "truck-kernel")]
 use mecha_application::{
     FeatureEvaluationSnapshot, FeatureFingerprintContext, compute_feature_fingerprint,
@@ -3369,7 +3369,12 @@ impl MechaLabApp {
             return;
         }
         let document = self.session.document();
-        let Some(feature) = document.extrude_features.iter().find(|item| item.id == feature_id).cloned() else {
+        let Some(feature) = document
+            .extrude_features
+            .iter()
+            .find(|item| item.id == feature_id)
+            .cloned()
+        else {
             self.status = "The selected feature no longer exists.".to_owned();
             return;
         };
@@ -3379,12 +3384,18 @@ impl MechaLabApp {
             self.status = "This first recompute pass supports New Solid extrusions on the global XY plane only. Pocket and placed features remain disabled until their target/placement resolvers are connected.".to_owned();
             return;
         }
-        let Some(sketch) = document.sketches.iter().find(|item| item.id == feature.source_sketch_id).cloned() else {
+        let Some(sketch) = document
+            .sketches
+            .iter()
+            .find(|item| item.id == feature.source_sketch_id)
+            .cloned()
+        else {
             self.status = "The feature's source sketch is missing.".to_owned();
             return;
         };
         if sketch.reference_frame_id.is_some() {
-            self.status = "This first recompute pass requires a sketch on the global XY plane.".to_owned();
+            self.status =
+                "This first recompute pass requires a sketch on the global XY plane.".to_owned();
             return;
         }
         let kernel = mecha_application::TruckKernel::new();
@@ -3418,15 +3429,13 @@ impl MechaLabApp {
         };
         let service = match self.feature_recompute_service.as_mut() {
             Some(service) => service,
-            None => {
-                match feature_worker::FeatureRecomputeService::start() {
-                    Ok(service) => self.feature_recompute_service.insert(service),
-                    Err(error) => {
-                        self.status = format!("Could not start CAD worker: {error}");
-                        return;
-                    }
+            None => match feature_worker::FeatureRecomputeService::start() {
+                Ok(service) => self.feature_recompute_service.insert(service),
+                Err(error) => {
+                    self.status = format!("Could not start CAD worker: {error}");
+                    return;
                 }
-            }
+            },
         };
         let request_fingerprint = snapshot.input_fingerprint_sha256.clone();
         match service.request(snapshot) {
@@ -3448,11 +3457,17 @@ impl MechaLabApp {
                 service.cancel();
             }
             self.pending_feature_recompute = None;
-            self.status = "Discarded recompute because the document changed while the worker was running.".to_owned();
+            self.status =
+                "Discarded recompute because the document changed while the worker was running."
+                    .to_owned();
             return;
         }
         let document = self.session.document();
-        let Some(feature) = document.extrude_features.iter().find(|item| item.id == feature_id) else {
+        let Some(feature) = document
+            .extrude_features
+            .iter()
+            .find(|item| item.id == feature_id)
+        else {
             if let Some(service) = self.feature_recompute_service.as_mut() {
                 service.cancel();
             }
@@ -3511,14 +3526,14 @@ impl MechaLabApp {
                 let staged = worker_result.staged;
                 let asset_id = staged.publication.asset.id;
                 let asset_name = staged.publication.asset.name.clone();
-                match publish_staged_feature_result(
-                    &mut self.session,
-                    requested_revision,
-                    staged,
-                ) {
+                match publish_staged_feature_result(&mut self.session, requested_revision, staged) {
                     Ok((receipt, objects)) => {
                         for object in objects {
-                            if !self.staged_asset_objects.iter().any(|existing| existing.sha256 == object.sha256) {
+                            if !self
+                                .staged_asset_objects
+                                .iter()
+                                .any(|existing| existing.sha256 == object.sha256)
+                            {
                                 self.staged_asset_objects.push(Arc::new(object));
                             }
                         }
@@ -3539,8 +3554,7 @@ impl MechaLabApp {
                                 self.viewport_mesh_requested.remove(&asset_id);
                                 self.status = format!(
                                     "Recomputed feature and attached its generated solid to the viewport ({}; revision {}).",
-                                    component_receipt.command,
-                                    receipt.revision
+                                    component_receipt.command, receipt.revision
                                 );
                             }
                             Err(error) => {
