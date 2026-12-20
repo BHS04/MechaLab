@@ -91,6 +91,9 @@ jobs:
       - name: Check desktop with Truck Boolean operations
         run: cargo check -p mechalab-desktop --features truck-boolean
 
+      - name: Exercise placed Pocket evaluation, undo and persistence
+        run: cargo test -p mechalab-desktop --features truck-boolean --bin mechalab feature_worker
+
       - name: Check desktop with native STEP XCAF helper
         run: cargo check -p mechalab-desktop --features step-xcaf-native-helper
 

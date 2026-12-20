@@ -297,7 +297,9 @@ impl FeatureBatch {
                 .filter_map(|id| features[id].result_geometry_asset_id)
                 .collect();
             for part in &document.components {
-                if part.geometry_asset_id.is_some_and(|id| assets.contains(&id))
+                if part
+                    .geometry_asset_id
+                    .is_some_and(|id| assets.contains(&id))
                     && (part.parent_component_id.is_some()
                         || part.transform != mecha_domain::Transform::identity())
                 {
@@ -347,11 +349,9 @@ impl FeatureBatch {
             return Err("Document changed during recomputation".to_owned());
         }
         let id = self.ticket.feature_id;
-        let Some(result) = service.try_receive_current(
-            self.revision,
-            id,
-            &self.ticket.input_fingerprint_sha256,
-        ) else {
+        let Some(result) =
+            service.try_receive_current(self.revision, id, &self.ticket.input_fingerprint_sha256)
+        else {
             return Ok(false);
         };
         let feature = &mut self.inputs.extrude_features[self.staged.len()];
@@ -371,7 +371,9 @@ impl FeatureBatch {
             return Err("Staged geometry exceeds the 128 MiB batch limit".to_owned());
         }
         feature.clone_from(&item.feature);
-        self.inputs.generated_geometry_assets.push(item.asset.clone());
+        self.inputs
+            .generated_geometry_assets
+            .push(item.asset.clone());
         self.staged.push(staged);
         let Some(&next) = self.order.get(self.staged.len()) else {
             return Ok(true);
@@ -429,8 +431,8 @@ fn make_snapshot(
         brep_format: "truck-solid-json-v1",
         linear_tolerance_m: 1.0e-9,
     };
-    let fingerprint = compute_feature_fingerprint(inputs, id, context)
-        .map_err(|error| error.to_string())?;
+    let fingerprint =
+        compute_feature_fingerprint(inputs, id, context).map_err(|error| error.to_string())?;
     let mut snapshot = FeatureEvaluationSnapshot {
         document_revision: revision,
         input_fingerprint_sha256: fingerprint,
@@ -459,7 +461,10 @@ fn make_snapshot(
         snapshot.target_feature = Some(target.publication.feature.clone());
         snapshot.target_brep = Some(SerializedShape {
             backend_id: kernel.descriptor().backend_id.clone(),
-            backend_version: asset.brep_kernel_version.clone().ok_or("No kernel version")?,
+            backend_version: asset
+                .brep_kernel_version
+                .clone()
+                .ok_or("No kernel version")?,
             format: asset.brep_format.clone().ok_or("No BREP format")?,
             bytes: object.bytes.clone(),
         });
@@ -538,6 +543,112 @@ mod tests {
     use super::*;
     use mecha_application::geometry::PlaneFrame3;
     use mecha_domain::{ExtrudeFeature, Sketch};
+
+    #[cfg(feature = "truck-boolean")]
+    #[test]
+    fn placed_cut_is_atomic_persistent_and_revision_bound() {
+        use mecha_application::{DocumentCommand, create_extrude_feature, create_pocket_feature};
+        use mecha_domain::{
+            AssemblyBody, Component, ExtrudeFeatureState, ReferenceFrame, SketchEntity,
+            SketchGeometry, Transform,
+        };
+        use std::time::{Duration, Instant};
+
+        fn square(frame: Option<Uuid>) -> Sketch {
+            let mut sketch = Sketch::new("Square", frame);
+            let corners = [[0.0, 0.0], [0.1, 0.0], [0.1, 0.1], [0.0, 0.1]];
+            for i in 0..4 {
+                let line = SketchGeometry::LineSegment {
+                    start_m: corners[i],
+                    end_m: corners[(i + 1) % 4],
+                };
+                sketch.entities.push(SketchEntity::new(line));
+            }
+            sketch
+        }
+
+        fn finish(
+            batch: &mut FeatureBatch,
+            session: &DocumentSession,
+            service: &mut FeatureRecomputeService,
+        ) -> Result<(), String> {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !batch.poll(session, service)? {
+                assert!(Instant::now() < deadline, "worker timeout");
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        }
+
+        let mut doc = ProjectDocument::new("Placed Pocket");
+        let support = Component::placeholder("Fixture");
+        let support_id = support.id;
+        let body = AssemblyBody::new("Body", support_id, true);
+        let mut frame = ReferenceFrame::new("Cutter", body.id, Transform::identity());
+        frame.transform.position_m = [0.02; 3];
+        let profile = square(None);
+        let cutter = square(Some(frame.id));
+        let tolerance = SketchProfileTolerance::default();
+        let base = create_extrude_feature(&profile, "Block", 0.1, tolerance).unwrap();
+        let cut = create_pocket_feature(&cutter, "Cut", 0.1, base.id, tolerance).unwrap();
+        let id = cut.id;
+        doc.components.push(support);
+        doc.bodies.push(body);
+        doc.reference_frames.push(frame);
+        doc.sketches.extend([profile, cutter]);
+        doc.extrude_features.extend([cut, base]);
+
+        let mut service = FeatureRecomputeService::start().unwrap();
+        let mut session = DocumentSession::new_unsaved(doc.clone()).unwrap();
+        let mut batch = FeatureBatch::start(&session, id, &mut service).unwrap();
+        finish(&mut batch, &session, &mut service).unwrap();
+        assert_eq!(session.document(), &doc);
+        let (tip, objects) = batch.publish(&mut session).unwrap();
+        let published = session.document().clone();
+        assert_eq!(published.generated_geometry_assets.len(), 2);
+        assert_eq!(
+            published.extrude_features[0].result_geometry_asset_id,
+            Some(tip)
+        );
+        let base_asset = published.extrude_features[1].result_geometry_asset_id;
+        assert!(published.generated_geometry_provenance.iter().any(|item| {
+            item.feature_id == id && item.upstream_geometry_asset_id == base_asset
+        }));
+
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("cut.json");
+        mecha_project::save_project_with_assets(&path, &published, &objects).unwrap();
+        let reopened = mecha_project::load_project(&path).unwrap();
+        assert_eq!(reopened, published);
+        mecha_project::load_project_generated_geometry_brep(&path, tip).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(), &doc);
+        session.redo(session.revision()).unwrap();
+        assert_eq!(session.document(), &published);
+        let mut late = FeatureBatch::start(&session, id, &mut service).unwrap();
+        let mut transform = Transform::identity();
+        transform.scale = [2.0; 3];
+        let command = DocumentCommand::SetComponentTransform {
+            component_id: support_id,
+            transform,
+        };
+        session.execute(command, session.revision()).unwrap();
+        assert!(late.poll(&session, &mut service).is_err());
+        let stale = session.document().clone();
+        assert_eq!(stale.extrude_features[0].state, ExtrudeFeatureState::Stale);
+        let mut failed = FeatureBatch::start(&session, id, &mut service).unwrap();
+        assert!(finish(&mut failed, &session, &mut service).is_err());
+        assert_eq!(session.document(), &stale);
+        assert_eq!(
+            stale.generated_geometry_assets,
+            published.generated_geometry_assets
+        );
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(), &published);
+    }
 
     fn mismatched_job() -> FeatureWorkerJob {
         let sketch = Sketch::new("worker test sketch", None);

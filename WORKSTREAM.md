@@ -2,8 +2,8 @@
 
 **Foundation branch:** `work/desktop-foundation`  
 **Priority:** P0 — foundational  
-**Active branch:** `work/cad-recompute-workbench`  
-**Status:** Schema v15 separates generated meshes and native solids from imported assets. The desktop Truck worker checks the document revision and feature fingerprint before publication. Placed sketch evaluation in the desktop, Pocket controls, dependency scheduling and low-resource measurements are still open.
+**Active branch:** `work/cad-stabilize-v15`  
+**Status:** Schema v15 separates generated meshes and native solids from imported assets. The desktop Truck worker checks the document revision and feature fingerprint before publication. The desktop resolves rigid workplanes and stages connected Pocket operations. Automatic background scheduling and reference-machine measurements remain open.
 
 **Integration:** Compare the recomputation branch against main before integration. At 671e8cf it was 2,081 commits ahead and four behind. Review the four main-only commits, reconcile API changes and exercise migration, reopen and desktop checks on a temporary integration branch before merging.
 
@@ -78,13 +78,26 @@ The integration target is a motor-driven rover. Use the same project and compone
 | Stage | Evidence needed to advance |
 | --- | --- |
 | A • Stabilization | Run workspace lint and tests, both desktop Truck builds, native OCCT and schema fixtures. Verify mixed sidecars after Save As and reopen. Reconcile main separately. |
-| B • Live CAD | Complete the manual check below. Resolve rigid workplanes at request and completion, reject scaled chains, and invalidate affected features after attachment edits. Add Pocket with verified target BREP and dependency-ordered replacement. |
+| B • Live CAD | Exercise the manual checks below, verify placed geometry on a reference machine and extend coverage for invalid cuts and shared instances. |
 | C • CAD foundation | Exercise constrained profiles, holes and Boolean failure cases. Persist topology references only where the kernel supplies stable correspondence. |
 | D • Assembly | Ground the chassis and drive wheel joints. Verify motion and diagnostics against known travel, velocity and acceleration. |
 | E • Dynamics | Couple bounded rigid-body steps with DC motor models. Record solver settings and compare wheel speed, current and torque against reference cases. |
 | F • MechaSim | Inventory real APIs and versioned files first. Bind board, driver and motor IDs and replay a signal path with explicit units and timing. |
 | G • Validation and export | Report failed and unevaluated checks with input identities. Reopen the rover and verify geometry, frames, joints and actuator bindings in AgriRobot. |
 | H • Extensions | Measure CPU use, peak memory and latency on the target Linux machine. Keep MCP optional and use the same validated commands as the desktop. |
+
+### Placed Pocket example
+
+Run `cargo run -p mechalab-desktop --features truck-boolean`. The `truck-kernel` build supports placed New Solid features without Boolean operations.
+
+1. Create a closed 100 × 100 mm square starting at the origin on global XY. In the extrusion workbench, set Distance to 100 mm, choose **New Solid** and create the feature.
+2. On an identity-positioned fixture body, add a reference frame offset by 20 mm along each axis. Attach a second sketch to that frame and draw the same local square.
+3. Choose the second source sketch and select **Pocket in** the first feature. Use 100 mm depth. The cutter extends along the positive sketch normal. Create the feature and click **Recompute**. The two blocks overlap in an 80 mm cube. Only the cut result should be visible.
+4. Change the distance, recompute and undo once. Check that both prior solids and their provenance return together. Save and reopen the project.
+
+Recompute evaluates all features with the same New Solid root in dependency order, including sibling cuts. Each Pocket uses the freshly generated target BREP. The worker checks the serialized shape against the active kernel. No display mesh serves as cutter input. The desktop requests one worker job at a time and limits a batch to 64 features and 128 MiB of staged sidecar payloads. Cancellation discards the pending results and lets any running kernel call finish.
+
+Use rigid sketch attachments. Pocket currently requires unparented result components with identity transforms. Transformed sketch frames are supported. Prefer intersecting planar faces. Coincident, tangent or curved intersections can fail. Errors leave the last committed batch intact. Branches produce separate terminal solids. Editing does not automatically run the worker.
 
 ### Manual recomputation check
 
@@ -163,7 +176,7 @@ Required release gates include:
 - Added renderer-independent analytic queries for entity anchors, exact bounds of lines/circles/arcs, and scalar constraint residuals with explicit metres/radians/dimensionless units and caller-defined tolerances. A fixed constraint captures its reference geometry rather than acting as an ungrounded boolean.
 - Added a bounded CPU nonlinear solver using damped Gauss–Newton/Levenberg–Marquardt, central finite-difference Jacobians, and a pivoted dense linear solve. It returns a proposed sketch only; it never mutates the document. Reports per-equation residuals, units, satisfied state, Jacobian-rank/DOF estimates, dependent-equation count, iteration count, and explicit solved-underconstrained / solved-fully-constrained / stagnated / iteration-limit / no-constraints status.
 - Dense solve resources are explicitly bounded (default 128 geometry parameters, 512 scalar equations, 40 iterations; hard upper limits are enforced). This is intended for small-to-medium planar sketches. Large sketches need sparse Jacobian assembly/solving; numerical-rank estimates depend on tolerances and are not a proof of global constraint uniqueness.
-- **Not yet complete:** sparse industrial-scale solver, branch/solution management, robust redundant-constraint classification, DXF profile import/export, and feature-history/recompute graph.
+- **Not yet complete:** sparse industrial-scale solver, branch/solution management, robust redundant-constraint classification, DXF profile import/export, and automatic incremental recomputation.
 
 
 ### First native Sketch Workbench and viewport authoring
@@ -192,8 +205,8 @@ This phase detects structurally closed analytic wires and reports open, branched
 - Lazy BREP reload, explicit missing-BREP diagnostics, schema-v9 migration, Save As copying, and corruption tests are included.
 - Schema v11 persists ExtrudeFeature design intent with ordered profile entity IDs and a deterministic profile signature.
 - Revision-checked add/update/remove commands use inverse-command history for feature undo/redo; source sketches cannot be removed while referenced.
-- Sketch and granular entity edits invalidate dependent features; deleted/invalid selected profile entities move the feature to Failed with a repair diagnostic. Undoing a full-sketch update restores its exact prior feature snapshots; granular entity undo conservatively revalidates and leaves the feature stale/needs-recompute rather than falsely marking it current.
+- Sketch and granular entity edits invalidate dependent features; deleted/invalid selected profile entities move the feature to Failed with a repair diagnostic. Undoing a full-sketch update restores its exact prior feature snapshots; undo restores the prior states of changed dependent features.
 - A kernel-independent feature factory validates the selected profile and creates a stable signature without mutating the sketch or fabricating BREP.
 - Schema v14 adds generated provenance. Migration from v14 creates an empty generated asset list without recategorizing imported geometry. Validate historical projects with populated provenance separately before claiming full compatibility.
-- Run `cargo run -p mechalab-desktop --features truck-kernel` for live extrusion. The application orders batch publications by dependency. The desktop currently requests one feature at a time.
+- Run `cargo run -p mechalab-desktop --features truck-kernel` for live extrusion. The desktop explicitly recomputes a connected feature tree on demand.
 - Publication updates every occurrence of the prior generated result identified by provenance, preserving component IDs and placements. If no occurrence exists, it creates one part. The component, asset, provenance and feature change share one undo step. Older orphaned copies without provenance cannot be safely matched by name.
