@@ -329,7 +329,10 @@ fn schema_v4_lineages_migrate_to_current_without_inventing_metadata() {
     )
     .expect("schema v4 should migrate to current schema");
 
-    assert_eq!(migrated.schema_version, mecha_domain::CURRENT_SCHEMA_VERSION);
+    assert_eq!(
+        migrated.schema_version,
+        mecha_domain::CURRENT_SCHEMA_VERSION
+    );
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(
@@ -385,7 +388,10 @@ fn schema_v5_components_migrate_through_v6_to_current_without_changing_identity(
     )
     .expect("schema v5 should migrate to current schema");
 
-    assert_eq!(migrated.schema_version, mecha_domain::CURRENT_SCHEMA_VERSION);
+    assert_eq!(
+        migrated.schema_version,
+        mecha_domain::CURRENT_SCHEMA_VERSION
+    );
     assert_eq!(migrated.project_id, project.project_id);
     assert_eq!(migrated.components[0].id, project.components[0].id);
     assert_eq!(migrated.components[0].appearance, None);

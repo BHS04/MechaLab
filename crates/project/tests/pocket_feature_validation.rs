@@ -93,7 +93,10 @@ fn migrates_schema_v12_new_solid_projects_to_current() {
     let contents = serde_json::to_string(&value).expect("encode schema v12");
 
     let migrated = mecha_project::deserialize_project(&contents).expect("migrate schema v12");
-    assert_eq!(migrated.schema_version, mecha_domain::CURRENT_SCHEMA_VERSION);
+    assert_eq!(
+        migrated.schema_version,
+        mecha_domain::CURRENT_SCHEMA_VERSION
+    );
     assert_eq!(migrated.extrude_features, vec![base]);
 }
 
