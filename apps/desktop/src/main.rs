@@ -3583,6 +3583,7 @@ impl MechaLabApp {
 
         #[cfg(feature = "truck-kernel")]
         let mut recompute_feature_id = None;
+        let mut depth_edit = None;
         let mut open = self.show_extrude_workbench;
         egui::Window::new("Extrude Feature")
             .open(&mut open)
@@ -3725,6 +3726,21 @@ impl MechaLabApp {
                                 },
                             );
                         });
+                        let distance_m = self.extrude_distance_mm * 0.001;
+                        let can_edit = !self.busy
+                            && self.pending_reconciliation.is_none()
+                            && distance_m.is_finite()
+                            && distance_m > 0.0
+                            && distance_m != feature.distance_m;
+                        if ui
+                            .add_enabled(can_edit, egui::Button::new("Apply distance to feature"))
+                            .on_hover_text("Use Distance above, then recompute.")
+                            .clicked()
+                        {
+                            let mut edited = feature.clone();
+                            edited.distance_m = distance_m;
+                            depth_edit = Some(edited);
+                        }
                         ui.small(format!(
                             "Depth: {:.3} mm · Source sketch: {}",
                             feature.distance_m * 1000.0,
@@ -3734,10 +3750,19 @@ impl MechaLabApp {
                 }
                 ui.separator();
                 ui.weak(
-                    "This step stores design intent only. It does not fabricate a placeholder solid or block the viewport.",
+                    "Editing the distance preserves the previous solid until recomputation succeeds.",
                 );
             });
         self.show_extrude_workbench = open;
+        if let Some(feature) = depth_edit {
+            let command = DocumentCommand::UpdateExtrudeFeature {
+                feature: Box::new(feature),
+            };
+            self.status = match self.session.execute(command, self.session.revision()) {
+                Ok(_) => "Distance updated. Recompute to refresh the solid.".to_owned(),
+                Err(error) => format!("Could not change extrusion distance: {error}"),
+            };
+        }
         #[cfg(feature = "truck-kernel")]
         if let Some(feature_id) = recompute_feature_id {
             self.request_feature_recompute(feature_id);

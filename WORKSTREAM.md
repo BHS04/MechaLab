@@ -71,7 +71,29 @@ Own the native desktop shell, project/document lifecycle, geometry asset boundar
 - Software WGPU adapters reported as `DeviceType::Cpu` skip the custom depth/ID renderer and use the bounded CPU preview; integrated GPUs retain the WGPU path.
 - Selection is component/display-mesh level only; sampled display triangles are not persistent B-rep face/edge/vertex topology.
 
-## Next implementation priorities
+## Delivery order and acceptance checks
+
+The integration target is a motor-driven rover. Use the same project and component IDs from first sketch through export. The stages below describe future acceptance checks, not a list of shipped capabilities.
+
+| Stage | Evidence needed to advance |
+| --- | --- |
+| A • Stabilization | Run workspace lint and tests, both desktop Truck builds, native OCCT and schema fixtures. Verify mixed sidecars after Save As and reopen. Reconcile main separately. |
+| B • Live CAD | Complete the manual check below. Resolve rigid workplanes at request and completion, reject scaled chains, and invalidate affected features after attachment edits. Add Pocket with verified target BREP and dependency-ordered replacement. |
+| C • CAD foundation | Exercise constrained profiles, holes and Boolean failure cases. Persist topology references only where the kernel supplies stable correspondence. |
+| D • Assembly | Ground the chassis and drive wheel joints. Verify motion and diagnostics against known travel, velocity and acceleration. |
+| E • Dynamics | Couple bounded rigid-body steps with DC motor models. Record solver settings and compare wheel speed, current and torque against reference cases. |
+| F • MechaSim | Inventory real APIs and versioned files first. Bind board, driver and motor IDs and replay a signal path with explicit units and timing. |
+| G • Validation and export | Report failed and unevaluated checks with input identities. Reopen the rover and verify geometry, frames, joints and actuator bindings in AgriRobot. |
+| H • Extensions | Measure CPU use, peak memory and latency on the target Linux machine. Keep MCP optional and use the same validated commands as the desktop. |
+
+### Manual recomputation check
+
+1. Launch with `cargo run -p mechalab-desktop --features truck-kernel`. Import a mesh, sketch a closed rectangle on global XY and create a New Solid extrusion.
+2. Recompute, rename the generated part, set Distance and click **Apply distance to feature** and recompute again. Check that the part count and component ID stay fixed, the new mesh is selectable and the import is unchanged.
+3. Undo once and redo once. Check the previous and new solids respectively, including the component name and placement. Save, reopen and verify the same links and native solid.
+4. Trigger a failed evaluation or change the document during evaluation. Check that no partial result appears and that the last valid solid remains available.
+
+## Other engineering priorities
 
 1. **Viewport overlays:** extend the implemented depth-tested WGPU silhouette outline and CPU painter-layered outline/reference-frame overlays with configurable workplanes, construction-plane semantics, and clearer distinction between sampled display edges and authoritative CAD topology.
 2. **Reference-machine performance:** measure hardware-GPU, integrated-GPU, software/CPU-adapter, and no-WGPU CPU-preview behavior, including click-pick latency, BVH build cost, frame time, first-mesh latency, upload bytes, host/GPU memory, cache hit/eviction behavior, and frame-budget saturation on the documented low-memory Linux machine. The synthetic BVH pruning test is not a substitute for these measurements.
