@@ -1087,6 +1087,7 @@ pub struct ViewportScratch {
     /// Current non-committed solid preview; independent of document history.
     pub transient_preview: Option<ViewportTransientPreview>,
     /// Monotonic token used to reject late geometry-worker preview results.
+    #[cfg(test)]
     transient_preview_generation: u64,
     sketch_radial_menu: Option<SketchRadialMenu>,
     /// Persistent pointer-move ghost; cleared by the caller when the gesture ends.
@@ -1107,8 +1108,30 @@ pub struct ViewportScratch {
     cpu_render_mesh: Arc<egui::epaint::Mesh>,
 }
 
+fn mesh_digest_at(project: &ProjectDocument, index: usize) -> Option<&str> {
+    if let Some(asset) = project.geometry_assets.get(index) {
+        return Some(&asset.mesh_sha256);
+    }
+    project
+        .generated_geometry_assets
+        .get(index.checked_sub(project.geometry_assets.len())?)
+        .map(|asset| asset.mesh_sha256.as_str())
+}
+
 impl ViewportScratch {
+    fn index_assets(&mut self, project: &ProjectDocument) {
+        let imported = project.geometry_assets.iter().map(|asset| asset.id);
+        let generated = project.generated_geometry_assets.iter().map(|asset| asset.id);
+        self.asset_indices.extend(
+            imported
+                .chain(generated)
+                .enumerate()
+                .map(|(index, id)| (id, index)),
+        );
+    }
+
     /// Start a preview request. Any result carrying an older token is rejected.
+    #[cfg(test)]
     pub fn begin_transient_preview(&mut self) -> u64 {
         self.transient_preview_generation = self.transient_preview_generation.wrapping_add(1);
         self.transient_preview = None;
@@ -1117,6 +1140,7 @@ impl ViewportScratch {
 
     /// Publish worker-produced world-space triangles only if the request is current.
     /// The cap prevents an interactive preview from monopolizing low-end CPUs.
+    #[cfg(test)]
     pub fn publish_transient_preview(
         &mut self,
         generation: u64,
@@ -1145,6 +1169,7 @@ impl ViewportScratch {
     }
 
     /// Cancel the active preview and invalidate every outstanding worker token.
+    #[cfg(test)]
     pub fn cancel_transient_preview(&mut self) {
         self.transient_preview_generation = self.transient_preview_generation.wrapping_add(1);
         self.transient_preview = None;
@@ -2174,13 +2199,7 @@ fn draw_internal(
             .enumerate()
             .map(|(index, component)| (component.id, index)),
     );
-    scratch.asset_indices.extend(
-        project
-            .geometry_assets
-            .iter()
-            .enumerate()
-            .map(|(index, asset)| (asset.id, index)),
-    );
+    scratch.index_assets(project);
     // Resolve shared ancestors once for every geometry component and every
     // rigid body. Reference-frame overlays need transforms even for bodies
     // whose components do not carry display geometry.
@@ -2229,14 +2248,14 @@ fn draw_internal(
         let Some(asset_index) = scratch.asset_indices.get(&asset_id).copied() else {
             continue;
         };
-        let Some(asset) = project.geometry_assets.get(asset_index) else {
+        let Some(digest) = mesh_digest_at(project, asset_index) else {
             continue;
         };
         let Some(mesh) = mesh_cache.get(&asset_id) else {
             missing_meshes += 1;
             continue;
         };
-        if mesh.source_sha256 != asset.mesh_sha256 {
+        if mesh.source_sha256 != digest {
             missing_meshes += 1;
             continue;
         }
@@ -2269,7 +2288,7 @@ fn draw_internal(
             };
 
             let mesh_key = GpuMeshKey {
-                mesh_sha256: asset.mesh_sha256.clone(),
+                mesh_sha256: digest.to_owned(),
                 face_appearance_sha256: mesh.face_appearance_sha256.clone(),
                 display_lod_stride: mesh.display_lod_stride,
             };
@@ -6738,6 +6757,13 @@ mod tests {
             face_appearances: Vec::new(),
             cylindrical_features: Vec::new(),
         };
+        let mut project = ProjectDocument::new("Generated viewport");
+        project.generated_geometry_assets.push(asset.clone());
+        let mut scratch = ViewportScratch::default();
+        scratch.index_assets(&project);
+        let index = scratch.asset_indices[&asset.id];
+        let digest = mesh_digest_at(&project, index).expect("generated draw source");
+        assert_eq!(digest, asset.mesh_sha256);
         let mesh = ViewportMesh::decode_generated_with_budget(&asset, &bytes, 1)
             .expect("generated mesh should use the shared CPU decoder");
         assert_eq!(mesh.source_triangle_count(), 1);
