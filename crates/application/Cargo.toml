@@ -19,6 +19,7 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [features]
+physics-3d = ["rover-bench", "mecha-simulation/physics-3d"]
 pcb-native-step = ["mecha-import/step-xcaf-native-helper"]
 rover-bench = ["dep:mecha-simulation", "mecha-simulation/rover-bench"]
 occt-solid-poc = ["mecha-import/occt-solid-poc"]
@@ -40,3 +41,7 @@ required-features = ["rover-bench"]
 [[example]]
 name = "mount_inert_pcb"
 required-features = ["pcb-native-step"]
+
+[[example]]
+name = "native_3d_rover"
+required-features = ["physics-3d"]

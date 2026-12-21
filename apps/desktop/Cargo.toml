@@ -23,7 +23,8 @@ serde_json.workspace = true
 uuid.workspace = true
 
 [features]
-default = []
+default = ["physics-3d"]
+physics-3d = ["dep:mecha-simulation", "mecha-simulation/physics-3d", "mecha-application/physics-3d"]
 rover-bench = ["dep:mecha-simulation", "mecha-simulation/rover-bench", "mecha-application/rover-bench"]
 step-import = ["mecha-import/step-import"]
 step-xcaf-native-helper = ["mecha-import/step-xcaf-native-helper"]

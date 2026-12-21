@@ -109,6 +109,18 @@ jobs:
       - name: Exercise bounded local simulator frames
         run: cargo test -p mecha-application --features rover-bench --example rover_sil_host
 
+      - name: Test the default native 3D workbench
+        run: cargo test -p mechalab-desktop --bin mechalab native_3d_workbench
+
+      - name: Exercise bundled 3D dynamics on saved CAD without external runtimes
+        run: |
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          cargo test -p mecha-simulation --features physics-3d native_3d
+          cargo run -p mecha-application --example inert_rover_fixture -- "$scratch/rover"
+          cargo run -p mecha-application --features physics-3d --example native_3d_rover -- \
+            "$scratch/rover/inert-rover.json"
+
       - name: Test saved rover simulation limit reporting
         run: cargo test -p mecha-application --features rover-bench --example run_saved_rover
 
@@ -136,6 +148,42 @@ jobs:
             target/debug/mechalab --smoke-open-wgpu "$scratch/rover/inert-rover.json" \
             2>&1 | tee "$scratch/desktop-wgpu.log"
           grep -Eq '^MECHALAB_SMOKE result=ok renderer=wgpu adapter_type=[[:alpha:]]+ submitted_mesh_assets=[1-9][0-9]* capture=[1-9][0-9]*x[1-9][0-9]*$' "$scratch/desktop-wgpu.log"
+
+      - name: Package and test the standalone Linux preview
+        run: |
+          set -euo pipefail
+          preview="$(mktemp -d)"
+          trap 'rm -rf -- "$preview"' EXIT
+          install -m 0755 target/debug/mechalab "$preview/mechalab"
+          strip --strip-debug "$preview/mechalab"
+          (
+            cd "$preview"
+            ./mechalab --check-native-physics | tee native-physics-check.txt
+            grep -Eq '^MECHALAB_NATIVE_PHYSICS result=ok travel_m=' native-physics-check.txt
+          )
+          printf '%s\n' "$GITHUB_SHA" > "$preview/SOURCE_COMMIT.txt"
+          cat > "$preview/START-HERE.txt" <<'EOF'
+          MechaLab pre-release preview for Linux x86-64, built on the Ubuntu CI runner.
+          Extract the tar.gz archive, then launch ./mechalab from a graphical
+          Linux session. Open 3D Physics from the top bar and select Run.
+          No ROS, MuJoCo, Python, or Rust installation is needed at runtime;
+          the system graphics and desktop libraries still need to be present.
+
+          This preview build is not an installer or a performance baseline.
+          ./mechalab --check-native-physics is a headless bundled-engine check.
+          EOF
+          cargo metadata --format-version 1 --filter-platform x86_64-unknown-linux-gnu \
+              --features mechalab-desktop/truck-boolean,mechalab-desktop/rover-bench \
+            | python3 scripts/collect-rust-notices.py "$preview/third-party-notices"
+          tar -czf "$RUNNER_TEMP/mechalab-linux-native-3d-preview.tar.gz" -C "$preview" .
+
+      - name: Retain the standalone Linux preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: mechalab-linux-native-3d-preview
+          path: ${{ runner.temp }}/mechalab-linux-native-3d-preview.tar.gz
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Verify the inert KiCad substrate STEP in MechaLab
         run: cargo run -p mecha-application --features pcb-native-step --example inspect_inert_pcb -- examples/inert-pcb/fixtures

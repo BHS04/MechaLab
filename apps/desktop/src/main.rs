@@ -4,6 +4,8 @@ mod engineering_validation_workbench;
 #[cfg(feature = "truck-kernel")]
 pub mod feature_worker;
 pub mod geometry_snap;
+#[cfg(feature = "physics-3d")]
+mod native_3d_workbench;
 #[cfg(feature = "rover-bench")]
 mod rover_bench_workbench;
 mod saved_motion_workbench;
@@ -235,6 +237,8 @@ struct MechaLabApp {
     engineering_validation: engineering_validation_workbench::EngineeringValidationWorkbench,
     #[cfg(feature = "rover-bench")]
     rover_bench: rover_bench_workbench::RoverBenchWorkbench,
+    #[cfg(feature = "physics-3d")]
+    native_3d: native_3d_workbench::PhysicsWorkbench,
     staged_asset_objects: Vec<Arc<AssetObject>>,
     #[cfg(feature = "truck-kernel")]
     feature_recompute_service: Option<feature_worker::FeatureRecomputeService>,
@@ -389,6 +393,8 @@ impl Default for MechaLabApp {
                 engineering_validation_workbench::EngineeringValidationWorkbench::default(),
             #[cfg(feature = "rover-bench")]
             rover_bench: rover_bench_workbench::RoverBenchWorkbench::default(),
+            #[cfg(feature = "physics-3d")]
+            native_3d: native_3d_workbench::PhysicsWorkbench::default(),
             staged_asset_objects: Vec::new(),
             #[cfg(feature = "truck-kernel")]
             feature_recompute_service: None,
@@ -5341,6 +5347,10 @@ impl eframe::App for MechaLabApp {
                 {
                     self.engineering_validation.open = true;
                 }
+                #[cfg(feature = "physics-3d")]
+                if ui.button("3D Physics").clicked() {
+                    self.native_3d.open();
+                }
                 #[cfg(feature = "rover-bench")]
                 if ui.button("Rover Bench").clicked() {
                     self.rover_bench.open();
@@ -5488,6 +5498,8 @@ impl eframe::App for MechaLabApp {
         self.engineering_validation.draw(&ctx, &self.session);
         #[cfg(feature = "rover-bench")]
         self.rover_bench.draw(&ctx);
+        #[cfg(feature = "physics-3d")]
+        self.native_3d.draw(&ctx, &self.session);
         #[cfg(feature = "truck-kernel")]
         self.schedule_feature_recompute(&ctx);
     }
@@ -5577,7 +5589,31 @@ fn draw_four_bar_preview(
 }
 
 fn main() -> std::process::ExitCode {
-    let result = match desktop_smoke::parse_mode(std::env::args_os().skip(1)) {
+    #[cfg(feature = "physics-3d")]
+    let mut args = std::env::args_os().skip(1).peekable();
+    #[cfg(not(feature = "physics-3d"))]
+    let args = std::env::args_os().skip(1);
+    #[cfg(feature = "physics-3d")]
+    if args
+        .peek()
+        .is_some_and(|arg| arg == "--check-native-physics")
+    {
+        if args.nth(1).is_some() {
+            eprintln!("usage: mechalab --check-native-physics");
+            return std::process::ExitCode::FAILURE;
+        }
+        return match native_3d_workbench::check_embedded() {
+            Ok(travel) => {
+                println!("MECHALAB_NATIVE_PHYSICS result=ok travel_m={travel:.6}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_NATIVE_PHYSICS result=error {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    let result = match desktop_smoke::parse_mode(args) {
         Ok(Some(request)) => match desktop_smoke::run(&request) {
             Ok(report) => {
                 println!("MECHALAB_SMOKE result=ok {report}");

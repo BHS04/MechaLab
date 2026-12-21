@@ -5,3 +5,6 @@ pub mod dc_motor;
 pub mod driven_rover;
 #[cfg(feature = "rover-bench")]
 pub mod rover_bench;
+
+#[cfg(feature = "physics-3d")]
+pub mod native_3d;

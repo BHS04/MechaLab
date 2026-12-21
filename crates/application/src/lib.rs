@@ -18,6 +18,8 @@ pub mod geometry_snap;
 pub mod inert_visual_glb;
 pub mod kinematics;
 pub mod mechasim_replay;
+#[cfg(feature = "physics-3d")]
+pub mod native_3d;
 pub mod pocket_feature;
 pub mod reconcile;
 pub mod rover_visual_export;

@@ -49,6 +49,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 
 - [Project charter](PROJECT_CHARTER.md) — scope, goals, non-goals, principles, and success criteria.
 - [Roadmap](ROADMAP.md) — phases, gates, and expected achievements.
+- [Native 3D Physics workbench](docs/workstreams/NATIVE_3D_PHYSICS.md) — built into the default desktop; no ROS, Python, or MuJoCo runtime required.
 - [Saved-rover workflow](docs/workstreams/FIRST_RELEASE_ROVER.md) — runnable examples and the evidence and limits of each slice.
 - [Architecture overview](docs/architecture/OVERVIEW.md) — system boundaries and dependencies.
 - [Decision register](docs/architecture/DECISIONS.md) — accepted decisions and open questions.
