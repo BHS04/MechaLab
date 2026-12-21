@@ -859,7 +859,9 @@ mod tests {
         // For this planar fixture the removed volume is an 80 mm cube.
         let point = |i: u32| mesh.positions_m[i as usize].map(f64::from);
         let mut six_volume = 0.0;
-        for triangle in mesh.indices.chunks_exact(3) {
+        let (triangles, trailing_indices) = mesh.indices.as_chunks::<3>();
+        assert!(trailing_indices.is_empty());
+        for triangle in triangles {
             let [x, y, z] = point(triangle[0]);
             let [u, v, w] = point(triangle[1]);
             let [p, q, r] = point(triangle[2]);
@@ -973,12 +975,13 @@ mod tests {
             })
             .unwrap();
         let placed_mesh = kernel.tessellate(&solid, options).unwrap();
-        let volume = placed_mesh
-            .indices
-            .chunks_exact(3)
+        let (triangles, trailing_indices) = placed_mesh.indices.as_chunks::<3>();
+        assert!(trailing_indices.is_empty());
+        let volume = triangles
+            .iter()
             .map(|triangle| {
-                let [a, b, c] = [triangle[0], triangle[1], triangle[2]]
-                    .map(|index| placed_mesh.positions_m[index as usize].map(f64::from));
+                let [a, b, c] =
+                    triangle.map(|index| placed_mesh.positions_m[index as usize].map(f64::from));
                 a[0] * (b[1] * c[2] - b[2] * c[1])
                     + a[1] * (b[2] * c[0] - b[0] * c[2])
                     + a[2] * (b[0] * c[1] - b[1] * c[0])

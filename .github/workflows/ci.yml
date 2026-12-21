@@ -94,6 +94,9 @@ jobs:
       - name: Check desktop with Truck Boolean operations
         run: cargo check -p mechalab-desktop --features truck-boolean
 
+      - name: Lint desktop with CAD and rover features
+        run: cargo clippy -p mechalab-desktop --all-targets --features truck-boolean,rover-bench -- -D warnings
+
       - name: Exercise placed Pocket evaluation, undo and persistence
         run: cargo test -p mechalab-desktop --features truck-boolean --bin mechalab feature_worker
 

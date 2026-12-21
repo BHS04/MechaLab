@@ -98,6 +98,22 @@ def build_examples(profile):
     return executables
 
 
+def source_snapshot():
+    revision = command_text("git", "rev-parse", "HEAD")
+    patch = subprocess.check_output(
+        ["git", "diff", "--no-ext-diff", "--binary", revision, "--"], cwd=ROOT)
+    return {
+        "revision": revision,
+        "tracked_tree_clean": not bool(patch),
+        "tracked_changes_sha256": hashlib.sha256(patch).hexdigest(),
+    }
+
+
+def require_same_source(expected, phase):
+    if source_snapshot() != expected:
+        raise SystemExit(f"Tracked source changed {phase}; no profile was recorded.")
+
+
 def main():
     if sys.platform != "linux":
         raise SystemExit("This harness uses Linux wait4 peak-RSS units (KiB).")
@@ -109,16 +125,22 @@ def main():
     parser.add_argument("--fixture-label", choices=("cloud", "reference", "other"), default="other")
     args = parser.parse_args()
     output = args.output.resolve()
+    source = source_snapshot()
+    if args.fixture_label == "reference" and not source["tracked_tree_clean"]:
+        raise SystemExit("Use a clean tracked checkout for a reference profile.")
     output.mkdir()  # Refuse to replace an earlier report.
     manifest = output / "build.json"
+    toolchain = command_text("rustc", "--version")
+    executables = build_examples(args.profile)
+    require_same_source(source, "during the build")
+    lock = sha256(ROOT / "Cargo.lock")
     manifest.write_text(json.dumps({
-        "revision": command_text("git", "rev-parse", "HEAD"),
-        "tracked_tree_clean": not bool(command_text("git", "status", "--porcelain", "--untracked-files=no")),
+        **source,
         "profile": args.profile,
-        "rustc": command_text("rustc", "--version"),
+        "rustc": toolchain,
         "cargo_profile_overrides_present": any(key.startswith("CARGO_PROFILE_") for key in os.environ),
-        "executables": build_examples(args.profile),
-        "cargo_lock_sha256": sha256(ROOT / "Cargo.lock"),
+        "executables": executables,
+        "cargo_lock_sha256": lock,
     }, indent=2) + "\n")
     evidence = output / "evidence"
     env = dict(os.environ,
@@ -127,6 +149,9 @@ def main():
                MECHALAB_PROFILE_DIRECTORY=str(output),
                MECHALAB_PROFILE_MANIFEST=str(manifest))
     subprocess.run(["bash", str(ROOT / "scripts/smoke-inert-rover.sh")], cwd=ROOT, env=env, check=True)
+    require_same_source(source, "during the measured workflow")
+    if sha256(ROOT / "Cargo.lock") != lock or command_text("rustc", "--version") != toolchain:
+        raise SystemExit("Cargo.lock or rustc changed during the run; no profile was recorded.")
     report = {
         "schema": "mechalab.headless-rover-profile.v1",
         "fixture_label": args.fixture_label,
