@@ -100,6 +100,9 @@ jobs:
       - name: Exercise desktop rover fixed-step controls
         run: cargo test -p mechalab-desktop --features truck-boolean,rover-bench --bin mechalab rover_bench
 
+      - name: Run saved inert rover release smoke
+        run: bash scripts/smoke-inert-rover.sh
+
       - name: Check desktop with native STEP XCAF helper
         run: cargo check -p mechalab-desktop --features step-xcaf-native-helper
 

@@ -249,7 +249,7 @@ pub fn find_coaxial_cylindrical_candidates(
 }
 
 #[derive(Clone, Copy, Debug)]
-struct AffineTransform {
+pub(crate) struct AffineTransform {
     linear: [[f64; 3]; 3],
     translation: [f64; 3],
 }
@@ -286,7 +286,7 @@ impl AffineTransform {
         }
     }
 
-    fn transform_point(self, point: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn transform_point(self, point: [f64; 3]) -> [f64; 3] {
         add(self.translation, matrix_vector_multiply(self.linear, point))
     }
 
@@ -303,7 +303,7 @@ impl AffineTransform {
     }
 }
 
-fn build_world_transforms(
+pub(crate) fn build_world_transforms(
     project: &ProjectDocument,
     components_by_id: &HashMap<Uuid, &mecha_domain::Component>,
 ) -> Result<HashMap<Uuid, AffineTransform>, GeometryQueryError> {

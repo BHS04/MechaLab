@@ -6,9 +6,9 @@ The [project charter](../../PROJECT_CHARTER.md) and [roadmap](../../ROADMAP.md) 
 | --- | --- |
 | Desktop and storage | Keep the existing CAD and import suites green. Record a repeatable Ubuntu session and reference machine results; cloud compilation alone is not a reference-device measurement. |
 | Driven assembly | The four-bar workbench supports a bounded standalone timeline and analytic derivatives. Bind input and solved poses to explicit saved IDs; preview without altering authored transforms, then save/reopen and reproduce results. |
-| Force-driven simulation | The SI DC motor model is separate from rigid-body motion. Wire it into fixed-step simulation with explicit load/traction assumptions and capture displacement, shaft speed, current and torque in a replayable fixture. Do not claim thermal, battery, or hardware validation. |
-| Electrical handoff | The verified MIT [MechaSim source revision](https://github.com/BayazidHabibSiddikee/MechaSim/tree/7813fcfc55e00f5772b70182b3b92f64682eedcc) provides a bounded local [one-shot stdio simulation](https://github.com/BayazidHabibSiddikee/MechaSim/blob/7813fcfc55e00f5772b70182b3b92f64682eedcc/src/mcp/server.ts#L237-L323), not persistent lockstep. Its [motor benchmark](https://github.com/BayazidHabibSiddikee/MechaSim/blob/7813fcfc55e00f5772b70182b3b92f64682eedcc/src/engine/validationLab.ts#L1334-L1354) explicitly selects electrical mode; the stdio batch does not forward a mode. Begin with recorded outputs and explicit motor-port bindings, then verify mode and stepping end to end. Verify PCB geometry and netlist inputs separately. |
-| Validation and handoff | Record which checks ran and which were not evaluated. The lossless mesh decoder is a prerequisite for exporting geometry independently of viewport LOD. Verify a single inert chassis-and-wheels artifact and stable IDs. The [likely related game repository](https://github.com/BayazidHabibSiddikee/Semi-Autonomous-Weeding-Robot) exposes electrical report exchange; a matching inbound CAD rover importer and product-name equivalence were not verified. Do not claim AgriRobot import until the actual target loads the fixture. |
+| Force-driven simulation | The SI DC motor model is coupled to a 120 Hz Rapier bench. The saved inert fixture binds verified axles to the side-view approximation; the run outputs displacement, shaft speed, current and torque under explicit assumptions. Do not claim thermal, battery, or hardware validation. |
+| Electrical handoff | The verified MIT [MechaSim source revision](https://github.com/BayazidHabibSiddikee/MechaSim/tree/7813fcfc55e00f5772b70182b3b92f64682eedcc) provides a bounded local [one-shot stdio simulation](https://github.com/BayazidHabibSiddikee/MechaSim/blob/7813fcfc55e00f5772b70182b3b92f64682eedcc/src/mcp/server.ts#L237-L323), not persistent lockstep. Its [motor benchmark](https://github.com/BayazidHabibSiddikee/MechaSim/blob/7813fcfc55e00f5772b70182b3b92f64682eedcc/src/engine/validationLab.ts#L1334-L1354) explicitly selects electrical mode; the stdio batch does not forward a mode. The pinned headless electrical example runs in explicit electrical mode and its checked-in recording was reproduced byte-for-byte. It supplies a final terminal voltage for a one-way bench run, not a bidirectional coupled step. Use explicit motor-port bindings. Verify PCB geometry and netlist inputs separately. |
+| Validation and handoff | Record which checks ran and which were not evaluated. The lossless mesh decoder is a prerequisite for exporting geometry independently of viewport LOD. Verify a single inert chassis-and-wheels artifact and stable IDs. The [confirmed AgriRobot repository](https://github.com/BayazidHabibSiddikee/Semi-Autonomous-Weeding-Robot) exposes electrical report exchange; the matching inbound CAD rover importer has not been verified. Do not claim AgriRobot import until the actual target loads the fixture. |
 
 The first reference run must identify the build, machine, inputs, saved manifest, asset identities, assumptions, and reproduction commands. Keep the simulation and exports separate from any hardware control or game attachments.
 
@@ -18,3 +18,39 @@ The first reference run must identify the build, machine, inputs, saved manifest
 - **Validation** runs the in-memory report and copies its JSON. A report becomes stale when the project changes. The report is not a certificate and does not turn deferred checks into passes.
 - The optional synthetic **Rover Bench** uses a direct-drive rear motor, two side-view wheel discs, gravity, and floor contact. Enable it with `cargo run -p mechalab-desktop --features truck-boolean,rover-bench`. It remains separate from the saved CAD assembly and MechaSim.
 - Export a verified saved chassis-and-wheels visual subset with `cargo run -p mecha-application --example export_inert_rover -- PROJECT OUTPUT.glb CHASSIS_ROOT_UUID --chassis-visual PLATE_UUID --wheel WHEEL_UUID`. Use additional `--wheel` or `--chassis-visual` options as needed. The GLB is geometry only, and the example refuses to overwrite an existing file.
+
+### Reproduce the inert fixture
+
+Run these commands from the repository, choosing a new directory. Its source OBJ files, manifest, and sidecars can be inspected independently. The identifiers below are deterministic fixture IDs, not names inferred from geometry.
+
+```sh
+cargo run -p mecha-application --example inert_rover_fixture -- /tmp/mecha-rover-demo
+cargo run -p mecha-application --features rover-bench --example run_saved_rover -- \
+  /tmp/mecha-rover-demo/inert-rover.json \
+  4d4c524f-5645-4000-8000-000000000014 \
+  4d4c524f-5645-4000-8000-000000000016 \
+  4d4c524f-5645-4000-8000-000000000015 \
+  4d4c524f-5645-4000-8000-000000000029 \
+  4d4c524f-5645-4000-8000-000000000028
+cargo run -p mecha-application --example export_inert_rover -- \
+  /tmp/mecha-rover-demo/inert-rover.json /tmp/mecha-rover-demo/inert-rover.glb \
+  4d4c524f-5645-4000-8000-000000000002 \
+  --wheel 4d4c524f-5645-4000-8000-000000000003 \
+  --wheel 4d4c524f-5645-4000-8000-000000000004
+```
+
+The saved bench binding validates the selected body's two axle pivots, orientation and symmetry. It then substitutes documented box/disc collision shapes, with explicit mass and friction inputs. The trace uses a fixed simulated electrical source; it does not turn the mechanical approximation into a measurement of the actual rover.
+
+### Replay the recorded electrical voltage
+
+The [electrical example](../../examples/mechasim-electrical/README.md) records ten 20 ms steps at the pinned MechaSim revision. The verified final snapshot is 11.8 V, 0.984 A winding-current magnitude, and 2537.7 rpm in the source model. Append these operands to the saved-rover run above to hold that recorded terminal voltage constant for the duration of the mechanical example:
+
+```sh
+--replay examples/mechasim-electrical/motor-recording.json 4d4c524f-5645-4000-8000-000000000070 val_motor
+```
+
+The port UUID is an explicit demo binding, not an inferred pin map or a registered hardware endpoint. MechaLab calculates its own current and speed; it does not force them to match the upstream measurement, feed wheel motion back to MechaSim, or claim co-simulation.
+
+To report engineering checks on the saved fixture, use `cargo run -p mecha-application --example validate_saved_rover -- /tmp/mecha-rover-demo/inert-rover.json`. To additionally check visual clearance, append two explicit component UUIDs and the required gap in metres. This is a conservative bounding-box test over verified mesh sidecars: a box overlap is only possible interference, not an exact collision result. It does not evaluate electrical limits or certify the simulation.
+
+Run `bash scripts/smoke-inert-rover.sh` to create a temporary copy of the fixture and verify the complete **local** path behind these steps. The script checks that the replay drives net movement, the validation report addresses the same saved manifest, and the visual export is a self-contained GLB. It does not launch AgriRobot or substitute for checking the final importer.

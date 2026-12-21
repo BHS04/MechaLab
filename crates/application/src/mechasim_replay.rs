@@ -1,13 +1,15 @@
-//! Decode a previously recorded, bounded MechaSim MCP `run_simulation` result.
+//! Decode a previously recorded, bounded MechaSim motor result.
 //!
 //! This deliberately does not spawn a process or implement lockstep co-simulation.
-//! A recorder wraps the decoded MCP text result with the repository, revision,
-//! tool name and units specified below. Those declarations are checked against the
+//! A recorder wraps either the decoded MCP text result or the output of the
+//! opt-in electrical demo runner with repository, revision, tool name and units.
+//! Those declarations are checked against the
 //! supported source but are **not** proof of where an untrusted file originated.
 //!
 //! See the pinned [runner] and [electrical motor model] for the upstream contract.
-//! The tool starts a fresh engine each time, reports only the final snapshot and
-//! does not forward the circuit's mode. Motor current is an unsigned magnitude;
+//! Both runners start a fresh engine and report only the final snapshot. MCP
+//! does not forward the circuit mode; the local demo explicitly selects electrical
+//! mode. Motor current is an unsigned magnitude;
 //! voltage and RPM are signed for the source motor's orientation. This recording
 //! has no physical torque, armature transient, or rotor-load feedback. Mechanical
 //! interpretation and direction mapping are separate application responsibilities.
@@ -22,6 +24,8 @@ use uuid::Uuid;
 pub const MECHASIM_REPOSITORY: &str = "BayazidHabibSiddikee/MechaSim";
 pub const MECHASIM_REVISION: &str = "7813fcfc55e00f5772b70182b3b92f64682eedcc";
 pub const MECHASIM_REPLAY_SCHEMA_VERSION: u32 = 1;
+pub const MECHASIM_MCP_BATCH_TOOL: &str = "run_simulation";
+pub const MECHASIM_ELECTRICAL_DEMO_TOOL: &str = "FluidSimEngine.step/electrical-v1";
 pub const MECHASIM_MAX_RECORDING_BYTES: usize = 1024 * 1024;
 const MAX_COMPONENTS: usize = 500;
 const MAX_COMPONENT_ID_BYTES: usize = 128;
@@ -38,9 +42,17 @@ pub struct MechaSimMotorBinding {
     pub mechasim_component_id: String,
 }
 
+/// Declared runner, verified against the pinned replay contract but not authenticated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MechaSimReplayOrigin {
+    McpBatch,
+    LocalElectricalDemo,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MechaSimMotorReplay {
     pub binding: MechaSimMotorBinding,
+    pub origin: MechaSimReplayOrigin,
     pub steps_executed: u32,
     pub simulated_duration_ms: u32,
     pub voltage_v: f64,
@@ -188,8 +200,8 @@ where
 /// Validate a v1 recording envelope and extract motor telemetry for one exact binding.
 ///
 /// The envelope contains `schemaVersion`, `source` (repository, revision,
-/// `run_simulation` tool name), `units` (voltage: V, current: A, speed: rpm),
-/// and `result` (the decoded MCP result's JSON object, not the MCP wrapper).
+/// recognized runner name), `units` (voltage: V, current: A, speed: rpm), and
+/// `result` (the JSON run result object, not the MCP protocol wrapper).
 /// The caller must independently ensure both local UUIDs exist and represent the
 /// intended component and port in the active MechaLab project.
 pub fn decode_mechasim_motor_replay(
@@ -214,10 +226,14 @@ pub fn decode_mechasim_motor_replay(
     }
     if recording.source.repository != MECHASIM_REPOSITORY
         || recording.source.revision != MECHASIM_REVISION
-        || recording.source.tool != "run_simulation"
     {
         return Err(Error::UnsupportedProvenance);
     }
+    let origin = match recording.source.tool.as_str() {
+        MECHASIM_MCP_BATCH_TOOL => MechaSimReplayOrigin::McpBatch,
+        MECHASIM_ELECTRICAL_DEMO_TOOL => MechaSimReplayOrigin::LocalElectricalDemo,
+        _ => return Err(Error::UnsupportedProvenance),
+    };
     if recording.units.voltage != "V"
         || recording.units.current != "A"
         || recording.units.speed != "rpm"
@@ -245,6 +261,7 @@ pub fn decode_mechasim_motor_replay(
         .ok_or(Error::MissingBoundComponent)?;
     Ok(MechaSimMotorReplay {
         binding: binding.clone(),
+        origin,
         steps_executed: run.steps_executed,
         simulated_duration_ms: run.simulated_duration_ms,
         voltage_v: motor
@@ -310,6 +327,7 @@ mod tests {
     fn extracts_only_the_bound_motor_with_signed_voltage_and_rpm() {
         let reading = decode(&fixture()).unwrap();
         assert_eq!(reading.binding, binding());
+        assert_eq!(reading.origin, MechaSimReplayOrigin::McpBatch);
         assert_eq!(reading.steps_executed, 3);
         assert_eq!(reading.simulated_duration_ms, 60);
         assert_eq!(reading.voltage_v, -11.8);
@@ -324,6 +342,16 @@ mod tests {
         assert_eq!(
             decode(&value),
             Err(MechaSimReplayError::MissingBoundComponent)
+        );
+    }
+
+    #[test]
+    fn distinguishes_local_electrical_demo_from_mcp_recordings() {
+        let mut value = fixture();
+        value["source"]["tool"] = json!(MECHASIM_ELECTRICAL_DEMO_TOOL);
+        assert_eq!(
+            decode(&value).unwrap().origin,
+            MechaSimReplayOrigin::LocalElectricalDemo
         );
     }
 
@@ -435,5 +463,29 @@ mod tests {
             value["result"]["finalState"]["componentStates"][format!("extra-{i}")] = json!({});
         }
         assert_eq!(decode(&value), Err(MechaSimReplayError::InvalidRecording));
+    }
+}
+
+#[cfg(test)]
+mod recorded_electrical_fixture_test {
+    use super::*;
+
+    #[test]
+    fn decodes_the_pinned_electrical_demo_recording() {
+        let sample = decode_mechasim_motor_replay(
+            include_bytes!("../../../examples/mechasim-electrical/motor-recording.json"),
+            &MechaSimMotorBinding {
+                mechalab_component_id: Uuid::from_u128(4),
+                mechalab_port_id: Uuid::from_u128(0x70),
+                mechasim_component_id: "val_motor".to_owned(),
+            },
+        )
+        .unwrap();
+        assert_eq!(sample.origin, MechaSimReplayOrigin::LocalElectricalDemo);
+        assert_eq!(sample.steps_executed, 10);
+        assert_eq!(sample.simulated_duration_ms, 200);
+        assert!((sample.voltage_v - 11.8).abs() < 1.0e-6);
+        assert!((sample.current_magnitude_a - 0.984).abs() < 1.0e-3);
+        assert!((sample.signed_speed_rpm - 2537.7).abs() < 0.05);
     }
 }
