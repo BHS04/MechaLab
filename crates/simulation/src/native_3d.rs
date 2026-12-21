@@ -44,6 +44,21 @@ impl Default for Setup {
 }
 
 impl Setup {
+    /// Conservative initial box overlap only; adjacent self-contact is not run.
+    pub fn adjacent_bounds_overlap(self) -> [bool; 2] {
+        let limits = [
+            self.wheel_radius_m,
+            self.wheel_half_width_m,
+            self.wheel_radius_m,
+        ];
+        self.axles_m.map(|axle| {
+            axle.iter()
+                .zip(self.chassis_half_m)
+                .zip(limits)
+                .all(|((&center, chassis), wheel)| center.abs() <= chassis + wheel)
+        })
+    }
+
     fn validate(self) -> Result<(), &'static str> {
         let in_range = |x: f64, a, b| (a..=b).contains(&x);
         if !self.start_m.iter().all(|x| in_range(*x, -10.0, 10.0))

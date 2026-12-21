@@ -1,7 +1,12 @@
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
-use mecha_application::{DocumentSession, native_3d::bind_saved, saved_rover_bench::RoverBodies};
+use mecha_application::{
+    DocumentSession, native_3d::bind_verified_meshes, saved_rover_bench::RoverBodies,
+};
 use mecha_simulation::native_3d::{MAX_VOLTS, Pose, STEP_S, Sample, Setup, World};
 use uuid::Uuid;
 
@@ -66,7 +71,12 @@ impl PhysicsWorkbench {
         self.replace(World::new(self.proposed).map_err(str::to_owned), None);
     }
 
-    fn load_selection(&mut self, session: &DocumentSession) {
+    fn load_selection(&mut self, session: &DocumentSession, path: Option<&Path>) {
+        let Some(path) = path else {
+            self.pause();
+            self.error = Some("Save this CAD project before binding its verified meshes.".into());
+            return;
+        };
         let [
             Some(chassis_body),
             Some(rear_wheel_body),
@@ -81,7 +91,8 @@ impl PhysicsWorkbench {
         };
         let doc = session.document();
         self.replace(
-            bind_saved(
+            bind_verified_meshes(
+                path,
                 doc,
                 RoverBodies {
                     chassis_body,
@@ -124,7 +135,7 @@ impl PhysicsWorkbench {
         }
     }
 
-    pub fn draw(&mut self, ctx: &egui::Context, session: &DocumentSession) {
+    pub fn draw(&mut self, ctx: &egui::Context, session: &DocumentSession, path: Option<&Path>) {
         if !self.open {
             self.pause();
             return;
@@ -162,7 +173,7 @@ impl PhysicsWorkbench {
                             });
                         ui.weak(label);
                     }
-                    if ui.button("Bind saved geometry").clicked() { self.load_selection(session); }
+                    if ui.button("Bind saved geometry").clicked() { self.load_selection(session, path); }
                 });
                 ui.collapsing("Model assumptions (apply with Reset)", |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -193,7 +204,7 @@ impl PhysicsWorkbench {
                     }
                     if ui.add_enabled(enabled && self.running_since.is_none(), egui::Button::new("Step")).clicked() { self.step(); }
                     if ui.button("Reset").clicked() {
-                        if self.source.is_some() { self.load_selection(session); } else { self.load_demo(); }
+                        if self.source.is_some() { self.load_selection(session, path); } else { self.load_demo(); }
                     }
                     if ui.button("Load built-in demo").clicked() { self.load_demo(); }
                     ui.add(egui::DragValue::new(&mut self.voltage).range(-MAX_VOLTS..=MAX_VOLTS).speed(0.1).suffix(" V"));
@@ -202,8 +213,11 @@ impl PhysicsWorkbench {
                 if let Some(world) = &self.world {
                     let sample = world.sample();
                     let setup = world.setup();
+                    if setup.adjacent_bounds_overlap().contains(&true) {
+                        ui.colored_label(Color32::YELLOW, "Initial wheel/chassis bounds overlap; check interference separately.");
+                    }
                     let [x, y, z] = sample.chassis.position_m;
-                    ui.weak(if self.source.is_some() { "Source: read-only CAD axle snapshot" } else { "Source: built-in demo" });
+                    ui.weak(if self.source.is_some() { "Source: saved CAD axles and verified mesh dimensions" } else { "Source: built-in demo" });
                     ui.monospace(format!("t {:.2} s  |  X {x:+.3}  Y {y:+.3}  Z {z:+.3} m  |  tyres {}", f64::from(sample.ticks) * STEP_S, sample.wheel_contacts.iter().filter(|v| **v).count()));
                     ui.monospace(format!("I {:+.3} A  |  motor {:+.2} V  |  back-EMF {:+.2} V  |  shaft {:+.3} N·m",
                         sample.current_a, sample.motor_terminal_v, sample.back_emf_v, sample.rear_torque_nm));

@@ -5499,7 +5499,8 @@ impl eframe::App for MechaLabApp {
         #[cfg(feature = "rover-bench")]
         self.rover_bench.draw(&ctx);
         #[cfg(feature = "physics-3d")]
-        self.native_3d.draw(&ctx, &self.session);
+        self.native_3d
+            .draw(&ctx, &self.session, self.current_file.as_deref());
         #[cfg(feature = "truck-kernel")]
         self.schedule_feature_recompute(&ctx);
     }

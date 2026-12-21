@@ -7,13 +7,16 @@ the scene to orbit. A side force and ground-friction control help separate
 three-dimensional motion from longitudinal drive. Pause, single-step, and
 reset are available without changing the CAD project.
 
-To use a saved assembly, open **Bind the open CAD assembly**, select the
+To use a saved assembly, save changes first and open **Bind the open CAD assembly**, select the
 chassis, rear and front wheel bodies and their two revolute joints, then choose
 **Bind saved geometry**. The first binding supports aligned chassis, centered
 front-and-rear wheel positions, and matched transverse axle
 frames; it rejects other joint arrangements. A CAD edit invalidates the bound
-snapshot until it is bound again. The current draw shows collision proxies,
-not a replacement for the main CAD viewport.
+snapshot until it is bound again. The application verifies the three saved
+mesh sidecars and derives a centered chassis box and two matching wheel
+cylinders from their bounds. These proxies and the supplied mass values
+are not exact mesh contact or material properties. The current draw shows
+collision proxies, not a replacement for the main CAD viewport.
 
 The native solver advances at 240 Hz. Each tick integrates a bounded series DC
 circuit at measured shaft speed, sends the resulting torque to the rear
