@@ -100,6 +100,9 @@ jobs:
       - name: Exercise desktop rover fixed-step controls
         run: cargo test -p mechalab-desktop --features truck-boolean,rover-bench --bin mechalab rover_bench
 
+      - name: Exercise bounded local simulator frames
+        run: cargo test -p mecha-application --features rover-bench --example rover_sil_host
+
       - name: Run saved inert rover release smoke
         run: bash scripts/smoke-inert-rover.sh
 

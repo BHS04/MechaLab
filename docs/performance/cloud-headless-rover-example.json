@@ -1,0 +1,61 @@
+{
+  "schema": "mechalab.headless-rover-profile.v1",
+  "fixture_label": "cloud",
+  "machine": {
+    "system": "Linux",
+    "kernel": "6.18.64",
+    "architecture": "x86_64",
+    "logical_cpus_visible": 9,
+    "cpu_model": "AMD EPYC 7763 64-Core Processor",
+    "mem_total_kib": 10206448
+  },
+  "build": {
+    "revision": "636d72f5c963708eea9cc8eea6e40af425f1096c",
+    "tracked_tree_clean": false,
+    "profile": "dev",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo_lock_sha256": "ecde2b41079148c3df7e838803ed412ffcf7e3e46ef2ccae631416fb2f58463e"
+  },
+  "input_recording_sha256": "7dc58bc78dfb6933467c5d39a9ee4dee6ca58fb38ae53be7c8c19fbba03e60de",
+  "manifest_sha256": "053a5493057ccfa54913d76330421958c1b6b06e8a28e5935787ddb6fdf28ed1",
+  "glb_sha256": "1c3c660106e2531d4c44e2d8331fe500990befa863bbb1ad23048f27764d1e45",
+  "stages": [
+    {
+      "stage": "inert_rover_fixture",
+      "elapsed_s": 0.127076392,
+      "user_cpu_s": 0.082492,
+      "system_cpu_s": 0.007305,
+      "child_peak_rss_kib": 11520,
+      "exit_code": 0
+    },
+    {
+      "stage": "run_saved_rover",
+      "elapsed_s": 8.764625336,
+      "user_cpu_s": 7.562499,
+      "system_cpu_s": 0.47789699999999996,
+      "child_peak_rss_kib": 11648,
+      "exit_code": 0
+    },
+    {
+      "stage": "validate_saved_rover",
+      "elapsed_s": 0.189500827,
+      "user_cpu_s": 0.106997,
+      "system_cpu_s": 0.032573,
+      "child_peak_rss_kib": 11648,
+      "exit_code": 0
+    },
+    {
+      "stage": "export_inert_rover",
+      "elapsed_s": 0.384448786,
+      "user_cpu_s": 0.266055,
+      "system_cpu_s": 0.009733,
+      "child_peak_rss_kib": 11520,
+      "exit_code": 0
+    }
+  ],
+  "limitations": [
+    "headless CLI stages only; not interactive viewport, GPU, or application-wide RSS",
+    "each process peak is measured independently; do not sum these as concurrent memory",
+    "single run, no warm/cold statistics or 4 GB compatibility guarantee"
+  ]
+}

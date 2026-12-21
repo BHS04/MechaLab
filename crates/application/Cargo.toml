@@ -32,3 +32,7 @@ required-features = ["rover-bench"]
 [[example]]
 name = "inspect_inert_pcb"
 required-features = ["pcb-native-step"]
+
+[[example]]
+name = "rover_sil_host"
+required-features = ["rover-bench"]

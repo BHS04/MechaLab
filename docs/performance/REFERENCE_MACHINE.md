@@ -47,3 +47,34 @@ The test prints CPU model, RAM, distribution, kernel, session type (where availa
 8. Attach raw output or scripts to the performance issue/PR.
 
 No 4 GB RAM compatibility claim should be made until the reference machine has 4 GB RAM and the application has been measured under the intended workload.
+
+## Headless rover workflow profile
+
+On Linux with Python 3.11 or newer, run from a clean checkout and supply a new
+output directory:
+
+```sh
+python3 scripts/profile-inert-rover.py /tmp/mechalab-rover-reference --fixture-label reference
+```
+
+This builds the four release-mode example executables before measurement, then
+runs the same saved-rover acceptance checks as CI. It retains the generated
+project, motion, validation, and GLB in the report directory. `report.json`
+records the commit, build profile, Cargo lock and artifact hashes, kernel,
+architecture, visible CPU/RAM information, and elapsed time, CPU time, and
+Linux peak RSS for each individual child process. Use `--fixture-label cloud`
+for a build-machine run and `--profile dev` only for development checks.
+
+This does **not** measure the desktop application, frame presentation, GPU
+memory, or total simultaneous memory. Do not add the stage RSS values or
+substitute this for the interactive checks above. On the actual candidate
+machine, repeat the profile and record the separate desktop workload with its
+renderer/driver and visible symptoms. Share `report.json` when reporting
+headless results; the local build receipt contains absolute executable paths.
+
+An [illustrative cloud development run](cloud-headless-rover-example.json)
+exercised this harness: fixture creation, replay simulation, validation, and
+GLB export all completed. It is a single unoptimized cloud sample from an
+in-progress checkout, **not** a release build or an acceptance baseline for
+4 GB hardware. The few-megabyte child-process measurements do not represent
+Cargo, the GUI, or total machine use.

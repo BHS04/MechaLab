@@ -1,0 +1,115 @@
+{
+  "scope": "live passive software-only load feedback; no winding dynamics, back-EMF, regenerative braking or hardware",
+  "source": {
+    "repository": "BayazidHabibSiddikee/MechaSim",
+    "revision": "7813fcfc55e00f5772b70182b3b92f64682eedcc",
+    "runner": "FluidSimEngine.step/electrical-live-resistor-proof-v1"
+  },
+  "mechanicalFixture": {
+    "type": "explicit-saved-axles",
+    "chassisBody": "4d4c524f-5645-4000-8000-000000000014",
+    "rearWheelBody": "4d4c524f-5645-4000-8000-000000000016",
+    "frontWheelBody": "4d4c524f-5645-4000-8000-000000000015",
+    "rearJoint": "4d4c524f-5645-4000-8000-000000000029",
+    "frontJoint": "4d4c524f-5645-4000-8000-000000000028"
+  },
+  "clocks": {
+    "electricalHz": 50,
+    "mechanicalHz": 120,
+    "initialMechanicalSettleTicks": 120
+  },
+  "deterministicForwardReplay": true,
+  "referenceRun": "Pinned local MechaSim and MechaLab's generated inert saved rover",
+  "traces": {
+    "forward": {
+      "samples": 50,
+      "everySampleDissipatesPower": true,
+      "first": {
+        "index": 1,
+        "electricalTimeS": 0.02,
+        "mechanicalTimeS": 0.016666666666666666,
+        "axleInputRadPerS": -3.750178751e-06,
+        "loadOhm": 3.0000009375446877,
+        "voltageV": 4.285714301038529,
+        "currentA": 1.4286,
+        "powerIntoLoadW": 6.122571450463643,
+        "torqueNm": 0.11428800000000001,
+        "axleResponseRadPerS": 0.04016493583491,
+        "chassisTravelM": 3.9455419662e-05
+      },
+      "last": {
+        "index": 50,
+        "electricalTimeS": 1,
+        "mechanicalTimeS": 1,
+        "axleInputRadPerS": 1.996064285912,
+        "loadOhm": 3.499016071478,
+        "voltageV": 4.46776393900081,
+        "currentA": 1.2769,
+        "powerIntoLoadW": 5.7048877737101344,
+        "torqueNm": 0.10215199999999999,
+        "axleResponseRadPerS": 2.044480636006723,
+        "chassisTravelM": 0.123710465099358
+      }
+    },
+    "reverse": {
+      "samples": 50,
+      "everySampleDissipatesPower": true,
+      "first": {
+        "index": 1,
+        "electricalTimeS": 0.02,
+        "mechanicalTimeS": 0.016666666666666666,
+        "axleInputRadPerS": -3.750178751e-06,
+        "loadOhm": 3.0000009375446877,
+        "voltageV": -4.285714301038529,
+        "currentA": -1.4286,
+        "powerIntoLoadW": 6.122571450463643,
+        "torqueNm": -0.11428800000000001,
+        "axleResponseRadPerS": -0.04016938126526,
+        "chassisTravelM": -3.9468921357e-05
+      },
+      "last": {
+        "index": 50,
+        "electricalTimeS": 1,
+        "mechanicalTimeS": 1,
+        "axleInputRadPerS": -1.994676592001846,
+        "loadOhm": 3.4986691480004617,
+        "voltageV": -4.467650807300651,
+        "currentA": -1.277,
+        "powerIntoLoadW": 5.7051900809229315,
+        "torqueNm": -0.10216,
+        "axleResponseRadPerS": -2.043062330109846,
+        "chassisTravelM": -0.123672390811497
+      }
+    },
+    "frozenForwardBaseline": {
+      "samples": 50,
+      "everySampleDissipatesPower": true,
+      "first": {
+        "index": 1,
+        "electricalTimeS": 0.02,
+        "mechanicalTimeS": 0.016666666666666666,
+        "axleInputRadPerS": -3.750178751e-06,
+        "loadOhm": 3,
+        "voltageV": 4.285713918367378,
+        "currentA": 1.4286,
+        "powerIntoLoadW": 6.1225709037796365,
+        "torqueNm": 0.11428800000000001,
+        "axleResponseRadPerS": 0.04016493583491,
+        "chassisTravelM": 3.9455419662e-05
+      },
+      "last": {
+        "index": 50,
+        "electricalTimeS": 1,
+        "mechanicalTimeS": 1,
+        "axleInputRadPerS": 2.112306900863229,
+        "loadOhm": 3,
+        "voltageV": 4.285713918367378,
+        "currentA": 1.4286,
+        "powerIntoLoadW": 6.1225709037796365,
+        "torqueNm": 0.11428800000000001,
+        "axleResponseRadPerS": 2.166473328867274,
+        "chassisTravelM": 0.128630458642329
+      }
+    }
+  }
+}
