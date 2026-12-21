@@ -1,4 +1,5 @@
 use std::{
+    fmt::Write as _,
     path::Path,
     time::{Duration, Instant},
 };
@@ -16,9 +17,76 @@ use uuid::Uuid;
 
 use super::native_3d_workbench::rotate;
 
+#[derive(Default)]
+struct RunTrace {
+    csv: String,
+    samples: usize,
+}
+
+impl RunTrace {
+    fn new(input: &AssemblySnapshot) -> Self {
+        let mut csv = String::from(
+            "tick,time_s,active_contact_pairs,drive_joint,drive_voltage_v,current_a,back_emf_v,torque_nm,hinge_gap_m,off_plane_m",
+        );
+        for (i, (_, j)) in input.joints.iter().enumerate() {
+            let unit = match j.kind {
+                JointKind::Fixed => "fixed",
+                JointKind::Revolute { .. } => "rad",
+                JointKind::Prismatic { .. } => "m",
+            };
+            let _ = write!(csv, ",joint_{:02}_{unit}", i + 1);
+        }
+        csv.push('\n');
+        Self { csv, samples: 0 }
+    }
+
+    fn append(&mut self, frame: &Frame, drive: Option<(usize, f64)>) {
+        let s = &mut self.csv;
+        let _ = write!(
+            s,
+            "{},{:.12},{}",
+            frame.ticks,
+            f64::from(frame.ticks) * STEP_S,
+            frame.active_contacts
+        );
+        if let Some((d, (i, volts))) = frame.drive.zip(drive) {
+            let _ = write!(
+                s,
+                ",{},{volts:.12},{:.12},{:.12},{:.12}",
+                i + 1,
+                d.current_a,
+                d.back_emf_v,
+                d.torque_nm
+            );
+        } else {
+            s.push_str(",,,,,");
+        }
+        if let Some(r) = frame.closed_loop {
+            let _ = write!(s, ",{:.12},{:.12}", r.anchor_gap_m, r.off_plane_m);
+        } else {
+            s.push_str(",,");
+        }
+        for q in &frame.joint_coordinate {
+            let _ = write!(s, ",{q:.12}");
+        }
+        s.push('\n');
+        self.samples += 1;
+    }
+
+    fn save(&self, path: &Path) -> std::io::Result<()> {
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?
+            .write_all(self.csv.as_bytes())
+    }
+}
+
 struct Scene {
     inputs: AssemblySnapshot,
     world: AssemblyWorld,
+    trace: RunTrace,
     source: Option<(Uuid, u64)>,
 }
 
@@ -36,6 +104,7 @@ pub struct AssemblyPhysicsWorkbench {
     yaw: f64,
     zoom: f64,
     error: Option<String>,
+    export_status: Option<(bool, String)>,
 }
 
 impl Default for AssemblyPhysicsWorkbench {
@@ -54,6 +123,7 @@ impl Default for AssemblyPhysicsWorkbench {
             yaw: 0.55,
             zoom: 1.0,
             error: None,
+            export_status: None,
         }
     }
 }
@@ -75,10 +145,13 @@ impl AssemblyPhysicsWorkbench {
         self.pause();
         match config.and_then(|inputs| {
             let world = inputs.start(self.floor, self.friction)?;
+            let mut trace = RunTrace::new(&inputs);
+            trace.append(&world.frame(), None);
             Ok(Scene {
                 inputs,
                 world,
                 source,
+                trace,
             })
         }) {
             Ok(scene) => {
@@ -89,6 +162,7 @@ impl AssemblyPhysicsWorkbench {
                     .position(|b| b.input.mass_kg.is_some())
                     .unwrap_or(0);
                 self.scene = Some(scene);
+                self.export_status = None;
                 self.drive_joint = None;
                 self.error = None;
             }
@@ -121,12 +195,36 @@ impl AssemblyPhysicsWorkbench {
         );
     }
 
+    fn export_run(&mut self) {
+        let Some(scene) = &self.scene else { return };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("mechalab-assembly-run.csv")
+            .save_file()
+        else {
+            return;
+        };
+        self.export_status = Some(match scene.trace.save(&path) {
+            Ok(()) => (true, format!("Saved {} samples.", scene.trace.samples)),
+            Err(error) => (
+                false,
+                format!("Could not export: {error}. Choose a new filename if it already exists."),
+            ),
+        });
+    }
+
     fn step(&mut self) {
-        if let Some(scene) = &mut self.scene
-            && let Err(err) = scene.world.step()
-        {
-            self.pause();
-            self.error = Some(err.to_owned());
+        if let Some(scene) = &mut self.scene {
+            match scene.world.step() {
+                Ok(()) => scene.trace.append(
+                    &scene.world.frame(),
+                    self.drive_joint.map(|i| (i, self.drive_voltage)),
+                ),
+                Err(err) => {
+                    self.pause();
+                    self.error = Some(err.to_owned());
+                }
+            }
         }
     }
 
@@ -184,6 +282,13 @@ impl AssemblyPhysicsWorkbench {
             });
             if stale { ui.colored_label(Color32::YELLOW,"CAD changed. Reload the saved assembly before running."); }
             if let Some(error) = &self.error { ui.colored_label(Color32::LIGHT_RED,error); }
+            if let Some((saved, message)) = &self.export_status {
+                ui.colored_label(if *saved { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, message);
+            }
+            if ui.add_enabled(self.scene.as_ref().is_some_and(|s| s.trace.samples > 1), egui::Button::new("Export run CSV")).clicked() {
+                self.pause();
+                self.export_run();
+            }
             let enabled = !stale && self.error.is_none() && self.scene.is_some();
             ui.horizontal_wrapped(|ui| {
                 let label = if self.last.is_some() {"Pause"} else {"Run"};
@@ -236,13 +341,13 @@ impl AssemblyPhysicsWorkbench {
                 }
                 ui.monospace(format!("t {:.3} s | {} bodies | {} active contact pairs",
                     f64::from(frame.ticks)*STEP_S,frame.bodies.len(),frame.active_contacts));
-                for ((name, joint), displacement) in scene.inputs.joints.iter().zip(&frame.joint_coordinate) {
+                for (i, ((name, joint), displacement)) in scene.inputs.joints.iter().zip(&frame.joint_coordinate).enumerate() {
                     let detail = match joint.kind {
                         JointKind::Fixed => "fixed".into(),
                         JointKind::Revolute { .. } => format!("{:+.2}°",displacement.to_degrees()),
                         JointKind::Prismatic { .. } => format!("{:+.2} mm",displacement*1000.0),
                     };
-                    ui.monospace(format!("{name}: {detail}"));
+                    ui.monospace(format!("{}. {name}: {detail}", i + 1));
                 }
                 let (response,painter) = ui.allocate_painter(egui::vec2(ui.available_width().max(240.0),300.0),egui::Sense::drag());
                 if response.dragged() { self.yaw += f64::from(ui.input(|i| i.pointer.delta().x))*0.012; }
@@ -375,6 +480,32 @@ mod tests {
         assert_eq!(frame.ticks, 120);
         assert!(frame.joint_coordinate[0] > 0.035);
         assert!(frame.closed_loop.unwrap().anchor_gap_m < 0.0007);
+        let rows: Vec<Vec<&str>> = scene
+            .trace
+            .csv
+            .lines()
+            .map(|line| line.split(',').collect())
+            .collect();
+        assert_eq!(scene.trace.samples, 121);
+        assert!(rows.iter().all(|row| row.len() == 14));
+        assert_eq!(rows[0][10], "joint_01_rad");
+        assert_eq!(rows[1][0], "0");
+        assert_eq!(rows[1][3], "");
+        assert_eq!(rows[121][0], "120");
+        assert_eq!(rows[121][1], "0.500000000000");
+        assert_eq!(rows[121][3], "1");
+        assert_eq!(rows[121][4], "2.000000000000");
+        assert!(rows[121][8].parse::<f64>().unwrap() < 0.0007);
+        let path = std::env::temp_dir().join(format!("mechalab-trace-{}.csv", Uuid::new_v4()));
+        scene.trace.save(&path).unwrap();
+        assert_eq!(
+            scene.trace.save(&path).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), scene.trace.csv);
+        std::fs::remove_file(&path).unwrap();
+        workbench.load_four_bar_demo();
+        assert_eq!(workbench.scene.as_ref().unwrap().trace.samples, 1);
     }
 
     #[test]

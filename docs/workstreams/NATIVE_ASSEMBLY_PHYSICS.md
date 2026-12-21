@@ -23,6 +23,16 @@ workbench. Unsupported joints, unsupported loops and incompatible frames are rej
 instead of silently being ignored. Adjacent jointed contacts are filtered;
 this is not exact mesh collision, interference certification, or general FEA.
 
+### Export a run
+
+Choose **Export run CSV** after stepping or running. Export pauses playback
+and saves to a new file without replacing an existing one. It records tick zero
+and each successful solver tick (240 Hz of simulated time, not wall-clock time).
+The sheet includes numbered joint coordinates in radians or metres, active
+contact pairs, commanded voltage, simulated motor readings, and four-bar
+residuals when available. Joint numbers match the workbench. Blank values mean
+the measurement does not apply. Save before resetting or loading another scene.
+
 ### Planar four-bar
 
 In **Assembly Physics**, choose **Load four-bar demo**, then **Run**. The demo
