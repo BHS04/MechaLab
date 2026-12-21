@@ -34,4 +34,5 @@ limits. The second exercises the saved inert CAD fixture through the generic
 loader and expects floor contact. For the driven rover itself, use
 [3D Physics](NATIVE_3D_PHYSICS.md). Neither workbench needs ROS, Python, or
 MuJoCo at runtime. The CI preview is built on Ubuntu 24.04 x86-64;
-its archive records the executable’s glibc symbol requirement.
+its archive records the executable’s glibc symbol requirement. Minimal X11
+installations also need the normal graphics stack and libxkbcommon-x11-0.

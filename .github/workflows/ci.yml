@@ -35,6 +35,7 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             libxkbcommon-dev \
+            libxkbcommon-x11-dev \
             libssl-dev \
             pkg-config \
             xvfb \
@@ -183,6 +184,8 @@ jobs:
           Linux session. Open 3D Physics for the rover, or Assembly Physics for the mechanism.
           No ROS, MuJoCo, Python, or Rust installation is needed at runtime;
           the system graphics and desktop libraries still need to be present.
+          On minimal Ubuntu X11 installations install libxkbcommon-x11-0
+          and a graphics driver including Vulkan support.
 
           This preview build is not an installer or a performance baseline.
           ./mechalab --check-native-physics is a headless bundled-engine check.
