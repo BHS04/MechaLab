@@ -25,6 +25,15 @@ device controls, or interactive game controls.
    [the saved rover example](../../docs/workstreams/FIRST_RELEASE_ROVER.md). The host
    reopens and validates those IDs before running.
 
+### Exercise the PCB-mounted project
+
+The [mounted SIL workflow](../../.github/workflows/mechasim-live-sil.yml) creates
+a second saved project with the native PCB substrate, runs the same passive
+feedback experiment on both saved manifests, and checks the placement report
+against their exact hashes. The visual-only board must not change the
+simulation trace. This tests one project through both paths without implying
+that any board pins are connected to the virtual source, driver, motor, or wheel.
+
 ## What is verified
 
 The signed load current from an authored resistor circuit supplies the next axle

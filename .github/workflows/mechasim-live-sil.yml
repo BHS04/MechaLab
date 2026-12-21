@@ -8,6 +8,11 @@ on:
     paths:
       - '.github/workflows/mechasim-live-sil.yml'
       - 'examples/mechasim-sil/**'
+      - 'examples/inert-pcb/**'
+      - 'crates/application/examples/inert_rover_fixture.rs'
+      - 'crates/application/examples/mount_inert_pcb.rs'
+      - 'crates/application/src/saved_clearance.rs'
+      - 'scripts/check-mounted-rover-sil.py'
       - 'crates/application/examples/rover_sil_host.rs'
       - 'crates/application/src/saved_rover_bench.rs'
       - 'crates/simulation/**'
@@ -33,6 +38,13 @@ jobs:
         with:
           node-version: '24'
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install native Linux STEP dependencies
+        run: |
+          sudo bash -c 'for source in /etc/apt/sources.list.d/*; do if [ -f "$source" ] && grep -q "packages.microsoft.com" "$source"; then rm -f "$source"; fi; done'
+          sudo apt-get update
+          sudo apt-get install -y libocct-data-exchange-dev libocct-ocaf-dev \
+              libocct-modeling-algorithms-dev libocct-modeling-data-dev libocct-foundation-dev
+
       - name: Build the bounded local inert simulator host
         run: cargo build -p mecha-application --features rover-bench --example rover_sil_host --example inert_rover_fixture
       - name: Generate the saved inert fixture
@@ -61,3 +73,40 @@ jobs:
                 report["reverse"][-1]["chassisTravelM"])
           print("Deterministic forward replay:", report["deterministicForwardReplay"])
           PY
+
+      - name: Mount the native board in a new copy of the saved rover
+        run: |
+          cargo run -p mecha-application --features pcb-native-step --example mount_inert_pcb -- \
+              "${RUNNER_TEMP}/mecha-sil-rover/inert-rover.json" examples/inert-pcb/fixtures \
+              "${RUNNER_TEMP}/mecha-sil-mounted" \
+              0 0 0.08 0 0 0 1 4d4c524f-5645-4000-8000-000000000002 0.010
+
+      - name: Repeat live SIL on the same saved project that contains the board
+        working-directory: .mechasim-pinned
+        run: |
+          set -euo pipefail
+          prefix=4d4c524f-5645-4000-8000-0000000000
+          base="${RUNNER_TEMP}/mecha-sil-rover/inert-rover.json"
+          mounted="${RUNNER_TEMP}/mecha-sil-mounted/inert-rover-with-pcb.json"
+          before="$(sha256sum "$base" "$mounted")"
+          node --import tsx "${GITHUB_WORKSPACE}/examples/mechasim-sil/live-inert-rover.mjs" \
+              "${GITHUB_WORKSPACE}/target/debug/examples/rover_sil_host" "$mounted" \
+              "${prefix}14" "${prefix}16" "${prefix}15" "${prefix}29" "${prefix}28" \
+              > "${RUNNER_TEMP}/mecha-sil-mounted-result.json"
+          test "$before" = "$(sha256sum "$base" "$mounted")"
+          python3 "${GITHUB_WORKSPACE}/scripts/check-mounted-rover-sil.py" \
+              "$base" "$mounted" "${RUNNER_TEMP}/mecha-sil-mounted/pcb-placement-report.json" \
+              "${RUNNER_TEMP}/mecha-sil-result.json" "${RUNNER_TEMP}/mecha-sil-mounted-result.json" \
+              | tee "${RUNNER_TEMP}/mecha-sil-mounted-verification.json"
+
+      - name: Retain mounted rover verification reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: mechalab-mounted-rover-sil
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/mecha-sil-mounted/pcb-placement-report.json
+            ${{ runner.temp }}/mecha-sil-result.json
+            ${{ runner.temp }}/mecha-sil-mounted-result.json
+            ${{ runner.temp }}/mecha-sil-mounted-verification.json
