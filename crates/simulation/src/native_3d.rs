@@ -242,25 +242,9 @@ impl World {
         let chassis = &self.bodies[self.chassis];
         let world_axis = chassis.rotation() * vector![0.0, 1.0, 0.0];
         let speed = (self.bodies[self.wheels[0]].angvel() - chassis.angvel()).dot(&world_axis);
-        let c = self.setup;
-        let resistance = c.series_ohm + c.winding_ohm;
-        let emf = c.motor_constant_si * speed;
-        let equilibrium = (voltage_v - emf) / resistance;
-        let previous = self.electrical[0];
-        let current =
-            previous + (equilibrium - previous) * -(-resistance * STEP_S / c.winding_h).exp_m1();
-        let torque = c.motor_constant_si * current - c.drag_nm_per_rad_s * speed;
-        if !speed.is_finite() || speed.abs() > 600.0 || !torque.is_finite() || torque.abs() > 5.0 {
-            self.faulted = true;
-            return Err("motor state left the simulation envelope");
-        }
-        self.electrical = [
-            current,
-            voltage_v - c.series_ohm * current,
-            emf,
-            speed,
-            torque,
-        ];
+        self.electrical = circuit_step(self.setup, self.electrical[0], speed, voltage_v)
+            .inspect_err(|_| self.faulted = true)?;
+        let torque = self.electrical[4];
         let chassis = &mut self.bodies[self.chassis];
         chassis.reset_torques(false);
         chassis.reset_forces(false);
@@ -326,6 +310,31 @@ impl World {
             rear_torque_nm: self.electrical[4],
         }
     }
+}
+
+/// Explicit sample-and-hold series DC approximation shared by native scenes.
+pub(crate) fn circuit_step(
+    c: Setup,
+    previous: f64,
+    speed: f64,
+    voltage: f64,
+) -> Result<[f64; 5], &'static str> {
+    let resistance = c.series_ohm + c.winding_ohm;
+    let emf = c.motor_constant_si * speed;
+    let equilibrium = (voltage - emf) / resistance;
+    let current =
+        previous + (equilibrium - previous) * -(-resistance * STEP_S / c.winding_h).exp_m1();
+    let torque = c.motor_constant_si * current - c.drag_nm_per_rad_s * speed;
+    if !speed.is_finite() || speed.abs() > 600.0 || !torque.is_finite() || torque.abs() > 5.0 {
+        return Err("motor state left the simulation envelope");
+    }
+    Ok([
+        current,
+        voltage - c.series_ohm * current,
+        emf,
+        speed,
+        torque,
+    ])
 }
 
 #[cfg(test)]

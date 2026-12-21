@@ -257,10 +257,11 @@ pub fn check_embedded() -> Result<f64, &'static str> {
     if moved < 0.05 || end.back_emf_v < 0.05 {
         return Err("the built-in circuit did not drive the native rover");
     }
+    super::assembly_physics_workbench::check_embedded_assembly()?;
     Ok(moved)
 }
 
-fn rotate(p: Pose, v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn rotate(p: Pose, v: [f64; 3]) -> [f64; 3] {
     let [qx, qy, qz, w] = p.rotation_xyzw;
     let [x, y, z] = v;
     let ux = 2.0 * (qy * z - qz * y);

@@ -45,3 +45,7 @@ required-features = ["pcb-native-step"]
 [[example]]
 name = "native_3d_rover"
 required-features = ["physics-3d"]
+
+[[example]]
+name = "native_assembly_check"
+required-features = ["physics-3d"]

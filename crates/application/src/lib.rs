@@ -20,6 +20,8 @@ pub mod kinematics;
 pub mod mechasim_replay;
 #[cfg(feature = "physics-3d")]
 pub mod native_3d;
+#[cfg(feature = "physics-3d")]
+pub mod native_assembly;
 pub mod pocket_feature;
 pub mod reconcile;
 pub mod rover_visual_export;

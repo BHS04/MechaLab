@@ -1,4 +1,6 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
+#[cfg(feature = "physics-3d")]
+mod assembly_physics_workbench;
 mod desktop_smoke;
 mod engineering_validation_workbench;
 #[cfg(feature = "truck-kernel")]
@@ -239,6 +241,8 @@ struct MechaLabApp {
     rover_bench: rover_bench_workbench::RoverBenchWorkbench,
     #[cfg(feature = "physics-3d")]
     native_3d: native_3d_workbench::PhysicsWorkbench,
+    #[cfg(feature = "physics-3d")]
+    assembly_physics: assembly_physics_workbench::AssemblyPhysicsWorkbench,
     staged_asset_objects: Vec<Arc<AssetObject>>,
     #[cfg(feature = "truck-kernel")]
     feature_recompute_service: Option<feature_worker::FeatureRecomputeService>,
@@ -395,6 +399,8 @@ impl Default for MechaLabApp {
             rover_bench: rover_bench_workbench::RoverBenchWorkbench::default(),
             #[cfg(feature = "physics-3d")]
             native_3d: native_3d_workbench::PhysicsWorkbench::default(),
+            #[cfg(feature = "physics-3d")]
+            assembly_physics: assembly_physics_workbench::AssemblyPhysicsWorkbench::default(),
             staged_asset_objects: Vec::new(),
             #[cfg(feature = "truck-kernel")]
             feature_recompute_service: None,
@@ -5348,6 +5354,10 @@ impl eframe::App for MechaLabApp {
                     self.engineering_validation.open = true;
                 }
                 #[cfg(feature = "physics-3d")]
+                if ui.button("Assembly Physics").clicked() {
+                    self.assembly_physics.open();
+                }
+                #[cfg(feature = "physics-3d")]
                 if ui.button("3D Physics").clicked() {
                     self.native_3d.open();
                 }
@@ -5500,6 +5510,9 @@ impl eframe::App for MechaLabApp {
         self.rover_bench.draw(&ctx);
         #[cfg(feature = "physics-3d")]
         self.native_3d
+            .draw(&ctx, &self.session, self.current_file.as_deref());
+        #[cfg(feature = "physics-3d")]
+        self.assembly_physics
             .draw(&ctx, &self.session, self.current_file.as_deref());
         #[cfg(feature = "truck-kernel")]
         self.schedule_feature_recompute(&ctx);
