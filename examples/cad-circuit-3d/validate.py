@@ -201,6 +201,7 @@ def run(model_path, circuit, polarity, traction=True, lateral=False):
     data = mujoco.MjData(model)
     chassis = model.body("chassis").id
     rear = model.joint("rear_axle").dofadr[0]
+    qpos = {name: model.joint(name).qposadr[0] for name in ("front_axle", "rear_axle")}
     if not traction:
         model.geom_friction[:] = 0
     # Verify free settling rather than starting on a planted trajectory.
@@ -223,7 +224,8 @@ def run(model_path, circuit, polarity, traction=True, lateral=False):
         contact_ticks += int(data.ncon > 0)
         if tick % 24 == 0 or tick == TICKS - 1:
             trace.append({"tick": tick+1, "shaft_speed_rad_s": speed, "current_a": current,
-                          "shaft_torque_nm": torque, "back_emf_v": emf, "motor_terminal_v": terminal})
+                          "shaft_torque_nm": torque, "back_emf_v": emf, "motor_terminal_v": terminal,
+                          "joint_angle_rad": {name: float(data.qpos[index]) for name, index in qpos.items()}})
     mujoco.mj_forward(model, data)
     result = {"travel_xyz_m": (data.subtree_com[chassis] - initial).tolist(),
               "settled_chassis_z_m": settled_z, "final_up_dot": float(data.xmat[chassis,8]),

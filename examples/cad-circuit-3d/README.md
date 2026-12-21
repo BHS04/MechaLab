@@ -28,7 +28,21 @@ repeatability in one process, a zero-friction control, lateral displacement unde
 a side force, and whether back-EMF changes winding current. It preserves saved
 body, wheel component and axle IDs and hashes both the saved manifest and circuit
 file. The URDF and OBJ files can be inspected separately from the MuJoCo world
-definition. No ROS graph, Gazebo execution, or hardware control is exercised.
+definition. The default MuJoCo command runs without ROS.
+
+### ROS 2 Jazzy interoperability check
+
+In a sourced ROS 2 Jazzy environment with `robot_state_publisher` installed,
+run the following on the generated output. Use an isolated ROS domain; the
+test publishes recorded joint positions and verifies the resulting transforms.
+
+```sh
+ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=73 \
+  python3 examples/cad-circuit-3d/ros2_check.py /tmp/rover-3d-results
+```
+
+This is a state replay through ROS 2, not an interactive ROS controller, a
+Gazebo physics run, or a hardware connection.
 
 **Important:** the two visual wheel bounds overlap the chassis bounds. This is
 possible adjacent-part interference, not a certified collision. The experiment
