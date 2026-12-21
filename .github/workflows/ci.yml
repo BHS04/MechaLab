@@ -109,6 +109,26 @@ jobs:
       - name: Verify the inert KiCad substrate STEP in MechaLab
         run: cargo run -p mecha-application --features pcb-native-step --example inspect_inert_pcb -- examples/inert-pcb/fixtures
 
+      - name: Mount and reopen the inert PCB fixture
+        run: |
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          cargo run -p mecha-application --example inert_rover_fixture -- "$scratch/base"
+          cargo run -p mecha-application --features pcb-native-step --example mount_inert_pcb -- \
+              "$scratch/base/inert-rover.json" examples/inert-pcb "$scratch/mounted" \
+              0 0 0.08 0 0 0 1 4d4c524f-5645-4000-8000-000000000002 0.010
+          python3 - "$scratch/mounted/pcb-placement-report.json" <<'PYTHON'
+          import json
+          import sys
+
+          with open(sys.argv[1]) as stream:
+              clearance = json.load(stream)["clearance"]
+          if clearance["status"] != "lower_bound_establishes_minimum" or clearance["exact_interference_evaluated"]:
+              raise SystemExit("expected conservative evidence only")
+          if not 0.019 <= clearance["world_aabb_separation_m"] <= 0.021:
+              raise SystemExit("unexpected separation for the explicit fixture pose")
+          PYTHON
+
       - name: Check desktop with native STEP XCAF helper
         run: cargo check -p mechalab-desktop --features step-xcaf-native-helper
 

@@ -1,0 +1,63 @@
+name: MechaSim inert rover SIL
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'work/**'
+    paths:
+      - '.github/workflows/mechasim-live-sil.yml'
+      - 'examples/mechasim-sil/**'
+      - 'crates/application/examples/rover_sil_host.rs'
+      - 'crates/application/src/saved_rover_bench.rs'
+      - 'crates/simulation/**'
+
+permissions:
+  contents: read
+
+jobs:
+  saved-inert-rover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: BayazidHabibSiddikee/MechaSim
+          ref: 7813fcfc55e00f5772b70182b3b92f64682eedcc
+          path: .mechasim-pinned
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the bounded local inert simulator host
+        run: cargo build -p mecha-application --features rover-bench --example rover_sil_host --example inert_rover_fixture
+      - name: Generate the saved inert fixture
+        run: "${GITHUB_WORKSPACE}/target/debug/examples/inert_rover_fixture \"${RUNNER_TEMP}/mecha-sil-rover\""
+      - name: Install the pinned local simulator dependencies
+        working-directory: .mechasim-pinned
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify passive live feedback and exact same-build repeatability
+        working-directory: .mechasim-pinned
+        run: |
+          prefix=4d4c524f-5645-4000-8000-0000000000
+          node --import tsx "${GITHUB_WORKSPACE}/examples/mechasim-sil/live-inert-rover.mjs" \
+              "${GITHUB_WORKSPACE}/target/debug/examples/rover_sil_host" \
+              "${RUNNER_TEMP}/mecha-sil-rover/inert-rover.json" \
+              "${prefix}14" "${prefix}16" "${prefix}15" "${prefix}29" "${prefix}28" \
+              > "${RUNNER_TEMP}/mecha-sil-result.json"
+          python3 - "${RUNNER_TEMP}/mecha-sil-result.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1]) as stream:
+              report = json.load(stream)
+          if report["mechanicalFixture"]["type"] != "explicit-saved-axles":
+              raise SystemExit("expected a saved-project binding")
+          print("Forward and reverse travel, m:", report["forward"][-1]["chassisTravelM"],
+                report["reverse"][-1]["chassisTravelM"])
+          print("Deterministic forward replay:", report["deterministicForwardReplay"])
+          PY

@@ -56,3 +56,20 @@ To report engineering checks on the saved fixture, use `cargo run -p mecha-appli
 Run `bash scripts/smoke-inert-rover.sh` to create a temporary copy of the fixture and verify the complete **local** path behind these steps. The script checks that the replay drives net movement, the validation report addresses the same saved manifest, and the visual export is a self-contained GLB. It does not launch AgriRobot or substitute for checking the final importer.
 
 The [inert KiCad fixture](../../examples/inert-pcb/README.md) records exact connector/pin UUID bindings and assigned nets. It retains a separate board-only STEP artifact produced by KiCad. The opt-in `inspect_inert_pcb` example checks the three source/geometry/metadata hashes and exercises native STEP import; trace continuity, PCB placement inside the rover enclosure, and hardware validation are not implied.
+
+To add the native board substrate to a **copy** of the saved fixture and run
+one explicitly chosen visual clearance check:
+
+```sh
+cargo run -p mecha-application --features pcb-native-step --example mount_inert_pcb -- \
+  /tmp/mecha-rover-demo/inert-rover.json examples/inert-pcb /tmp/mecha-rover-mounted \
+  0 0 0.08 0 0 0 1 4d4c524f-5645-4000-8000-000000000002 0.010
+```
+
+This authors a board-definition-local to chassis-local placement of
+`[0, 0, 0.08]` metres with an identity quaternion, saves/reopens a new project,
+and checks the selected chassis pair. The tested fixture produced an AABB
+separation of about 20 mm against a 10 mm request. A zero-height placement
+flagged possible interference. Neither result is an exact collision test,
+physical mount approval, or an electrical connection. The original project
+is unchanged. Other placements require an explicit transform and threshold.
