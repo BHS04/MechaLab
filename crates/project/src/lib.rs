@@ -150,7 +150,17 @@ struct JournalObject {
 }
 
 struct ProjectWriteLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for ProjectWriteLock {
+    fn drop(&mut self) {
+        // Unix flock belongs to the open file description and can outlive
+        // a close while a concurrent fork still holds a descriptor. Release
+        // it at the end of our critical section; never unlink the lockfile.
+        // Closing the file still provides the fallback if unlocking fails.
+        let _ = self.file.unlock();
+    }
 }
 
 impl ProjectWriteLock {
@@ -169,7 +179,7 @@ impl ProjectWriteLock {
             .open(&lock_path)
             .map_err(|source| io_error(&lock_path, source))?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
+            Ok(()) => Ok(Self { file }),
             Err(std::fs::TryLockError::WouldBlock) => {
                 Err(ProjectError::ProjectBusy(path.display().to_string()))
             }
@@ -4891,6 +4901,30 @@ mod tests {
                 .expect("read transaction journal directory")
                 .is_empty()
         );
+        cleanup_project(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_guard_releases_lock_even_while_a_duplicate_descriptor_lives() {
+        let path = temp_path();
+        let guard = ProjectWriteLock::acquire(&path).expect("first writer holds the lock");
+        // A Unix fork duplicates the same open file description. A cloned
+        // descriptor makes that lifetime deterministic, without a timing race.
+        let inherited = guard.file.try_clone().expect("duplicate descriptor");
+        assert!(matches!(
+            ProjectWriteLock::acquire(&path),
+            Err(ProjectError::ProjectBusy(_))
+        ));
+        drop(guard);
+        let reopened =
+            ProjectWriteLock::acquire(&path).expect("dropping guard unlocks the open description");
+        assert!(matches!(
+            ProjectWriteLock::acquire(&path),
+            Err(ProjectError::ProjectBusy(_))
+        ));
+        drop(inherited);
+        drop(reopened);
         cleanup_project(&path);
     }
 
