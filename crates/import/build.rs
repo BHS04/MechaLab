@@ -32,7 +32,8 @@ const STEP_LIBS_OLD: &[&str] = &[
     "TKXDESTEP",
 ];
 const IGES_LIBS_NEW: &[&str] = &["TKDEIGES"];
-const IGES_LIBS_OLD: &[&str] = &["TKIGES", "TKIGESBase", "TKIGESAttr", "TKXDEIGES"];
+// OCCT 7.6 ships the legacy IGES translator and its XCAF adapter as two toolkits.
+const IGES_LIBS_OLD: &[&str] = &["TKIGES", "TKXDEIGES"];
 
 fn main() {
     println!("cargo:rerun-if-changed=helper/step_xcaf_helper.cpp");

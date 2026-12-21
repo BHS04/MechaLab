@@ -148,6 +148,7 @@ struct GeometryRecord {
 };
 
 struct BuildState {
+    Handle(XCAFDoc_ColorTool) color_tool;
     std::vector<Definition> definitions;
     std::vector<Occurrence> occurrences;
     std::vector<GeometryRecord> geometry;
@@ -326,6 +327,7 @@ std::optional<GeometryRecord> mesh_definition(
     std::size_t& total_cylindrical_features,
     std::size_t& total_face_appearances,
     const Handle(XCAFDoc_ShapeTool)& shape_tool,
+    const Handle(XCAFDoc_ColorTool)& color_tool,
     std::vector<std::string>& diagnostics) {
     TopoDS_Shape shape = XCAFDoc_ShapeTool::GetShape(definition);
     if (shape.IsNull()) {
@@ -456,9 +458,9 @@ std::optional<GeometryRecord> mesh_definition(
             if (shape_tool->FindSubShape(definition, face, face_label)) {
                 Quantity_ColorRGBA color;
                 const bool has_surface_color =
-                    XCAFDoc_ColorTool::GetColor(face_label, XCAFDoc_ColorSurf, color);
+                    color_tool->GetColor(face_label, XCAFDoc_ColorSurf, color);
                 const bool has_generic_color = !has_surface_color
-                    && XCAFDoc_ColorTool::GetColor(face_label, XCAFDoc_ColorGen, color);
+                    && color_tool->GetColor(face_label, XCAFDoc_ColorGen, color);
                 if (has_surface_color || has_generic_color) {
                     if (record.face_appearances.size() >= MAX_FACE_APPEARANCES_PER_DEFINITION
                         || total_face_appearances >= MAX_FACE_APPEARANCES) {
@@ -514,10 +516,12 @@ std::optional<GeometryRecord> mesh_definition(
     return record;
 }
 
-std::optional<std::array<float, 4>> definition_surface_color(const TDF_Label& label) {
+std::optional<std::array<float, 4>> definition_surface_color(
+    const TDF_Label& label,
+    const Handle(XCAFDoc_ColorTool)& color_tool) {
     Quantity_ColorRGBA color;
-    if (!XCAFDoc_ColorTool::GetColor(label, XCAFDoc_ColorSurf, color)
-        && !XCAFDoc_ColorTool::GetColor(label, XCAFDoc_ColorGen, color)) {
+    if (!color_tool->GetColor(label, XCAFDoc_ColorSurf, color)
+        && !color_tool->GetColor(label, XCAFDoc_ColorGen, color)) {
         return std::nullopt;
     }
 
@@ -557,7 +561,7 @@ std::size_t ensure_definition(
     definition.name = display_name(label, "Definition " + entry);
     definition.kind = XCAFDoc_ShapeTool::IsAssembly(label) ? "assembly" : "part";
     definition.source_label = entry;
-    definition.surface_color_rgba_srgb = definition_surface_color(label);
+    definition.surface_color_rgba_srgb = definition_surface_color(label, state.color_tool);
     if (definition.kind == "part") {
         const std::string record_id = "G:" + entry;
         auto geometry = mesh_definition(
@@ -568,6 +572,7 @@ std::size_t ensure_definition(
             state.total_cylindrical_features,
             state.total_face_appearances,
             shape_tool,
+            state.color_tool,
             state.diagnostics);
         if (geometry.has_value()) {
             if (state.geometry.size() >= MAX_GEOMETRY_RECORDS) {
@@ -933,6 +938,9 @@ int export_xcaf_document(const Handle(TDocStd_Document)& document,
     }
 
     BuildState state;
+    // OCCT 7.6 exposes the RGBA lookup as an instance method; newer
+    // versions also permit this call through the document's ColorTool.
+    state.color_tool = XCAFDoc_DocumentTool::ColorTool(document->Main());
     Handle(XCAFDoc_ShapeTool) shape_tool = XCAFDoc_DocumentTool::ShapeTool(document->Main());
     TDF_LabelSequence free_shapes;
     shape_tool->GetFreeShapes(free_shapes);
