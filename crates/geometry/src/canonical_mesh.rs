@@ -81,7 +81,7 @@ pub fn decode_canonical_mesh(
         .indices
         .try_reserve_exact(indices)
         .map_err(|_| MeshDecodeError::AllocationFailed)?;
-    for coordinates in bytes[HEADER_BYTES..index_offset].chunks_exact(12) {
+    for coordinates in bytes[HEADER_BYTES..index_offset].as_chunks::<12>().0 {
         let position = [0, 4, 8].map(|offset| {
             f32::from_le_bytes(
                 coordinates[offset..offset + 4]
@@ -94,8 +94,8 @@ pub fn decode_canonical_mesh(
         }
         output.positions_m.push(position);
     }
-    for word in bytes[index_offset..].chunks_exact(4) {
-        let index = u32::from_le_bytes(word.try_into().expect("exact index"));
+    for &word in bytes[index_offset..].as_chunks::<4>().0 {
+        let index = u32::from_le_bytes(word);
         if u64::from(index) >= vertices as u64 {
             return Err(MeshDecodeError::InvalidGeometry);
         }
