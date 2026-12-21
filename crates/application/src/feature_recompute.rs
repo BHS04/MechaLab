@@ -679,6 +679,28 @@ pub fn publish_feature_results(
     expected_revision: u64,
     publications: Vec<FeatureResultPublication>,
 ) -> Result<crate::CommandReceipt, FeaturePublicationError> {
+    publish_feature_results_with_placements(
+        session,
+        expected_revision,
+        publications,
+        &HashMap::new(),
+    )
+}
+
+/// A Pocket result remains in its target's local coordinates, so its displayed
+/// occurrence must inherit the same rigid placement as the target.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeatureOccurrencePlacement {
+    pub parent_component_id: Option<Uuid>,
+    pub transform: mecha_domain::Transform,
+}
+
+pub fn publish_feature_results_with_placements(
+    session: &mut DocumentSession,
+    expected_revision: u64,
+    publications: Vec<FeatureResultPublication>,
+    placements: &HashMap<Uuid, FeatureOccurrencePlacement>,
+) -> Result<crate::CommandReceipt, FeaturePublicationError> {
     if publications.is_empty() {
         return Err(FeaturePublicationError::EmptyPublication);
     }
@@ -778,7 +800,9 @@ pub fn publish_feature_results(
         }
     }
 
-    // Register assets, feature references, and provenance as one atomic batch.
+    // Register the assets first; finish updating features after placement
+    // changes have invalidated any dependent sketches or Pocket results.
+    let mut feature_commands = Vec::with_capacity(publications.len() * 2);
     for publication in &publications {
         let upstream = match publication.feature.operation {
             ExtrudeOperation::NewSolid => (None, None),
@@ -822,10 +846,10 @@ pub fn publish_feature_results(
             asset: Box::new(publication.asset.clone()),
             index: None,
         });
-        commands.push(DocumentCommand::UpdateExtrudeFeature {
+        feature_commands.push(DocumentCommand::UpdateExtrudeFeature {
             feature: Box::new(publication.feature.clone()),
         });
-        commands.push(DocumentCommand::AddGeneratedGeometryProvenance {
+        feature_commands.push(DocumentCommand::AddGeneratedGeometryProvenance {
             provenance: Box::new(provenance),
             index: None,
         });
@@ -858,6 +882,10 @@ pub fn publish_feature_results(
         };
         let mut updated = component.clone();
         updated.geometry_asset_id = Some(results[owner]);
+        if let Some(placement) = placements.get(owner) {
+            updated.parent_component_id = placement.parent_component_id;
+            updated.transform = placement.transform.clone();
+        }
         commands.push(DocumentCommand::SetComponentGeometry {
             component: Box::new(updated),
             asset: None,
@@ -869,12 +897,17 @@ pub fn publish_feature_results(
             let mut component = Component::placeholder(publication.asset.name.clone());
             component.kind = ComponentKind::Part;
             component.geometry_asset_id = Some(publication.asset.id);
+            if let Some(placement) = placements.get(&publication.feature.id) {
+                component.parent_component_id = placement.parent_component_id;
+                component.transform = placement.transform.clone();
+            }
             commands.push(DocumentCommand::AddComponent {
                 component,
                 index: None,
             });
         }
     }
+    commands.extend(feature_commands);
     for feature in &session.document().extrude_features {
         if !feature_ids.contains(&feature.id)
             && let Some(asset_id) = feature.result_geometry_asset_id

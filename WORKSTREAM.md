@@ -3,7 +3,7 @@
 **Foundation branch:** `work/desktop-foundation`  
 **Priority:** P0 — foundational  
 **Active branch:** `work/cad-stabilize-v15`  
-**Status:** Schema v15 separates generated meshes and native solids from imported assets. The desktop Truck worker checks the document revision and feature fingerprint before publication. The desktop resolves rigid workplanes and stages connected Pocket operations. Automatic background scheduling and reference-machine measurements remain open.
+**Status:** Schema v15 separates generated meshes and native solids from imported assets. The desktop Truck worker checks the document revision and feature fingerprint before publication. The desktop resolves rigid workplanes and stages connected Pocket operations. Desktop edits schedule background evaluation of affected feature trees. Rigid Pocket targets and in-session reuse of verified native solids are supported. Reference-machine measurements remain open.
 
 **Integration:** Compare the recomputation branch against main before integration. At 671e8cf it was 2,081 commits ahead and four behind. Review the four main-only commits, reconcile API changes and exercise migration, reopen and desktop checks on a temporary integration branch before merging.
 
@@ -92,17 +92,17 @@ Run `cargo run -p mechalab-desktop --features truck-boolean`. The `truck-kernel`
 
 1. Create a closed 100 × 100 mm square starting at the origin on global XY. In the extrusion workbench, set Distance to 100 mm, choose **New Solid** and create the feature.
 2. On an identity-positioned fixture body, add a reference frame offset by 20 mm along each axis. Attach a second sketch to that frame and draw the same local square.
-3. Choose the second source sketch and select **Pocket in** the first feature. Use 100 mm depth. The cutter extends along the positive sketch normal. Create the feature and click **Recompute**. The two blocks overlap in an 80 mm cube. Only the cut result should be visible.
-4. Change the distance, recompute and undo once. Check that both prior solids and their provenance return together. Save and reopen the project.
+3. Choose the second source sketch and select **Pocket in** the first feature. Use 100 mm depth. The cutter extends along the positive sketch normal. Create the feature and wait for automatic recompute (or click **Recompute** with auto mode off). The two blocks overlap in an 80 mm cube. Only the cut result should be visible.
+4. Change the cut’s **Depth** in its history row and click **Apply depth**. After recompute, undo once to restore the earlier solids; undo again to revert the depth edit. Save and reopen the project.
 
-Recompute evaluates all features with the same New Solid root in dependency order, including sibling cuts. Each Pocket uses the freshly generated target BREP. The worker checks the serialized shape against the active kernel. No display mesh serves as cutter input. The desktop requests one worker job at a time and limits a batch to 64 features and 128 MiB of staged sidecar payloads. Cancellation discards the pending results and lets any running kernel call finish.
+Manual Recompute evaluates all features with the same New Solid root in dependency order. Automatic recompute coalesces edits for 150 ms, schedules just the dirty trees, and reuses matching native and mesh bytes staged in the current session. A cold cache falls back to evaluating the necessary tree. Each Pocket uses a verified native target BREP. The worker checks the serialized shape against the active kernel. No display mesh serves as cutter input. The desktop requests one worker job at a time and limits a batch to 64 features and 128 MiB of staged sidecar payloads. Cancellation discards the pending results and lets any running kernel call finish.
 
-Use rigid sketch attachments. Pocket currently requires unparented result components with identity transforms. Transformed sketch frames are supported. Prefer intersecting planar faces. Coincident, tangent or curved intersections can fail. Errors leave the last committed batch intact. Branches produce separate terminal solids. Editing does not automatically run the worker.
+Use rigid sketch attachments and, for Pocket, a single occurrence of each result. The cutter plane is mapped into the target-local coordinates and the result follows the target’s rigid placement, including rigid assembly parents. Scaled and shared occurrences are rejected rather than guessed. Prefer intersecting planar faces; coincident, tangent or curved intersections can fail. Errors leave the last committed batch intact. Undo, redo and reopening do not automatically reapply a rebuild; manual Recompute is always available.
 
 ### Manual recomputation check
 
 1. Launch with `cargo run -p mechalab-desktop --features truck-kernel`. Import a mesh, sketch a closed rectangle on global XY and create a New Solid extrusion.
-2. Recompute, rename the generated part, set Distance and click **Apply distance to feature** and recompute again. Check that the part count and component ID stay fixed, the new mesh is selectable and the import is unchanged.
+2. Let the new extrusion rebuild, rename the generated part, then set the feature’s **Depth** in its own row and click **Apply depth**. Check that the part count and component ID stay fixed, the new mesh is selectable and the import is unchanged. **Edit source sketch** jumps straight to the source sketch for viewport editing.
 3. Undo once and redo once. Check the previous and new solids respectively, including the component name and placement. Save, reopen and verify the same links and native solid.
 4. Trigger a failed evaluation or change the document during evaluation. Check that no partial result appears and that the last valid solid remains available.
 

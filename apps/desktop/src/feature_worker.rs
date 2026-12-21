@@ -5,19 +5,29 @@
 //! bytes leave it. Queue and result capacities are deliberately small so a
 //! slow CPU cannot accumulate an unbounded backlog during interactive edits.
 
-use mecha_application::geometry::{GeometryKernel, SerializedShape, TessellationOptions};
-use mecha_application::sketch_placement::resolve_sketch_plane;
-use mecha_application::{
-    DocumentSession, FeatureEvaluationOutput, FeatureEvaluationPlan, FeatureEvaluationSnapshot,
-    FeatureFingerprintContext, FeatureRecomputeCoordinator, FeatureRecomputeTicket,
-    SketchProfileTolerance, StagedFeatureResult, compute_feature_fingerprint,
-    evaluate_feature_snapshot, publish_feature_results,
+use mecha_application::geometry::{
+    GeometryKernel, PlaneFrame3, SerializedShape, TessellationOptions,
 };
-use mecha_domain::{ExtrudeOperation, ProjectDocument};
+use mecha_application::sketch_placement::{
+    RigidTransform, resolve_rigid_component_transform, resolve_sketch_plane,
+};
+use mecha_application::{
+    DocumentSession, FEATURE_EVALUATOR_VERSION, FeatureEvaluationOutput, FeatureEvaluationPlan,
+    FeatureEvaluationSnapshot, FeatureFingerprintContext, FeatureOccurrencePlacement,
+    FeatureRecomputeCoordinator, FeatureRecomputeTicket, SketchProfileTolerance,
+    StagedFeatureResult, compute_feature_fingerprint, evaluate_feature_snapshot,
+    publish_feature_results_with_placements,
+};
+use mecha_domain::{ExtrudeFeature, ExtrudeFeatureState, ExtrudeOperation, ProjectDocument};
+use mecha_project::AssetObject;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread;
 use uuid::Uuid;
+
+mod schedule;
+pub use schedule::AutoRecompute;
 
 const FEATURE_JOB_QUEUE_CAPACITY: usize = 1;
 const FEATURE_RESULT_QUEUE_CAPACITY: usize = 1;
@@ -130,6 +140,7 @@ pub struct StagedFeatureWorkerResult {
 pub struct FeatureRecomputeService {
     worker: FeatureGeometryWorker,
     coordinator: FeatureRecomputeCoordinator,
+    discarding: bool,
 }
 
 #[derive(Debug)]
@@ -156,6 +167,7 @@ impl FeatureRecomputeService {
         Ok(Self {
             worker: FeatureGeometryWorker::start()?,
             coordinator: FeatureRecomputeCoordinator::default(),
+            discarding: false,
         })
     }
 
@@ -239,18 +251,48 @@ impl FeatureRecomputeService {
     }
 
     pub fn cancel(&mut self) {
+        self.discarding |= self.coordinator.active_ticket().is_some();
         self.coordinator.cancel();
+    }
+
+    /// A cancelled kernel call cannot be interrupted. Drain its result
+    /// before submitting another batch rather than filling the worker queue.
+    pub fn ready_for_batch(&mut self) -> bool {
+        if self.discarding {
+            self.discarding = matches!(self.worker.try_receive(), Err(TryRecvError::Empty));
+        }
+        !self.discarding
     }
 }
 
-/// A single revision owns the entire result set. Only staged, regenerated
-/// native solids can become cutter targets. No imported mesh is substituted.
+fn feature_roots(features: &[ExtrudeFeature]) -> Result<(Vec<Uuid>, HashMap<Uuid, Uuid>), String> {
+    let plan = FeatureEvaluationPlan::build(features).map_err(|error| error.to_string())?;
+    let operations: HashMap<_, _> = features
+        .iter()
+        .map(|item| (item.id, item.operation))
+        .collect();
+    let mut roots = HashMap::with_capacity(features.len());
+    for &id in &plan.ordered_feature_ids {
+        let root = match operations[&id] {
+            ExtrudeOperation::NewSolid => id,
+            ExtrudeOperation::Pocket { target_feature_id } => roots[&target_feature_id],
+        };
+        roots.insert(id, root);
+    }
+    Ok((plan.ordered_feature_ids, roots))
+}
+
+/// A single revision owns the entire result set. Only staged or verified
+/// cached native solids can become cutter targets, never a display mesh.
 pub struct FeatureBatch {
     session_id: Uuid,
     revision: u64,
     order: Vec<Uuid>,
     inputs: ProjectDocument,
     staged: Vec<StagedFeatureResult>,
+    cached_native: HashMap<Uuid, Arc<AssetObject>>,
+    planes: HashMap<Uuid, PlaneFrame3>,
+    placements: HashMap<Uuid, FeatureOccurrencePlacement>,
     bytes: usize,
     ticket: FeatureRecomputeTicket,
 }
@@ -261,50 +303,81 @@ impl FeatureBatch {
         selected: Uuid,
         service: &mut FeatureRecomputeService,
     ) -> Result<Self, String> {
+        Self::start_with_cache(session, selected, service, None)
+    }
+
+    pub fn start_automatic(
+        session: &DocumentSession,
+        selected: Uuid,
+        service: &mut FeatureRecomputeService,
+        staged_objects: &[Arc<AssetObject>],
+    ) -> Result<Self, String> {
+        Self::start_with_cache(session, selected, service, Some(staged_objects))
+    }
+
+    fn start_with_cache(
+        session: &DocumentSession,
+        selected: Uuid,
+        service: &mut FeatureRecomputeService,
+        staged_objects: Option<&[Arc<AssetObject>]>,
+    ) -> Result<Self, String> {
         let document = session.document();
-        let plan = FeatureEvaluationPlan::build(&document.extrude_features)
-            .map_err(|error| error.to_string())?;
+        let (ordered, roots) = feature_roots(&document.extrude_features)?;
         let features: HashMap<_, _> = document
             .extrude_features
             .iter()
             .map(|feature| (feature.id, feature))
             .collect();
-        let mut roots = HashMap::new();
-        for &id in &plan.ordered_feature_ids {
-            let root = match features[&id].operation {
-                ExtrudeOperation::NewSolid => id,
-                ExtrudeOperation::Pocket { target_feature_id } => roots[&target_feature_id],
-            };
-            roots.insert(id, root);
-        }
         let root = *roots.get(&selected).ok_or("Feature was removed")?;
-        let order: Vec<_> = plan
-            .ordered_feature_ids
-            .into_iter()
-            .filter(|id| roots[id] == root)
-            .collect();
+        let order: Vec<_> = ordered.into_iter().filter(|id| roots[id] == root).collect();
         if order.len() > 64 {
             return Err("Recompute is limited to 64 connected features".to_owned());
         }
+        let mut placements = HashMap::new();
+        let mut target_inverse = RigidTransform::IDENTITY;
         if order.len() > 1 {
             if !cfg!(feature = "truck-boolean") {
                 return Err("Enable truck-boolean to evaluate Pocket features".to_owned());
             }
-            // A placed component is an occurrence, not a unique cutter space.
-            // Do not guess which transformed instance the user intended.
-            let assets: HashSet<_> = order
-                .iter()
-                .filter_map(|id| features[id].result_geometry_asset_id)
-                .collect();
-            for part in &document.components {
-                if part
-                    .geometry_asset_id
-                    .is_some_and(|id| assets.contains(&id))
-                    && (part.parent_component_id.is_some()
-                        || part.transform != mecha_domain::Transform::identity())
-                {
-                    return Err("Pocket requires untransformed result components".to_owned());
+            let placement = if let Some(part) = unique_occurrence(document, features[&root])? {
+                target_inverse = resolve_rigid_component_transform(document, part.id)
+                    .map_err(|error| format!("Pocket target placement: {error}"))?
+                    .inverse();
+                FeatureOccurrencePlacement {
+                    parent_component_id: part.parent_component_id,
+                    transform: part.transform.clone(),
                 }
+            } else {
+                FeatureOccurrencePlacement {
+                    parent_component_id: None,
+                    transform: mecha_domain::Transform::identity(),
+                }
+            };
+            for &id in order.iter().filter(|&&id| id != root) {
+                // All cuts in this tree remain in the root native solid's
+                // coordinate space, even when the assembly or source is moved.
+                if let Some(part) = unique_occurrence(document, features[&id])?
+                    && (part.transform != placement.transform
+                        || part.parent_component_id != placement.parent_component_id)
+                    && document
+                        .bodies
+                        .iter()
+                        .filter(|body| body.component_id == part.id)
+                        .any(|body| {
+                            document
+                                .reference_frames
+                                .iter()
+                                .filter(|frame| frame.body_id == body.id)
+                                .any(|frame| {
+                                    order.iter().any(|id| {
+                                        features[id].source_reference_frame_id == Some(frame.id)
+                                    })
+                                })
+                        })
+                {
+                    return Err("Cannot relocate a Pocket result that supplies a sketch frame in the same feature tree".to_owned());
+                }
+                placements.insert(id, placement.clone());
             }
         }
 
@@ -324,8 +397,48 @@ impl FeatureBatch {
                 .filter(|item| sketches.contains(&item.id))
                 .cloned(),
         );
+        let mut planes = HashMap::with_capacity(order.len());
+        for &id in &order {
+            let feature = features[&id];
+            let mut plane = resolve_sketch_plane(document, feature.source_reference_frame_id)
+                .map_err(|error| error.to_string())?;
+            if id != root {
+                plane.origin_m = target_inverse.transform_point(plane.origin_m);
+                plane.x_axis_unit = target_inverse.transform_vector(plane.x_axis_unit);
+                plane.y_axis_unit = target_inverse.transform_vector(plane.y_axis_unit);
+                plane.normal_unit = target_inverse.transform_vector(plane.normal_unit);
+            }
+            planes.insert(id, plane);
+        }
+        let mut cached_native = HashMap::new();
+        if let Some(objects) = staged_objects {
+            let mut pending = HashSet::new();
+            for &id in &order {
+                let feature = features[&id];
+                let upstream_pending = match feature.operation {
+                    ExtrudeOperation::NewSolid => false,
+                    ExtrudeOperation::Pocket { target_feature_id } => {
+                        pending.contains(&target_feature_id)
+                    }
+                };
+                if !upstream_pending
+                    && let Some((asset, native)) =
+                        reusable_result(document, feature, planes[&id], objects)
+                {
+                    inputs.generated_geometry_assets.push(asset);
+                    cached_native.insert(id, native);
+                } else {
+                    pending.insert(id);
+                }
+            }
+        }
+        let order: Vec<_> = order
+            .into_iter()
+            .filter(|id| !cached_native.contains_key(id))
+            .collect();
         let revision = session.revision();
-        let snapshot = make_snapshot(document, &inputs, &[], revision, root)?;
+        let first = order.first().copied().ok_or("No dirty feature results")?;
+        let snapshot = make_snapshot(&inputs, &[], &cached_native, &planes, revision, first)?;
         let ticket = service.request(snapshot).map_err(|e| e.to_string())?;
         Ok(Self {
             session_id: session.session_id(),
@@ -333,6 +446,9 @@ impl FeatureBatch {
             order,
             inputs,
             staged: Vec::new(),
+            cached_native,
+            planes,
+            placements,
             bytes: 0,
             ticket,
         })
@@ -354,7 +470,12 @@ impl FeatureBatch {
         else {
             return Ok(false);
         };
-        let feature = &mut self.inputs.extrude_features[self.staged.len()];
+        let feature = self
+            .inputs
+            .extrude_features
+            .iter_mut()
+            .find(|feature| feature.id == id)
+            .ok_or("Missing staged feature")?;
         let staged = result.stage_persistent(feature.name.clone())?;
         let item = &staged.publication;
         if staged.document_revision != self.revision
@@ -379,9 +500,10 @@ impl FeatureBatch {
             return Ok(true);
         };
         let snapshot = make_snapshot(
-            session.document(),
             &self.inputs,
             &self.staged,
+            &self.cached_native,
+            &self.planes,
             self.revision,
             next,
         )?;
@@ -403,27 +525,109 @@ impl FeatureBatch {
             objects.extend(staged.objects);
         }
         let asset = publications.last().ok_or("Empty feature batch")?.asset.id;
-        publish_feature_results(session, self.revision, publications)
-            .map_err(|error| error.to_string())?;
+        publish_feature_results_with_placements(
+            session,
+            self.revision,
+            publications,
+            &self.placements,
+        )
+        .map_err(|error| error.to_string())?;
         Ok((asset, objects))
     }
 }
 
-fn make_snapshot(
+fn unique_occurrence<'a>(
+    document: &'a ProjectDocument,
+    feature: &ExtrudeFeature,
+) -> Result<Option<&'a mecha_domain::Component>, String> {
+    let Some(asset_id) = feature.result_geometry_asset_id else {
+        return Ok(None);
+    };
+    let mut occurrences = document
+        .components
+        .iter()
+        .filter(|part| part.geometry_asset_id == Some(asset_id));
+    let occurrence = occurrences.next();
+    if occurrences.next().is_some() {
+        return Err(format!(
+            "Pocket cannot choose between multiple occurrences of {}",
+            feature.name
+        ));
+    }
+    Ok(occurrence)
+}
+
+fn reusable_result(
     document: &ProjectDocument,
+    feature: &ExtrudeFeature,
+    plane: PlaneFrame3,
+    objects: &[Arc<AssetObject>],
+) -> Option<(mecha_domain::GeneratedGeometryAsset, Arc<AssetObject>)> {
+    if feature.state != ExtrudeFeatureState::UpToDate
+        || feature.evaluator_version.as_deref() != Some(FEATURE_EVALUATOR_VERSION)
+    {
+        return None;
+    }
+    let asset_id = feature.result_geometry_asset_id?;
+    let asset = document
+        .generated_geometry_assets
+        .iter()
+        .find(|asset| asset.id == asset_id)?;
+    let kernel = mecha_application::TruckKernel::new();
+    if asset.brep_kernel_id.as_deref() != Some(kernel.descriptor().backend_id.as_str())
+        || asset.brep_kernel_version.as_deref()
+            != Some(kernel.descriptor().backend_version.as_str())
+        || asset.brep_format.as_deref() != Some("truck-solid-json-v1")
+    {
+        return None;
+    }
+    let fingerprint = compute_feature_fingerprint(
+        document,
+        feature.id,
+        FeatureFingerprintContext {
+            plane,
+            kernel: kernel.descriptor(),
+            brep_format: "truck-solid-json-v1",
+            linear_tolerance_m: SketchProfileTolerance::default().linear_m,
+        },
+    )
+    .ok()?;
+    if feature.input_fingerprint_sha256.as_deref() != Some(fingerprint.as_str()) {
+        return None;
+    }
+    // These objects were produced by validated staging during this session.
+    // Persisted assets not in this cache safely fall back to evaluation.
+    let native = objects.iter().find(|item| {
+        Some(&item.sha256) == asset.brep_sha256.as_ref()
+            && Some(item.bytes.len() as u64) == asset.brep_byte_length
+    })?;
+    if !objects.iter().any(|item| {
+        item.sha256 == asset.mesh_sha256 && item.bytes.len() as u64 == asset.mesh_byte_length
+    }) {
+        return None;
+    }
+    Some((asset.clone(), Arc::clone(native)))
+}
+
+fn make_snapshot(
     inputs: &ProjectDocument,
     staged: &[StagedFeatureResult],
+    cached_native: &HashMap<Uuid, Arc<AssetObject>>,
+    planes: &HashMap<Uuid, PlaneFrame3>,
     revision: u64,
     id: Uuid,
 ) -> Result<FeatureEvaluationSnapshot, String> {
-    let feature = &inputs.extrude_features[staged.len()];
+    let feature = inputs
+        .extrude_features
+        .iter()
+        .find(|item| item.id == id)
+        .ok_or("Missing feature")?;
     let sketch = inputs
         .sketches
         .iter()
         .find(|item| item.id == feature.source_sketch_id)
         .ok_or("Missing source sketch")?;
-    let plane = resolve_sketch_plane(document, sketch.reference_frame_id)
-        .map_err(|error| error.to_string())?;
+    let plane = *planes.get(&id).ok_or("Missing resolved feature plane")?;
     let kernel = mecha_application::TruckKernel::new();
     let context = FeatureFingerprintContext {
         plane,
@@ -443,22 +647,38 @@ fn make_snapshot(
         target_brep: None,
     };
     if let ExtrudeOperation::Pocket { target_feature_id } = feature.operation {
-        let target = staged
+        let target = inputs
+            .extrude_features
             .iter()
-            .find(|item| item.publication.feature.id == target_feature_id)
-            .ok_or("Pocket requires a regenerated target")?;
-        let asset = &target.publication.asset;
-        let object = target
-            .objects
+            .find(|item| item.id == target_feature_id)
+            .ok_or("Missing Pocket target")?;
+        let asset_id = target
+            .result_geometry_asset_id
+            .ok_or("Missing Pocket target asset")?;
+        let asset = inputs
+            .generated_geometry_assets
             .iter()
-            .find(|item| Some(&item.sha256) == asset.brep_sha256.as_ref())
+            .find(|item| item.id == asset_id)
             .ok_or("Missing native Pocket target")?;
+        let object = if let Some(object) = cached_native.get(&target_feature_id) {
+            object.as_ref()
+        } else {
+            staged
+                .iter()
+                .find(|item| item.publication.feature.id == target_feature_id)
+                .and_then(|item| {
+                    item.objects
+                        .iter()
+                        .find(|object| Some(&object.sha256) == asset.brep_sha256.as_ref())
+                })
+                .ok_or("Pocket requires a regenerated or cached native target")?
+        };
         if Some(object.bytes.len() as u64) != asset.brep_byte_length
             || mecha_project::sha256_hex(&object.bytes) != object.sha256
         {
             return Err("Native Pocket target failed verification".to_owned());
         }
-        snapshot.target_feature = Some(target.publication.feature.clone());
+        snapshot.target_feature = Some(target.clone());
         snapshot.target_brep = Some(SerializedShape {
             backend_id: kernel.descriptor().backend_id.clone(),
             backend_version: asset
@@ -541,8 +761,7 @@ impl FeatureGeometryWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mecha_application::geometry::PlaneFrame3;
-    use mecha_domain::{ExtrudeFeature, Sketch};
+    use mecha_domain::Sketch;
 
     #[cfg(feature = "truck-boolean")]
     #[test]
@@ -669,8 +888,9 @@ mod tests {
         // The cancelled call can still occupy its bounded queue.
         drop(service);
         let mut service = FeatureRecomputeService::start().unwrap();
-        let mut failed = FeatureBatch::start(&session, id, &mut service).unwrap();
-        assert!(finish(&mut failed, &session, &mut service).is_err());
+        let failed = FeatureBatch::start(&session, id, &mut service)
+            .and_then(|mut batch| finish(&mut batch, &session, &mut service));
+        assert!(failed.is_err());
         assert_eq!(session.document(), &stale);
         assert_eq!(
             stale.generated_geometry_assets,
@@ -678,6 +898,105 @@ mod tests {
         );
         session.undo(session.revision()).unwrap();
         assert_eq!(session.document(), &published);
+
+        // A 90° turn and translation leave the outer cube's project-space
+        // bounds unchanged, but the cutter must now be resolved target-locally.
+        let base_asset_id = base_asset.unwrap();
+        let target = published
+            .components
+            .iter()
+            .find(|part| part.geometry_asset_id == Some(base_asset_id))
+            .unwrap();
+        let tip_part = published
+            .components
+            .iter()
+            .find(|part| part.geometry_asset_id == Some(tip))
+            .unwrap();
+        let mut transform = Transform::identity();
+        transform.position_m = [0.1, 0.0, 0.0];
+        transform.rotation_xyzw = [
+            0.0,
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ];
+        session
+            .execute(
+                DocumentCommand::SetComponentTransform {
+                    component_id: target.id,
+                    transform: transform.clone(),
+                },
+                session.revision(),
+            )
+            .unwrap();
+        assert_eq!(
+            session.document().extrude_features[0].state,
+            ExtrudeFeatureState::Stale
+        );
+        assert_eq!(
+            session.document().extrude_features[1].state,
+            ExtrudeFeatureState::UpToDate
+        );
+        let objects: Vec<_> = objects.into_iter().map(Arc::new).collect();
+        let mut incremental =
+            FeatureBatch::start_automatic(&session, id, &mut service, &objects).unwrap();
+        assert_eq!(
+            incremental.order,
+            vec![id],
+            "clean upstream solid should not be regenerated"
+        );
+        finish(&mut incremental, &session, &mut service).unwrap();
+        let (new_tip, new_objects) = incremental.publish(&mut session).unwrap();
+        assert_eq!(
+            session.document().extrude_features[1].result_geometry_asset_id,
+            Some(base_asset_id)
+        );
+        assert!(session.document().components.iter().any(|part| {
+            part.id == tip_part.id
+                && part.transform == transform
+                && part.geometry_asset_id == Some(new_tip)
+        }));
+        let placed_asset = session
+            .document()
+            .generated_geometry_assets
+            .iter()
+            .find(|asset| asset.id == new_tip)
+            .unwrap();
+        let placed_native = new_objects
+            .into_iter()
+            .find(|object| Some(&object.sha256) == placed_asset.brep_sha256.as_ref())
+            .unwrap();
+        let solid = kernel
+            .deserialize_shape(&SerializedShape {
+                bytes: placed_native.bytes,
+                ..payload
+            })
+            .unwrap();
+        let placed_mesh = kernel.tessellate(&solid, options).unwrap();
+        let volume = placed_mesh
+            .indices
+            .chunks_exact(3)
+            .map(|triangle| {
+                let [a, b, c] = [triangle[0], triangle[1], triangle[2]]
+                    .map(|index| placed_mesh.positions_m[index as usize].map(f64::from));
+                a[0] * (b[1] * c[2] - b[2] * c[1])
+                    + a[1] * (b[2] * c[0] - b[0] * c[2])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0])
+            })
+            .sum::<f64>()
+            .abs()
+            / 6.0;
+        assert!((volume - expected).abs() < 1.0e-8);
+
+        session.undo(session.revision()).unwrap();
+        assert_eq!(
+            session.document().extrude_features[0].result_geometry_asset_id,
+            Some(tip)
+        );
+        assert_eq!(
+            session.document().extrude_features[0].state,
+            ExtrudeFeatureState::Stale
+        );
     }
 
     fn mismatched_job() -> FeatureWorkerJob {

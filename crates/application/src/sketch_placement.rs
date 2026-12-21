@@ -75,13 +75,24 @@ pub fn resolve_sketch_plane(
         .iter()
         .find(|item| item.id == frame.body_id)
         .ok_or(SketchPlacementError::MissingAttachment)?;
+    resolve_rigid_component_transform(project, body.component_id)?
+        .compose(RigidTransform::from_transform(&frame.transform)?)
+        .sketch_plane()
+        .to_kernel_frame()
+}
+
+/// Resolve a rigid component and its ancestors to project coordinates.
+pub fn resolve_rigid_component_transform(
+    project: &mecha_domain::ProjectDocument,
+    component_id: uuid::Uuid,
+) -> Result<RigidTransform, SketchPlacementError> {
     let components: std::collections::HashMap<_, _> = project
         .components
         .iter()
         .map(|item| (item.id, item))
         .collect();
-    let mut current = Some(body.component_id);
-    let mut placement = RigidTransform::from_transform(&frame.transform)?;
+    let mut current = Some(component_id);
+    let mut placement = RigidTransform::IDENTITY;
     let mut remaining = components.len();
     while let Some(id) = current {
         let component = components
@@ -93,7 +104,7 @@ pub fn resolve_sketch_plane(
         placement = RigidTransform::from_transform(&component.transform)?.compose(placement);
         current = component.parent_component_id;
     }
-    placement.sketch_plane().to_kernel_frame()
+    Ok(placement)
 }
 
 impl RigidTransform {

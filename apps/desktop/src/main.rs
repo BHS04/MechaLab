@@ -229,6 +229,12 @@ struct MechaLabApp {
     feature_recompute_service: Option<feature_worker::FeatureRecomputeService>,
     #[cfg(feature = "truck-kernel")]
     pending_feature_recompute: Option<feature_worker::FeatureBatch>,
+    #[cfg(feature = "truck-kernel")]
+    auto_recompute: feature_worker::AutoRecompute,
+    #[cfg(feature = "truck-kernel")]
+    auto_recompute_enabled: bool,
+    #[cfg(feature = "truck-kernel")]
+    select_recomputed_part: bool,
     viewport_mesh_cache: HashMap<Uuid, viewport::ViewportMesh>,
     viewport_mesh_requested: HashMap<Uuid, String>,
     viewport_mesh_reserved_triangles: HashMap<Uuid, usize>,
@@ -329,6 +335,12 @@ impl Default for MechaLabApp {
             feature_recompute_service: None,
             #[cfg(feature = "truck-kernel")]
             pending_feature_recompute: None,
+            #[cfg(feature = "truck-kernel")]
+            auto_recompute: feature_worker::AutoRecompute::default(),
+            #[cfg(feature = "truck-kernel")]
+            auto_recompute_enabled: true,
+            #[cfg(feature = "truck-kernel")]
+            select_recomputed_part: false,
             viewport_mesh_cache: HashMap::new(),
             viewport_mesh_requested: HashMap::new(),
             viewport_mesh_reserved_triangles: HashMap::new(),
@@ -503,6 +515,8 @@ impl MechaLabApp {
 
         match self.session.undo(self.session.revision()) {
             Ok(receipt) => {
+                #[cfg(feature = "truck-kernel")]
+                self.cancel_feature_recompute();
                 self.retain_valid_selection();
                 self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
             }
@@ -517,6 +531,8 @@ impl MechaLabApp {
 
         match self.session.redo(self.session.revision()) {
             Ok(receipt) => {
+                #[cfg(feature = "truck-kernel")]
+                self.cancel_feature_recompute();
                 self.retain_valid_selection();
                 self.status = format!("{} (revision {}).", receipt.command, receipt.revision);
             }
@@ -3359,8 +3375,8 @@ impl MechaLabApp {
     }
 
     #[cfg(feature = "truck-kernel")]
-    fn request_feature_recompute(&mut self, feature_id: Uuid) {
-        if self.busy || self.pending_reconciliation.is_some() {
+    fn request_feature_recompute(&mut self, feature_id: Uuid, select_result: bool) {
+        if self.busy || self.pending_reconciliation.is_some() || self.show_unsaved_dialog {
             return;
         }
         let service = match self.feature_recompute_service.as_mut() {
@@ -3373,8 +3389,24 @@ impl MechaLabApp {
                 }
             },
         };
-        match feature_worker::FeatureBatch::start(&self.session, feature_id, service) {
+        if !service.ready_for_batch() {
+            self.status =
+                "Waiting on the previous geometry operation. Try again shortly.".to_owned();
+            return;
+        }
+        let batch = if select_result {
+            feature_worker::FeatureBatch::start(&self.session, feature_id, service)
+        } else {
+            feature_worker::FeatureBatch::start_automatic(
+                &self.session,
+                feature_id,
+                service,
+                &self.staged_asset_objects,
+            )
+        };
+        match batch {
             Ok(batch) => {
+                self.select_recomputed_part = select_result;
                 self.pending_feature_recompute = Some(batch);
                 self.status = "Evaluating connected features on the geometry worker…".to_owned();
             }
@@ -3384,6 +3416,9 @@ impl MechaLabApp {
 
     #[cfg(feature = "truck-kernel")]
     fn poll_feature_recompute(&mut self) {
+        if self.busy || self.pending_reconciliation.is_some() || self.show_unsaved_dialog {
+            return;
+        }
         let Some(mut batch) = self.pending_feature_recompute.take() else {
             return;
         };
@@ -3414,19 +3449,63 @@ impl MechaLabApp {
                         self.staged_asset_objects.push(Arc::new(object));
                     }
                 }
-                self.selected_component = self
-                    .session
-                    .document()
-                    .components
-                    .iter()
-                    .find(|item| item.geometry_asset_id == Some(asset_id))
-                    .map(|item| item.id);
+                self.auto_recompute.record_publication(&self.session);
+                if self.select_recomputed_part {
+                    self.selected_component = self
+                        .session
+                        .document()
+                        .components
+                        .iter()
+                        .find(|item| item.geometry_asset_id == Some(asset_id))
+                        .map(|item| item.id);
+                }
                 self.status = format!(
                     "Recomputed connected features (revision {}).",
                     self.session.revision()
                 );
             }
             Err(error) => self.status = format!("Could not publish feature results: {error}"),
+        }
+    }
+
+    #[cfg(feature = "truck-kernel")]
+    fn cancel_feature_recompute(&mut self) {
+        if let Some(service) = self.feature_recompute_service.as_mut() {
+            service.cancel();
+        }
+        self.pending_feature_recompute = None;
+        self.auto_recompute.clear_at(&self.session);
+    }
+
+    #[cfg(feature = "truck-kernel")]
+    fn schedule_feature_recompute(&mut self, ctx: &egui::Context) {
+        let now = std::time::Instant::now();
+        if self.auto_recompute_enabled {
+            self.auto_recompute.observe(&self.session, now);
+        } else {
+            self.auto_recompute.clear_at(&self.session);
+        }
+        if self.busy || self.pending_reconciliation.is_some() || self.show_unsaved_dialog {
+            return;
+        }
+        if self.pending_feature_recompute.is_some()
+            || self
+                .feature_recompute_service
+                .as_mut()
+                .is_some_and(|service| !service.ready_for_batch())
+        {
+            ctx.request_repaint_after(Duration::from_millis(40));
+            return;
+        }
+        match self.auto_recompute.next(&self.session, now) {
+            Ok(Some(feature_id)) => self.request_feature_recompute(feature_id, false),
+            Ok(None) => {}
+            Err(error) => self.status = format!("Could not schedule recomputation: {error}"),
+        }
+        if self.pending_feature_recompute.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(40));
+        } else if let Some(delay) = self.auto_recompute.repaint_after(now) {
+            ctx.request_repaint_after(delay);
         }
     }
 
@@ -3454,6 +3533,7 @@ impl MechaLabApp {
         #[cfg(feature = "truck-kernel")]
         let mut recompute_feature_id = None;
         let mut depth_edit = None;
+        let mut edit_source_sketch = None;
         let mut open = self.show_extrude_workbench;
         egui::Window::new("Extrude Feature")
             .open(&mut open)
@@ -3574,7 +3654,7 @@ impl MechaLabApp {
                                 ) {
                                     Ok(receipt) => {
                                         self.status = format!(
-                                            "{}: {feature_name}. Geometry evaluation is the next step.",
+                                            "{}: {feature_name}.",
                                             receipt.command
                                         );
                                     }
@@ -3597,14 +3677,12 @@ impl MechaLabApp {
                 ui.separator();
                 ui.heading("Feature history");
                 #[cfg(feature = "truck-kernel")]
-                if self.pending_feature_recompute.is_some()
-                    && ui.button("Cancel recompute").clicked()
                 {
-                    if let Some(service) = self.feature_recompute_service.as_mut() {
-                        service.cancel();
+                    ui.checkbox(&mut self.auto_recompute_enabled, "Automatically recompute after edits");
+                    if self.pending_feature_recompute.is_some() && ui.button("Cancel recompute").clicked() {
+                        self.cancel_feature_recompute();
+                        self.status = "Cancelled pending feature results.".to_owned();
                     }
-                    self.pending_feature_recompute = None;
-                    self.status = "Cancelled pending feature results.".to_owned();
                 }
                 if self.session.document().extrude_features.is_empty() {
                     ui.weak("No parametric features have been created.");
@@ -3640,26 +3718,52 @@ impl MechaLabApp {
                                 },
                             );
                         });
-                        let distance_m = self.extrude_distance_mm * 0.001;
-                        let can_edit = !self.busy
-                            && self.pending_reconciliation.is_none()
-                            && distance_m.is_finite()
-                            && distance_m > 0.0
-                            && distance_m != feature.distance_m;
-                        if ui
-                            .add_enabled(can_edit, egui::Button::new("Apply distance to feature"))
-                            .on_hover_text("Use Distance above, then recompute.")
-                            .clicked()
-                        {
-                            let mut edited = feature.clone();
-                            edited.distance_m = distance_m;
-                            depth_edit = Some(edited);
+                        let can_edit = !self.busy && self.pending_reconciliation.is_none();
+                        ui.horizontal(|ui| {
+                            // The draft belongs to this feature, not to the
+                            // new-feature form or another row in the history.
+                            let key = egui::Id::unique((
+                                "feature-depth",
+                                self.session.session_id(),
+                                feature.id,
+                                feature.distance_m.to_bits(),
+                            ));
+                            let mut distance_mm = ui
+                                .data_mut(|data| data.get_temp::<f64>(key))
+                                .unwrap_or(feature.distance_m * 1000.0);
+                            ui.label("Depth");
+                            ui.add_enabled(
+                                can_edit,
+                                egui::DragValue::new(&mut distance_mm)
+                                    .speed(0.1)
+                                    .range(0.0..=f64::INFINITY)
+                                    .suffix(" mm"),
+                            );
+                            let distance_m = distance_mm / 1000.0;
+                            let changed = (distance_m - feature.distance_m).abs() > f64::EPSILON;
+                            if ui
+                                .add_enabled(
+                                    can_edit && changed && distance_m.is_finite() && distance_m > 0.0,
+                                    egui::Button::new("Apply depth"),
+                                )
+                                .clicked()
+                            {
+                                let mut edited = feature.clone();
+                                edited.distance_m = distance_m;
+                                depth_edit = Some(edited);
+                                ui.data_mut(|data| data.remove::<f64>(key));
+                            } else if changed {
+                                ui.data_mut(|data| data.insert_temp(key, distance_mm));
+                            } else {
+                                ui.data_mut(|data| data.remove::<f64>(key));
+                            }
+                            if ui.add_enabled(can_edit, egui::Button::new("Edit source sketch")).clicked() {
+                                edit_source_sketch = Some(feature.source_sketch_id);
+                            }
+                        });
+                        if let Some(error) = &feature.last_error {
+                            ui.colored_label(Color32::LIGHT_RED, error);
                         }
-                        ui.small(format!(
-                            "Depth: {:.3} mm · Source sketch: {}",
-                            feature.distance_m * 1000.0,
-                            feature.source_sketch_id
-                        ));
                     }
                 }
                 ui.separator();
@@ -3668,18 +3772,28 @@ impl MechaLabApp {
                 );
             });
         self.show_extrude_workbench = open;
+        if let Some(sketch_id) = edit_source_sketch {
+            self.sketch_selected_id = Some(sketch_id);
+            self.sketch_selected_entity_id = None;
+            self.pending_sketch_solve_preview = None;
+            self.sketch_pending_viewport_point_m = None;
+            self.sketch_pending_arc_start_m = None;
+            self.sketch_viewport_tool = SketchViewportTool::Select;
+            self.show_sketch_workbench = true;
+            self.show_extrude_workbench = false;
+        }
         if let Some(feature) = depth_edit {
             let command = DocumentCommand::UpdateExtrudeFeature {
                 feature: Box::new(feature),
             };
             self.status = match self.session.execute(command, self.session.revision()) {
-                Ok(_) => "Distance updated. Recompute to refresh the solid.".to_owned(),
+                Ok(_) => "Distance updated.".to_owned(),
                 Err(error) => format!("Could not change extrusion distance: {error}"),
             };
         }
         #[cfg(feature = "truck-kernel")]
         if let Some(feature_id) = recompute_feature_id {
-            self.request_feature_recompute(feature_id);
+            self.request_feature_recompute(feature_id, true);
         }
     }
 
@@ -4986,10 +5100,6 @@ impl eframe::App for MechaLabApp {
         if self.busy {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
-        #[cfg(feature = "truck-kernel")]
-        if self.pending_feature_recompute.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(40));
-        }
 
         egui::Panel::top("main_toolbar").show(root, |ui| {
             ui.horizontal(|ui| {
@@ -5210,6 +5320,8 @@ impl eframe::App for MechaLabApp {
         self.draw_extrude_workbench(&ctx);
         self.draw_assembly_workbench(&ctx);
         self.draw_kinematics_workbench(&ctx);
+        #[cfg(feature = "truck-kernel")]
+        self.schedule_feature_recompute(&ctx);
     }
 }
 
@@ -5310,4 +5422,84 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(MechaLabApp::new(cc)))),
     )
+}
+
+#[cfg(all(test, feature = "truck-kernel"))]
+mod feature_worker_desktop_tests {
+    use super::*;
+
+    #[test]
+    fn committed_feature_edits_rebuild_via_desktop_scheduler() {
+        fn finish(app: &mut MechaLabApp, ctx: &egui::Context) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                app.poll_feature_recompute();
+                app.schedule_feature_recompute(ctx);
+                if app.session.document().extrude_features[0].state == ExtrudeFeatureState::UpToDate
+                {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "{}", app.status);
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        let mut app = MechaLabApp::default();
+        let ctx = egui::Context::default();
+        app.schedule_feature_recompute(&ctx);
+        let mut sketch = Sketch::new("Rectangle", None);
+        let points = [[0.0, 0.0], [0.1, 0.0], [0.1, 0.1], [0.0, 0.1], [0.0, 0.0]];
+        sketch.entities.extend(points.windows(2).map(|pair| {
+            SketchEntity::new(SketchGeometry::LineSegment {
+                start_m: pair[0],
+                end_m: pair[1],
+            })
+        }));
+        let feature = create_extrude_feature(&sketch, "Box", 0.1, Default::default()).unwrap();
+        app.session
+            .execute_batch(
+                vec![
+                    DocumentCommand::AddSketch {
+                        sketch: Box::new(sketch),
+                        index: None,
+                    },
+                    DocumentCommand::AddExtrudeFeature {
+                        feature: Box::new(feature),
+                        index: None,
+                    },
+                ],
+                app.session.revision(),
+            )
+            .unwrap();
+        finish(&mut app, &ctx);
+        let original = app.session.document().extrude_features[0].clone();
+        let part_id = app.session.document().components[0].id;
+        let mut edited = original.clone();
+        edited.distance_m = 0.15;
+        app.session
+            .execute(
+                DocumentCommand::UpdateExtrudeFeature {
+                    feature: Box::new(edited),
+                },
+                app.session.revision(),
+            )
+            .unwrap();
+        assert_eq!(
+            app.session.document().extrude_features[0].result_geometry_asset_id,
+            original.result_geometry_asset_id
+        );
+        finish(&mut app, &ctx);
+        assert_ne!(
+            app.session.document().extrude_features[0].result_geometry_asset_id,
+            original.result_geometry_asset_id
+        );
+        assert_eq!(app.session.document().components[0].id, part_id);
+        app.undo_document_command();
+        assert_eq!(
+            app.session.document().extrude_features[0].result_geometry_asset_id,
+            original.result_geometry_asset_id
+        );
+        app.schedule_feature_recompute(&ctx);
+        assert!(app.pending_feature_recompute.is_none());
+    }
 }

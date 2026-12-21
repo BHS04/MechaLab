@@ -34,10 +34,11 @@ pub use feature_graph::{FeatureEvaluationPlan, FeatureGraphError};
 pub use feature_recompute::{
     FEATURE_EVALUATOR_VERSION, FeatureEvaluationError, FeatureEvaluationOutput,
     FeatureEvaluationSnapshot, FeatureFingerprintContext, FeatureFingerprintError,
-    FeaturePublicationError, FeatureRecomputeAction, FeatureRecomputeCoordinator,
-    FeatureRecomputePlanningError, FeatureRecomputeTicket, FeatureResultPublication,
-    StagedFeatureResult, compute_feature_fingerprint, evaluate_feature_snapshot,
-    next_feature_recompute_action, publish_feature_results, publish_staged_feature_result,
+    FeatureOccurrencePlacement, FeaturePublicationError, FeatureRecomputeAction,
+    FeatureRecomputeCoordinator, FeatureRecomputePlanningError, FeatureRecomputeTicket,
+    FeatureResultPublication, StagedFeatureResult, compute_feature_fingerprint,
+    evaluate_feature_snapshot, next_feature_recompute_action, publish_feature_results,
+    publish_feature_results_with_placements, publish_staged_feature_result,
     stage_feature_evaluation_output,
 };
 pub use geometry_query::{
@@ -1104,6 +1105,23 @@ fn invalidate_attached_sketches(document: &mut ProjectDocument, root: Uuid) -> V
             stack.extend_from_slice(ids);
         }
     }
+    let moved_assets: HashSet<_> = document
+        .components
+        .iter()
+        .filter(|component| moved.contains(&component.id))
+        .filter_map(|component| component.geometry_asset_id)
+        .collect();
+    let moved_features: Vec<_> = document
+        .extrude_features
+        .iter()
+        .filter(|feature| {
+            feature
+                .result_geometry_asset_id
+                .is_some_and(|id| moved_assets.contains(&id))
+        })
+        .map(|feature| feature.id)
+        .collect();
+    let mut affected = invalidate_dependent_pocket_features(document, moved_features);
     let bodies: HashSet<_> = document
         .bodies
         .iter()
@@ -1124,10 +1142,12 @@ fn invalidate_attached_sketches(document: &mut ProjectDocument, root: Uuid) -> V
             frames.contains(&frame).then_some(item.id)
         })
         .collect();
-    sketches
-        .into_iter()
-        .flat_map(|id| invalidate_features_for_sketch(document, id))
-        .collect()
+    affected.extend(
+        sketches
+            .into_iter()
+            .flat_map(|id| invalidate_features_for_sketch(document, id)),
+    );
+    affected
 }
 
 fn invalidate_features_for_sketch(document: &mut ProjectDocument, sketch_id: Uuid) -> Vec<Uuid> {
