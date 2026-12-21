@@ -106,6 +106,9 @@ jobs:
       - name: Exercise bounded local simulator frames
         run: cargo test -p mecha-application --features rover-bench --example rover_sil_host
 
+      - name: Test saved rover simulation limit reporting
+        run: cargo test -p mecha-application --features rover-bench --example run_saved_rover
+
       - name: Run saved inert rover release smoke
         run: bash scripts/smoke-inert-rover.sh
 

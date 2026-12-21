@@ -74,6 +74,10 @@ To report engineering checks on the saved fixture, use `cargo run -p mecha-appli
 
 Run `bash scripts/smoke-inert-rover.sh` to create a temporary copy of the fixture and verify the complete **local** path behind these steps. The script checks that the replay drives net movement, the validation report addresses the same saved manifest, and the visual export is a self-contained GLB. It does not launch AgriRobot or substitute for checking the final importer.
 
+The optional [saved-rover limit check](SAVED_ROVER_LIMITS.md) compares all
+fixed solver steps with explicit voltage, current, and shaft-torque limits.
+It reports simulated exceedances separately from the geometry report.
+
 The [inert KiCad fixture](../../examples/inert-pcb/README.md) records exact connector/pin UUID bindings and assigned nets. It retains a separate board-only STEP artifact produced by KiCad. The opt-in `inspect_inert_pcb` example checks the three source/geometry/metadata hashes and exercises native STEP import; trace continuity, PCB placement inside the rover enclosure, and hardware validation are not implied.
 
 To add the native board substrate to a **copy** of the saved fixture and run
