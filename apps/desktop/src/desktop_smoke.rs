@@ -28,25 +28,40 @@ const MAX_MESH_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_MESHES: usize = 64;
 const MAX_COMPONENTS: usize = 512;
 
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct SmokeRequest {
+    path: PathBuf,
+    require_wgpu: bool,
+}
+
+const USAGE: &str = "usage: mechalab [--smoke-open PATH | --smoke-open-wgpu PATH]";
+
 pub(super) fn parse_mode(
     mut args: impl Iterator<Item = OsString>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<SmokeRequest>, String> {
     let Some(flag) = args.next() else {
         return Ok(None);
     };
-    if flag != "--smoke-open" {
-        return Err("usage: mechalab [--smoke-open PATH]".into());
-    }
+    let require_wgpu = if flag == "--smoke-open-wgpu" {
+        true
+    } else if flag == "--smoke-open" {
+        false
+    } else {
+        return Err(USAGE.into());
+    };
     let Some(path) = args.next() else {
-        return Err("usage: mechalab --smoke-open PATH".into());
+        return Err(USAGE.into());
     };
     if path.is_empty() || args.next().is_some() {
-        return Err("usage: mechalab --smoke-open PATH".into());
+        return Err(USAGE.into());
     }
-    Ok(Some(PathBuf::from(path)))
+    Ok(Some(SmokeRequest {
+        path: PathBuf::from(path),
+        require_wgpu,
+    }))
 }
 
-pub(super) fn run(path: &Path) -> Result<String, String> {
+pub(super) fn run(request: &SmokeRequest) -> Result<String, String> {
     let (done_tx, done_rx) = mpsc::channel::<()>();
     let watchdog = thread::Builder::new()
         .name("mechalab-smoke-watchdog".into())
@@ -62,15 +77,16 @@ pub(super) fn run(path: &Path) -> Result<String, String> {
             }
         })
         .map_err(|e| format!("can’t start native smoke watchdog: {e}"))?;
-    let result = run_guarded(path);
+    let result = run_guarded(request);
     let _ = done_tx.send(());
     let _ = watchdog.join();
     result
 }
 
-fn run_guarded(path: &Path) -> Result<String, String> {
+fn run_guarded(request: &SmokeRequest) -> Result<String, String> {
     let deadline = Instant::now() + SOFT_DEADLINE;
-    let (document, meshes) = read_fixture(path)?;
+    let (document, meshes) = read_fixture(&request.path)?;
+    let require_wgpu = request.require_wgpu;
     let session = DocumentSession::new_clean(document).map_err(|e| e.to_string())?;
     let (outcome_tx, outcome_rx) = mpsc::sync_channel(1);
     let options = eframe::NativeOptions {
@@ -89,6 +105,16 @@ fn run_guarded(path: &Path) -> Result<String, String> {
         options,
         Box::new(move |cc| {
             let mut app = MechaLabApp::new(cc);
+            if require_wgpu && app.viewport_gpu.is_none() {
+                app.viewport_gpu = cc.wgpu_render_state.as_ref().and_then(
+                    super::viewport_gpu::GpuViewportRenderer::new_with_software_for_smoke,
+                );
+                if app.viewport_gpu.is_none() {
+                    return Err(
+                        "WGPU mesh viewport required but no WGPU render state was available".into(),
+                    );
+                }
+            }
             app.session = session;
             app.staged_asset_objects = meshes.into_iter().map(Arc::new).collect();
             // Never give the smoke an editable source path or draw the regular
@@ -116,6 +142,7 @@ struct SmokeApp {
 
 struct Capture {
     renderer: &'static str,
+    adapter_type: String,
     submitted_assets: usize,
     size_rx: mpsc::Receiver<Option<[usize; 2]>>,
 }
@@ -145,8 +172,12 @@ impl eframe::App for SmokeApp {
                     self.finish(
                         &ctx,
                         Ok(format!(
-                            "renderer={} submitted_mesh_assets={} capture={}x{}",
-                            capture.renderer, capture.submitted_assets, width, height
+                            "renderer={} adapter_type={} submitted_mesh_assets={} capture={}x{}",
+                            capture.renderer,
+                            capture.adapter_type,
+                            capture.submitted_assets,
+                            width,
+                            height
                         )),
                     );
                     return;
@@ -222,6 +253,10 @@ impl eframe::App for SmokeApp {
             });
             self.capture = Some(Capture {
                 renderer: if gpu.is_some() { "wgpu" } else { "cpu-preview" },
+                adapter_type: gpu.map_or_else(
+                    || "none".into(),
+                    |gpu| format!("{:?}", gpu.adapter_device_type()),
+                ),
                 submitted_assets: app
                     .viewport_scratch
                     .visible_asset_ids()
@@ -453,8 +488,19 @@ mod tests {
         };
         assert_eq!(
             parse_mode(args(&["--smoke-open", "fixture path.json"]).into_iter()).unwrap(),
-            Some(PathBuf::from("fixture path.json")),
+            Some(SmokeRequest {
+                path: PathBuf::from("fixture path.json"),
+                require_wgpu: false
+            }),
         );
+        assert_eq!(
+            parse_mode(args(&["--smoke-open-wgpu", "fixture.json"]).into_iter()).unwrap(),
+            Some(SmokeRequest {
+                path: PathBuf::from("fixture.json"),
+                require_wgpu: true
+            }),
+        );
+        assert!(parse_mode(args(&["--smoke-open-wgpu"]).into_iter()).is_err());
         assert!(parse_mode(args(&["--smoke-open"]).into_iter()).is_err());
         assert!(parse_mode(args(&["--smoke-open", "fixture.json", "extra"]).into_iter()).is_err());
     }

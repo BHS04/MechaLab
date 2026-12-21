@@ -125,6 +125,11 @@ jobs:
             target/debug/mechalab --smoke-open "$scratch/rover/inert-rover.json" \
             2>&1 | tee "$scratch/desktop.log"
           grep -Eq '^MECHALAB_SMOKE result=ok ' "$scratch/desktop.log"
+          XDG_RUNTIME_DIR="$scratch/runtime" LIBGL_ALWAYS_SOFTWARE=1 WGPU_BACKEND=vulkan \
+            timeout 45s xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+            target/debug/mechalab --smoke-open-wgpu "$scratch/rover/inert-rover.json" \
+            2>&1 | tee "$scratch/desktop-wgpu.log"
+          grep -Eq '^MECHALAB_SMOKE result=ok renderer=wgpu adapter_type=[[:alpha:]]+ submitted_mesh_assets=[1-9][0-9]* capture=[1-9][0-9]*x[1-9][0-9]*$' "$scratch/desktop-wgpu.log"
 
       - name: Verify the inert KiCad substrate STEP in MechaLab
         run: cargo run -p mecha-application --features pcb-native-step --example inspect_inert_pcb -- examples/inert-pcb/fixtures

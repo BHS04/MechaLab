@@ -174,11 +174,24 @@ pub struct GpuViewportRenderer {
 
 impl GpuViewportRenderer {
     pub fn new(render_state: &egui_wgpu::RenderState) -> Option<Self> {
+        Self::new_with_software_policy(render_state, false)
+    }
+
+    pub(crate) fn new_with_software_for_smoke(
+        render_state: &egui_wgpu::RenderState,
+    ) -> Option<Self> {
+        Self::new_with_software_policy(render_state, true)
+    }
+
+    fn new_with_software_policy(
+        render_state: &egui_wgpu::RenderState,
+        allow_software_for_smoke: bool,
+    ) -> Option<Self> {
         // A WGPU software rasterizer is still CPU rendering. Prefer the
         // deliberately bounded egui preview instead of routing the whole CAD
         // scene through a software ID/depth pipeline.
         let adapter_info = render_state.adapter.get_info();
-        if prefers_cpu_preview_for_adapter(adapter_info.device_type) {
+        if !allow_software_for_smoke && prefers_cpu_preview_for_adapter(adapter_info.device_type) {
             return None;
         }
 

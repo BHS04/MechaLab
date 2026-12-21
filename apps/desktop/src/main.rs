@@ -5578,7 +5578,7 @@ fn draw_four_bar_preview(
 
 fn main() -> std::process::ExitCode {
     let result = match desktop_smoke::parse_mode(std::env::args_os().skip(1)) {
-        Ok(Some(path)) => match desktop_smoke::run(&path) {
+        Ok(Some(request)) => match desktop_smoke::run(&request) {
             Ok(report) => {
                 println!("MECHALAB_SMOKE result=ok {report}");
                 return std::process::ExitCode::SUCCESS;

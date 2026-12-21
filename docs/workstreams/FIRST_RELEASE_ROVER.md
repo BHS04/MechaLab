@@ -55,8 +55,10 @@ cargo run -p mechalab-desktop --features truck-boolean,rover-bench -- \
 The bounded, read-only smoke checks the saved display meshes and opens the
 native viewport. Success requires an in-memory screenshot after scene-mesh
 submission; it leaves the project untouched. GitHub CI runs it under a
-virtual display with Mesa software rendering. This is not an interactive
-editing test, a frame-rate benchmark, or a 4 GB reference-machine result.
+virtual display with Mesa software rendering. CI repeats the smoke with
+`--smoke-open-wgpu` to require the WGPU mesh pipeline even on a software
+adapter. This test mode does not change the usual CPU-preview policy or
+establish interactive editing, frame rates, or 4 GB reference-machine results.
 
 ### Replay the recorded electrical voltage
 
