@@ -4,3 +4,9 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 description = "Bounded SI simulation models for MechaLab"
+
+[dependencies]
+rapier2d-f64 = { version = "=0.26.1", default-features = false, features = ["dim2", "f64", "enhanced-determinism"], optional = true }
+
+[features]
+rover-bench = ["dep:rapier2d-f64"]

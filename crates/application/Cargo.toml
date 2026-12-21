@@ -12,11 +12,18 @@ mecha-geometry-truck = { path = "../geometry-truck", optional = true }
 mecha-import = { path = "../import" }
 mecha-kinematics = { path = "../kinematics" }
 mecha-project = { path = "../project" }
+mecha-simulation = { path = "../simulation", optional = true }
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 
 [features]
+rover-bench = ["dep:mecha-simulation", "mecha-simulation/rover-bench"]
 occt-solid-poc = ["mecha-import/occt-solid-poc"]
 truck-kernel = ["dep:mecha-geometry-truck"]
 truck-boolean = ["truck-kernel", "mecha-geometry-truck/boolean-ops"]
+
+[[example]]
+name = "run_saved_rover"
+required-features = ["rover-bench"]

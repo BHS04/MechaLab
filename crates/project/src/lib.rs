@@ -45,6 +45,8 @@ pub enum ProjectError {
     GeometryBrepNotFound(Uuid),
     #[error("Geometry asset {0} is not present in the current project")]
     GeometryAssetNotFound(Uuid),
+    #[error("selected mesh data exceeds the snapshot byte budget of {limit_bytes} bytes")]
+    MeshSnapshotLimit { limit_bytes: u64 },
     #[error("Geometry asset object hash mismatch: expected {expected}, got {actual}")]
     AssetHashMismatch { expected: String, actual: String },
     #[error("project is already being read or written by another process: {0}")]
@@ -2831,7 +2833,12 @@ fn read_verified_object(
         )));
     }
 
-    let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
+    let mut bytes = Vec::new();
+    File::open(&path)
+        .map_err(|source| io_error(&path, source))?
+        .take(expected_length.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| io_error(&path, source))?;
     if bytes.len() as u64 != expected_length {
         return Err(ProjectError::InvalidProject(format!(
             "object {digest} changed length while it was being read"
@@ -3722,6 +3729,99 @@ pub fn load_project_with_fingerprint(
     Ok((project, fingerprint))
 }
 
+#[derive(Debug)]
+pub struct VerifiedMeshSnapshot {
+    pub vertex_count: u64,
+    pub index_count: u64,
+    pub object: AssetObject,
+}
+
+/// Read explicitly selected meshes from one saved document version under the
+/// project lock. Validate all selections and their total byte budget before
+/// loading any sidecar bytes. This returns objects in the supplied ID order.
+pub fn load_selected_mesh_snapshot(
+    path: &Path,
+    expected_manifest_sha256: &str,
+    asset_ids: &[Uuid],
+    max_bytes: u64,
+) -> Result<Vec<VerifiedMeshSnapshot>, ProjectError> {
+    let _lock = ProjectWriteLock::acquire(path)?;
+    recover_project_transactions_locked(path)?;
+    let check_manifest = || {
+        let actual = manifest_sha256_if_present(path)?;
+        if actual.as_deref() != Some(expected_manifest_sha256) {
+            return Err(ProjectError::ExternalModification {
+                expected: Some(expected_manifest_sha256.to_owned()),
+                actual,
+            });
+        }
+        Ok(())
+    };
+    check_manifest()?;
+    let project = load_manifest_without_recovery(path)?;
+    validate_project(&project)?;
+    let assets: HashMap<_, _> = project
+        .geometry_assets
+        .iter()
+        .map(|a| {
+            (
+                a.id,
+                (
+                    &a.mesh_sha256,
+                    a.mesh_byte_length,
+                    a.vertex_count,
+                    a.index_count,
+                ),
+            )
+        })
+        .chain(project.generated_geometry_assets.iter().map(|a| {
+            (
+                a.id,
+                (
+                    &a.mesh_sha256,
+                    a.mesh_byte_length,
+                    a.vertex_count,
+                    a.index_count,
+                ),
+            )
+        }))
+        .collect();
+    let mut total = 0_u64;
+    let mut seen = HashSet::new();
+    let mut selection = Vec::new();
+    for id in asset_ids {
+        if !seen.insert(id) {
+            return Err(ProjectError::InvalidProject(format!(
+                "duplicate selected mesh {id}"
+            )));
+        }
+        let &(digest, bytes, vertices, indices) = assets
+            .get(id)
+            .ok_or(ProjectError::GeometryAssetNotFound(*id))?;
+        total = total
+            .checked_add(bytes)
+            .filter(|total| *total <= max_bytes)
+            .ok_or(ProjectError::MeshSnapshotLimit {
+                limit_bytes: max_bytes,
+            })?;
+        selection.push((digest, bytes, vertices, indices));
+    }
+    let store = asset_store_path(path);
+    let result = selection
+        .into_iter()
+        .map(|(digest, bytes, vertex_count, index_count)| {
+            let object = read_verified_object(&store, digest, bytes)?;
+            Ok(VerifiedMeshSnapshot {
+                vertex_count,
+                index_count,
+                object,
+            })
+        })
+        .collect::<Result<Vec<_>, ProjectError>>()?;
+    check_manifest()?;
+    Ok(result)
+}
+
 /// Load and verify a project while excluding concurrent writers.
 pub fn load_project(path: &Path) -> Result<ProjectDocument, ProjectError> {
     load_project_with_fingerprint(path).map(|(project, _)| project)
@@ -4600,6 +4700,41 @@ mod tests {
         assert!(matches!(
             load_project(&path),
             Err(ProjectError::AssetHashMismatch { .. })
+        ));
+        cleanup_project(&path);
+    }
+
+    #[test]
+    fn selected_mesh_snapshot_checks_version_and_byte_budget() {
+        let path = temp_path();
+        let mut project = ProjectDocument::new("Snapshot test");
+        let (asset, objects) = asset_fixture();
+        project.components.push(Component::imported_part(
+            "Snapshot part",
+            asset.id,
+            Transform::identity(),
+        ));
+        project.geometry_assets.push(asset.clone());
+        save_project_with_assets(&path, &project, &objects).unwrap();
+        let (_, version) = load_project_with_fingerprint(&path).unwrap();
+        assert!(matches!(
+            load_selected_mesh_snapshot(&path, &version, &[asset.id], asset.mesh_byte_length - 1),
+            Err(ProjectError::MeshSnapshotLimit { .. })
+        ));
+        assert!(matches!(
+            load_selected_mesh_snapshot(&path, &version, &[asset.id, asset.id], u64::MAX),
+            Err(ProjectError::InvalidProject(_))
+        ));
+        let meshes =
+            load_selected_mesh_snapshot(&path, &version, &[asset.id], asset.mesh_byte_length)
+                .unwrap();
+        assert_eq!(meshes[0].object.sha256, asset.mesh_sha256);
+        assert_eq!(meshes[0].index_count, asset.index_count);
+        project.name = "New version".to_owned();
+        save_project_with_assets(&path, &project, &objects).unwrap();
+        assert!(matches!(
+            load_selected_mesh_snapshot(&path, &version, &[asset.id], u64::MAX),
+            Err(ProjectError::ExternalModification { .. })
         ));
         cleanup_project(&path);
     }

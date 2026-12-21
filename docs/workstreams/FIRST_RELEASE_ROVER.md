@@ -11,3 +11,10 @@ The [project charter](../../PROJECT_CHARTER.md) and [roadmap](../../ROADMAP.md) 
 | Validation and handoff | Record which checks ran and which were not evaluated. The lossless mesh decoder is a prerequisite for exporting geometry independently of viewport LOD. Verify a single inert chassis-and-wheels artifact and stable IDs. The [likely related game repository](https://github.com/BayazidHabibSiddikee/Semi-Autonomous-Weeding-Robot) exposes electrical report exchange; a matching inbound CAD rover importer and product-name equivalence were not verified. Do not claim AgriRobot import until the actual target loads the fixture. |
 
 The first reference run must identify the build, machine, inputs, saved manifest, asset identities, assumptions, and reproduction commands. Keep the simulation and exports separate from any hardware control or game attachments.
+
+## Try the development slices
+
+- **Kinematics** opens the standalone driven four-bar timeline. **Saved motion** takes four explicitly authored revolute joints and an explicit driver, and previews a supported closed loop without applying the solved transforms to the document.
+- **Validation** runs the in-memory report and copies its JSON. A report becomes stale when the project changes. The report is not a certificate and does not turn deferred checks into passes.
+- The optional synthetic **Rover Bench** uses a direct-drive rear motor, two side-view wheel discs, gravity, and floor contact. Enable it with `cargo run -p mechalab-desktop --features truck-boolean,rover-bench`. It remains separate from the saved CAD assembly and MechaSim.
+- Export a verified saved chassis-and-wheels visual subset with `cargo run -p mecha-application --example export_inert_rover -- PROJECT OUTPUT.glb CHASSIS_ROOT_UUID --chassis-visual PLATE_UUID --wheel WHEEL_UUID`. Use additional `--wheel` or `--chassis-visual` options as needed. The GLB is geometry only, and the example refuses to overwrite an existing file.

@@ -16,12 +16,15 @@ mecha-domain = { path = "../../crates/domain" }
 mecha-kinematics = { path = "../../crates/kinematics" }
 mecha-import = { path = "../../crates/import" }
 mecha-project = { path = "../../crates/project" }
+mecha-simulation = { path = "../../crates/simulation", optional = true }
 sha2.workspace = true
 rfd.workspace = true
+serde_json.workspace = true
 uuid.workspace = true
 
 [features]
 default = []
+rover-bench = ["dep:mecha-simulation", "mecha-simulation/rover-bench", "mecha-application/rover-bench"]
 step-import = ["mecha-import/step-import"]
 step-xcaf-native-helper = ["mecha-import/step-xcaf-native-helper"]
 occt-solid-poc = ["mecha-import/occt-solid-poc", "mecha-application/occt-solid-poc"]

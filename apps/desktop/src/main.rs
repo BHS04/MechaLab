@@ -1,7 +1,11 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
+mod engineering_validation_workbench;
 #[cfg(feature = "truck-kernel")]
 pub mod feature_worker;
 pub mod geometry_snap;
+#[cfg(feature = "rover-bench")]
+mod rover_bench_workbench;
+mod saved_motion_workbench;
 mod viewport;
 mod viewport_gpu;
 use mecha_application::{
@@ -226,6 +230,10 @@ struct MechaLabApp {
     four_bar_input_angle_deg: f64,
     four_bar_branch: AssemblyBranch,
     four_bar_motion: FourBarTimeline,
+    saved_motion: saved_motion_workbench::SavedMotionWorkbench,
+    engineering_validation: engineering_validation_workbench::EngineeringValidationWorkbench,
+    #[cfg(feature = "rover-bench")]
+    rover_bench: rover_bench_workbench::RoverBenchWorkbench,
     staged_asset_objects: Vec<Arc<AssetObject>>,
     #[cfg(feature = "truck-kernel")]
     feature_recompute_service: Option<feature_worker::FeatureRecomputeService>,
@@ -375,6 +383,11 @@ impl Default for MechaLabApp {
             four_bar_input_angle_deg: 60.0,
             four_bar_branch: AssemblyBranch::PositiveNormal,
             four_bar_motion: FourBarTimeline::default(),
+            saved_motion: saved_motion_workbench::SavedMotionWorkbench::default(),
+            engineering_validation:
+                engineering_validation_workbench::EngineeringValidationWorkbench::default(),
+            #[cfg(feature = "rover-bench")]
+            rover_bench: rover_bench_workbench::RoverBenchWorkbench::default(),
             staged_asset_objects: Vec::new(),
             #[cfg(feature = "truck-kernel")]
             feature_recompute_service: None,
@@ -5316,6 +5329,22 @@ impl eframe::App for MechaLabApp {
                     self.show_kinematics_workbench = true;
                 }
                 if ui
+                    .add_enabled(!document_locked, egui::Button::new("Saved motion"))
+                    .clicked()
+                {
+                    self.saved_motion.open = true;
+                }
+                if ui
+                    .add_enabled(!document_locked, egui::Button::new("Validation"))
+                    .clicked()
+                {
+                    self.engineering_validation.open = true;
+                }
+                #[cfg(feature = "rover-bench")]
+                if ui.button("Rover Bench").clicked() {
+                    self.rover_bench.open();
+                }
+                if ui
                     .add_enabled(!document_locked, egui::Button::new("Sketch"))
                     .clicked()
                 {
@@ -5453,6 +5482,11 @@ impl eframe::App for MechaLabApp {
         self.draw_extrude_workbench(&ctx);
         self.draw_assembly_workbench(&ctx);
         self.draw_kinematics_workbench(&ctx);
+        self.saved_motion
+            .draw(&ctx, &self.session, &self.viewport_mesh_cache);
+        self.engineering_validation.draw(&ctx, &self.session);
+        #[cfg(feature = "rover-bench")]
+        self.rover_bench.draw(&ctx);
         #[cfg(feature = "truck-kernel")]
         self.schedule_feature_recompute(&ctx);
     }

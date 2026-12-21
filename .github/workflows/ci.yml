@@ -94,6 +94,12 @@ jobs:
       - name: Exercise placed Pocket evaluation, undo and persistence
         run: cargo test -p mechalab-desktop --features truck-boolean --bin mechalab feature_worker
 
+      - name: Test bounded motor and synthetic rover bench
+        run: cargo test -p mecha-simulation --features rover-bench
+
+      - name: Exercise desktop rover fixed-step controls
+        run: cargo test -p mechalab-desktop --features truck-boolean,rover-bench --bin mechalab rover_bench
+
       - name: Check desktop with native STEP XCAF helper
         run: cargo check -p mechalab-desktop --features step-xcaf-native-helper
 

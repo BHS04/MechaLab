@@ -8,14 +8,21 @@ pub use mecha_geometry as geometry;
 #[cfg(feature = "truck-kernel")]
 pub use mecha_geometry_truck::TruckKernel;
 
+pub mod engineering_validation;
 pub mod extrude_feature;
 pub mod feature_graph;
 pub mod feature_recompute;
 pub mod geometry_query;
 pub mod geometry_snap;
+pub mod inert_visual_glb;
 pub mod kinematics;
+pub mod mechasim_replay;
 pub mod pocket_feature;
 pub mod reconcile;
+pub mod rover_visual_export;
+pub mod saved_four_bar;
+#[cfg(feature = "rover-bench")]
+pub mod saved_rover_bench;
 pub mod sketch;
 pub mod sketch_dependency;
 pub mod sketch_placement;
