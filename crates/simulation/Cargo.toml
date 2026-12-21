@@ -1,0 +1,6 @@
+[package]
+name = "mecha-simulation"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Bounded SI simulation models for MechaLab"

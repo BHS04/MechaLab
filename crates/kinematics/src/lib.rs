@@ -3,6 +3,7 @@
 //! No renderer, CAD-kernel handles, physics runtime, or model-provider
 //! dependency is required. Inputs use stable IDs and SI/radian values.
 
+pub mod four_bar_motion;
 pub mod suggestions;
 
 use std::collections::{HashMap, HashSet};

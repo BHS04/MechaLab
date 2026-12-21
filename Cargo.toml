@@ -8,6 +8,7 @@ members = [
     "crates/geometry-truck",
     "crates/import",
     "crates/kinematics",
+    "crates/simulation",
     "crates/project",
 ]
 

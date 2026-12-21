@@ -28,6 +28,7 @@ use mecha_domain::{
 use mecha_import::{
     ImportOptions, ImportResult, ImportedAssembly, ImportedDefinition, ImportedOccurrence,
 };
+use mecha_kinematics::four_bar_motion::{FourBarDrive, MAX_TIMELINE_DURATION_S};
 use mecha_kinematics::{
     AssemblyBranch, FourBarDimensions, FourBarSolution, FourBarSolver, KinematicMode,
     MatingFrameTolerance,
@@ -224,6 +225,7 @@ struct MechaLabApp {
     four_bar_lengths_mm: [f64; 4],
     four_bar_input_angle_deg: f64,
     four_bar_branch: AssemblyBranch,
+    four_bar_motion: FourBarTimeline,
     staged_asset_objects: Vec<Arc<AssetObject>>,
     #[cfg(feature = "truck-kernel")]
     feature_recompute_service: Option<feature_worker::FeatureRecomputeService>,
@@ -307,6 +309,48 @@ struct MechaLabApp {
     mating_correction_apply_acknowledged: bool,
 }
 
+struct FourBarTimeline {
+    start_speed_deg_s: f64,
+    acceleration_deg_s2: f64,
+    duration_s: f64,
+    time_s: f64,
+    playing_since: Option<std::time::Instant>,
+}
+
+impl Default for FourBarTimeline {
+    fn default() -> Self {
+        Self {
+            start_speed_deg_s: 90.0,
+            acceleration_deg_s2: 0.0,
+            duration_s: 4.0,
+            time_s: 0.0,
+            playing_since: None,
+        }
+    }
+}
+
+impl FourBarTimeline {
+    fn has_valid_duration(&self) -> bool {
+        (0.1..=MAX_TIMELINE_DURATION_S).contains(&self.duration_s)
+    }
+
+    fn tick(&mut self, now: std::time::Instant) {
+        if !self.has_valid_duration() {
+            self.playing_since = None;
+            return;
+        }
+        if let Some(previous) = self.playing_since {
+            // A suspended window shouldn't silently skip through the motion.
+            let delta = now
+                .saturating_duration_since(previous)
+                .as_secs_f64()
+                .min(0.1);
+            self.time_s = (self.time_s + delta).min(self.duration_s);
+            self.playing_since = (self.time_s < self.duration_s).then_some(now);
+        }
+    }
+}
+
 impl Default for MechaLabApp {
     fn default() -> Self {
         let project = ProjectDocument::new("Untitled Project");
@@ -330,6 +374,7 @@ impl Default for MechaLabApp {
             four_bar_lengths_mm: [100.0, 40.0, 90.0, 80.0],
             four_bar_input_angle_deg: 60.0,
             four_bar_branch: AssemblyBranch::PositiveNormal,
+            four_bar_motion: FourBarTimeline::default(),
             staged_asset_objects: Vec::new(),
             #[cfg(feature = "truck-kernel")]
             feature_recompute_service: None,
@@ -2038,15 +2083,18 @@ impl MechaLabApp {
 
     fn draw_kinematics_workbench(&mut self, ctx: &egui::Context) {
         if !self.show_kinematics_workbench {
+            self.four_bar_motion.playing_since = None;
             return;
         }
 
+        let now = std::time::Instant::now();
+        self.four_bar_motion.tick(now);
         egui::Window::new("Kinematics Workbench")
             .open(&mut self.show_kinematics_workbench)
             .default_width(480.0)
             .show(ctx, |ui| {
-                ui.label("Planar four-bar position analysis");
-                ui.small("Enter link lengths in millimeters and the input crank angle in degrees.");
+                ui.label("Planar four-bar driven motion");
+                ui.small("Set the link lengths and starting crank angle, then play or scrub the drive.");
                 ui.separator();
 
                 for (label, index) in [
@@ -2066,7 +2114,7 @@ impl MechaLabApp {
                 }
 
                 ui.horizontal(|ui| {
-                    ui.label("Input angle");
+                    ui.label("Starting crank angle");
                     ui.add(
                         egui::DragValue::new(&mut self.four_bar_input_angle_deg)
                             .speed(0.5)
@@ -2092,6 +2140,69 @@ impl MechaLabApp {
                         );
                     });
 
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Initial drive speed");
+                    ui.add(
+                        egui::DragValue::new(&mut self.four_bar_motion.start_speed_deg_s)
+                            .range(-720.0..=720.0)
+                            .suffix(" deg/s"),
+                    );
+                    ui.label("Drive acceleration");
+                    ui.add(
+                        egui::DragValue::new(&mut self.four_bar_motion.acceleration_deg_s2)
+                            .range(-720.0..=720.0)
+                            .suffix(" deg/s²"),
+                    );
+                    ui.label("Duration");
+                    ui.add(
+                        egui::DragValue::new(&mut self.four_bar_motion.duration_s)
+                            .range(0.1..=MAX_TIMELINE_DURATION_S)
+                            .suffix(" s"),
+                    );
+                });
+                if !self.four_bar_motion.has_valid_duration() {
+                    self.four_bar_motion.playing_since = None;
+                    ui.colored_label(Color32::LIGHT_RED, "Enter a finite duration between 0.1 and 60 seconds.");
+                    return;
+                }
+                self.four_bar_motion.time_s = self.four_bar_motion.time_s
+                    .clamp(0.0, self.four_bar_motion.duration_s);
+                ui.horizontal(|ui| {
+                    let playing = self.four_bar_motion.playing_since.is_some();
+                    if ui.button(if playing { "Pause" } else { "Play" }).clicked() {
+                        if !playing && self.four_bar_motion.time_s >= self.four_bar_motion.duration_s {
+                            self.four_bar_motion.time_s = 0.0;
+                        }
+                        self.four_bar_motion.playing_since = (!playing).then_some(now);
+                    }
+                    if ui.button("Reset").clicked() {
+                        self.four_bar_motion.time_s = 0.0;
+                        self.four_bar_motion.playing_since = None;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(
+                                &mut self.four_bar_motion.time_s,
+                                0.0..=self.four_bar_motion.duration_s,
+                            )
+                            .suffix(" s")
+                            .fixed_decimals(2)
+                            .text("Timeline"),
+                        )
+                        .changed()
+                    {
+                        self.four_bar_motion.playing_since = None;
+                    }
+                });
+                let drive = FourBarDrive {
+                    start_angle_rad: self.four_bar_input_angle_deg.to_radians(),
+                    start_velocity_rad_s: self.four_bar_motion.start_speed_deg_s.to_radians(),
+                    acceleration_rad_s2: self.four_bar_motion.acceleration_deg_s2.to_radians(),
+                    duration_s: self.four_bar_motion.duration_s,
+                };
+                let time_s = self.four_bar_motion.time_s;
+
                 // A planar four-bar has four links including ground and four
                 // one-DOF revolute pairs. Grübler–Kutzbach gives
                 // M = 3(4 - 1) - 2(4) = 1 nominal degree of freedom.
@@ -2108,10 +2219,10 @@ impl MechaLabApp {
                 );
 
                 match FourBarSolver::new(dimensions) {
-                    Ok(solver) => match solver.solve(
-                        self.four_bar_input_angle_deg.to_radians(),
-                        self.four_bar_branch,
-                    ) {
+                    Ok(solver) => match drive
+                        .input_at(time_s)
+                        .and_then(|(angle, _)| solver.solve(angle, self.four_bar_branch).map_err(Into::into))
+                    {
                         Ok(solution) => {
                             ui.separator();
                             ui.strong("Solved position");
@@ -2138,15 +2249,34 @@ impl MechaLabApp {
                                     "Toggle configuration: the two assembly branches merge.",
                                 );
                             }
+                            match drive.sample(&solver, self.four_bar_branch, time_s) {
+                                Ok(sample) => {
+                                    ui.label(format!(
+                                        "Rocker angular speed: {:.3} deg/s · acceleration: {:.3} deg/s²",
+                                        sample.angular_velocity_rad_s[2].to_degrees(),
+                                        sample.angular_acceleration_rad_s2[2].to_degrees(),
+                                    ));
+                                    ui.label(format!(
+                                        "Rocker pin speed: {:.3} m/s",
+                                        sample.rocker_pin_velocity_m_s[0].hypot(sample.rocker_pin_velocity_m_s[1]),
+                                    ));
+                                }
+                                Err(err) => {
+                                    self.four_bar_motion.playing_since = None;
+                                    ui.colored_label(Color32::YELLOW, err.to_string());
+                                }
+                            }
                             draw_four_bar_preview(ui, dimensions, &solution);
                         }
                         Err(error) => {
                             ui.separator();
                             ui.colored_label(Color32::LIGHT_RED, error.to_string());
-                            ui.weak("No nearby pose is substituted when loop closure fails.");
+                            self.four_bar_motion.playing_since = None;
+                            ui.weak("Playback pauses when a sampled pose cannot close; no nearby pose is substituted.");
                         }
                     },
                     Err(error) => {
+                        self.four_bar_motion.playing_since = None;
                         ui.separator();
                         ui.colored_label(Color32::LIGHT_RED, error.to_string());
                     }
@@ -2157,6 +2287,9 @@ impl MechaLabApp {
                     "This is a standalone planar analysis tool. It does not yet read or modify saved CAD components or assemblies.",
                 );
             });
+        if self.show_kinematics_workbench && self.four_bar_motion.playing_since.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
     }
 
     fn create_body_for_component(&mut self, component_id: Uuid) {
@@ -5501,5 +5634,29 @@ mod feature_worker_desktop_tests {
         );
         app.schedule_feature_recompute(&ctx);
         assert!(app.pending_feature_recompute.is_none());
+    }
+}
+
+#[cfg(test)]
+mod four_bar_timeline_tests {
+    use super::*;
+
+    #[test]
+    fn playback_caps_suspended_frames_and_stops_at_the_end() {
+        let now = std::time::Instant::now();
+        let mut timeline = FourBarTimeline {
+            duration_s: 0.2,
+            playing_since: Some(now),
+            ..Default::default()
+        };
+        timeline.tick(now + Duration::from_secs(30));
+        assert!((timeline.time_s - 0.1).abs() < f64::EPSILON);
+        timeline.tick(now + Duration::from_secs(31));
+        assert!((timeline.time_s - 0.2).abs() < f64::EPSILON);
+        assert!(timeline.playing_since.is_none());
+        timeline.duration_s = f64::NAN;
+        timeline.playing_since = Some(now);
+        timeline.tick(now + Duration::from_secs(32));
+        assert!(timeline.playing_since.is_none());
     }
 }

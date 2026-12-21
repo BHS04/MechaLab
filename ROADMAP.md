@@ -93,7 +93,8 @@ Achievements:
 - [x] Implement a separate revision-checked, explicitly confirmed mating-frame correction apply command with tamper/stale-preview rejection, nested rigid-subassembly handling, connected-joint impact reporting, and undo.
 - [x] Build a bounded nonlinear planar sketch solver with damped least-squares iteration, numerical Jacobian/rank and estimated-DOF reporting, residual diagnostics, and revision-bound non-mutating solve previews. Sparse large-sketch solving and robust redundant-constraint classification remain open.
 - [x] Connect persisted body/joint records to nominal planar/spatial mobility analysis and show connectivity/DOF diagnostics in the Assembly Workbench.
-- [ ] Add a driven-motion timeline, velocity/acceleration analysis, and visualize solved motion in a geometry-backed viewport.
+- [x] Add a standalone driven four-bar timeline with analytical velocity/acceleration and a schematic preview.
+- [ ] Bind driven motion to a saved, geometry-backed assembly and verify it after reopening.
 - [x] Add a standalone desktop Kinematics Workbench for four-bar dimensions, input pose, branch selection, nominal mobility, closure diagnostics, and schematic preview.
 
 **Exit gate:** A user can import a small assembly, validate mating frames, constrain it, drive a joint, and save/reopen it.

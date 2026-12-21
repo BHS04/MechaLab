@@ -4,6 +4,8 @@
 //! the owned data crossing the application/backend boundary and keeps native
 //! kernel objects opaque and transient.
 
+pub mod canonical_mesh;
+
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use thiserror::Error;
