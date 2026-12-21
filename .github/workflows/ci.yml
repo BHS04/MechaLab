@@ -35,6 +35,9 @@ jobs:
             libxkbcommon-dev \
             libssl-dev \
             pkg-config \
+            xvfb \
+            xauth \
+            mesa-vulkan-drivers \
             libocct-data-exchange-dev \
             libocct-ocaf-dev \
             libocct-modeling-algorithms-dev \
@@ -106,6 +109,23 @@ jobs:
       - name: Run saved inert rover release smoke
         run: bash scripts/smoke-inert-rover.sh
 
+      - name: Test desktop smoke argument and fixture validation
+        run: cargo test -p mechalab-desktop --features truck-boolean,rover-bench --bin mechalab desktop_smoke
+
+      - name: Open and render the saved rover in the Linux desktop
+        run: |
+          set -euo pipefail
+          cargo build -p mechalab-desktop --features truck-boolean,rover-bench
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          cargo run -p mecha-application --example inert_rover_fixture -- "$scratch/rover"
+          install -d -m 700 "$scratch/runtime"
+          XDG_RUNTIME_DIR="$scratch/runtime" LIBGL_ALWAYS_SOFTWARE=1 WGPU_BACKEND=vulkan \
+            timeout 45s xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+            target/debug/mechalab --smoke-open "$scratch/rover/inert-rover.json" \
+            2>&1 | tee "$scratch/desktop.log"
+          grep -Eq '^MECHALAB_SMOKE result=ok ' "$scratch/desktop.log"
+
       - name: Verify the inert KiCad substrate STEP in MechaLab
         run: cargo run -p mecha-application --features pcb-native-step --example inspect_inert_pcb -- examples/inert-pcb/fixtures
 
@@ -115,7 +135,7 @@ jobs:
           trap 'rm -rf -- "$scratch"' EXIT
           cargo run -p mecha-application --example inert_rover_fixture -- "$scratch/base"
           cargo run -p mecha-application --features pcb-native-step --example mount_inert_pcb -- \
-              "$scratch/base/inert-rover.json" examples/inert-pcb "$scratch/mounted" \
+              "$scratch/base/inert-rover.json" examples/inert-pcb/fixtures "$scratch/mounted" \
               0 0 0.08 0 0 0 1 4d4c524f-5645-4000-8000-000000000002 0.010
           python3 - "$scratch/mounted/pcb-placement-report.json" <<'PYTHON'
           import json

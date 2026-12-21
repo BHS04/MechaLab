@@ -1,4 +1,5 @@
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
+mod desktop_smoke;
 mod engineering_validation_workbench;
 #[cfg(feature = "truck-kernel")]
 pub mod feature_worker;
@@ -5575,7 +5576,27 @@ fn draw_four_bar_preview(
     );
 }
 
-fn main() -> eframe::Result {
+fn main() -> std::process::ExitCode {
+    let result = match desktop_smoke::parse_mode(std::env::args_os().skip(1)) {
+        Ok(Some(path)) => match desktop_smoke::run(&path) {
+            Ok(report) => {
+                println!("MECHALAB_SMOKE result=ok {report}");
+                return std::process::ExitCode::SUCCESS;
+            }
+            Err(error) => Err(format!("MECHALAB_SMOKE result=error: {error}")),
+        },
+        Ok(None) => run_desktop().map_err(|error| error.to_string()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        eprintln!("{error}");
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    }
+}
+
+fn run_desktop() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("MechaLab")

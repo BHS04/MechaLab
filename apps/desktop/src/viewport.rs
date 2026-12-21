@@ -1184,6 +1184,16 @@ impl ViewportScratch {
         &self.visible_asset_ids
     }
 
+    /// True only for a scene-mesh submission from the latest viewport draw,
+    /// never for a grid, reference-frame annotation, or cached but unused mesh.
+    pub(crate) fn smoke_submitted_scene_mesh(&self, gpu: bool) -> bool {
+        if gpu {
+            !self.visible_asset_ids.is_empty()
+        } else {
+            !self.projected_triangles.is_empty() && !self.cpu_render_mesh.indices.is_empty()
+        }
+    }
+
     fn estimated_heap_payload_bytes(&self) -> usize {
         // Retained element/buffer payload from Vec and HashMap capacity. This
         // excludes hash-table control bytes, allocator metadata, and egui/backend copies.

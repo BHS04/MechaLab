@@ -2,7 +2,7 @@
 
 **A professional, modular desktop engineering environment for mechatronics design, integration, simulation, and validation.**
 
-> Status: Active engineering prototype. The desktop, project lifecycle, assembly/kinematics, viewport, sketch/profile analysis, native BREP persistence, and persistent extrusion feature records exist; deterministic recomputation remains under development.
+> Status: Active engineering prototype, not a production release. The [saved-rover workflow](docs/workstreams/FIRST_RELEASE_ROVER.md) is reproducible from checked-in fixtures: create and reopen, drive the inert simulation, run validation, and export a chassis-and-wheels preview. CI also checks native PCB import and a bounded live software-only feedback proof. Interactive reference-machine measurements and AgriRobot application integration are still open.
 
 ## Vision
 
@@ -10,8 +10,8 @@ MechaLab connects mechanical design, assemblies and kinematics, electrical/PCB r
 
 MechaLab is a sibling project to:
 
-- **MechaSim** — the existing engineering environment for electrical validation, PCB and PLC design, and hydraulic/pneumatic design. Its actual interfaces and capabilities must be inventoried before integration work begins.
-- **AgriRobot** — the robotics environment and eventual interactive/game experience that can consume validated robot assets and behavior models from MechaLab.
+- **MechaSim** — the existing engineering environment for electrical validation, PCB and PLC design, and hydraulic/pneumatic design. The verified pinned engine supports a recorded electrical demo and a local passive-load feedback proof; neither validates hardware, a full motor circuit, or regeneration.
+- **AgriRobot** — the robotics environment and eventual interactive/game experience. The current handoff is a visual-only chassis-and-wheels GLB, tested with an isolated preview but not integrated into the game.
 
 ## Product goals
 
@@ -35,11 +35,11 @@ MechaLab is a sibling project to:
 | Desktop UI | egui / eframe prototype |
 | Rendering | wgpu prototype |
 | CAD geometry | Backend-neutral API; opt-in Truck adapter is implemented as a proof-of-concept, with optional Boolean support; OCCT/XCAF remains the STEP import path |
-| Interactive rigid-body physics | Rapier adapter candidate |
+| Interactive rigid-body physics | Opt-in Rapier side-view rover bench; general 3D assembly dynamics remain open |
 | Kinematics / assembly constraints | Independent domain layer and solver |
 | Project persistence | Versioned documents + asset files; SQLite only where indexing/query needs justify it |
 | Plugin model | Built-in capabilities first; versioned C ABI for trusted native plugins; IPC for external engines |
-| External integration | MechaSim adapter; AgriRobot export adapter |
+| External integration | Pinned MechaSim electrical examples and inert visual GLB; no deployed external control integration |
 | External automation interface | Optional MCP adapter over stable application services (planned; no bundled AI) |
 | Minimum target | 4 GB RAM and integrated graphics as a design target, not a verified performance claim |
 
@@ -49,6 +49,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 
 - [Project charter](PROJECT_CHARTER.md) — scope, goals, non-goals, principles, and success criteria.
 - [Roadmap](ROADMAP.md) — phases, gates, and expected achievements.
+- [Saved-rover workflow](docs/workstreams/FIRST_RELEASE_ROVER.md) — runnable examples and the evidence and limits of each slice.
 - [Architecture overview](docs/architecture/OVERVIEW.md) — system boundaries and dependencies.
 - [Decision register](docs/architecture/DECISIONS.md) — accepted decisions and open questions.
 - [Engineering data model](docs/specifications/ENGINEERING_MODEL.md) — long-term components, ports, units, and identity.
@@ -83,18 +84,18 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | Capability | Status |
 |---|---|
 | Repository and architecture baseline | Initialized |
-| Desktop shell and project lifecycle | Native dialogs, schema migrations through v15, persistent import lineage, revisioned commands, undo/redo, content-addressed source/mesh/BREP sidecars, manifest-last recovery, interchange import workers, assembly/joint workbench, and four-bar kinematics |
+| Desktop shell and project lifecycle | Native dialogs, schema migrations through v15, persistent import lineage, revisioned commands, undo/redo, content-addressed source/mesh/BREP sidecars, manifest-last recovery, interchange import workers, assembly/joint workbench, and saved planar four-bar playback |
 | 3D viewport and geometry import | CPU/WGPU mesh viewport with depth-correct selection and bounded CPU picking; OBJ/STL/glTF/GLB and optional STEP/XCAF import are implemented. The initial OCCT prism proof remains opt-in; schema v12 introduced support for persisting native BREP separately from display meshes with backend identity |
-| Parametric CAD authoring | Schema v15 separates generated assets from imports. The Truck worker evaluates rigidly placed extrusions. Enable `truck-boolean` for Pocket. Recompute rebuilds one connected feature tree and publishes it in a single undo step. See [limitations and example](WORKSTREAM.md#placed-pocket-example) |
-| Assembly and kinematic solver | V2 persisted bodies, reference frames, six ideal joint types, Assembly Workbench, nominal mobility analysis, and four-bar solver; no general 3D constraint solver or driven-motion timeline yet |
-| Rigid-body physics | Not started |
-| Motor and actuator models | Not started |
-| KiCad / PCB integration | Not started |
+| Parametric CAD authoring | Schema v15 separates generated assets from imports. The Truck worker evaluates rigidly placed extrusions. Enable `truck-boolean` for Pocket. Committed edits can schedule automatic recompute, reuse eligible intermediate geometry, and publish one connected feature tree atomically. Pocket supports rigidly placed unique target occurrences. See [limitations and example](WORKSTREAM.md#placed-pocket-example) |
+| Assembly and kinematic solver | V2 persisted bodies, reference frames, six ideal joint types, Assembly Workbench, nominal mobility analysis, and driven four-bar preview using saved IDs without changing authored transforms; no general 3D constraint solver |
+| Rigid-body physics | Fixed-step 120 Hz, 2-D side-view Rapier bench with an explicitly bound saved inert fixture; not full 3D dynamics |
+| Motor and actuator models | Bounded SI DC winding model with rear-axle bench coupling; no thermal/hardware validation |
+| KiCad / PCB integration | Pinned connector/pin metadata, board-only STEP import, explicitly authored PCB placement and conservative visual clearance; no schematic or continuity verification |
 | MCP / external automation | Optional future integration; deferred until application and domain APIs are stable |
 | CAD intent assistance | Optional external model/client contract documented; no model runtime is bundled |
-| MechaSim co-simulation | Interface discovery required |
-| AgriRobot export | Not started |
-| Automated engineering validation | Not started |
+| MechaSim co-simulation | Recorded electrical replay and verified two-way passive-load feedback over local simulator processes; not full motor-circuit co-simulation or regeneration |
+| AgriRobot export | Selected inert chassis-and-wheels GLB with stable IDs; isolated preview tested, game integration and behavioral export not complete |
+| Automated engineering validation | Revision-aware project and assembly reports, optional conservative mesh clearance, and end-to-end fixture checks; not an exact collision or engineering certification system |
 
 ## Development approach
 

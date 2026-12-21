@@ -41,6 +41,23 @@ cargo run -p mecha-application --example export_inert_rover -- \
 
 The saved bench binding validates the selected body's two axle pivots, orientation and symmetry. It then substitutes documented box/disc collision shapes, with explicit mass and friction inputs. The trace uses a fixed simulated electrical source; it does not turn the mechanical approximation into a measurement of the actual rover.
 
+### Check the native desktop on Linux
+
+With an X11 or Wayland session and the Linux graphics dependencies from
+the [build workflow](../../.github/workflows/ci.yml), use the small
+saved fixture above:
+
+```sh
+cargo run -p mechalab-desktop --features truck-boolean,rover-bench -- \
+  --smoke-open /tmp/mecha-rover-demo/inert-rover.json
+```
+
+The bounded, read-only smoke checks the saved display meshes and opens the
+native viewport. Success requires an in-memory screenshot after scene-mesh
+submission; it leaves the project untouched. GitHub CI runs it under a
+virtual display with Mesa software rendering. This is not an interactive
+editing test, a frame-rate benchmark, or a 4 GB reference-machine result.
+
 ### Replay the recorded electrical voltage
 
 The [electrical example](../../examples/mechasim-electrical/README.md) records ten 20 ms steps at the pinned MechaSim revision. The verified final snapshot is 11.8 V, 0.984 A winding-current magnitude, and 2537.7 rpm in the source model. Append these operands to the saved-rover run above to hold that recorded terminal voltage constant for the duration of the mechanical example:
@@ -62,7 +79,7 @@ one explicitly chosen visual clearance check:
 
 ```sh
 cargo run -p mecha-application --features pcb-native-step --example mount_inert_pcb -- \
-  /tmp/mecha-rover-demo/inert-rover.json examples/inert-pcb /tmp/mecha-rover-mounted \
+  /tmp/mecha-rover-demo/inert-rover.json examples/inert-pcb/fixtures /tmp/mecha-rover-mounted \
   0 0 0.08 0 0 0 1 4d4c524f-5645-4000-8000-000000000002 0.010
 ```
 

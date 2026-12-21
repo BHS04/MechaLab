@@ -1,7 +1,7 @@
 //! Mount the pinned board-only STEP in the pinned inert rover fixture.
 //!
 //! Run via cargo run -p mecha-application --features
-//! mecha-import/step-xcaf-native-helper --example mount_inert_pcb --
+//! pcb-native-step --example mount_inert_pcb --
 //! BASE FIXTURE_DIR NEW_OUT TX TY TZ QX QY QZ QW AGAINST_UUID GAP_METRES
 //!
 //! TX/TY/TZ are metres, and xyzw is an active unit quaternion. The caller
@@ -60,7 +60,9 @@ const PCB_LINEAGE: Uuid = id(52);
 
 fn read_pinned(directory: &Path, name: &str, digest: &str) -> Result<Vec<u8>, BoxError> {
     let mut bytes = Vec::new();
-    fs::File::open(directory.join(name))?
+    let path = directory.join(name);
+    fs::File::open(&path)
+        .map_err(|error| format!("cannot open pinned fixture {}: {error}", path.display()))?
         .take(MAX_INPUT_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_INPUT_BYTES || sha256_hex(&bytes) != digest {
