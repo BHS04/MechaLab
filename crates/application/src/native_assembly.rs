@@ -7,7 +7,7 @@ use std::{
 use mecha_domain::{JointType, ProjectDocument, Transform};
 use mecha_geometry::canonical_mesh::{MeshDecodeLimits, decode_canonical_mesh};
 use mecha_simulation::{
-    assembly_3d::{AssemblyWorld, Body, BoxProxy, Joint, JointKind, MAX_BODIES, MAX_JOINTS},
+    assembly_3d::{AssemblyWorld, Body, BoxProxy, Frame, Joint, JointKind, MAX_BODIES, MAX_JOINTS},
     native_3d::Pose,
 };
 
@@ -294,9 +294,373 @@ pub fn demo() -> AssemblySnapshot {
     }
 }
 
+/// An elevated, nominally horizontal 4R mechanism, with the ground and
+/// coupler boxes in different layers. All pin axes pass through one plane.
+pub fn four_bar_demo() -> AssemblySnapshot {
+    let p = [
+        [-0.20, -0.11, 0.35],
+        [-0.20, 0.04, 0.35],
+        [0.12, 0.12, 0.35],
+        [0.20, -0.11, 0.35],
+    ];
+    let spans = [(3, 0), (0, 1), (1, 2), (2, 3)];
+    let names = ["Ground", "Crank", "Coupler", "Rocker"];
+    let body: [RigidTransform; 4] = std::array::from_fn(|i| {
+        let (a, b) = spans[i];
+        let ([x, y, _], [u, v, _]): ([f64; 3], [f64; 3]) = (p[a], p[b]);
+        let angle = (v - y).atan2(u - x);
+        RigidTransform {
+            translation_m: std::array::from_fn(|j| (p[a][j] + p[b][j]) / 2.0),
+            rotation_xyzw: [0.0, 0.0, (angle / 2.0).sin(), (angle / 2.0).cos()],
+        }
+    });
+    let bodies = (0..4)
+        .map(|i| {
+            let (a, b) = spans[i];
+            let length = (p[a][0] - p[b][0]).hypot(p[a][1] - p[b][1]);
+            NamedBody {
+                name: names[i].into(),
+                id: None,
+                input: Body {
+                    pose: sim_pose(body[i]),
+                    mass_kg: (i != 0).then_some(0.5),
+                    collider: Some(BoxProxy {
+                        center_m: [0.0, 0.0, [-0.035, 0.0, 0.035, 0.0][i]],
+                        half_m: [length / 2.0 + 0.006, 0.018, 0.012],
+                    }),
+                },
+            }
+        })
+        .collect();
+    let joints = ["Drive pivot", "Crank pin", "Rocker pin", "Rocker pivot"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let ends = [i, (i + 1) % 4];
+            let hinge = RigidTransform {
+                translation_m: p[i],
+                ..RigidTransform::IDENTITY
+            };
+            let frames = ends.map(|b| sim_pose(body[b].inverse().compose(hinge)));
+            (
+                label.into(),
+                Joint {
+                    endpoints: ends,
+                    frames,
+                    kind: JointKind::Revolute { radians: None },
+                },
+            )
+        })
+        .collect();
+    AssemblySnapshot {
+        bodies,
+        joints,
+        saved_sha256: None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FourBarCheck {
+    pub max_pin_error_m: f64,
+    pub max_rocker_error_rad: f64,
+    pub max_anchor_gap_m: f64,
+    pub max_off_plane_m: f64,
+}
+
+fn demo_pivots(input: &AssemblySnapshot, frame: &Frame) -> [[f64; 3]; 4] {
+    std::array::from_fn(|i| {
+        // Measure both moving pins from the coupler and both fixed pivots
+        // from ground, rather than using a solver-generated point.
+        let joint = input.joints[i].1;
+        // Pivot 0: endpoint 0 (ground); pivot 1: endpoint 1 (coupler);
+        // pivot 2: endpoint 0 (coupler); pivot 3: endpoint 1 (ground).
+        let end = usize::from(i % 2 == 1);
+        let b = frame.bodies[joint.endpoints[end]];
+        RigidTransform {
+            translation_m: b.position_m,
+            rotation_xyzw: b.rotation_xyzw,
+        }
+        .transform_point(joint.frames[end].position_m)
+    })
+}
+
+/// Qualify the bundled geometry against the analytic solver at measured input
+/// angles, not by using analytic poses to drive or correct the physics solver.
+pub fn check_four_bar_demo() -> Result<FourBarCheck, String> {
+    qualify_demo(&four_bar_demo())
+}
+
+/// Reopen the exact planar four-bar fixture through the saved CAD loader and
+/// measure its simulated motion. This is not a verifier for arbitrary models.
+pub fn check_four_bar_fixture(path: &Path) -> Result<FourBarCheck, String> {
+    let input = read_saved(path, None, 0.5)?;
+    let reference = four_bar_demo();
+    let close_pose = |a: Pose, b: Pose| {
+        a.position_m
+            .into_iter()
+            .zip(b.position_m)
+            .chain(a.rotation_xyzw.into_iter().zip(b.rotation_xyzw))
+            .all(|(a, b)| (a - b).abs() < 1.0e-10)
+    };
+    let close_box = |a: Option<BoxProxy>, b: Option<BoxProxy>| match (a, b) {
+        (Some(a), Some(b)) => a
+            .center_m
+            .into_iter()
+            .zip(b.center_m)
+            .chain(a.half_m.into_iter().zip(b.half_m))
+            .all(|(a, b)| (a - b).abs() < 1.0e-7),
+        (None, None) => true,
+        _ => false,
+    };
+    if input.bodies.len() != 4
+        || input.joints.len() != 4
+        || !input.bodies.iter().zip(&reference.bodies).all(|(a, b)| {
+            a.input.mass_kg == b.input.mass_kg
+                && close_pose(a.input.pose, b.input.pose)
+                && close_box(a.input.collider, b.input.collider)
+        })
+        || !input
+            .joints
+            .iter()
+            .zip(&reference.joints)
+            .all(|((_, a), (_, b))| {
+                a.endpoints == b.endpoints
+                    && a.kind == b.kind
+                    && a.frames
+                        .into_iter()
+                        .zip(b.frames)
+                        .all(|(a, b)| close_pose(a, b))
+            })
+    {
+        return Err("saved project does not match the authored planar fixture".into());
+    }
+    qualify_demo(&input)
+}
+
+fn qualify_demo(input: &AssemblySnapshot) -> Result<FourBarCheck, String> {
+    use mecha_kinematics::{AssemblyBranch, FourBarDimensions, FourBarSolver};
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1]];
+    let distance = |a, b| {
+        let [x, y] = sub(a, b);
+        x.hypot(y)
+    };
+    let angle = |a, b| {
+        let [x, y] = sub(a, b);
+        y.atan2(x)
+    };
+    let initial = input.start(true, 0.6)?.frame();
+    let [a, b, c, d] = demo_pivots(input, &initial);
+    let oracle = FourBarSolver::new(FourBarDimensions::new(
+        distance(d, a),
+        distance(b, a),
+        distance(c, b),
+        distance(c, d),
+    ))
+    .map_err(|e| e.to_string())?;
+    let input_angle = angle(b, a);
+    let branch = [
+        AssemblyBranch::PositiveNormal,
+        AssemblyBranch::NegativeNormal,
+    ]
+    .into_iter()
+    .find(|&branch| {
+        oracle.solve(input_angle, branch).is_ok_and(|solution| {
+            let measured = sub(c, a);
+            (solution.rocker_pin_m[0] - measured[0]).hypot(solution.rocker_pin_m[1] - measured[1])
+                < 1.0e-8
+        })
+    })
+    .ok_or("four-bar demo did not start on an analytic branch")?;
+
+    let run = |volts: f64| -> Result<(Vec<Frame>, FourBarCheck), String> {
+        let mut world = input.start(true, 0.6)?;
+        world.configure_drive(Some(0), volts)?;
+        let mut samples = Vec::new();
+        let mut metrics = FourBarCheck::default();
+        for _ in 0..120 {
+            world.step()?;
+            let sample = world.frame();
+            let [a, b, c, d] = demo_pivots(input, &sample);
+            let expected = oracle
+                .solve(angle(b, a), branch)
+                .map_err(|e| e.to_string())?;
+            if expected.is_singular {
+                return Err("qualification reached a singular pose".into());
+            }
+            for (point, predicted) in [(b, expected.crank_pin_m), (c, expected.rocker_pin_m)] {
+                let [x, y] = sub(point, a);
+                metrics.max_pin_error_m = metrics
+                    .max_pin_error_m
+                    .max((x - predicted[0]).hypot(y - predicted[1]));
+            }
+            let error = angle(c, d) - expected.rocker_angle_rad;
+            metrics.max_rocker_error_rad = metrics
+                .max_rocker_error_rad
+                .max(error.sin().atan2(error.cos()).abs());
+            let r = sample
+                .closed_loop
+                .ok_or("expected native closed-loop residuals")?;
+            metrics.max_anchor_gap_m = metrics.max_anchor_gap_m.max(r.anchor_gap_m);
+            metrics.max_off_plane_m = metrics.max_off_plane_m.max(r.off_plane_m);
+            samples.push(sample);
+        }
+        let [a, b, _, _] = demo_pivots(input, samples.last().ok_or("no samples")?);
+        if (angle(b, a) - input_angle) * volts.signum() < 0.035 {
+            return Err(format!(
+                "four-bar did not move at least 2 degrees at {volts:+} V"
+            ));
+        }
+        if metrics.max_pin_error_m > 0.001
+            || metrics.max_rocker_error_rad > 0.008
+            || metrics.max_anchor_gap_m > 0.0007
+            || metrics.max_off_plane_m > 0.0007
+        {
+            return Err(format!(
+                "four-bar qualification error exceeded tolerance: {metrics:?}"
+            ));
+        }
+        Ok((samples, metrics))
+    };
+
+    let plus = run(2.0)?;
+    let minus = run(-2.0)?;
+    if plus != run(2.0)? || minus != run(-2.0)? {
+        return Err("four-bar reset replay differed on the same machine".into());
+    }
+    Ok(FourBarCheck {
+        max_pin_error_m: plus.1.max_pin_error_m.max(minus.1.max_pin_error_m),
+        max_rocker_error_rad: plus
+            .1
+            .max_rocker_error_rad
+            .max(minus.1.max_rocker_error_rad),
+        max_anchor_gap_m: plus.1.max_anchor_gap_m.max(minus.1.max_anchor_gap_m),
+        max_off_plane_m: plus.1.max_off_plane_m.max(minus.1.max_off_plane_m),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_four_bar_matches_analytic_kinematics_in_both_directions() {
+        let report = check_four_bar_demo().unwrap();
+        eprintln!("{report:?}");
+    }
+
+    #[test]
+    fn native_four_bar_stops_at_the_approaching_toggle() {
+        let mut world = four_bar_demo().start(true, 0.6).unwrap();
+        world.configure_drive(Some(0), -1.0).unwrap();
+        let stop = (0..1200).find_map(|_| world.step().err());
+        assert!(
+            stop.is_some_and(|message| message.contains("toggle")),
+            "{stop:?}"
+        );
+        assert_eq!(world.step(), Err("reset the scene before continuing"));
+    }
+
+    #[test]
+    fn only_the_supported_planar_four_bar_can_close_a_loop() {
+        let initial = four_bar_demo();
+        let mut reordered = initial.clone();
+        reordered.joints.rotate_right(2);
+        let j = &mut reordered.joints[0].1;
+        j.endpoints.swap(0, 1);
+        j.frames.swap(0, 1);
+        assert!(
+            reordered
+                .start(false, 0.6)
+                .unwrap()
+                .frame()
+                .closed_loop
+                .is_some()
+        );
+
+        let mut invalid = initial.clone();
+        invalid.joints[3] = invalid.joints[0].clone();
+        assert!(
+            invalid
+                .start(false, 0.6)
+                .err()
+                .unwrap()
+                .contains("repeated constraints")
+        );
+        let mut invalid = initial.clone();
+        let j = &mut invalid.joints[2].1;
+        for pose in &mut j.frames {
+            pose.position_m[2] += 0.015;
+        }
+        assert!(
+            invalid
+                .start(false, 0.6)
+                .err()
+                .unwrap()
+                .contains("coplanar")
+        );
+        let mut invalid = initial.clone();
+        for pose in &mut invalid.joints[0].1.frames {
+            let root = std::f64::consts::FRAC_1_SQRT_2;
+            let authored = RigidTransform {
+                translation_m: pose.position_m,
+                rotation_xyzw: pose.rotation_xyzw,
+            };
+            *pose = sim_pose(authored.compose(RigidTransform {
+                translation_m: [0.0; 3],
+                rotation_xyzw: [root, 0.0, 0.0, root],
+            }));
+        }
+        assert!(
+            invalid
+                .start(false, 0.6)
+                .err()
+                .unwrap()
+                .contains("parallel")
+        );
+        let mut invalid = initial.clone();
+        let [a, _, c, _] = demo_pivots(&initial, &initial.start(false, 0.6).unwrap().frame());
+        let midpoint = std::array::from_fn(|i| (a[i] + c[i]) * 0.5);
+        let j = &mut invalid.joints[1].1;
+        for (endpoint, frame) in j.endpoints.into_iter().zip(&mut j.frames) {
+            let b = invalid.bodies[endpoint].input.pose;
+            frame.position_m = RigidTransform {
+                translation_m: b.position_m,
+                rotation_xyzw: b.rotation_xyzw,
+            }
+            .inverse()
+            .transform_point(midpoint);
+        }
+        assert!(invalid.start(false, 0.6).err().unwrap().contains("toggle"));
+        let mut invalid = initial.clone();
+        invalid.joints[0].1.kind = JointKind::Revolute {
+            radians: Some([-0.1, 0.1]),
+        };
+        assert!(
+            invalid
+                .start(false, 0.6)
+                .err()
+                .unwrap()
+                .contains("closed loops")
+        );
+        let mut invalid = initial.clone();
+        invalid.bodies[2].input.mass_kg = None;
+        assert!(
+            invalid
+                .start(false, 0.6)
+                .err()
+                .unwrap()
+                .contains("closed loops")
+        );
+        let mut invalid = initial;
+        invalid.bodies.push(invalid.bodies[3].clone());
+        assert!(
+            invalid
+                .start(false, 0.6)
+                .err()
+                .unwrap()
+                .contains("closed loops")
+        );
+    }
 
     #[test]
     fn non_rover_assembly_honours_fixed_hinge_and_slide_constraints() {

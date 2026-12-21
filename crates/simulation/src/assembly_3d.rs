@@ -10,6 +10,24 @@ pub const MAX_BODIES: usize = 24;
 pub const MAX_JOINTS: usize = 48;
 const FRAME_ERROR_M: f64 = 1.0e-4;
 const FRAME_ERROR_RAD: f64 = 1.0e-3;
+const LOOP_DRIFT_M: f64 = 1.0e-3;
+const LOOP_AXIS_DRIFT: f64 = 0.01;
+const LOOP_MIN_PIVOT_SPACING_M: f64 = 0.02;
+const LOOP_TOGGLE_SINE: f64 = 0.025;
+type JointRelation = ([usize; 2], [Isometry<f64>; 2], JointKind);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoopResidual {
+    pub anchor_gap_m: f64,
+    pub off_plane_m: f64,
+}
+
+struct FourBarGuard {
+    ring: [usize; 4],
+    origin: Vector<f64>,
+    normal: Vector<f64>,
+    branch: [f64; 2],
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct BoxProxy {
@@ -47,6 +65,7 @@ pub struct Frame {
     pub bodies: Vec<Pose>,
     pub joint_coordinate: Vec<f64>,
     pub active_contacts: usize,
+    pub closed_loop: Option<LoopResidual>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -74,7 +93,8 @@ pub struct AssemblyWorld {
     multibody: MultibodyJointSet,
     ccd: CCDSolver,
     handles: Vec<RigidBodyHandle>,
-    relations: Vec<([usize; 2], [Isometry<f64>; 2], JointKind)>,
+    relations: Vec<JointRelation>,
+    four_bar: Option<FourBarGuard>,
     ticks: u32,
     faulted: bool,
     drive: Option<Drive>,
@@ -143,6 +163,127 @@ fn verify_joint(kind: JointKind, a: Isometry<f64>, b: Isometry<f64>) -> Result<(
         }
     }
     Ok(())
+}
+
+/// Follow a cycle from the single ground. Reject everything except a single
+/// isolated 4R ring, including self joints, double edges and additional bodies.
+fn four_bar_ring(parts: &[Body], links: &[Joint]) -> Option<[usize; 4]> {
+    if parts.len() != 4
+        || links.len() != 4
+        || !links
+            .iter()
+            .all(|j| matches!(j.kind, JointKind::Revolute { radians: None }))
+    {
+        return None;
+    }
+    let mut grounds = parts
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.mass_kg.is_none());
+    let (ground, _) = grounds.next()?;
+    if grounds.next().is_some() {
+        return None;
+    }
+    let mut ring = [0; 4];
+    let mut seen_joints = [false; 4];
+    let mut seen_bodies = [false; 4];
+    seen_bodies[ground] = true;
+    let mut body = ground;
+    for (slot, joint) in ring.iter_mut().enumerate() {
+        let (i, next) = links.iter().enumerate().find_map(|(i, link)| {
+            let [a, b] = link.endpoints;
+            if seen_joints[i] || a == b || a >= 4 || b >= 4 {
+                None
+            } else if a == body {
+                Some((i, b))
+            } else if b == body {
+                Some((i, a))
+            } else {
+                None
+            }
+        })?;
+        if (slot == 3 && next != ground) || (slot < 3 && seen_bodies[next]) {
+            return None;
+        }
+        *joint = i;
+        seen_joints[i] = true;
+        seen_bodies[next] = true;
+        body = next;
+    }
+    Some(ring)
+}
+
+impl FourBarGuard {
+    fn new(ring: [usize; 4], frames: &[[Isometry<f64>; 2]]) -> Result<Self, String> {
+        let first = frames[ring[0]][0];
+        let mut guard = Self {
+            ring,
+            origin: first.translation.vector,
+            normal: first.rotation * Vector::x(),
+            branch: [0.0; 2],
+        };
+        let (residual, axis_drift, pivots) = guard.measure(|i| frames[i]);
+        if residual.anchor_gap_m > FRAME_ERROR_M
+            || residual.off_plane_m > FRAME_ERROR_M
+            || axis_drift > FRAME_ERROR_RAD
+        {
+            return Err(
+                "planar four-bar requires coplanar pivot origins and parallel hinge axes".into(),
+            );
+        }
+        for (i, p) in pivots.iter().enumerate() {
+            if pivots[i + 1..]
+                .iter()
+                .any(|q| (p - q).norm() < LOOP_MIN_PIVOT_SPACING_M)
+            {
+                return Err("planar four-bar needs distinct pivots at least 20 mm apart".into());
+            }
+        }
+        let branches = guard.branch_sines(pivots);
+        if branches
+            .iter()
+            .any(|x| !x.is_finite() || x.abs() < LOOP_TOGGLE_SINE)
+        {
+            return Err("planar four-bar starts too close to a toggle".into());
+        }
+        guard.branch = branches.map(f64::signum);
+        Ok(guard)
+    }
+
+    fn branch_sines(&self, p: [Vector<f64>; 4]) -> [f64; 2] {
+        let a = (p[1] - p[0]).normalize();
+        let b = (p[2] - p[1]).normalize();
+        let c = (p[3] - p[2]).normalize();
+        [a.cross(&b).dot(&self.normal), b.cross(&c).dot(&self.normal)]
+    }
+
+    fn measure(
+        &self,
+        frames: impl Fn(usize) -> [Isometry<f64>; 2],
+    ) -> (LoopResidual, f64, [Vector<f64>; 4]) {
+        let (mut gap, mut plane, mut axes) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let pivots = self.ring.map(|i| {
+            let [a, b] = frames(i);
+            gap = gap.max((a.translation.vector - b.translation.vector).norm());
+            for frame in [a, b] {
+                plane = plane.max(
+                    (frame.translation.vector - self.origin)
+                        .dot(&self.normal)
+                        .abs(),
+                );
+                axes = axes.max((frame.rotation * Vector::x()).cross(&self.normal).norm());
+            }
+            (a.translation.vector + b.translation.vector) * 0.5
+        });
+        (
+            LoopResidual {
+                anchor_gap_m: gap,
+                off_plane_m: plane,
+            },
+            axes,
+            pivots,
+        )
+    }
 }
 
 impl AssemblyWorld {
@@ -219,6 +360,8 @@ impl AssemblyWorld {
         }
         let mut joints = ImpulseJointSet::new();
         let mut relations = Vec::with_capacity(links.len());
+        let candidate = four_bar_ring(parts, links);
+        let mut authored_frames = Vec::with_capacity(links.len());
         let mut components: Vec<_> = (0..parts.len()).collect();
         let root = |ids: &[usize], mut i: usize| -> usize {
             while ids[i] != i {
@@ -240,9 +383,9 @@ impl AssemblyWorld {
                 return Err(fail("two grounded endpoints would make the joint inactive"));
             }
             let (ra, rb) = (root(&components, a), root(&components, b));
-            if ra == rb {
+            if ra == rb && candidate.is_none() {
                 return Err(fail(
-                    "closed loops or repeated constraints are not yet supported",
+                    "closed loops are limited to one planar four-bar; repeated constraints are not supported",
                 ));
             }
             components[rb] = ra;
@@ -250,12 +393,12 @@ impl AssemblyWorld {
                 isometry(spec.frames[0]).map_err(fail)? * basis,
                 isometry(spec.frames[1]).map_err(fail)? * basis,
             ];
-            verify_joint(
-                spec.kind,
+            let world_frames = [
                 *bodies[handles[a]].position() * rf[0],
                 *bodies[handles[b]].position() * rf[1],
-            )
-            .map_err(fail)?;
+            ];
+            verify_joint(spec.kind, world_frames[0], world_frames[1]).map_err(fail)?;
+            authored_frames.push(world_frames);
             let mask = match spec.kind {
                 JointKind::Fixed => JointAxesMask::LOCKED_FIXED_AXES,
                 JointKind::Revolute { .. } => JointAxesMask::LOCKED_REVOLUTE_AXES,
@@ -281,12 +424,19 @@ impl AssemblyWorld {
             joints.insert(handles[a], handles[b], builder, true);
             relations.push((spec.endpoints, rf, spec.kind));
         }
+        let four_bar = candidate
+            .map(|ring| FourBarGuard::new(ring, &authored_frames))
+            .transpose()?;
+        let mut settings = IntegrationParameters {
+            dt: STEP_S,
+            ..Default::default()
+        };
+        if four_bar.is_some() {
+            settings.num_solver_iterations = std::num::NonZeroUsize::new(16).expect("nonzero");
+        }
         Ok(Self {
             pipeline: PhysicsPipeline::new(),
-            settings: IntegrationParameters {
-                dt: STEP_S,
-                ..Default::default()
-            },
+            settings,
             islands: IslandManager::new(),
             broad: DefaultBroadPhase::new(),
             narrow: NarrowPhase::new(),
@@ -297,6 +447,7 @@ impl AssemblyWorld {
             ccd: CCDSolver::new(),
             handles,
             relations,
+            four_bar,
             ticks: 0,
             faulted: false,
             drive: None,
@@ -399,7 +550,35 @@ impl AssemblyWorld {
             self.faulted = true;
             return Err("a body left the validated 3D scene envelope");
         }
+        if let Some(guard) = &self.four_bar {
+            let (r, axes, p) = guard.measure(|i| self.world_frames(i));
+            if r.anchor_gap_m > LOOP_DRIFT_M
+                || r.off_plane_m > LOOP_DRIFT_M
+                || axes > LOOP_AXIS_DRIFT
+            {
+                self.faulted = true;
+                return Err("four-bar stopped: hinge closure or plane error exceeded tolerance");
+            }
+            if guard
+                .branch_sines(p)
+                .into_iter()
+                .zip(guard.branch)
+                .any(|(sine, branch)| !sine.is_finite() || sine * branch < LOOP_TOGGLE_SINE)
+            {
+                self.faulted = true;
+                return Err(
+                    "four-bar stopped near a toggle or possible branch change; reset before continuing",
+                );
+            }
+        }
         Ok(())
+    }
+
+    fn world_frames(&self, i: usize) -> [Isometry<f64>; 2] {
+        let (endpoints, frames, _) = self.relations[i];
+        std::array::from_fn(|slot| {
+            *self.bodies[self.handles[endpoints[slot]]].position() * frames[slot]
+        })
     }
 
     pub fn frame(&self) -> Frame {
@@ -432,6 +611,10 @@ impl AssemblyWorld {
                 .contact_pairs()
                 .filter(|pair| pair.has_any_active_contact)
                 .count(),
+            closed_loop: self
+                .four_bar
+                .as_ref()
+                .map(|guard| guard.measure(|i| self.world_frames(i)).0),
         }
     }
 }

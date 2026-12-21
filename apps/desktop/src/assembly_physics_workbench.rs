@@ -6,7 +6,7 @@ use std::{
 use eframe::egui::{self, Color32, Stroke};
 use mecha_application::{
     DocumentSession,
-    native_assembly::{AssemblySnapshot, demo, read_saved},
+    native_assembly::{AssemblySnapshot, check_four_bar_demo, demo, four_bar_demo, read_saved},
 };
 use mecha_simulation::{
     assembly_3d::{AssemblyWorld, Frame, JointKind},
@@ -96,6 +96,19 @@ impl AssemblyPhysicsWorkbench {
         }
     }
 
+    fn load_four_bar_demo(&mut self) {
+        self.set_scene(Ok(four_bar_demo()), None);
+        if self.error.is_none()
+            && let Some(scene) = &mut self.scene
+        {
+            self.drive_voltage = 2.0;
+            match scene.world.configure_drive(Some(0), self.drive_voltage) {
+                Ok(()) => self.drive_joint = Some(0),
+                Err(error) => self.error = Some(error.to_owned()),
+            }
+        }
+    }
+
     fn bind(&mut self, session: &DocumentSession, path: Option<&Path>) {
         let input = path
             .ok_or_else(|| {
@@ -149,9 +162,10 @@ impl AssemblyPhysicsWorkbench {
         let mut open = self.open;
         egui::Window::new("Assembly Physics").open(&mut open).default_width(720.0).vscroll(true).show(ctx, |ui| {
             ui.label("Bundled 3D rigid-body solver • Fixed, revolute and prismatic constraints");
-            ui.weak("Read-only simulation snapshot. Adjacent body contacts are filtered. Closed kinematic loops are not supported here.");
+            ui.weak("Read-only simulation snapshot. Adjacent body contacts are filtered. Closed-loop support is limited to one planar four-bar without joint limits.");
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Load demo mechanism").clicked() { self.set_scene(Ok(demo()),None); }
+                if ui.button("Load four-bar demo").clicked() { self.load_four_bar_demo(); }
                 if ui.button("Load saved CAD assembly").clicked() { self.bind(session,path); }
                 if ui.button("Reset simulation").clicked() && let Some(scene)= &self.scene {
                     if scene.source.is_some() { self.bind(session,path); }
@@ -212,6 +226,10 @@ impl AssemblyPhysicsWorkbench {
                     ui.weak("Synthetic DC circuit only. This does not talk to controllers or hardware.");
                 });
                 let frame = scene.world.frame();
+                if let Some(loop_) = frame.closed_loop {
+                    ui.monospace(format!("Four-bar | hinge gap {:.3} mm | off-plane {:.3} mm",
+                        loop_.anchor_gap_m * 1000.0, loop_.off_plane_m * 1000.0));
+                }
                 if let Some(sample)=frame.drive {
                     ui.monospace(format!("Motor {:+.3} A | back-EMF {:+.2} V | torque {:+.3} N·m",
                         sample.current_a,sample.back_emf_v,sample.torque_nm));
@@ -310,9 +328,17 @@ fn paint(
             p.circle_filled(project(pose.position_m), 3.0, color);
         }
     }
+    if frame.closed_loop.is_some() {
+        for (_, joint) in &input.joints {
+            let a = rotate(frame.bodies[joint.endpoints[0]], joint.frames[0].position_m);
+            let b = rotate(frame.bodies[joint.endpoints[1]], joint.frames[1].position_m);
+            let pivot = std::array::from_fn(|axis| (a[axis] + b[axis]) / 2.0);
+            p.circle_filled(project(pivot), 4.0, Color32::GOLD);
+        }
+    }
 }
 
-pub fn check_embedded_assembly() -> Result<(), &'static str> {
+pub fn check_embedded_assembly() -> Result<(), String> {
     let mut world = demo()
         .start(true, 0.6)
         .map_err(|_| "cannot start bundled assembly")?;
@@ -324,14 +350,32 @@ pub fn check_embedded_assembly() -> Result<(), &'static str> {
     if !(0.15..=0.185).contains(&frame.joint_coordinate[2])
         || !(0.2..=1.23).contains(&frame.joint_coordinate[1])
     {
-        return Err("bundled mechanism did not respect its slide and hinge");
+        return Err("bundled mechanism did not respect its slide and hinge".into());
     }
+    check_four_bar_demo()?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loads_and_drives_the_four_bar_from_the_workbench() {
+        let mut workbench = AssemblyPhysicsWorkbench::default();
+        workbench.open();
+        workbench.load_four_bar_demo();
+        assert_eq!(workbench.drive_joint, Some(0));
+        for _ in 0..120 {
+            workbench.step();
+        }
+        assert!(workbench.error.is_none(), "{:?}", workbench.error);
+        let scene = workbench.scene.as_ref().unwrap();
+        let frame = scene.world.frame();
+        assert_eq!(frame.ticks, 120);
+        assert!(frame.joint_coordinate[0] > 0.035);
+        assert!(frame.closed_loop.unwrap().anchor_gap_m < 0.0007);
+    }
 
     #[test]
     fn bundled_assembly_steps_and_draws_mechanism() {

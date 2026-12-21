@@ -5627,6 +5627,35 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
+    #[cfg(feature = "physics-3d")]
+    if args
+        .peek()
+        .is_some_and(|arg| arg == "--check-native-four-bar")
+    {
+        args.next();
+        let Some(path) = args.next().filter(|_| args.next().is_none()) else {
+            eprintln!("usage: mechalab --check-native-four-bar SAVED_DEMO_PROJECT");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match mecha_application::native_assembly::check_four_bar_fixture(
+            std::path::Path::new(&path),
+        ) {
+            Ok(report) => {
+                println!(
+                    "MECHALAB_SAVED_FOUR_BAR result=ok max_pin_error_m={:.9} max_rocker_error_rad={:.9} max_hinge_gap_m={:.9} max_off_plane_m={:.9}",
+                    report.max_pin_error_m,
+                    report.max_rocker_error_rad,
+                    report.max_anchor_gap_m,
+                    report.max_off_plane_m
+                );
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_SAVED_FOUR_BAR result=error {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     let result = match desktop_smoke::parse_mode(args) {
         Ok(Some(request)) => match desktop_smoke::run(&request) {
             Ok(report) => {

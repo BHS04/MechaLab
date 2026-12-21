@@ -240,14 +240,14 @@ impl PhysicsWorkbench {
 }
 
 /// Headless check of the actual packaged executable, never a second runtime.
-pub fn check_embedded() -> Result<f64, &'static str> {
+pub fn check_embedded() -> Result<f64, String> {
     let mut world = World::new(Setup::default())?;
     for _ in 0..240 {
         world.step(0.0, 0.0)?;
     }
     let initial = world.sample();
     if initial.wheel_contacts != [true, true] {
-        return Err("the built-in rover did not settle on both wheels");
+        return Err("the built-in rover did not settle on both wheels".into());
     }
     for _ in 0..240 {
         world.step(6.0, 0.0)?;
@@ -255,7 +255,7 @@ pub fn check_embedded() -> Result<f64, &'static str> {
     let end = world.sample();
     let moved = end.chassis.position_m[0] - initial.chassis.position_m[0];
     if moved < 0.05 || end.back_emf_v < 0.05 {
-        return Err("the built-in circuit did not drive the native rover");
+        return Err("the built-in circuit did not drive the native rover".into());
     }
     super::assembly_physics_workbench::check_embedded_assembly()?;
     Ok(moved)

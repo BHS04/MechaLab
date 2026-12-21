@@ -1,0 +1,182 @@
+//! Author a saved copy of the bounded planar demo from local OBJ primitives,
+//! reopen its verified sidecars, and qualify its native physics.
+use std::{error::Error, fmt::Write as _, fs, path::PathBuf};
+
+use mecha_application::native_assembly::{check_four_bar_fixture, four_bar_demo};
+use mecha_domain::{
+    AssemblyBody, AssemblyJoint, Component, ComponentKind, GeometryAsset, JointType, LengthUnit,
+    ProjectDocument, ReferenceFrame, Transform, UpAxis,
+};
+use mecha_import::{ImportOptions, import_file};
+use mecha_project::{AssetObject, ManifestExpectation, save_project_with_assets_from_checked};
+use mecha_simulation::{assembly_3d::BoxProxy, native_3d::Pose};
+use uuid::Uuid;
+
+const fn fixture_id(tag: u128) -> Uuid {
+    Uuid::from_u128(0x4d43_484c_3442_4000_8000_0000_0000_0000 | tag)
+}
+
+fn transform(pose: Pose) -> Transform {
+    Transform {
+        position_m: pose.position_m,
+        rotation_xyzw: pose.rotation_xyzw,
+        ..Transform::identity()
+    }
+}
+
+fn box_obj(b: BoxProxy) -> String {
+    let mut out = String::from("o Link\n");
+    for i in 0..8 {
+        let [x, y, z] = std::array::from_fn(|axis| {
+            b.center_m[axis]
+                + if i & (1 << axis) == 0 {
+                    -b.half_m[axis]
+                } else {
+                    b.half_m[axis]
+                }
+        });
+        writeln!(out, "v {x:.9} {y:.9} {z:.9}").expect("string write");
+    }
+    for [a, b, c] in [
+        [1, 3, 4],
+        [1, 4, 2],
+        [5, 6, 8],
+        [5, 8, 7],
+        [1, 2, 6],
+        [1, 6, 5],
+        [3, 7, 8],
+        [3, 8, 4],
+        [1, 5, 7],
+        [1, 7, 3],
+        [2, 4, 8],
+        [2, 8, 6],
+    ] {
+        writeln!(out, "f {a} {b} {c}").expect("string write");
+    }
+    out
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let directory = PathBuf::from(args.next().ok_or("usage: four_bar_fixture NEW_DIRECTORY")?);
+    if args.next().is_some() {
+        return Err("usage: four_bar_fixture NEW_DIRECTORY".into());
+    }
+    // Never overwrite an existing user file or directory.
+    fs::create_dir(&directory)?;
+    let src = directory.join("source");
+    fs::create_dir(&src)?;
+    let path = directory.join("planar-four-bar.json");
+    let demo = four_bar_demo();
+    let mut project = ProjectDocument::new("Planar four-bar");
+    project.project_id = fixture_id(1);
+    project.created_at_unix_ms = 1_700_000_000_000;
+    let mut objects = Vec::new();
+    for (i, body) in demo.bodies.iter().enumerate() {
+        let id = i as u128;
+        let filename = format!("link-{i}.obj");
+        let from = src.join(&filename);
+        fs::write(
+            &from,
+            box_obj(body.input.collider.ok_or("demo needs a box")?),
+        )?;
+        let mut imported = import_file(
+            &from,
+            ImportOptions {
+                source_unit: LengthUnit::Meter,
+                source_up_axis: UpAxis::Z,
+            },
+        )?;
+        if imported.parts.len() != 1 {
+            return Err("expected one part per four-bar OBJ".into());
+        }
+        let part = imported.parts.pop().ok_or("missing OBJ mesh")?;
+        if part.transform != Transform::identity()
+            || part.vertex_count != 8
+            || part.index_count != 36
+        {
+            return Err("the OBJ did not retain the expected box mesh and local frame".into());
+        }
+        let source = AssetObject::from_bytes(imported.source_bytes);
+        let mesh = AssetObject::from_bytes(part.mesh_bytes);
+        project.geometry_assets.push(GeometryAsset {
+            id: fixture_id(10 + id),
+            name: body.name.clone(),
+            source_file_name: filename,
+            source_format: imported.format,
+            source_sha256: source.sha256.clone(),
+            source_byte_length: source.bytes.len() as u64,
+            mesh_sha256: mesh.sha256.clone(),
+            mesh_byte_length: mesh.bytes.len() as u64,
+            brep_sha256: None,
+            brep_byte_length: None,
+            brep_kernel_id: None,
+            brep_format: None,
+            brep_kernel_version: None,
+            vertex_count: part.vertex_count,
+            index_count: part.index_count,
+            source_unit: imported.source_unit,
+            source_up_axis: imported.source_up_axis,
+            importer: imported.importer,
+            importer_version: imported.importer_version,
+            warnings: imported.warnings.into_iter().chain(part.warnings).collect(),
+            face_appearances: part.face_appearances,
+            cylindrical_features: Vec::new(),
+        });
+        objects.extend([source, mesh]);
+        let mut component = Component::placeholder(body.name.clone());
+        component.id = fixture_id(20 + id);
+        component.kind = ComponentKind::Part;
+        component.transform = transform(body.input.pose);
+        component.geometry_asset_id = Some(fixture_id(10 + id));
+        let mut member = AssemblyBody::new(
+            body.name.clone(),
+            component.id,
+            body.input.mass_kg.is_none(),
+        );
+        member.id = fixture_id(30 + id);
+        project.components.push(component);
+        project.bodies.push(member);
+    }
+    for (i, (label, joint)) in demo.joints.iter().enumerate() {
+        let mut frames = std::array::from_fn::<_, 2, _>(|e| {
+            let member = &project.bodies[joint.endpoints[e]];
+            ReferenceFrame::new(
+                format!("{label} – {}", member.name),
+                member.id,
+                transform(joint.frames[e]),
+            )
+        });
+        for (e, frame) in frames.iter_mut().enumerate() {
+            frame.id = fixture_id(40 + (2 * i + e) as u128);
+        }
+        let [a, b] = frames;
+        let mut j = AssemblyJoint::new(
+            label.clone(),
+            JointType::Revolute,
+            a.body_id,
+            b.body_id,
+            a.id,
+            b.id,
+        );
+        j.id = fixture_id(50 + i as u128);
+        project.joints.push(j);
+        project.reference_frames.extend([a, b]);
+    }
+    save_project_with_assets_from_checked(
+        &path,
+        &project,
+        &objects,
+        None,
+        ManifestExpectation::Missing,
+    )?;
+    let report = check_four_bar_fixture(&path)?;
+    println!(
+        "MECHALAB_SAVED_FOUR_BAR result=ok max_pin_error_m={:.9} max_rocker_error_rad={:.9} max_hinge_gap_m={:.9} max_off_plane_m={:.9}",
+        report.max_pin_error_m,
+        report.max_rocker_error_rad,
+        report.max_anchor_gap_m,
+        report.max_off_plane_m
+    );
+    Ok(())
+}

@@ -49,7 +49,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 
 - [Project charter](PROJECT_CHARTER.md) — scope, goals, non-goals, principles, and success criteria.
 - [Roadmap](ROADMAP.md) — phases, gates, and expected achievements.
-- [Assembly Physics](docs/workstreams/NATIVE_ASSEMBLY_PHYSICS.md) — bundled fixed, hinge, and slider simulation for compatible saved assemblies.
+- [Assembly Physics](docs/workstreams/NATIVE_ASSEMBLY_PHYSICS.md) — bundled fixed, hinge, and slider dynamics for saved assemblies, plus a bounded planar four-bar demo.
 - [Native 3D Physics workbench](docs/workstreams/NATIVE_3D_PHYSICS.md) — built into the default desktop; no ROS, Python, or MuJoCo runtime required.
 - [Saved-rover workflow](docs/workstreams/FIRST_RELEASE_ROVER.md) — runnable examples and the evidence and limits of each slice.
 - [Architecture overview](docs/architecture/OVERVIEW.md) — system boundaries and dependencies.

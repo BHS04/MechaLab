@@ -165,6 +165,9 @@ jobs:
           trap 'rm -rf -- "$preview"' EXIT
           install -m 0755 target/debug/mechalab "$preview/mechalab"
           strip --strip-unneeded "$preview/mechalab"
+          install -d "$preview/examples"
+          cargo run -p mecha-application --features physics-3d --example four_bar_fixture -- \
+            "$preview/examples/four-bar"
           glibc_required="$(readelf --version-info "$preview/mechalab" | grep -oE 'GLIBC_[0-9]+([.][0-9]+)+' | sort -Vu | tail -n 1)"
           test -n "$glibc_required"
           printf '%s\n' "$glibc_required" GLIBC_2.39 | sort -V --check=quiet || {
@@ -176,12 +179,24 @@ jobs:
             cd "$preview"
             env -i PATH=/no-external-programs ./mechalab --check-native-physics | tee native-physics-check.txt
             grep -Eq '^MECHALAB_NATIVE_PHYSICS result=ok travel_m=' native-physics-check.txt
+            env -i PATH=/no-external-programs ./mechalab --check-native-four-bar \
+              examples/four-bar/planar-four-bar.json | tee native-four-bar-check.txt
+            grep -Eq '^MECHALAB_SAVED_FOUR_BAR result=ok max_pin_error_m=' native-four-bar-check.txt
           )
+          install -d -m 700 "$preview/runtime"
+          XDG_RUNTIME_DIR="$preview/runtime" LIBGL_ALWAYS_SOFTWARE=1 WGPU_BACKEND=vulkan \
+            timeout 45s xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+            "$preview/mechalab" --smoke-open "$preview/examples/four-bar/planar-four-bar.json" \
+            2>&1 | tee "$RUNNER_TEMP/mechalab-four-bar-desktop.log"
+          grep -Eq '^MECHALAB_SMOKE result=ok .*submitted_mesh_assets=[1-9][0-9]*' "$RUNNER_TEMP/mechalab-four-bar-desktop.log"
+          rm -rf -- "$preview/runtime"
           printf '%s\n' "$GITHUB_SHA" > "$preview/SOURCE_COMMIT.txt"
           cat > "$preview/START-HERE.txt" <<'EOF'
           MechaLab pre-release preview for Ubuntu 24.04 x86-64 and compatible newer Linux.
           Extract the tar.xz archive, then launch ./mechalab from a graphical
-          Linux session. Open 3D Physics for the rover, or Assembly Physics for the mechanism.
+          Linux session. Open 3D Physics for the rover, or Assembly Physics for the
+          mechanism. Choose Load four-bar demo, then Run, for a driven closed loop.
+          A saved CAD copy with assets is under examples/four-bar/.
           No ROS, MuJoCo, Python, or Rust installation is needed at runtime;
           the system graphics and desktop libraries still need to be present.
           On minimal Ubuntu X11 installations install libxkbcommon-x11-0

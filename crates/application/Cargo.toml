@@ -49,3 +49,7 @@ required-features = ["physics-3d"]
 [[example]]
 name = "native_assembly_check"
 required-features = ["physics-3d"]
+
+[[example]]
+name = "four_bar_fixture"
+required-features = ["physics-3d"]
