@@ -1,0 +1,49 @@
+name: CAD and circuit 3D simulation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["work/**"]
+    paths:
+      - ".github/workflows/cad-circuit-3d.yml"
+      - "examples/cad-circuit-3d/**"
+      - "crates/application/examples/inert_rover_fixture.rs"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/cad-circuit-3d.yml"
+      - "examples/cad-circuit-3d/**"
+      - "crates/application/examples/inert_rover_fixture.rs"
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install headless dynamics library
+        run: python -m pip install --only-binary=:all: -r examples/cad-circuit-3d/requirements.txt
+      - name: Test circuit math and rejected inputs
+        run: python -m unittest discover -s examples/cad-circuit-3d -v
+      - name: Generate and reopen the saved CAD fixture
+        run: cargo run -p mecha-application --example inert_rover_fixture -- "${RUNNER_TEMP}/saved-rover"
+      - name: Load exported URDF and verify circuit-driven 3D motion
+        run: |
+          python examples/cad-circuit-3d/validate.py \
+            "${RUNNER_TEMP}/saved-rover/inert-rover.json" examples/cad-circuit-3d/circuit.json \
+            "${RUNNER_TEMP}/cad-circuit-3d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cad-circuit-3d-validation
+          path: ${{ runner.temp }}/cad-circuit-3d/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,9 @@
+{
+  "schema": "mechalab.demo-series-dc.v1",
+  "source_v": 6.0,
+  "driver_series_ohm": 0.6,
+  "winding_ohm": 2.0,
+  "winding_h": 0.02,
+  "motor_constant_si": 0.06,
+  "shaft_drag_nm_per_rad_s": 0.001
+}
