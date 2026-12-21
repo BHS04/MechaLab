@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "sourceBoardFile": "inert-rover-board.kicad_pcb",
+  "sourceBoardSha256": "f29f6d051d78f0ca018411cc9b8372a284cbc1093208f6d507ec437fecc59cf0",
+  "geometryFile": "inert-rover-board.step",
+  "geometrySha256": "e6eacd1af89413b70cc3344b64f98645fdd918ba87b7c2cf73ea74bdbc698746",
+  "exporter": "KiCad CLI 10.0.8",
+  "exportMode": "pcb export step --board-only",
+  "format": "STEP AP214",
+  "scope": "board substrate only, separate from parsed pad/net metadata",
+  "mechalabImportVerified": false,
+  "textualSolidCount": 1,
+  "limitations": "STEP text checked for closed-shell solid records; shape not imported into MechaLab or numerically validated here."
+}

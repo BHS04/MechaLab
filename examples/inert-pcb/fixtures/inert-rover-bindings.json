@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "bindings": [
+    {"designator":"J1","pin":"1","componentId":"002e4d29-ba5c-4d0a-8b85-8dd0143225e1","portId":"b0895a74-163b-4e7e-9195-0ee73d438bad"},
+    {"designator":"J1","pin":"2","componentId":"002e4d29-ba5c-4d0a-8b85-8dd0143225e1","portId":"fbe0dac3-45ec-4a26-9dfe-75dffa644852"},
+    {"designator":"J2","pin":"1","componentId":"f1bb7442-4b41-43a0-b915-9cc2aa365bd6","portId":"cf245ed4-c285-4977-8683-cdef982ebecf"},
+    {"designator":"J2","pin":"2","componentId":"f1bb7442-4b41-43a0-b915-9cc2aa365bd6","portId":"8530fa7e-2f14-4bf4-b843-488cc1fdd5d0"}
+  ]
+}

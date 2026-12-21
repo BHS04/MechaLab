@@ -19,6 +19,7 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [features]
+pcb-native-step = ["mecha-import/step-xcaf-native-helper"]
 rover-bench = ["dep:mecha-simulation", "mecha-simulation/rover-bench"]
 occt-solid-poc = ["mecha-import/occt-solid-poc"]
 truck-kernel = ["dep:mecha-geometry-truck"]
@@ -27,3 +28,7 @@ truck-boolean = ["truck-kernel", "mecha-geometry-truck/boolean-ops"]
 [[example]]
 name = "run_saved_rover"
 required-features = ["rover-bench"]
+
+[[example]]
+name = "inspect_inert_pcb"
+required-features = ["pcb-native-step"]

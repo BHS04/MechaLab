@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "repository": "BayazidHabibSiddikee/MechaSim",
+    "revision": "7813fcfc55e00f5772b70182b3b92f64682eedcc",
+    "adapter": "KiCadPcb.metadata-v1",
+    "formatVersion": "20240108",
+    "boardSha256": "f29f6d051d78f0ca018411cc9b8372a284cbc1093208f6d507ec437fecc59cf0"
+  },
+  "geometry": {
+    "units": "mm",
+    "boardCoordinates": "source KiCad axes; not a MechaLab transform",
+    "outline": {
+      "kind": "source-edge-cuts-bounds-only",
+      "minX": 10,
+      "minY": 15,
+      "maxX": 70,
+      "maxY": 50,
+      "primitiveCount": 2,
+      "topologyVerified": false,
+      "authoritativeStepPresent": false
+    }
+  },
+  "connectivity": {
+    "basis": "board-assigned pad nets; no trace continuity, schematic or manufacturing verification",
+    "pads": [
+      {
+        "designator": "J1",
+        "pin": "1",
+        "assignedNet": "VIN_DEMO",
+        "padPreviewXmmFromBounds": 10,
+        "padPreviewYmmFromBounds": 8,
+        "binding": {
+          "componentId": "002e4d29-ba5c-4d0a-8b85-8dd0143225e1",
+          "portId": "b0895a74-163b-4e7e-9195-0ee73d438bad"
+        }
+      },
+      {
+        "designator": "J1",
+        "pin": "2",
+        "assignedNet": "GND_DEMO",
+        "padPreviewXmmFromBounds": 10,
+        "padPreviewYmmFromBounds": 10.54,
+        "binding": {
+          "componentId": "002e4d29-ba5c-4d0a-8b85-8dd0143225e1",
+          "portId": "fbe0dac3-45ec-4a26-9dfe-75dffa644852"
+        }
+      },
+      {
+        "designator": "J2",
+        "pin": "1",
+        "assignedNet": "VIN_DEMO",
+        "padPreviewXmmFromBounds": 47,
+        "padPreviewYmmFromBounds": 8,
+        "binding": {
+          "componentId": "f1bb7442-4b41-43a0-b915-9cc2aa365bd6",
+          "portId": "cf245ed4-c285-4977-8683-cdef982ebecf"
+        }
+      },
+      {
+        "designator": "J2",
+        "pin": "2",
+        "assignedNet": "GND_DEMO",
+        "padPreviewXmmFromBounds": 47,
+        "padPreviewYmmFromBounds": 10.54,
+        "binding": {
+          "componentId": "f1bb7442-4b41-43a0-b915-9cc2aa365bd6",
+          "portId": "8530fa7e-2f14-4bf4-b843-488cc1fdd5d0"
+        }
+      }
+    ]
+  }
+}

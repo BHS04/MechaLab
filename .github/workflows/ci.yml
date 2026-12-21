@@ -103,6 +103,9 @@ jobs:
       - name: Run saved inert rover release smoke
         run: bash scripts/smoke-inert-rover.sh
 
+      - name: Verify the inert KiCad substrate STEP in MechaLab
+        run: cargo run -p mecha-application --features pcb-native-step --example inspect_inert_pcb -- examples/inert-pcb/fixtures
+
       - name: Check desktop with native STEP XCAF helper
         run: cargo check -p mechalab-desktop --features step-xcaf-native-helper
 
