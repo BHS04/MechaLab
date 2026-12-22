@@ -11,7 +11,7 @@ use std::{
 
 const STEPS_PER_SAMPLE: u32 = 12;
 const SAMPLE_COUNT: u32 = 100;
-const USAGE: &str = "usage: native_sim_stream [--fast] [SAVED_PROJECT.json]";
+const USAGE: &str = "usage: native_sim_stream [--fast] [--body-poses] [SAVED_PROJECT.json]";
 
 fn write_record(out: &mut impl Write, record: &serde_json::Value) -> io::Result<()> {
     serde_json::to_writer(&mut *out, record)?;
@@ -21,10 +21,13 @@ fn write_record(out: &mut impl Write, record: &serde_json::Value) -> io::Result<
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut fast = false;
+    let mut body_poses = false;
     let mut path = None;
     for arg in std::env::args_os().skip(1) {
         if arg == "--fast" && !fast {
             fast = true;
+        } else if arg == "--body-poses" && !body_poses {
+            body_poses = true;
         } else if arg == "--help" && path.is_none() {
             println!("{USAGE}");
             return Ok(());
@@ -66,9 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         world.impulse(3, [0.7, 0.0, 0.0])?;
     }
     let mut out = BufWriter::new(io::stdout().lock());
-    write_record(
-        &mut out,
-        &json!({
+    let mut header = json!({
             "type": "header",
             "schema": "mechalab.native-sim-stream.v1",
             "engine": "rapier3d-f64",
@@ -77,8 +78,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "sample_period_ns": (f64::from(STEPS_PER_SAMPLE) * STEP_S * 1_000_000_000.0).round() as u64,
             "sample_count": SAMPLE_COUNT,
             "joints": moving.iter().map(|(_, name, unit)| json!({"name": name, "unit": unit})).collect::<Vec<_>>(),
-        }),
-    )?;
+    });
+    if body_poses {
+        if input
+            .bodies
+            .iter()
+            .any(|body| body.name.len() > 160 || body.name.chars().any(char::is_control))
+        {
+            return Err("Body labels must be at most 160 bytes with no control characters.".into());
+        }
+        header["body_frames"] = json!(
+            input
+                .bodies
+                .iter()
+                .enumerate()
+                .map(|(index, body)| {
+                    let frame = match body.id {
+                        Some(id) => format!("mechalab_body_{}", id.simple()),
+                        None => format!("mechalab_demo_body_{index}"),
+                    };
+                    json!({"frame": frame, "body_id": body.id, "name": body.name})
+                })
+                .collect::<Vec<_>>()
+        );
+    }
+    write_record(&mut out, &header)?;
     let start = Instant::now();
     for _ in 0..SAMPLE_COUNT {
         for _ in 0..STEPS_PER_SAMPLE {
@@ -96,16 +120,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !fast && let Some(wait) = (start + sim_elapsed).checked_duration_since(Instant::now()) {
             thread::sleep(wait);
         }
-        write_record(
-            &mut out,
-            &json!({
+        let mut sample = json!({
                 "type": "sample",
                 "tick": frame.ticks,
                 "sim_time_ns": sim_elapsed.as_nanos() as u64,
                 "position": position,
                 "active_contact_pairs": frame.active_contacts,
-            }),
-        )?;
+        });
+        if body_poses {
+            if frame.bodies.iter().any(|p| {
+                p.position_m
+                    .into_iter()
+                    .chain(p.rotation_xyzw)
+                    .any(|v| !v.is_finite())
+            }) {
+                return Err("Rapier produced a non-finite body pose.".into());
+            }
+            sample["body_poses"] =
+                json!(frame.bodies.iter().map(|p|
+                json!({"translation_m": p.position_m, "rotation_xyzw": p.rotation_xyzw})
+            ).collect::<Vec<_>>());
+        }
+        write_record(&mut out, &sample)?;
     }
     Ok(())
 }

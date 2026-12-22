@@ -51,4 +51,31 @@ Add `--project path/to/saved-assembly.json` for a compatible saved model.
 The test waits for both subscriptions before it starts the solver. It requires
 the final 5-second time stamp and at least 95 of the 100 matching clock/joint
 samples. It checks joint names, positions, timestamps, and clean exit,
-not TF, pause/reset, command control, or deployment outside localhost.
+not pause/reset, command control, or deployment outside localhost. Add `--tf` to also check body frames.
+
+## Live simulated body frames
+
+Run the same native example with `--body-poses` and the bridge with
+`--publish-tf` to publish `tf2_msgs/msg/TFMessage` on `/mechalab_sim/tf`.
+The namespaced tree has a fixed root (`mechalab_world`) and a direct child
+for each native rigid body, including any grounded datum. All body poses,
+joints, and the clock use the same simulation timestamp. Saved body frame
+names use the saved body UUID, not the editable label; the stream header maps
+each frame to its name and ID. Translation is in meters and orientation is
+a unit XYZW quaternion. ROS consumers must remap their TF topic to the
+namespaced one; do not mix this tree with a second publisher's transforms
+for the same frame names.
+
+Run a real on-host ROS subscriber check for the inert rover:
+
+```sh
+cargo run -p mecha-application --example inert_rover_fixture -- /tmp/mechalab-live-rover
+cargo build -p mecha-application --features physics-3d --example native_sim_stream
+ROS_DOMAIN_ID=73 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+  python3 examples/ros2-native/check_subscriber.py target/debug/examples/native_sim_stream \
+  --tf --assert-rover --project /tmp/mechalab-live-rover/inert-rover.json
+```
+
+The check compares the transmitted poses with Rapier and resolves both
+wheels relative to the chassis using a TF2 buffer. That verifies the
+transform tree, not RViz rendering, URDF visuals, or a hardware connection.

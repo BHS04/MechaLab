@@ -13,6 +13,7 @@ SCHEMA = "mechalab.native-sim-stream.v1"
 PERIOD_NS = 50_000_000
 STEPS = 12
 SAMPLES = 100
+WORLD_FRAME = "mechalab_world"
 
 
 def read_record(stream):
@@ -25,7 +26,57 @@ def read_record(stream):
     return record
 
 
-def records(stream):
+def vector(value, length):
+    return (isinstance(value, list) and len(value) == length
+            and all(type(v) in (float, int) and math.isfinite(v) for v in value))
+
+
+def body_frames(header, required):
+    frames = header.get("body_frames")
+    if "body_frames" not in header and not required:
+        return []
+    if not isinstance(frames, list) or not 1 <= len(frames) <= 24:
+        raise ValueError("native stream has no valid body frame descriptors")
+    used = set()
+    for body in frames:
+        if not isinstance(body, dict):
+            raise ValueError("invalid body descriptor")
+        name, frame, body_id = body.get("name"), body.get("frame"), body.get("body_id")
+        if (not isinstance(name, str) or len(name.encode()) > 160
+                or not isinstance(frame, str) or frame in used):
+            raise ValueError("invalid or duplicate body frame")
+        if body_id is None:
+            valid = re.fullmatch(r"mechalab_demo_body_[0-9]{1,2}", frame)
+        else:
+            valid = (isinstance(body_id, str)
+                     and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", body_id)
+                     and frame == "mechalab_body_" + body_id.replace("-", ""))
+        if not valid:
+            raise ValueError("body frame must match its saved ID or demo index")
+        used.add(frame)
+    return frames
+
+
+def validated_poses(item, frames):
+    if not frames and "body_poses" not in item:
+        return []
+    poses = item.get("body_poses")
+    if not frames or not isinstance(poses, list) or len(poses) != len(frames):
+        raise ValueError("wrong number of body poses")
+    result = []
+    for pose in poses:
+        if not isinstance(pose, dict):
+            raise ValueError("invalid body pose")
+        position, rotation = pose.get("translation_m"), pose.get("rotation_xyzw")
+        if (not vector(position, 3) or any(abs(v) > 45.0 for v in position)
+                or not vector(rotation, 4)
+                or not math.isclose(math.hypot(*rotation), 1.0, abs_tol=1e-6)):
+            raise ValueError("body pose must have bounded translation and a unit quaternion")
+        result.append((position, rotation))
+    return result
+
+
+def telemetry(stream, require_body_poses=False):
     header = read_record(stream)
     joints = header.get("joints")
     if (header.get("type") != "header" or header.get("schema") != SCHEMA
@@ -45,6 +96,7 @@ def records(stream):
                 or joint.get("unit") not in ("rad", "m") or name in names):
             raise ValueError("invalid or duplicated joint name/unit")
         names.append(name)
+    frames = body_frames(header, require_body_poses)
     for number in range(1, SAMPLES + 1):
         item = read_record(stream)
         position = item.get("position")
@@ -57,9 +109,14 @@ def records(stream):
                 or type(item.get("active_contact_pairs")) is not int
                 or not 0 <= item["active_contact_pairs"] <= 300):
             raise ValueError(f"invalid simulation sample at index {number}")
-        yield names, item["sim_time_ns"], [float(p) for p in position]
+        yield names, item["sim_time_ns"], [float(p) for p in position], frames, validated_poses(item, frames)
     if stream.read(1):
         raise ValueError("unexpected trailing stream data")
+
+
+def records(stream):
+    for names, stamp, positions, _, _ in telemetry(stream):
+        yield names, stamp, positions
 
 
 def check_environment():
@@ -70,12 +127,16 @@ def check_environment():
         raise ValueError("set a dedicated non-default ROS_DOMAIN_ID and LOCALHOST discovery, without remote peers")
 
 
-def publish(stream, wait_for_subscriber=False):
+def publish(stream, wait_for_subscriber=False, publish_tf=False):
     check_environment()
     import rclpy
     from rclpy.node import Node
     from rosgraph_msgs.msg import Clock
     from sensor_msgs.msg import JointState
+
+    if publish_tf:
+        from geometry_msgs.msg import TransformStamped
+        from tf2_msgs.msg import TFMessage
 
     # Fixed isolated topic names; there are no actuator topics or subscribers.
     rclpy.init(args=[])
@@ -84,14 +145,16 @@ def publish(stream, wait_for_subscriber=False):
         node = Node("native_bridge", namespace="/mechalab_sim")
         clock_pub = node.create_publisher(Clock, "clock", 10)
         joint_pub = node.create_publisher(JointState, "joint_states", 10)
+        tf_pub = node.create_publisher(TFMessage, "tf", 10) if publish_tf else None
         if wait_for_subscriber:
+            expected_pubs = [clock_pub, joint_pub] + ([tf_pub] if tf_pub is not None else [])
             deadline = time.monotonic() + 12
-            while not (clock_pub.get_subscription_count() and joint_pub.get_subscription_count()):
+            while not all(pub.get_subscription_count() for pub in expected_pubs):
                 if not rclpy.ok() or time.monotonic() >= deadline:
-                    raise ValueError("no subscribers discovered for both simulation topics")
+                    raise ValueError("no subscribers discovered for every required simulation topic")
                 rclpy.spin_once(node, timeout_sec=0.10)
             print("MECHALAB_ROS_READY", flush=True)
-        for names, sim_ns, position in records(stream):
+        for names, sim_ns, position, frames, poses in telemetry(stream, publish_tf):
             if not rclpy.ok():
                 break
             clock = Clock()
@@ -102,6 +165,18 @@ def publish(stream, wait_for_subscriber=False):
             joints.position = position
             clock_pub.publish(clock)
             joint_pub.publish(joints)
+            if tf_pub is not None:
+                transforms = []
+                for frame, (translation, rotation) in zip(frames, poses):
+                    transform = TransformStamped()
+                    transform.header.stamp = clock.clock
+                    transform.header.frame_id = WORLD_FRAME
+                    transform.child_frame_id = frame["frame"]
+                    t, q = transform.transform.translation, transform.transform.rotation
+                    t.x, t.y, t.z = map(float, translation)
+                    q.x, q.y, q.z, q.w = map(float, rotation)
+                    transforms.append(transform)
+                tf_pub.publish(TFMessage(transforms=transforms))
             rclpy.spin_once(node, timeout_sec=0)
     finally:
         if node is not None:
@@ -114,15 +189,17 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--check", action="store_true", help="validate stdin without importing ROS")
     cli.add_argument("--wait-for-subscriber", action="store_true",
-                     help="wait for both topics to be discovered, then print MECHALAB_ROS_READY")
+                     help="wait for all required topics to be discovered, then print MECHALAB_ROS_READY")
+    cli.add_argument("--publish-tf", action="store_true",
+                     help="publish native body transforms on the isolated simulation TF topic")
     opts = cli.parse_args()
     try:
         if opts.check:
-            for count, _ in enumerate(records(sys.stdin.buffer), 1):
+            for count, _ in enumerate(telemetry(sys.stdin.buffer, opts.publish_tf), 1):
                 pass
             print(f"Validated {count} native physics samples.")
         else:
-            publish(sys.stdin.buffer, opts.wait_for_subscriber)
+            publish(sys.stdin.buffer, opts.wait_for_subscriber, opts.publish_tf)
     except (ImportError, ValueError, OSError, OverflowError, KeyboardInterrupt) as error:
         print(f"MechaLab ROS 2 bridge: {error}", file=sys.stderr)
         return 2

@@ -5,7 +5,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from bridge import PERIOD_NS, SAMPLES, SCHEMA, check_environment, records
+from bridge import PERIOD_NS, SAMPLES, SCHEMA, check_environment, records, telemetry
 
 
 def stream(header=None, mutate=lambda item: item):
@@ -46,6 +46,28 @@ class BridgeTest(unittest.TestCase):
         header["joints"].append(copy.deepcopy(header["joints"][0]))
         with self.assertRaisesRegex(ValueError, "duplicated"):
             list(records(stream(header=header)))
+
+    def test_validates_body_poses_and_stable_frame_ids(self):
+        header = json.loads(stream().readline())
+        header["body_frames"] = [{
+            "frame": "mechalab_body_abcdabcdabcdabcdabcdabcdabcdabcd",
+            "body_id": "abcdabcd-abcd-abcd-abcd-abcdabcdabcd",
+            "name": "Saved chassis",
+        }]
+        pose = {"translation_m": [0., 0., 0.5], "rotation_xyzw": [0., 0., 0., 1.]}
+        source = stream(header, lambda item: dict(item, body_poses=[pose]))
+        data = list(telemetry(source, require_body_poses=True))
+        self.assertEqual(data[-1][-2], header["body_frames"])
+        self.assertEqual(data[-1][-1], [([0., 0., .5], [0., 0., 0., 1.])])
+        for bad in ([], [dict(pose, rotation_xyzw=[0., 0., 0., 0.])],
+                    [dict(pose, translation_m=[float("inf"), 0., 0.])]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                list(telemetry(stream(header, lambda item: dict(item, body_poses=bad))))
+        header["body_frames"][0]["frame"] = "mechalab_world"
+        with self.assertRaisesRegex(ValueError, "match its saved ID"):
+            list(telemetry(stream(header, lambda item: dict(item, body_poses=[pose]))))
+        with self.assertRaisesRegex(ValueError, "no valid body frame"):
+            list(telemetry(stream(), require_body_poses=True))
 
     def test_refuses_default_or_remote_domain(self):
         valid = {"ROS_DOMAIN_ID": "73", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
