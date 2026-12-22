@@ -25,7 +25,7 @@ def stop(process):
             process.wait()
 
 
-def run(binary, project=None, check_tf=False, assert_rover=False):
+def run(binary, project=None, check_tf=False, assert_rover=False, visuals=None):
     check_environment()
     import rclpy
     from rclpy.node import Node
@@ -36,6 +36,11 @@ def run(binary, project=None, check_tf=False, assert_rover=False):
         from tf2_msgs.msg import TFMessage
         from tf2_ros import Buffer
 
+    mesh_revision, mesh_specs = None, []
+    if visuals is not None:
+        from visualization_msgs.msg import Marker, MarkerArray
+        from visuals import load_visual_scene
+        mesh_revision, mesh_specs = load_visual_scene(visuals)
     operands = [str(project.resolve(strict=True))] if project is not None else []
     if check_tf:
         operands.insert(0, "--body-poses")
@@ -44,10 +49,10 @@ def run(binary, project=None, check_tf=False, assert_rover=False):
     )
     expected = {stamp: (names, positions, frames, poses)
                 for names, stamp, positions, frames, poses in telemetry(
-                    io.BytesIO(reference.stdout), check_tf
+                    io.BytesIO(reference.stdout), check_tf, mesh_revision
                 )}
     final_time = max(expected)
-    clock_times, joint_times, tf_times = [], [], []
+    clock_times, joint_times, tf_times, mesh_times = [], [], [], []
     errors = []
     frame_buffer = None
 
@@ -114,6 +119,26 @@ def run(binary, project=None, check_tf=False, assert_rover=False):
             frame_buffer.set_transform(transform, "mechalab-subscription-check")
         tf_times.append(stamp)
 
+    def on_meshes(message):
+        if len(message.markers) != len(mesh_specs):
+            errors.append("wrong number of CAD mesh markers")
+            return
+        stamp = clock_ns(message.markers[0].header.stamp)
+        if stamp not in expected or (mesh_times and stamp <= mesh_times[-1]):
+            errors.append(f"unexpected CAD marker stamp {stamp}")
+            return
+        for index, (marker, spec) in enumerate(zip(message.markers, mesh_specs)):
+            pose, scale = marker.pose, marker.scale
+            if (marker.id != index or marker.type != Marker.MESH_RESOURCE or marker.action != Marker.ADD
+                    or marker.header.frame_id != spec["frame"] or clock_ns(marker.header.stamp) != stamp
+                    or marker.mesh_resource != spec["uri"] or not marker.frame_locked
+                    or (pose.position.x, pose.position.y, pose.position.z) != (0., 0., 0.)
+                    or (pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w)
+                    != (0., 0., 0., 1.) or (scale.x, scale.y, scale.z) != (1., 1., 1.)):
+                errors.append(f"unexpected CAD marker {index} at {stamp}")
+                return
+        mesh_times.append(stamp)
+
     def verify_rover(stamps):
         _, _, frames, poses = expected[final_time]
         named = {body["name"].casefold(): (body["frame"], pose)
@@ -146,6 +171,9 @@ def run(binary, project=None, check_tf=False, assert_rover=False):
         if check_tf:
             node.create_subscription(TFMessage, "tf", on_tf, 32)
         flags = ["--publish-tf"] if check_tf else []
+        if mesh_specs:
+            node.create_subscription(MarkerArray, "cad_meshes", on_meshes, 32)
+            flags.extend(["--visuals", str(visuals)])
         publisher = subprocess.Popen(
             [sys.executable, str(Path(__file__).with_name("bridge.py")), "--wait-for-subscriber", *flags],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -169,7 +197,8 @@ def run(binary, project=None, check_tf=False, assert_rover=False):
         while time.monotonic() < deadline and not errors and rclpy.ok():
             rclpy.spin_once(node, timeout_sec=0.10)
             if (final_time in clock_times and final_time in joint_times
-                    and (not check_tf or final_time in tf_times)):
+                    and (not check_tf or final_time in tf_times)
+                    and (not mesh_specs or final_time in mesh_times)):
                 break
             if publisher.poll() not in (None, 0):
                 break
@@ -178,6 +207,8 @@ def run(binary, project=None, check_tf=False, assert_rover=False):
         matched = set(clock_times) & set(joint_times)
         if check_tf:
             matched &= set(tf_times)
+        if mesh_specs:
+            matched &= set(mesh_times)
         if len(matched) < MIN_MATCHED or final_time not in matched:
             raise RuntimeError(
                 f"only {len(matched)} paired DDS samples; "
@@ -188,7 +219,8 @@ def run(binary, project=None, check_tf=False, assert_rover=False):
             raise RuntimeError("the bridge or native producer exited unsuccessfully")
         if assert_rover:
             verify_rover(matched)
-        fields = "clock/joint/TF sets" if check_tf else "clock/joint pairs"
+        fields = ("clock/joint/TF/CAD marker sets" if mesh_specs else
+                  "clock/joint/TF sets" if check_tf else "clock/joint pairs")
         print(f"ROS 2 received {len(matched)} {fields} matching Rapier; "
               f"last stamp {final_time / 1e9:.2f} s.")
     finally:
@@ -209,11 +241,14 @@ def main():
     cli.add_argument("--project", type=Path, help="optional saved assembly with its sidecar")
     cli.add_argument("--tf", action="store_true", help="also verify body frames over TF")
     cli.add_argument("--assert-rover", action="store_true", help="verify chassis and wheel motion on the inert rover fixture")
+    cli.add_argument("--visuals", type=Path, help="also verify markers for a native_body_meshes export")
     opts = cli.parse_args()
+    if opts.visuals is not None and (not opts.tf or opts.project is None):
+        cli.error("--visuals requires --tf and --project")
     if opts.assert_rover and (not opts.tf or opts.project is None):
         cli.error("--assert-rover requires --tf and --project")
     try:
-        run(str(opts.native_sim_stream.resolve(strict=True)), opts.project, opts.tf, opts.assert_rover)
+        run(str(opts.native_sim_stream.resolve(strict=True)), opts.project, opts.tf, opts.assert_rover, opts.visuals)
     except (ImportError, OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Subscriber check failed: {error}", file=sys.stderr)
         return 1

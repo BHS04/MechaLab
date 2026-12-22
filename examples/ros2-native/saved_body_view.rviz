@@ -1,0 +1,39 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Floor
+      Enabled: true
+      Cell Size: 0.05
+      Plane Cell Count: 12
+      Color: 90; 109; 135
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Saved CAD meshes
+      Enabled: true
+      Topic:
+        Value: /mechalab_sim/cad_meshes
+        Depth: 10
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+  Enabled: true
+  Global Options:
+    Background Color: 22; 28; 40
+    Fixed Frame: mechalab_world
+    Frame Rate: 30
+  Name: root
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 1.15
+      Pitch: 0.26
+      Yaw: 1.39
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0.10
+Window Geometry:
+  Height: 760
+  Width: 1100

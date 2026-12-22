@@ -79,3 +79,44 @@ ROS_DOMAIN_ID=73 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
 The check compares the transmitted poses with Rapier and resolves both
 wheels relative to the chassis using a TF2 buffer. That verifies the
 transform tree, not RViz rendering, URDF visuals, or a hardware connection.
+
+## Render the saved CAD in RViz on the same machine
+
+Export the original body-local display meshes, not the coarse simulation
+collision boxes. The export uses the saved manifest revision and checksums
+each local OBJ. It does not edit the project. Use a fresh output directory:
+
+```sh
+cargo run -p mecha-application --example native_body_meshes -- \
+  /tmp/mechalab-live-rover/inert-rover.json /tmp/mechalab-live-visuals
+```
+
+With ROS 2 Jazzy and RViz installed, start RViz first in the same dedicated
+localhost ROS domain:
+
+```sh
+ROS_DOMAIN_ID=73 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+  rviz2 -d examples/ros2-native/saved_body_view.rviz --ros-args \
+  -r /tf:=/mechalab_sim/tf -r /clock:=/mechalab_sim/clock -p use_sim_time:=true
+```
+
+In another terminal with the same domain and discovery settings, stream the saved assembly:
+
+```sh
+export ROS_DOMAIN_ID=73 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+set -o pipefail
+target/debug/examples/native_sim_stream --body-poses /tmp/mechalab-live-rover/inert-rover.json \
+  | python3 examples/ros2-native/bridge.py --publish-tf --visuals /tmp/mechalab-live-visuals
+```
+
+The visual exporter supports a saved mesh directly attached to each rigid
+body. A grounded datum without a mesh is omitted; nested visual subassemblies
+are not expanded. RViz reads the verified export from local file URIs, so it
+must run on the same machine and keep that export available. The marker
+publisher does not send OBJ bytes over DDS or require URDF. Use one simulation
+publisher per isolated domain, and do not edit the export while viewing it.
+
+To verify the marker stream independently, add `--visuals /tmp/mechalab-live-visuals`
+to the automated `--tf --assert-rover --project` subscriber check above. It
+matches each marker path and body frame at the same timestamps as the native
+state. There are no hardware interfaces or command topics.

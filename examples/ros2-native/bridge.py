@@ -76,8 +76,10 @@ def validated_poses(item, frames):
     return result
 
 
-def telemetry(stream, require_body_poses=False):
+def telemetry(stream, require_body_poses=False, expected_manifest=None):
     header = read_record(stream)
+    if expected_manifest is not None and header.get("manifest_sha256") != expected_manifest:
+        raise ValueError("CAD visual export does not match the simulated saved revision")
     joints = header.get("joints")
     if (header.get("type") != "header" or header.get("schema") != SCHEMA
             or header.get("engine") != "rapier3d-f64"
@@ -127,7 +129,7 @@ def check_environment():
         raise ValueError("set a dedicated non-default ROS_DOMAIN_ID and LOCALHOST discovery, without remote peers")
 
 
-def publish(stream, wait_for_subscriber=False, publish_tf=False):
+def publish(stream, wait_for_subscriber=False, publish_tf=False, visuals=None):
     check_environment()
     import rclpy
     from rclpy.node import Node
@@ -138,6 +140,12 @@ def publish(stream, wait_for_subscriber=False, publish_tf=False):
         from geometry_msgs.msg import TransformStamped
         from tf2_msgs.msg import TFMessage
 
+    revision, meshes = None, []
+    if visuals is not None:
+        from visualization_msgs.msg import Marker, MarkerArray
+        from visuals import load_visual_scene
+        revision, meshes = load_visual_scene(visuals)
+
     # Fixed isolated topic names; there are no actuator topics or subscribers.
     rclpy.init(args=[])
     node = None
@@ -146,15 +154,21 @@ def publish(stream, wait_for_subscriber=False, publish_tf=False):
         clock_pub = node.create_publisher(Clock, "clock", 10)
         joint_pub = node.create_publisher(JointState, "joint_states", 10)
         tf_pub = node.create_publisher(TFMessage, "tf", 10) if publish_tf else None
+        mesh_pub = node.create_publisher(MarkerArray, "cad_meshes", 10) if meshes else None
         if wait_for_subscriber:
             expected_pubs = [clock_pub, joint_pub] + ([tf_pub] if tf_pub is not None else [])
+            if mesh_pub is not None:
+                expected_pubs.append(mesh_pub)
             deadline = time.monotonic() + 12
             while not all(pub.get_subscription_count() for pub in expected_pubs):
                 if not rclpy.ok() or time.monotonic() >= deadline:
                     raise ValueError("no subscribers discovered for every required simulation topic")
                 rclpy.spin_once(node, timeout_sec=0.10)
             print("MECHALAB_ROS_READY", flush=True)
-        for names, sim_ns, position, frames, poses in telemetry(stream, publish_tf):
+        for names, sim_ns, position, frames, poses in telemetry(stream, publish_tf, revision):
+            if mesh_pub is not None and not {m["frame"] for m in meshes}.issubset(
+                    {frame["frame"] for frame in frames}):
+                raise ValueError("a CAD mesh refers to an absent simulated body frame")
             if not rclpy.ok():
                 break
             clock = Clock()
@@ -177,6 +191,22 @@ def publish(stream, wait_for_subscriber=False, publish_tf=False):
                     q.x, q.y, q.z, q.w = map(float, rotation)
                     transforms.append(transform)
                 tf_pub.publish(TFMessage(transforms=transforms))
+            if mesh_pub is not None:
+                markers = []
+                for index, entry in enumerate(meshes):
+                    marker = Marker()
+                    marker.header.stamp = clock.clock
+                    marker.header.frame_id = entry["frame"]
+                    marker.ns, marker.id = "mechalab_saved_cad", index
+                    marker.type, marker.action = Marker.MESH_RESOURCE, Marker.ADD
+                    marker.pose.orientation.w = 1.0
+                    marker.mesh_resource = entry["uri"]
+                    marker.mesh_use_embedded_materials = False
+                    marker.scale.x = marker.scale.y = marker.scale.z = 1.0
+                    marker.color.r, marker.color.g, marker.color.b, marker.color.a = map(float, entry["rgba"])
+                    marker.frame_locked = True
+                    markers.append(marker)
+                mesh_pub.publish(MarkerArray(markers=markers))
             rclpy.spin_once(node, timeout_sec=0)
     finally:
         if node is not None:
@@ -192,14 +222,17 @@ def main():
                      help="wait for all required topics to be discovered, then print MECHALAB_ROS_READY")
     cli.add_argument("--publish-tf", action="store_true",
                      help="publish native body transforms on the isolated simulation TF topic")
+    cli.add_argument("--visuals", help="serve the exported local CAD meshes as ROS markers (requires --publish-tf)")
     opts = cli.parse_args()
+    if opts.visuals and (not opts.publish_tf or opts.check):
+        cli.error("--visuals requires --publish-tf and is a ROS publisher option")
     try:
         if opts.check:
             for count, _ in enumerate(telemetry(sys.stdin.buffer, opts.publish_tf), 1):
                 pass
             print(f"Validated {count} native physics samples.")
         else:
-            publish(sys.stdin.buffer, opts.wait_for_subscriber, opts.publish_tf)
+            publish(sys.stdin.buffer, opts.wait_for_subscriber, opts.publish_tf, opts.visuals)
     except (ImportError, ValueError, OSError, OverflowError, KeyboardInterrupt) as error:
         print(f"MechaLab ROS 2 bridge: {error}", file=sys.stderr)
         return 2
