@@ -1,4 +1,5 @@
 mod clearance_workbench;
+mod motion_rehearsal_workbench;
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 #[cfg(feature = "physics-3d")]
 mod assembly_physics_workbench;
@@ -239,6 +240,7 @@ struct MechaLabApp {
     saved_motion: saved_motion_workbench::SavedMotionWorkbench,
     engineering_validation: engineering_validation_workbench::EngineeringValidationWorkbench,
     clearance: clearance_workbench::ClearanceWorkbench,
+    motion_rehearsal: motion_rehearsal_workbench::MotionRehearsalWorkbench,
     #[cfg(feature = "rover-bench")]
     rover_bench: rover_bench_workbench::RoverBenchWorkbench,
     #[cfg(feature = "physics-3d")]
@@ -398,6 +400,7 @@ impl Default for MechaLabApp {
             engineering_validation:
                 engineering_validation_workbench::EngineeringValidationWorkbench::default(),
             clearance: clearance_workbench::ClearanceWorkbench::default(),
+            motion_rehearsal: motion_rehearsal_workbench::MotionRehearsalWorkbench::default(),
             #[cfg(feature = "rover-bench")]
             rover_bench: rover_bench_workbench::RoverBenchWorkbench::default(),
             #[cfg(feature = "physics-3d")]
@@ -5362,6 +5365,9 @@ impl eframe::App for MechaLabApp {
                 {
                     self.clearance.open = true;
                 }
+                if ui.button("Motion Rehearsal").clicked() {
+                    self.motion_rehearsal.open = true;
+                }
 
                 #[cfg(feature = "physics-3d")]
                 if ui.button("Assembly Physics").clicked() {
@@ -5524,6 +5530,7 @@ impl eframe::App for MechaLabApp {
                 .zip(self.current_file_sha256.as_deref())
         };
         self.clearance.draw(&ctx, &self.session, clearance_saved);
+        self.motion_rehearsal.draw(&ctx);
         #[cfg(feature = "rover-bench")]
         self.rover_bench.draw(&ctx);
         #[cfg(feature = "physics-3d")]

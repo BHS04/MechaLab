@@ -19,6 +19,7 @@ pub mod geometry_snap;
 pub mod inert_visual_glb;
 pub mod kinematics;
 pub mod mechasim_replay;
+pub mod motion_rehearsal;
 #[cfg(feature = "physics-3d")]
 pub mod native_3d;
 #[cfg(feature = "physics-3d")]
