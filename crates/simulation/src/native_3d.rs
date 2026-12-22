@@ -229,6 +229,14 @@ impl World {
         self.setup
     }
 
+    /// Instantaneous mechanical shaft speed at the current solver tick.
+    /// Sample::rear_speed_rad_s instead records the speed used by the last circuit step.
+    pub fn rear_shaft_speed_rad_s(&self) -> f64 {
+        let chassis = &self.bodies[self.chassis];
+        let axis = chassis.rotation() * vector![0.0, 1.0, 0.0];
+        (self.bodies[self.wheels[0]].angvel() - chassis.angvel()).dot(&axis)
+    }
+
     /// Voltage and side load are solely solver inputs; no physical endpoints.
     pub fn step(&mut self, voltage_v: f64, lateral_force_n: f64) -> Result<Sample, &'static str> {
         if self.faulted || self.ticks >= EPISODE_STEPS {
@@ -241,7 +249,7 @@ impl World {
         }
         let chassis = &self.bodies[self.chassis];
         let world_axis = chassis.rotation() * vector![0.0, 1.0, 0.0];
-        let speed = (self.bodies[self.wheels[0]].angvel() - chassis.angvel()).dot(&world_axis);
+        let speed = self.rear_shaft_speed_rad_s();
         self.electrical = circuit_step(self.setup, self.electrical[0], speed, voltage_v)
             .inspect_err(|_| self.faulted = true)?;
         let torque = self.electrical[4];
