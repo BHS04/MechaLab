@@ -1,0 +1,61 @@
+import copy
+import io
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from bridge import PERIOD_NS, SAMPLES, SCHEMA, check_environment, records
+
+
+def stream(header=None, mutate=lambda item: item):
+    header = header or {
+        "type": "header", "schema": SCHEMA, "engine": "rapier3d-f64",
+        "step_ns": 4_166_667, "sample_period_ns": PERIOD_NS, "sample_count": SAMPLES,
+        "joints": [{"name": "hinge", "unit": "rad"}, {"name": "slider", "unit": "m"}],
+    }
+    items = [header]
+    for i in range(1, SAMPLES + 1):
+        items.append(mutate({"type": "sample", "tick": 12 * i, "sim_time_ns": PERIOD_NS * i,
+                             "position": [0.5, 0.1], "active_contact_pairs": 1}))
+    return io.BytesIO(b"".join((json.dumps(item) + "\n").encode() for item in items))
+
+
+class BridgeTest(unittest.TestCase):
+    def test_maps_positions_and_simulation_time(self):
+        result = list(records(stream()))
+        self.assertEqual(len(result), SAMPLES)
+        self.assertEqual(result[0], (["hinge", "slider"], PERIOD_NS, [0.5, 0.1]))
+        self.assertEqual(result[-1][1], 5_000_000_000)
+
+    def test_refuses_non_finite_and_out_of_order_samples(self):
+        for bad in [{"position": [float("nan"), .1]}, {"tick": 24}, {"sim_time_ns": 0},
+                    {"position": [True, .1]}, {"position": [.1]}]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                list(records(stream(mutate=lambda frame: dict(frame, **bad))))
+
+    def test_refuses_truncation_and_extra_data(self):
+        data = stream().getvalue()
+        for change in (data[:-2], data + b"unexpected\n", b"x" * 40_000 + b"\n"):
+            with self.subTest(size=len(change)), self.assertRaises(ValueError):
+                list(records(io.BytesIO(change)))
+
+    def test_refuses_duplicate_names(self):
+        source = stream()
+        header = json.loads(source.readline())
+        header["joints"].append(copy.deepcopy(header["joints"][0]))
+        with self.assertRaisesRegex(ValueError, "duplicated"):
+            list(records(stream(header=header)))
+
+    def test_refuses_default_or_remote_domain(self):
+        valid = {"ROS_DOMAIN_ID": "73", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
+        with patch.dict(os.environ, valid, clear=True):
+            check_environment()
+        for bad in ({"ROS_DOMAIN_ID": "0"}, {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"},
+                    {"ROS_STATIC_PEERS": "192.0.2.1"}, {"ROS_DISCOVERY_SERVER": "192.0.2.1"}):
+            with patch.dict(os.environ, valid | bad, clear=True), self.assertRaises(ValueError):
+                check_environment()
+
+
+if __name__ == "__main__":
+    unittest.main()

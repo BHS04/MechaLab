@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Publish a bounded MechaLab Rapier stream to local, simulation-only ROS 2 topics."""
+import argparse
+import json
+import math
+import os
+import re
+import sys
+
+MAX_LINE = 32_768
+SCHEMA = "mechalab.native-sim-stream.v1"
+PERIOD_NS = 50_000_000
+STEPS = 12
+SAMPLES = 100
+
+
+def read_record(stream):
+    line = stream.readline(MAX_LINE + 1)
+    if not line or len(line) > MAX_LINE or not line.endswith(b"\n"):
+        raise ValueError("missing, truncated, or oversized simulation record")
+    record = json.loads(line)
+    if not isinstance(record, dict):
+        raise ValueError("simulation record is not an object")
+    return record
+
+
+def records(stream):
+    header = read_record(stream)
+    joints = header.get("joints")
+    if (header.get("type") != "header" or header.get("schema") != SCHEMA
+            or header.get("engine") != "rapier3d-f64"
+            or header.get("step_ns") != 4_166_667
+            or header.get("sample_period_ns") != PERIOD_NS
+            or header.get("sample_count") != SAMPLES
+            or not isinstance(joints, list) or not 1 <= len(joints) <= 48):
+        raise ValueError("unsupported native simulation header")
+    names = []
+    for joint in joints:
+        if not isinstance(joint, dict):
+            raise ValueError("invalid joint descriptor")
+        name = joint.get("name")
+        if (not isinstance(name, str) or not name.strip() or len(name.encode()) > 160
+                or any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in name)
+                or joint.get("unit") not in ("rad", "m") or name in names):
+            raise ValueError("invalid or duplicated joint name/unit")
+        names.append(name)
+    for number in range(1, SAMPLES + 1):
+        item = read_record(stream)
+        position = item.get("position")
+        if (item.get("type") != "sample" or type(item.get("tick")) is not int
+                or item["tick"] != number * STEPS
+                or type(item.get("sim_time_ns")) is not int
+                or item["sim_time_ns"] != number * PERIOD_NS
+                or not isinstance(position, list) or len(position) != len(names)
+                or any(type(p) not in (int, float) or not math.isfinite(p) for p in position)
+                or type(item.get("active_contact_pairs")) is not int
+                or not 0 <= item["active_contact_pairs"] <= 300):
+            raise ValueError(f"invalid simulation sample at index {number}")
+        yield names, item["sim_time_ns"], [float(p) for p in position]
+    if stream.read(1):
+        raise ValueError("unexpected trailing stream data")
+
+
+def check_environment():
+    domain = os.environ.get("ROS_DOMAIN_ID", "")
+    if (not re.fullmatch(r"[0-9]{1,3}", domain) or not 1 <= int(domain) <= 232
+            or os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST"
+            or os.environ.get("ROS_STATIC_PEERS") or os.environ.get("ROS_DISCOVERY_SERVER")):
+        raise ValueError("set a dedicated non-default ROS_DOMAIN_ID and LOCALHOST discovery, without remote peers")
+
+
+def publish(stream):
+    check_environment()
+    import rclpy
+    from rclpy.node import Node
+    from rosgraph_msgs.msg import Clock
+    from sensor_msgs.msg import JointState
+
+    # Fixed isolated topic names; there are no actuator topics or subscribers.
+    rclpy.init(args=[])
+    node = None
+    try:
+        node = Node("native_bridge", namespace="/mechalab_sim")
+        clock_pub = node.create_publisher(Clock, "clock", 10)
+        joint_pub = node.create_publisher(JointState, "joint_states", 10)
+        for names, sim_ns, position in records(stream):
+            if not rclpy.ok():
+                break
+            clock = Clock()
+            clock.clock.sec, clock.clock.nanosec = divmod(sim_ns, 1_000_000_000)
+            joints = JointState()
+            joints.header.stamp = clock.clock
+            joints.name = names
+            joints.position = position
+            clock_pub.publish(clock)
+            joint_pub.publish(joints)
+            rclpy.spin_once(node, timeout_sec=0)
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--check", action="store_true", help="validate stdin without importing ROS")
+    opts = cli.parse_args()
+    try:
+        if opts.check:
+            for count, _ in enumerate(records(sys.stdin.buffer), 1):
+                pass
+            print(f"Validated {count} native physics samples.")
+        else:
+            publish(sys.stdin.buffer)
+    except (ImportError, ValueError, OSError, OverflowError, KeyboardInterrupt) as error:
+        print(f"MechaLab ROS 2 bridge: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
