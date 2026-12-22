@@ -1,0 +1,12 @@
+{
+  "source_commit": "42d131e3a05d25b23fd12513682059561c4d0f73",
+  "source_sha256": "7f3ea5c9d1b2a32fda44cf7ba1c840e597e988115ede81302a1dc0fa388aceba",
+  "pivot_z_mm": 88.0,
+  "com_lever_m": 0.019546473385,
+  "inertia_per_kg_m2": 0.000614196002,
+  "body_bound_mm": 1.499,
+  "base_bound_mm": 9.309,
+  "body_sample_min_mm": 1.5,
+  "base_sample_min_mm": 26.348743,
+  "poses_checked": 262
+}

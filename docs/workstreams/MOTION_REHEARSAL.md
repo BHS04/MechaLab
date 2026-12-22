@@ -34,3 +34,39 @@ error, and no stop hits in the placeholder model. The tests also exercise an
 overloaded arm and out-of-limit poses. The next engineering gate is binding
 to an explicitly selected saved CAD shoulder with measured limits and a
 workspace clearance check before using it as a motion-training environment.
+
+## CupCake Reverse-T CAD profile
+
+Select **CupCake CAD** in the same desktop tool. The dynamics now use the center
+of mass and inertia per unit mass of the real CAD paddle about its mirrored
+shoulder X axis. Enter the measured moving mass when you have it; until then the
+mass (7 g by default in this mode), servo torque and speed are still assumptions.
+The controller gains are scaled for the lighter simulated arm; they are not
+settings for a physical servo. The view is schematic, not
+a CAD viewer or a live contact solver. Placeholder mode remains available.
+
+The profile uses the [CupCake Reverse-T design source](https://github.com/BayazidHabibSiddikee/CupCake/blob/42d131e3a05d25b23fd12513682059561c4d0f73/cupcake_robot_cad.py),
+not the different walking-body generator or a file claimed by the CupCake_VM
+README. The audit reconstructs the solids from that pinned script. It measures
+both arm sweeps against the fixed body and the neutral Reverse-T base at one
+degree increments from −65° to +65°, reports the smallest sampled distances,
+and derives conservative continuous bounds from invariant X separation for the
+body and maximum radial extent relative to the top of the base. This is for
+nominal rigid CAD only. The ±65° range is a simulation range, not a verified
+servo stop. It does not evaluate an actively rotated base, wiring, horns,
+fasteners, printing and assembly variation, or deformed parts; never use the
+result as permission to move a physical robot.
+
+For recalculation, use a Python interpreter with FreeCAD and Part on its module
+path, with the pinned generator from the link above. Pass a separate output
+path for comparison; a changed source fingerprint will be rejected.
+
+```sh
+python3 examples/cupcake-cad/audit_shoulder.py /path/to/cupcake_robot_cad.py /tmp/cupcake-shoulder.json
+cargo run -p mecha-application --example motion_wave -- --cupcake-cad
+cargo test -p mecha-application --lib motion_rehearsal
+```
+
+The desktop bundles the small generated profile, so selecting it requires no
+FreeCAD installation, ROS, or network. It does not automatically bind arbitrary
+saved CAD joints; revised geometry needs a fresh audit and reviewed profile.

@@ -2,7 +2,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Pos2, Stroke, Vec2};
 use mecha_application::motion_rehearsal::{
-    Arm, CUPCAKE_WAVE, KeyPose, Rehearsal, STOP_DEG, rehearse,
+    Arm, CUPCAKE_WAVE, KeyPose, Rehearsal, STOP_DEG, ShoulderModel, cupcake_cad_profile,
+    rehearse_with_model,
 };
 
 const ACTUAL: Color32 = Color32::from_rgb(67, 202, 185);
@@ -11,6 +12,7 @@ const TARGET: Color32 = Color32::from_rgb(248, 191, 104);
 pub struct MotionRehearsalWorkbench {
     pub open: bool,
     arm: Arm,
+    model: ShoulderModel,
     plan: [KeyPose; CUPCAKE_WAVE.len()],
     run: Option<Rehearsal>,
     error: Option<&'static str>,
@@ -23,6 +25,7 @@ impl Default for MotionRehearsalWorkbench {
         Self {
             open: false,
             arm: Arm::default(),
+            model: ShoulderModel::default(),
             plan: CUPCAKE_WAVE,
             run: None,
             error: None,
@@ -51,12 +54,32 @@ impl MotionRehearsalWorkbench {
             .open(&mut open)
             .default_width(620.0)
             .show(ctx, |ui| {
-                ui.strong("CupCake-style arm · one simulated shoulder");
-                ui.weak(
-                    "Placeholder arm. No CupCake CAD, collision checks, or hardware connection.",
-                );
-                ui.separator();
+                ui.strong("One simulated shoulder");
                 let mut changed = false;
+                let previous_model = self.model;
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui.selectable_value(&mut self.model, ShoulderModel::Placeholder, "Placeholder arm").changed();
+                    changed |= ui.selectable_value(&mut self.model, ShoulderModel::CupCakeReverseT, "CupCake CAD").changed();
+                });
+                if self.model != previous_model {
+                    self.arm = Arm::for_model(self.model);
+                }
+                if self.model == ShoulderModel::CupCakeReverseT {
+                    let cad = cupcake_cad_profile();
+                    ui.label(format!(
+                        "Nominal gap (minimum sampled): {:.2} mm to body · {:.2} mm to base",
+                        cad.body_sample_min_mm, cad.base_sample_min_mm
+                    ));
+                    ui.weak(format!(
+                        "Both shoulders at 1° steps through ±65°. Conservative geometry bounds: ≥{:.2} mm to body, ≥{:.2} mm to base.",
+                        (cad.body_bound_mm * 100.0).floor() / 100.0,
+                        (cad.base_bound_mm * 100.0).floor() / 100.0,
+                    ));
+                    ui.weak("Pinned Reverse-T CAD. No servo horn, wires, print tolerances, or hardware check. Diagram is schematic.");
+                } else {
+                    ui.weak("Placeholder arm. No CupCake CAD, collision checks, or hardware connection.");
+                }
+                ui.separator();
                 egui::Grid::new("motion_key_poses")
                     .striped(true)
                     .show(ui, |ui| {
@@ -88,14 +111,14 @@ impl MotionRehearsalWorkbench {
                         }
                     });
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Arm mass");
+                    ui.label("Assumed arm mass");
                     changed |= ui
                         .add(
                             egui::DragValue::new(&mut self.arm.mass_kg)
                                 .suffix(" kg")
                                 .fixed_decimals(3)
                                 .speed(0.001)
-                                .range(0.015..=0.15),
+                                .range(self.model.minimum_arm_mass_kg()..=0.15),
                         )
                         .changed();
                     ui.label("Servo torque cap");
@@ -115,7 +138,7 @@ impl MotionRehearsalWorkbench {
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Play wave").clicked() {
                         self.clear();
-                        match rehearse(self.arm, &self.plan) {
+                        match rehearse_with_model(self.arm, &self.plan, self.model) {
                             Ok(run) => {
                                 self.started = Some(Instant::now());
                                 self.run = Some(run);
@@ -132,7 +155,7 @@ impl MotionRehearsalWorkbench {
                     }
                     if ui.button("Restore preset").clicked() {
                         self.plan = CUPCAKE_WAVE;
-                        self.arm = Arm::default();
+                        self.arm = Arm::for_model(self.model);
                         self.clear();
                     }
                 });

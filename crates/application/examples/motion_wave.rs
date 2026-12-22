@@ -1,12 +1,17 @@
-use mecha_application::motion_rehearsal::{Arm, CUPCAKE_WAVE, rehearse};
+use mecha_application::motion_rehearsal::{Arm, CUPCAKE_WAVE, ShoulderModel, rehearse_with_model};
 use serde_json::json;
 
 fn main() -> Result<(), &'static str> {
-    let wave = rehearse(Arm::default(), &CUPCAKE_WAVE)?;
+    let mode = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => ShoulderModel::Placeholder,
+        [option] if option == "--cupcake-cad" => ShoulderModel::CupCakeReverseT,
+        _ => return Err("Usage: motion_wave [--cupcake-cad]"),
+    };
+    let wave = rehearse_with_model(Arm::for_model(mode), &CUPCAKE_WAVE, mode)?;
     println!(
         "{}",
         json!({
-            "mode": "single-joint placeholder arm; simulation only",
+            "mode": format!("{mode:?}; simulation only"),
             "elapsed_s": wave.duration_s(),
             "peak_tracking_error_deg": wave.peak_error_deg,
             "final_tracking_error_deg": wave.final_error_deg,
