@@ -6,6 +6,7 @@ import math
 import os
 import re
 import sys
+import time
 
 MAX_LINE = 32_768
 SCHEMA = "mechalab.native-sim-stream.v1"
@@ -69,7 +70,7 @@ def check_environment():
         raise ValueError("set a dedicated non-default ROS_DOMAIN_ID and LOCALHOST discovery, without remote peers")
 
 
-def publish(stream):
+def publish(stream, wait_for_subscriber=False):
     check_environment()
     import rclpy
     from rclpy.node import Node
@@ -83,6 +84,13 @@ def publish(stream):
         node = Node("native_bridge", namespace="/mechalab_sim")
         clock_pub = node.create_publisher(Clock, "clock", 10)
         joint_pub = node.create_publisher(JointState, "joint_states", 10)
+        if wait_for_subscriber:
+            deadline = time.monotonic() + 12
+            while not (clock_pub.get_subscription_count() and joint_pub.get_subscription_count()):
+                if not rclpy.ok() or time.monotonic() >= deadline:
+                    raise ValueError("no subscribers discovered for both simulation topics")
+                rclpy.spin_once(node, timeout_sec=0.10)
+            print("MECHALAB_ROS_READY", flush=True)
         for names, sim_ns, position in records(stream):
             if not rclpy.ok():
                 break
@@ -105,6 +113,8 @@ def publish(stream):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--check", action="store_true", help="validate stdin without importing ROS")
+    cli.add_argument("--wait-for-subscriber", action="store_true",
+                     help="wait for both topics to be discovered, then print MECHALAB_ROS_READY")
     opts = cli.parse_args()
     try:
         if opts.check:
@@ -112,7 +122,7 @@ def main():
                 pass
             print(f"Validated {count} native physics samples.")
         else:
-            publish(sys.stdin.buffer)
+            publish(sys.stdin.buffer, opts.wait_for_subscriber)
     except (ImportError, ValueError, OSError, OverflowError, KeyboardInterrupt) as error:
         print(f"MechaLab ROS 2 bridge: {error}", file=sys.stderr)
         return 2

@@ -34,3 +34,21 @@ Run parser and environment-guard tests without ROS:
 ```sh
 python3 -m unittest discover -s examples/ros2-native -p 'test_*.py'
 ```
+
+## Automated subscriber verification
+
+With the same isolated ROS environment, build the example and run the
+subscriber check. It starts separate native-solver and bridge processes,
+then compares the actual DDS messages against a deterministic reference run:
+
+```sh
+cargo build -p mecha-application --features physics-3d --example native_sim_stream
+ROS_DOMAIN_ID=73 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+  python3 examples/ros2-native/check_subscriber.py target/debug/examples/native_sim_stream
+```
+
+Add `--project path/to/saved-assembly.json` for a compatible saved model.
+The test waits for both subscriptions before it starts the solver. It requires
+the final 5-second time stamp and at least 95 of the 100 matching clock/joint
+samples. It checks joint names, positions, timestamps, and clean exit,
+not TF, pause/reset, command control, or deployment outside localhost.
