@@ -156,3 +156,32 @@ fn sidecar_object_digest_is_stable_and_matches_the_stored_bytes() {
         assert_eq!(fs::read(stored).expect("read object"), object.bytes);
     }
 }
+
+#[test]
+fn untouched_transforms_round_trip_without_floating_point_drift() {
+    let directory = TestDir::new();
+    let first = directory.project("original");
+    let second = directory.project("edited");
+    let mut original = ProjectDocument::new("precision regression");
+    let mut part = Component::placeholder("unchanged geometry");
+    part.transform.position_m = [0.026000000000000002, -0.025500000000000002, 0.001595];
+    part.transform.rotation_xyzw = [0.0, 0.0, 1.0, 6.123233995735e-17];
+    original.components.push(part);
+    save_project(&first, &original).unwrap();
+    let mut edited = load_project(&first).unwrap();
+    edited
+        .components
+        .push(Component::placeholder("unrelated edit"));
+    save_project(&second, &edited).unwrap();
+    let reopened = load_project(&second).unwrap();
+    let expected = &original.components[0].transform;
+    let actual = &reopened.components[0].transform;
+    assert_eq!(
+        actual.position_m.map(f64::to_bits),
+        expected.position_m.map(f64::to_bits)
+    );
+    assert_eq!(
+        actual.rotation_xyzw.map(f64::to_bits),
+        expected.rotation_xyzw.map(f64::to_bits)
+    );
+}
