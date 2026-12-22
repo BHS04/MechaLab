@@ -5264,7 +5264,7 @@ impl eframe::App for MechaLabApp {
         }
 
         egui::Panel::top("main_toolbar").show(root, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.heading("MechaLab");
                 ui.separator();
 
@@ -5621,10 +5621,24 @@ fn draw_four_bar_preview(
 }
 
 fn main() -> std::process::ExitCode {
-    #[cfg(feature = "physics-3d")]
     let mut args = std::env::args_os().skip(1).peekable();
-    #[cfg(not(feature = "physics-3d"))]
-    let args = std::env::args_os().skip(1);
+    if args.peek().is_some_and(|arg| arg == "--open") {
+        args.next();
+        let Some(path) = args
+            .next()
+            .filter(|path| !path.is_empty() && args.next().is_none())
+        else {
+            eprintln!("usage: mechalab --open PROJECT.json");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match run_desktop(Some(PathBuf::from(path))) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(feature = "physics-3d")]
     if args
         .peek()
@@ -5682,7 +5696,7 @@ fn main() -> std::process::ExitCode {
             }
             Err(error) => Err(format!("MECHALAB_SMOKE result=error: {error}")),
         },
-        Ok(None) => run_desktop().map_err(|error| error.to_string()),
+        Ok(None) => run_desktop(None).map_err(|error| error.to_string()),
         Err(error) => Err(error),
     };
     if let Err(error) = result {
@@ -5693,7 +5707,7 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn run_desktop() -> eframe::Result {
+fn run_desktop(open_path: Option<PathBuf>) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("MechaLab")
@@ -5705,7 +5719,13 @@ fn run_desktop() -> eframe::Result {
     eframe::run_native(
         "MechaLab",
         options,
-        Box::new(|cc| Ok(Box::new(MechaLabApp::new(cc)))),
+        Box::new(move |cc| {
+            let mut app = MechaLabApp::new(cc);
+            if let Some(path) = open_path {
+                app.start_open_worker(path);
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
 

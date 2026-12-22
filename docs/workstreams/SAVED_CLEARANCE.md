@@ -1,6 +1,6 @@
 # Saved assembly clearance
 
-Open a saved project in MechaLab and select **Clearance** in the toolbar. Pick two parts or assemblies, set the required gap in millimeters, and select **Check clearance**. Save any edits first. The desktop checks the saved mesh revision in a background worker and invalidates the visible result when the selection or document changes.
+Open a saved project in MechaLab (or run `mechalab --open project.json`) and select **Clearance** in the toolbar. Pick two parts or assemblies, set the required gap in millimeters, and select **Check clearance**. Save any edits first. The desktop checks the saved mesh revision in a background worker and invalidates the visible result when the selection or document changes.
 
 Both the desktop and the CLI check each mesh occurrence in one selected group against each mesh occurrence in the other group. They do not silently pass groups containing an unmodeled leaf, or allow one parent assembly to be compared with its own child.
 
