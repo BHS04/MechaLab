@@ -1,3 +1,4 @@
+mod clearance_workbench;
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 #[cfg(feature = "physics-3d")]
 mod assembly_physics_workbench;
@@ -237,6 +238,7 @@ struct MechaLabApp {
     four_bar_motion: FourBarTimeline,
     saved_motion: saved_motion_workbench::SavedMotionWorkbench,
     engineering_validation: engineering_validation_workbench::EngineeringValidationWorkbench,
+    clearance: clearance_workbench::ClearanceWorkbench,
     #[cfg(feature = "rover-bench")]
     rover_bench: rover_bench_workbench::RoverBenchWorkbench,
     #[cfg(feature = "physics-3d")]
@@ -395,6 +397,7 @@ impl Default for MechaLabApp {
             saved_motion: saved_motion_workbench::SavedMotionWorkbench::default(),
             engineering_validation:
                 engineering_validation_workbench::EngineeringValidationWorkbench::default(),
+            clearance: clearance_workbench::ClearanceWorkbench::default(),
             #[cfg(feature = "rover-bench")]
             rover_bench: rover_bench_workbench::RoverBenchWorkbench::default(),
             #[cfg(feature = "physics-3d")]
@@ -5353,6 +5356,13 @@ impl eframe::App for MechaLabApp {
                 {
                     self.engineering_validation.open = true;
                 }
+                if ui
+                    .add_enabled(!document_locked, egui::Button::new("Clearance"))
+                    .clicked()
+                {
+                    self.clearance.open = true;
+                }
+
                 #[cfg(feature = "physics-3d")]
                 if ui.button("Assembly Physics").clicked() {
                     self.assembly_physics.open();
@@ -5506,6 +5516,14 @@ impl eframe::App for MechaLabApp {
         self.saved_motion
             .draw(&ctx, &self.session, &self.viewport_mesh_cache);
         self.engineering_validation.draw(&ctx, &self.session);
+        let clearance_saved = if document_locked {
+            None
+        } else {
+            self.current_file
+                .as_deref()
+                .zip(self.current_file_sha256.as_deref())
+        };
+        self.clearance.draw(&ctx, &self.session, clearance_saved);
         #[cfg(feature = "rover-bench")]
         self.rover_bench.draw(&ctx);
         #[cfg(feature = "physics-3d")]

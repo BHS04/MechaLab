@@ -72,6 +72,8 @@ The port UUID is an explicit demo binding, not an inferred pin map or a register
 
 To report engineering checks on the saved fixture, use `cargo run -p mecha-application --example validate_saved_rover -- /tmp/mecha-rover-demo/inert-rover.json`. To additionally check visual clearance, append two explicit component UUIDs and the required gap in metres. This is a conservative bounding-box test over verified mesh sidecars: a box overlap is only possible interference, not an exact collision result. It does not evaluate electrical limits or certify the simulation.
 
+For saved assemblies, use the [Clearance toolbar or CLI](SAVED_CLEARANCE.md) to select whole modeled groups, set the gap in millimeters, and see which mesh pairs still need review.
+
 Run `bash scripts/smoke-inert-rover.sh` to create a temporary copy of the fixture and verify the complete **local** path behind these steps. The script checks that the replay drives net movement, the validation report addresses the same saved manifest, and the visual export is a self-contained GLB. It does not launch AgriRobot or substitute for checking the final importer.
 
 The optional [saved-rover limit check](SAVED_ROVER_LIMITS.md) compares all

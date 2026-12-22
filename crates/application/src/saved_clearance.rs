@@ -177,6 +177,30 @@ mod tests {
     use mecha_domain::{Component, ProjectDocument, Transform};
 
     #[test]
+    fn rejects_a_revision_that_changed_after_selection() {
+        let dir = std::env::temp_dir().join(format!("mechalab-stale-clearance-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("project.json");
+        let mut doc = ProjectDocument::new("original");
+        mecha_project::save_project(&path, &doc).unwrap();
+        let (_, fingerprint) = mecha_project::load_project_with_fingerprint(&path).unwrap();
+        doc.name = "changed".into();
+        mecha_project::save_project(&path, &doc).unwrap();
+        let pair = ClearancePair::new(Uuid::new_v4(), Uuid::new_v4()).unwrap();
+        let result = assess_saved_mesh_clearance_at(
+            &path,
+            &[pair],
+            ClearanceTolerance::default(),
+            Some(&fingerprint),
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(matches!(
+            result,
+            Err(SavedClearanceError::SelectionOutdated)
+        ));
+    }
+
+    #[test]
     fn world_bounds_include_rotated_scaled_parent() {
         let q = std::f64::consts::FRAC_1_SQRT_2;
         let parent = Component::assembly(
