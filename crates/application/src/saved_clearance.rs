@@ -38,6 +38,8 @@ pub enum SavedClearanceError {
     },
     #[error("the saved project exceeds the component budget for this check")]
     ComponentBudget,
+    #[error("the saved project changed after component selection; rerun the clearance check")]
+    SelectionOutdated,
     #[error("selected component {0} does not refer to a verified geometry asset")]
     MissingGeometry(Uuid),
     #[error("mesh {0} counts do not match the saved asset metadata")]
@@ -48,6 +50,16 @@ pub fn assess_saved_mesh_clearance(
     path: &Path,
     pairs: &[ClearancePair],
     tolerance: ClearanceTolerance,
+) -> Result<BroadPhaseClearanceReport, SavedClearanceError> {
+    assess_saved_mesh_clearance_at(path, pairs, tolerance, None)
+}
+
+/// Check selected mesh occurrences at the revision used to resolve their IDs.
+pub fn assess_saved_mesh_clearance_at(
+    path: &Path,
+    pairs: &[ClearancePair],
+    tolerance: ClearanceTolerance,
+    expected_fingerprint: Option<&str>,
 ) -> Result<BroadPhaseClearanceReport, SavedClearanceError> {
     if pairs.is_empty() {
         return Err(ClearanceError::NoPairs.into());
@@ -71,6 +83,9 @@ pub fn assess_saved_mesh_clearance(
         .into());
     }
     let (project, version) = mecha_project::load_project_with_fingerprint(path)?;
+    if expected_fingerprint.is_some_and(|expected| expected != version) {
+        return Err(SavedClearanceError::SelectionOutdated);
+    }
     if project.components.len() > MAX_PROJECT_COMPONENTS {
         return Err(SavedClearanceError::ComponentBudget);
     }
