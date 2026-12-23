@@ -231,6 +231,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     println!("MECHALAB_SAVED_SETTINGS result=ok equal_ticks=120");
     println!("MECHALAB_SAVED_CAD_PREVIEW result=ok bodies=4 triangles=48");
+    // A separate opt-in hull run uses the complete verified saved vertices.
+    // It is not equivalent to a box run and gets its own setup file.
+    let hull_input = revised.with_convex_hulls(true)?;
+    let hull_settings_path = directory.join("assembly-hull-settings.json");
+    AssemblySettings::from_snapshot(&hull_input, true, 0.42)?.save_new(&hull_settings_path)?;
+    let hull_settings = AssemblySettings::load(&hull_settings_path)?;
+    let restored_hull = hull_settings.apply_to(&reopened)?;
+    if !restored_hull.convex_hulls || restored_input.convex_hulls {
+        return Err("hull/box collision mode was not preserved by settings".into());
+    }
+    let mut a = hull_input.start(true, 0.42)?;
+    let mut b = restored_hull.start(hull_settings.floor, hull_settings.friction)?;
+    a.configure_drive(Some(0), 2.0)?;
+    b.configure_drive(Some(0), 2.0)?;
+    for _ in 0..120 {
+        a.step()?;
+        b.step()?;
+        if a.frame() != b.frame() {
+            return Err("hull settings replay differed".into());
+        }
+    }
+    println!("MECHALAB_SAVED_HULL_SETTINGS result=ok equal_ticks=120");
     let (after, after_fingerprint) = mecha_project::load_project_with_fingerprint(&path)?;
     if before != after || fingerprint != after_fingerprint {
         return Err("simulation unexpectedly changed the saved assembly".into());

@@ -9,7 +9,10 @@ use std::{
 use mecha_domain::{JointType, ProjectDocument, Transform};
 use mecha_geometry::canonical_mesh::{MeshDecodeLimits, decode_canonical_mesh};
 use mecha_simulation::{
-    assembly_3d::{AssemblyWorld, Body, BoxProxy, Frame, Joint, JointKind, MAX_BODIES, MAX_JOINTS},
+    assembly_3d::{
+        AssemblyWorld, Body, BoxProxy, Frame, Joint, JointKind, MAX_BODIES, MAX_HULL_POINTS,
+        MAX_JOINTS,
+    },
     native_3d::Pose,
 };
 
@@ -54,6 +57,8 @@ pub struct NamedBody {
     pub id: Option<uuid::Uuid>,
     pub input: Body,
     pub preview: Option<PreviewMesh>,
+    /// Complete verified point cloud, never the sampled display mesh.
+    pub hull_points: Option<Arc<[[f32; 3]]>>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +66,7 @@ pub struct AssemblySnapshot {
     pub bodies: Vec<NamedBody>,
     pub joints: Vec<(String, Joint)>,
     pub saved_sha256: Option<String>,
+    pub convex_hulls: bool,
 }
 
 impl AssemblySnapshot {
@@ -90,10 +96,36 @@ impl AssemblySnapshot {
         Ok(result)
     }
 
+    pub fn with_convex_hulls(&self, enabled: bool) -> Result<Self, String> {
+        if enabled
+            && (self.saved_sha256.is_none()
+                || self
+                    .bodies
+                    .iter()
+                    .any(|b| b.input.collider.is_some() && b.hull_points.is_none()))
+        {
+            return Err(format!(
+                "Convex hulls need full saved mesh points (4–{MAX_HULL_POINTS} vertices per meshed body); use boxes for larger meshes."
+            ));
+        }
+        let mut copy = self.clone();
+        copy.convex_hulls = enabled;
+        Ok(copy)
+    }
+
     pub fn start(&self, floor: bool, friction: f64) -> Result<AssemblyWorld, String> {
         let bodies: Vec<_> = self.bodies.iter().map(|body| body.input).collect();
         let joints: Vec<_> = self.joints.iter().map(|(_, input)| *input).collect();
-        AssemblyWorld::new(&bodies, &joints, floor, friction)
+        if self.convex_hulls {
+            let hulls: Vec<_> = self
+                .bodies
+                .iter()
+                .map(|b| b.hull_points.as_deref())
+                .collect();
+            AssemblyWorld::new_with_hulls(&bodies, &joints, floor, friction, &hulls)
+        } else {
+            AssemblyWorld::new(&bodies, &joints, floor, friction)
+        }
     }
 }
 
@@ -106,6 +138,8 @@ pub struct AssemblySettings {
     source_sha256: String,
     pub floor: bool,
     pub friction: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    convex_hulls: Option<bool>,
     bodies: Vec<BodyMass>,
 }
 
@@ -133,7 +167,8 @@ impl AssemblySettings {
         friction: f64,
     ) -> Result<Self, String> {
         let settings = Self {
-            version: 1,
+            version: if snapshot.convex_hulls { 2 } else { 1 },
+            convex_hulls: snapshot.convex_hulls.then_some(true),
             source_sha256: snapshot
                 .saved_sha256
                 .clone()
@@ -156,7 +191,10 @@ impl AssemblySettings {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if self.version != 1 {
+        if !matches!(
+            (self.version, self.convex_hulls),
+            (1, None) | (2, Some(true))
+        ) {
             return Err("Unsupported assembly settings version.".into());
         }
         if self.source_sha256.len() != 64
@@ -209,7 +247,9 @@ impl AssemblySettings {
                     .ok_or_else(|| format!("No settings for body {}.", body.name))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        snapshot.with_body_masses(&masses)
+        snapshot
+            .with_body_masses(&masses)?
+            .with_convex_hulls(self.convex_hulls.unwrap_or(false))
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -301,6 +341,7 @@ pub fn read_saved(
         .map_err(|err| format!("Cannot verify assembly collision meshes: {err}"))?;
     let mut proxies = HashMap::new();
     let mut previews = HashMap::new();
+    let mut hull_points = HashMap::new();
     for (key, asset) in keys.into_iter().zip(mesh_data) {
         let caps = MeshDecodeLimits {
             vertices: 180_000,
@@ -331,6 +372,9 @@ pub fn read_saved(
             ));
         }
         previews.insert(key, PreviewMesh::from_verified_mesh(&mesh));
+        if (4..=MAX_HULL_POINTS).contains(&mesh.positions_m.len()) {
+            hull_points.insert(key, Arc::from(mesh.positions_m));
+        }
         proxies.insert(
             key,
             BoxProxy {
@@ -347,6 +391,7 @@ pub fn read_saved(
             id: Some(b.id),
             name: b.name.clone(),
             preview: key.map(|id| previews[&id].clone()),
+            hull_points: key.and_then(|id| hull_points.get(&id).cloned()),
             input: Body {
                 pose: sim_pose(placement),
                 mass_kg: (!b.grounded).then_some(moving_mass_kg),
@@ -393,6 +438,7 @@ pub fn read_saved(
         bodies,
         joints,
         saved_sha256: Some(sha),
+        convex_hulls: false,
     })
 }
 
@@ -408,6 +454,7 @@ pub fn demo() -> AssemblySnapshot {
         name: name.into(),
         id: None,
         preview: None,
+        hull_points: None,
         input: Body {
             pose: pose(position_m),
             mass_kg,
@@ -501,6 +548,7 @@ pub fn demo() -> AssemblySnapshot {
             ),
         ],
         saved_sha256: None,
+        convex_hulls: false,
     }
 }
 
@@ -532,6 +580,7 @@ pub fn four_bar_demo() -> AssemblySnapshot {
                 name: names[i].into(),
                 id: None,
                 preview: None,
+                hull_points: None,
                 input: Body {
                     pose: sim_pose(body[i]),
                     mass_kg: (i != 0).then_some(0.5),
@@ -567,6 +616,7 @@ pub fn four_bar_demo() -> AssemblySnapshot {
         bodies,
         joints,
         saved_sha256: None,
+        convex_hulls: false,
     }
 }
 
@@ -799,6 +849,56 @@ mod tests {
             body.id = Some(uuid::Uuid::from_u128(i as u128 + 1));
         }
         snapshot
+    }
+
+    #[test]
+    fn hull_mode_requires_full_saved_meshes_and_v2_setup() {
+        let snapshot = saved_settings_fixture();
+        assert!(snapshot.with_convex_hulls(true).is_err());
+        assert!(!snapshot.with_convex_hulls(false).unwrap().convex_hulls);
+        let mut complete = snapshot.clone();
+        for body in &mut complete.bodies {
+            if let Some(bounds) = body.input.collider {
+                let points: Vec<[f32; 3]> = (0..8)
+                    .map(|i| {
+                        std::array::from_fn(|axis| {
+                            (bounds.center_m[axis]
+                                + if i & (1 << axis) == 0 {
+                                    -bounds.half_m[axis]
+                                } else {
+                                    bounds.half_m[axis]
+                                }) as f32
+                        })
+                    })
+                    .collect();
+                body.hull_points = Some(points.into());
+            }
+        }
+        let hull = complete.with_convex_hulls(true).unwrap();
+        let setup = AssemblySettings::from_snapshot(&hull, true, 0.6).unwrap();
+        assert_eq!(setup.version, 2);
+        assert_eq!(setup.convex_hulls, Some(true));
+        assert!(setup.apply_to(&complete).unwrap().convex_hulls);
+        assert!(setup.apply_to(&snapshot).is_err());
+        let old = AssemblySettings::from_snapshot(&complete, true, 0.6).unwrap();
+        assert_eq!(old.version, 1);
+        assert!(!old.apply_to(&hull).unwrap().convex_hulls);
+        assert!(
+            AssemblySettings {
+                version: 1,
+                ..setup.clone()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            AssemblySettings {
+                convex_hulls: None,
+                ..setup
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]

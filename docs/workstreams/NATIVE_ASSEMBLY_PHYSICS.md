@@ -29,11 +29,25 @@ into the saved CAD, estimates material density, or changes authored grounding. U
 instead of silently being ignored. Adjacent jointed contacts are filtered;
 this is not exact mesh collision, interference certification, or general FEA.
 
+### Optional convex hull collision
+
+For a saved assembly with 4–4096 complete mesh vertices per meshed body, pause
+and choose **Use convex hulls and reset**. The solver builds a convex solid from
+all saved vertices (not the sampled display mesh). This avoids some false
+contacts caused by empty corners of a bounding box and provides hull-based
+inertia under the assumed mass. Grounded meshless anchors remain fixed and
+noncolliding. A hull still fills concave gaps, holes and cavities; it is not
+triangle-mesh contact, a clearance certificate, or material identification.
+Invalid, oversized or degenerate hulls reject the entire switch, preserving
+the previous paused run. **Use boxes and reset** restores the compatibility
+mode. Reset/switch starts a new run and disconnects the test drive; export
+your trace first.
+
 ### Save and reuse simulation settings
 
 For a saved CAD assembly, **Save applied settings…** writes a separate,
 versioned JSON file with the applied floor, friction and named-body UUID/mass
-assumptions. It saves the actual running setup, not pending edits, and refuses
+assumptions. Version 1 uses boxes; version 2 records the opt-in convex hull mode. It saves the actual running setup, not pending edits, and refuses
 to replace an existing file. The CAD manifest and mesh sidecars stay untouched.
 
 Open the original CAD project and choose **Load settings…**. MechaLab reloads
@@ -60,7 +74,8 @@ fingerprint and body UUIDs (blank for demos), world-space body-origin position
 in metres, orientation quaternion XYZW, world-space centre-of-mass linear
 velocity in m/s, and angular velocity in rad/s. The origin and centre of mass
 can differ. These are physics-solver samples, not derivatives of animation
-frames or actual sensor data. Save before resetting or loading another scene.
+frames or actual sensor data. The final collision_model column identifies
+box_proxies or convex_hulls. Save before resetting or loading another scene.
 The 30-second episode cap bounds the trace even for the maximum 24 bodies.
 
 ### Moving CAD wireframe preview
@@ -70,8 +85,9 @@ triangles at the solver's current body poses, without editing the project.
 Each body retains at most 512 evenly selected triangles; dense meshes are
 explicitly labeled as sampled and may omit visible details. Bodies without
 mesh data still use their proxy or origin marker. **Overlay collision boxes**
-shows the box proxies in orange on top of the wireframe. The wireframe is
-visualization only: contact geometry remains the box proxy, not the CAD mesh.
+shows the box proxies in orange on top of the wireframe, or the mesh bounds
+only (not collision shapes) in convex hull mode. The wireframe is visualization
+only: contacts use the selected proxy shape, not the CAD mesh.
 This does not qualify precise clearance or mesh collision.
 
 ### Planar four-bar

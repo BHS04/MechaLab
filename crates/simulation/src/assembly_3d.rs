@@ -8,6 +8,7 @@ use crate::native_3d::{EPISODE_STEPS, MAX_VOLTS, Pose, STEP_S, Setup, circuit_st
 
 pub const MAX_BODIES: usize = 24;
 pub const MAX_JOINTS: usize = 48;
+pub const MAX_HULL_POINTS: usize = 4096;
 const FRAME_ERROR_M: f64 = 1.0e-4;
 const FRAME_ERROR_RAD: f64 = 1.0e-3;
 const LOOP_DRIFT_M: f64 = 1.0e-3;
@@ -302,6 +303,22 @@ impl AssemblyWorld {
         floor: bool,
         friction: f64,
     ) -> Result<Self, String> {
+        Self::new_with_hulls(parts, links, floor, friction, &[])
+    }
+
+    /// Explicit alternative to box collision: one full convex hull per meshed
+    /// body. Empty table preserves the original boxes; a nonempty table must
+    /// match all bodies. No sampled mesh or silent per-body fallback.
+    pub fn new_with_hulls(
+        parts: &[Body],
+        links: &[Joint],
+        floor: bool,
+        friction: f64,
+        hulls: &[Option<&[[f32; 3]]>],
+    ) -> Result<Self, String> {
+        if !hulls.is_empty() && hulls.len() != parts.len() {
+            return Err("Hull table does not match assembly body ordering.".into());
+        }
         if parts.is_empty()
             || parts.len() > MAX_BODIES
             || links.len() > MAX_JOINTS
@@ -343,20 +360,49 @@ impl AssemblyWorld {
                 {
                     return Err(format!("body {} has invalid collision dimensions", i + 1));
                 }
-                let [x, y, z] = box_.half_m;
-                let c = ColliderBuilder::cuboid(x, y, z)
-                    .translation(Vector::from(box_.center_m))
+                let builder = if hulls.is_empty() {
+                    let [x, y, z] = box_.half_m;
+                    ColliderBuilder::cuboid(x, y, z).translation(Vector::from(box_.center_m))
+                } else {
+                    let points = hulls[i]
+                        .ok_or_else(|| format!("body {} is missing full hull points", i + 1))?;
+                    if !(4..=MAX_HULL_POINTS).contains(&points.len())
+                        || points.iter().any(|p| {
+                            p.iter().enumerate().any(|(axis, x)| {
+                                !bounded(
+                                    f64::from(*x),
+                                    box_.center_m[axis] - box_.half_m[axis] - 1e-8,
+                                    box_.center_m[axis] + box_.half_m[axis] + 1e-8,
+                                )
+                            })
+                        })
+                    {
+                        return Err(format!(
+                            "body {} has invalid or excessive hull points",
+                            i + 1
+                        ));
+                    }
+                    let points: Vec<_> = points
+                        .iter()
+                        .map(|p| Point::from(p.map(f64::from)))
+                        .collect();
+                    let hull = ColliderBuilder::convex_hull(&points).ok_or_else(|| {
+                        format!("body {} lacks a nondegenerate 3D convex hull", i + 1)
+                    })?;
+                    let volume = hull.shape.mass_properties(1.0).mass();
+                    if !bounded(volume, 1.0e-12, 8000.0) {
+                        return Err(format!(
+                            "body {} has a zero, tiny or invalid convex hull volume",
+                            i + 1
+                        ));
+                    }
+                    hull
+                };
+                let c = builder
                     .friction(friction)
                     .mass(body.mass_kg.unwrap_or(1.0))
                     .build();
-                let aabb = c.shape().compute_aabb(
-                    &(pose
-                        * Isometry::translation(
-                            box_.center_m[0],
-                            box_.center_m[1],
-                            box_.center_m[2],
-                        )),
-                );
+                let aabb = c.shape().compute_aabb(&(pose * c.position()));
                 if floor && body.mass_kg.is_some() && aabb.mins.z < -FRAME_ERROR_M {
                     return Err(format!(
                         "moving body {} starts below the simulation floor",
@@ -364,6 +410,11 @@ impl AssemblyWorld {
                     ));
                 }
                 colliders.insert_with_parent(c, handle, &mut bodies);
+            } else if hulls.get(i).is_some_and(Option::is_some) {
+                return Err(format!(
+                    "body {} has hull points without collision bounds",
+                    i + 1
+                ));
             }
             handles.push(handle);
         }
@@ -636,5 +687,115 @@ impl AssemblyWorld {
                 .as_ref()
                 .map(|guard| guard.measure(|i| self.world_frames(i)).0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contact_fixture() -> ([Body; 2], [[f32; 3]; 6], [[f32; 3]; 8]) {
+        let pose = |position_m| Pose {
+            position_m,
+            rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+        };
+        let parts = [
+            Body {
+                pose: pose([0.0; 3]),
+                mass_kg: None,
+                collider: Some(BoxProxy {
+                    center_m: [0.25; 3],
+                    half_m: [0.25; 3],
+                }),
+            },
+            Body {
+                pose: pose([0.4, 0.4, 0.8]),
+                mass_kg: Some(0.4),
+                collider: Some(BoxProxy {
+                    center_m: [0.0; 3],
+                    half_m: [0.025; 3],
+                }),
+            },
+        ];
+        let prism = [
+            [0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.0, 0.5, 0.0],
+            [0.0, 0.0, 0.5],
+            [0.5, 0.0, 0.5],
+            [0.0, 0.5, 0.5],
+        ];
+        let cube = std::array::from_fn(|i| {
+            std::array::from_fn(|axis| if i & (1 << axis) == 0 { -0.025 } else { 0.025 })
+        });
+        (parts, prism, cube)
+    }
+
+    #[test]
+    fn convex_hull_removes_empty_box_corner_contact() {
+        let (parts, prism, cube) = contact_fixture();
+        let mut box_world = AssemblyWorld::new(&parts, &[], true, 0.6).unwrap();
+        let mut hull_world =
+            AssemblyWorld::new_with_hulls(&parts, &[], true, 0.6, &[Some(&prism), Some(&cube)])
+                .unwrap();
+        for _ in 0..480 {
+            box_world.step().unwrap();
+            hull_world.step().unwrap();
+        }
+        let box_z = box_world.frame().bodies[1].position_m[2];
+        let hull_z = hull_world.frame().bodies[1].position_m[2];
+        assert!((0.51..0.54).contains(&box_z), "{box_z}");
+        assert!((0.01..0.04).contains(&hull_z), "{hull_z}");
+        assert!(hull_world.frame().active_contacts > 0);
+        println!("empty corner: box height={box_z:.6} m; hull height={hull_z:.6} m");
+        // Positive control: same probe, only XY changes to the occupied
+        // triangular region. Both colliders must stop it above the floor.
+        let mut inside = parts;
+        inside[1].pose.position_m = [0.1, 0.1, 0.8];
+        let mut box_world = AssemblyWorld::new(&inside, &[], true, 0.6).unwrap();
+        let mut hull_world =
+            AssemblyWorld::new_with_hulls(&inside, &[], true, 0.6, &[Some(&prism), Some(&cube)])
+                .unwrap();
+        for _ in 0..480 {
+            box_world.step().unwrap();
+            hull_world.step().unwrap();
+        }
+        let box_z = box_world.frame().bodies[1].position_m[2];
+        let hull_z = hull_world.frame().bodies[1].position_m[2];
+        assert!((0.51..0.54).contains(&box_z), "{box_z}");
+        assert!((0.51..0.54).contains(&hull_z), "{hull_z}");
+        assert_eq!(box_world.frame().active_contacts, 1);
+        assert_eq!(hull_world.frame().active_contacts, 1);
+        println!("occupied triangle: box height={box_z:.6} m; hull height={hull_z:.6} m");
+    }
+
+    #[test]
+    fn rejects_invalid_hulls_without_box_fallback() {
+        let (parts, prism, cube) = contact_fixture();
+        assert!(AssemblyWorld::new_with_hulls(&parts, &[], true, 0.6, &[Some(&prism)]).is_err());
+        assert!(
+            AssemblyWorld::new_with_hulls(&parts, &[], true, 0.6, &[None, Some(&cube)]).is_err()
+        );
+        let mut bad = prism;
+        bad[1][0] = f32::NAN;
+        assert!(
+            AssemblyWorld::new_with_hulls(&parts, &[], true, 0.6, &[Some(&bad), Some(&cube)])
+                .is_err()
+        );
+        let flat = [
+            [0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.0, 0.5, 0.0],
+            [0.5, 0.5, 0.0],
+        ];
+        assert!(
+            AssemblyWorld::new_with_hulls(&parts, &[], true, 0.6, &[Some(&flat), Some(&cube)])
+                .is_err()
+        );
+        let excess = vec![[0.0; 3]; MAX_HULL_POINTS + 1];
+        assert!(
+            AssemblyWorld::new_with_hulls(&parts, &[], true, 0.6, &[Some(&excess), Some(&cube)])
+                .is_err()
+        );
     }
 }

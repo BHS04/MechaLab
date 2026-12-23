@@ -24,6 +24,7 @@ struct RunTrace {
     csv: String,
     samples: usize,
     assumptions_csv: String,
+    collision_model: &'static str,
 }
 
 impl RunTrace {
@@ -84,11 +85,16 @@ impl RunTrace {
                 let _ = write!(csv, ",body_{i:02}_{field}");
             }
         }
-        csv.push('\n');
+        csv.push_str(",collision_model\n");
         Self {
             csv,
             samples: 0,
             assumptions_csv,
+            collision_model: if input.convex_hulls {
+                "convex_hulls"
+            } else {
+                "box_proxies"
+            },
         }
     }
 
@@ -133,7 +139,7 @@ impl RunTrace {
                 let _ = write!(s, ",{v:.9}");
             }
         }
-        s.push('\n');
+        let _ = writeln!(s, ",{}", self.collision_model);
         self.samples += 1;
     }
 
@@ -323,6 +329,22 @@ impl AssemblyPhysicsWorkbench {
         self.set_scene(revised, source);
     }
 
+    fn switch_collision_mode(&mut self, current: (Uuid, u64)) {
+        let Some(scene) = &self.scene else { return };
+        if scene.source != Some(current) {
+            self.error = Some("Load a saved CAD assembly before switching collision mode.".into());
+            return;
+        }
+        let revised = scene.inputs.with_convex_hulls(!scene.inputs.convex_hulls);
+        let (floor, friction) = (scene.floor, scene.friction);
+        let result =
+            revised.and_then(|input| self.install_scene(input, Some(current), floor, friction));
+        if let Err(error) = result {
+            self.pause();
+            self.error = Some(error);
+        }
+    }
+
     fn reset_scene(&mut self, session: &DocumentSession, path: Option<&Path>) {
         let Some(scene) = &self.scene else { return };
         if scene
@@ -504,6 +526,18 @@ impl AssemblyPhysicsWorkbench {
                 });
             }
             let pending = self.mass_draft_changed();
+            if let Some(scene) = &self.scene {
+                let current = (session.document().project_id, session.revision());
+                let hulls = scene.inputs.convex_hulls;
+                let can_switch = scene.source == Some(current) && !pending && self.last.is_none();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(if hulls { "Collision: convex hulls" } else { "Collision: box proxies" });
+                    if ui.add_enabled(can_switch, egui::Button::new(if hulls { "Use boxes and reset" } else { "Use convex hulls and reset" })).clicked() {
+                        self.switch_collision_mode(current);
+                    }
+                });
+                ui.weak("Convex hull mode uses all saved vertices (4–4096 per mesh), fills cavities and resets the run. No exact concave contact.");
+            }
             if pending {
                 ui.colored_label(Color32::YELLOW, "Unapplied mass assumptions. Apply or discard before running.");
                 ui.horizontal_wrapped(|ui| {
@@ -610,8 +644,12 @@ impl AssemblyPhysicsWorkbench {
                 let sampled = scene.inputs.bodies.iter().filter(|b| b.preview.as_ref().is_some_and(|m| m.sampled())).count();
                 if meshes > 0 {
                     ui.label(format!("CAD wireframe: {meshes}/{} bodies • {sampled} sampled", scene.inputs.bodies.len()));
-                    ui.checkbox(&mut self.show_collision_boxes, "Overlay collision boxes (orange)");
-                    ui.weak("Wireframes follow simulated body poses. Sampled meshes may omit detail. Physics still uses box proxies, not mesh contact.");
+                    ui.checkbox(&mut self.show_collision_boxes, if scene.inputs.convex_hulls { "Overlay mesh bounds (orange; not hulls)" } else { "Overlay collision boxes (orange)" });
+                    ui.weak(if scene.inputs.convex_hulls {
+                        "Wireframes show CAD; contacts use convex hulls, not exact mesh surfaces. Sampled display meshes may omit detail."
+                    } else {
+                        "Wireframes follow simulated body poses. Sampled meshes may omit detail. Physics uses box proxies, not mesh contact."
+                    });
                 } else {
                     ui.weak("Collision boxes only (no saved mesh preview).");
                 }
@@ -761,6 +799,87 @@ pub fn check_embedded_assembly() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collision_mode_switch_is_atomic_and_records_the_applied_mode() {
+        let mut inputs = demo();
+        inputs.saved_sha256 = Some("a".repeat(64));
+        for (i, body) in inputs.bodies.iter_mut().enumerate() {
+            body.id = Some(Uuid::from_u128(i as u128 + 1));
+        }
+        let source = (Uuid::new_v4(), 0);
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel
+            .install_scene(inputs.clone(), Some(source), true, 0.27)
+            .unwrap();
+        panel.step();
+        panel.switch_collision_mode(source);
+        assert!(panel.error.is_some());
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame().ticks, 1);
+        assert!(!panel.scene.as_ref().unwrap().inputs.convex_hulls);
+
+        for body in &mut inputs.bodies {
+            if let Some(bounds) = body.input.collider {
+                body.hull_points = Some(
+                    proxy_corners(
+                        mecha_simulation::native_3d::Pose {
+                            position_m: [0.0; 3],
+                            rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+                        },
+                        bounds,
+                    )
+                    .map(|point| point.map(|x| x as f32))
+                    .to_vec()
+                    .into(),
+                );
+            }
+        }
+        panel
+            .install_scene(inputs, Some(source), true, 0.27)
+            .unwrap();
+        panel.step();
+        panel.friction = 1.0; // unapplied edit must not be included
+        panel.switch_collision_mode(source);
+        let scene = panel.scene.as_ref().unwrap();
+        assert!(panel.error.is_none(), "{:?}", panel.error);
+        assert!(scene.inputs.convex_hulls);
+        assert_eq!(scene.world.frame().ticks, 0);
+        assert_eq!(scene.friction, 0.27);
+        assert_eq!(panel.drive_joint, None);
+        assert!(
+            scene
+                .trace
+                .csv
+                .lines()
+                .last()
+                .unwrap()
+                .ends_with(",convex_hulls")
+        );
+        let path = std::env::temp_dir().join(format!("mecha-hull-ui-{}.json", Uuid::new_v4()));
+        panel.save_settings_to_path(&path, source).unwrap();
+        assert!(
+            AssemblySettings::load(&path)
+                .unwrap()
+                .apply_to(&scene.inputs)
+                .unwrap()
+                .convex_hulls
+        );
+        std::fs::remove_file(path).unwrap();
+        panel.switch_collision_mode(source);
+        assert!(!panel.scene.as_ref().unwrap().inputs.convex_hulls);
+        assert!(
+            panel
+                .scene
+                .as_ref()
+                .unwrap()
+                .trace
+                .csv
+                .lines()
+                .last()
+                .unwrap()
+                .ends_with(",box_proxies")
+        );
+    }
 
     #[test]
     fn wireframe_draws_local_mesh_at_live_solver_pose_with_optional_box_overlay() {
@@ -994,7 +1113,7 @@ mod tests {
             .map(|line| line.split(',').collect())
             .collect();
         assert_eq!(scene.trace.samples, 121);
-        assert!(rows.iter().all(|row| row.len() == 77));
+        assert!(rows.iter().all(|row| row.len() == 78));
         assert_eq!(
             &rows[0][14..20],
             &[
@@ -1012,6 +1131,8 @@ mod tests {
         assert_eq!(rows[121][17], "0.500000000000");
         assert_eq!(rows[0][20], "source_sha256");
         assert_eq!(rows[121][20], "");
+        assert_eq!(rows[0][77], "collision_model");
+        assert_eq!(rows[121][77], "box_proxies");
         assert_eq!(rows[0][21], "body_01_uuid");
         assert_eq!(rows[0][25], "body_01_origin_x_m");
         // Ground body has exactly zero velocities at every point.
