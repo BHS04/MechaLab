@@ -17,6 +17,8 @@ mod episode_sensors;
 #[cfg(feature = "physics-3d")]
 mod training_batch;
 #[cfg(feature = "physics-3d")]
+mod training_baseline;
+#[cfg(feature = "physics-3d")]
 mod training_dataset;
 #[cfg(feature = "physics-3d")]
 mod native_3d_workbench;
@@ -5659,6 +5661,29 @@ fn main() -> std::process::ExitCode {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--training-baseline") {
+        args.next();
+        let paths = args.collect::<Vec<_>>();
+        let [directory, joint, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --training-baseline BATCH_DIRECTORY LINEAR_JOINT_INDEX REPORT.json");
+            return std::process::ExitCode::FAILURE;
+        };
+        let Some(joint) = joint.to_str().and_then(|s| s.parse::<usize>().ok()) else {
+            eprintln!("Joint index must be a one-based integer.");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::run(std::path::Path::new(directory), joint, std::path::Path::new(output)) {
+            Ok((model, persistence, velocity, n)) => {
+                println!("MECHALAB_TRAINING_BASELINE result=ok moving_samples={n} guarded_rmse_m={model:.9} carry_last_rmse_m={persistence:.9} constant_velocity_rmse_m={velocity:.9}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_TRAINING_BASELINE result=error {err}");
                 std::process::ExitCode::FAILURE
             }
         };

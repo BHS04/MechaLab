@@ -538,3 +538,53 @@ families. The exporter cannot infer all semantic similarities. Labels
 and measured observations are not interchangeable; actions are applied
 commands/limits, not measured torque. This is batch data generation,
 not model training or proof of a learned control policy.
+
+### CPU-only next-position prediction baseline
+
+For a completed homogeneous batch with a linear encoder and an active
+position drive on that joint, train a small 13-feature ridge regression
+model entirely in the native executable:
+
+```sh
+mechalab --training-baseline new-dataset-directory 2 baseline-report.json
+```
+
+The joint index is one-based. The report contains train-only feature
+means/scales/ranges and model coefficients, plus whole-episode train,
+validation and test errors. The target is the next **measured** linear
+encoder displacement, not torque or a control action. Model features
+use current measured position, previous measured delta, current command
+and its change, motor gains/effort limit and the current six IMU
+channels. The first row of every episode is omitted because it lacks
+previous observed position. Reported position error is in metres.
+The data loader verifies the completed manifest, file hashes,
+homogeneous sensor units/layout, contiguous measurements and split
+identities. Duplicate aliases are not training samples.
+
+Report raw ridge, carry-last-position and constant-velocity (previous
+measured delta) RMSE independently, for moving and stationary samples.
+The guarded predictor uses constant velocity if any current feature
+is outside the train-only range expanded by 5% plus 1e-8. This is a
+simple numerical extrapolation guard, not a safety controller. The
+report gives fallback counts and both raw and guarded errors. Model
+training is deterministic, uses no GPU or extra ML runtime and never
+sends device commands. Evaluation is teacher-forced one-step prediction,
+not multistep forecasting or autonomous policy learning.
+
+Reproduce the benchmark using the saved gap fixture (the destination
+must be new):
+
+```sh
+python3 scripts/check-training-baseline.py ./mechalab /tmp/rotated-slot/gap /tmp/training-baseline
+```
+
+An initial four-train/two-test run failed badly on an unusual timing
+pattern: moving raw RMSE 2.105 mm versus carry-last 0.472 mm. Those
+families became validation, not final test. After adding the train-range
+guard, on two new held-out families (889 moving samples), moving RMSE
+was 0.0351 mm vs carry-last 0.4178 mm and constant velocity 0.0729 mm.
+On the earlier validation families, guarded error was 0.1206 mm vs
+raw 2.105 mm and constant velocity 0.0816 mm; the guard is not a
+universal improvement. This is one simulated linear fixture with ideal
+sensors. New CAD layouts, blocked motion, noise, sensor faults and
+longer-horizon predictions need separate qualification.
