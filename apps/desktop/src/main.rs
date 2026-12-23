@@ -13,6 +13,8 @@ mod imu_recording;
 #[cfg(feature = "physics-3d")]
 mod encoder_recording;
 #[cfg(feature = "physics-3d")]
+mod training_dataset;
+#[cfg(feature = "physics-3d")]
 mod native_3d_workbench;
 mod package_settings;
 #[cfg(feature = "rover-bench")]

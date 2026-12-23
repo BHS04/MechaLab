@@ -26,6 +26,7 @@ use super::{
     encoder_recording::{EncoderRecording, MAX_ENCODERS},
     imu_recording::ImuRecording,
     native_3d_workbench::rotate,
+    training_dataset::TrainingDataset,
 };
 
 #[derive(Default)]
@@ -212,6 +213,7 @@ struct Scene {
     trace: RunTrace,
     imu: Option<ImuRecording>,
     encoders: Option<EncoderRecording>,
+    nudged: bool,
     source: Option<(Uuid, u64)>,
     floor: bool,
     friction: f64,
@@ -477,6 +479,7 @@ impl AssemblyPhysicsWorkbench {
             trace,
             imu: None,
             encoders: None,
+            nudged: false,
             floor,
             friction,
         };
@@ -733,6 +736,58 @@ impl AssemblyPhysicsWorkbench {
                 settings.floor,
                 settings.friction,
             )
+        });
+    }
+
+    fn training_dataset(&self) -> Result<TrainingDataset, String> {
+        let scene = self.scene.as_ref().ok_or("No assembly simulation")?;
+        let imu = scene
+            .imu
+            .as_ref()
+            .ok_or("Attach an IMU and encoders before replay.")?;
+        let enc = scene
+            .encoders
+            .as_ref()
+            .ok_or("Attach an IMU and encoders before replay.")?;
+        if imu.error.is_some() || enc.error.is_some() || self.error.is_some() {
+            return Err(
+                "A solver or sensor error occurred; reset and replay before exporting.".into(),
+            );
+        }
+        TrainingDataset::build(
+            &scene.trace.csv,
+            imu.csv(),
+            enc.csv(),
+            enc.mounts().len(),
+            scene.nudged,
+        )
+    }
+
+    fn export_training(&mut self) {
+        self.pause();
+        let dataset = match self.training_dataset() {
+            Ok(d) => d,
+            Err(e) => {
+                self.export_status = Some((false, e));
+                return;
+            }
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("mechalab-training-transitions.csv")
+            .save_file()
+        else {
+            return;
+        };
+        self.export_status = Some(match dataset.save_new(&path) {
+            Ok(()) => (
+                true,
+                format!(
+                    "Saved {} synchronized training transitions.",
+                    dataset.transitions
+                ),
+            ),
+            Err(e) => (false, format!("Training dataset not exported: {e}")),
         });
     }
 
@@ -1159,6 +1214,10 @@ impl AssemblyPhysicsWorkbench {
                 self.pause();
                 self.export_run();
             }
+            if ui.add_enabled(self.scene.as_ref().is_some_and(|s|s.trace.samples>=3 && s.imu.is_some() && s.encoders.is_some()),egui::Button::new("Export training transitions CSV…")).clicked(){
+                self.export_training();
+            }
+            ui.weak("Training CSV: observation at tick t, command applied over the next tick, then next observation. Attach IMU/encoders before reset or replay; no nudges. Ground-truth poses and contact labels are excluded.");
             let current = (session.document().project_id, session.revision());
             let stale_now = self.scene.as_ref().and_then(|s| s.source).is_some_and(|source| source != current);
             let enabled = !stale_now && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
@@ -1180,9 +1239,11 @@ impl AssemblyPhysicsWorkbench {
                             ui.selectable_value(&mut self.selected,i, &p.name);
                         }
                     });
-                    if ui.add_enabled(run_enabled && !self.timeline_active,egui::Button::new("Nudge +X")).clicked()
-                        && let Err(err) = scene.world.impulse(self.selected, [0.5,0.0,0.0]) {
-                            self.error = Some(err.to_owned());
+                    if ui.add_enabled(run_enabled && !self.timeline_active,egui::Button::new("Nudge +X")).clicked() {
+                        match scene.world.impulse(self.selected,[0.5,0.0,0.0]){
+                            Ok(())=>scene.nudged=true,
+                            Err(err)=>self.error=Some(err.to_owned()),
+                        }
                     }
                 }
             });
@@ -2226,6 +2287,46 @@ mod tests {
         assert!(enc.latest.iter().all(|s| s.tick == 480));
         let encoder_csv = enc.csv().to_owned();
         assert_eq!(encoder_csv.lines().count(), 1 + 2 * 481);
+        let dataset = panel.training_dataset().unwrap();
+        assert_eq!(dataset.transitions, 479);
+        let training_csv = dataset.csv().to_owned();
+        let mut rows = training_csv.lines();
+        let columns = rows.next().unwrap().split(',').collect::<Vec<_>>();
+        let row = rows.next().unwrap().split(',').collect::<Vec<_>>();
+        let col = |name: &str| columns.iter().position(|c| *c == name).unwrap();
+        assert_eq!(row[col("tick")], "1");
+        assert_eq!(row[col("next_tick")], "2");
+        assert_eq!(
+            row[col("action_position_joint_02_target_rad")],
+            "0.005000000000"
+        );
+        assert!(!columns.iter().any(|c| c.contains("origin_x")
+            || c.contains("active_contact_pairs")
+            || c.contains("last_impulse")));
+        let last = rows.last().unwrap().split(',').collect::<Vec<_>>();
+        assert_eq!(last[col("next_tick")], "480");
+        assert_eq!(
+            last[col("next_obs_encoder_02_count")],
+            enc.latest[0].count.to_string()
+        );
+        assert_eq!(
+            last[col("next_obs_encoder_03_count")],
+            enc.latest[1].count.to_string()
+        );
+        assert!(TrainingDataset::build(&csv, &imu_csv, &encoder_csv, 2, true).is_err());
+        assert!(TrainingDataset::build(&csv, &imu_csv, &encoder_csv, 1, false).is_err());
+        let mut damaged = encoder_csv.lines().map(str::to_owned).collect::<Vec<_>>();
+        damaged[3] = damaged[3].replacen("1,", "2,", 1);
+        assert!(TrainingDataset::build(&csv, &imu_csv, &damaged.join("\n"), 2, false).is_err());
+        let short_imu = imu_csv.lines().skip(1).collect::<Vec<_>>().join("\n");
+        assert!(TrainingDataset::build(&csv, &short_imu, &encoder_csv, 2, false).is_err());
+
+        let path = std::env::temp_dir().join(format!("mecha-training-{}.csv", Uuid::new_v4()));
+        dataset.save_new(&path).unwrap();
+        assert!(dataset.save_new(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), training_csv);
+        std::fs::remove_file(path).unwrap();
+
         let mut sensor_rows = imu_csv.lines();
         let header = sensor_rows.next().unwrap().split(',').collect::<Vec<_>>();
         let initial = sensor_rows.next().unwrap().split(',').collect::<Vec<_>>();
@@ -2253,6 +2354,7 @@ mod tests {
         assert_eq!(scene.trace.csv, csv);
         assert_eq!(scene.imu.as_ref().unwrap().csv(), imu_csv);
         assert_eq!(scene.encoders.as_ref().unwrap().csv(), encoder_csv);
+        assert_eq!(panel.training_dataset().unwrap().csv(), training_csv);
         panel.reset_scene(&session, None);
         assert!(panel.timeline.is_none());
         assert!(!panel.timeline_active);

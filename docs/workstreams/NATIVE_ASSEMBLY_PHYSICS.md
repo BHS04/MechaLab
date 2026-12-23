@@ -419,3 +419,26 @@ position. Changing the attachment set starts a new trace; export first.
 Same-scene reset and timeline playback retain mounts and restart the
 trace. New CAD or collision-mode builds disconnect them. No real device
 commands, sensor noise or calibration are modeled.
+
+### Synchronized training transitions (local CSV)
+
+Attach the virtual IMU and one or more encoders, then reset or replay a
+position timeline from tick zero. Run at least two ticks. Use **Export
+training transitions CSV** to create one table at the native 240 Hz rate.
+Every row contains observations at tick t, the actual command used for
+the interval to tick t+1 (position targets and their gains/effort limits,
+or the synthetic DC drive joint and voltage), and the observations after
+that step. Blank action channels are disconnected. Metadata identifies the
+exact saved assembly, collision mode, applied body masses, mounting, and
+sensor resolution; built-in demos have a blank source fingerprint.
+
+The initial acceleration is unknown, so the first transition is omitted.
+Both sensor traces must span the entire run and have consistent ordered
+ticks, mounting, and identities. Reset or replay if a sensor was attached
+mid-run. Any unrecorded simulated nudge or solver/sensor error blocks
+export. The current dataset includes no ground-truth body pose, contact
+labels, torque/current measurements, or solver impulses in observations.
+Use the separate run CSV for ground truth if needed. No rewards, terminal
+labels, policy training, or device control are performed by this export.
+Split datasets by complete episodes rather than random adjacent rows to
+avoid temporal leakage in later evaluation.

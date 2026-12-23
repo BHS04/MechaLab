@@ -131,7 +131,6 @@ impl EncoderRecording {
             .open(path)?
             .write_all(self.csv.as_bytes())
     }
-    #[cfg(test)]
     pub fn csv(&self) -> &str {
         &self.csv
     }
