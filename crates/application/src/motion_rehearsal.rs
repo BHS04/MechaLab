@@ -4,6 +4,8 @@ pub const DT_S: f64 = 1.0 / 240.0;
 pub const STOP_DEG: f64 = 65.0;
 const SETTLE_S: f64 = 0.35;
 const RATE_DEG_S: f64 = 220.0;
+/// Reference mass used to tune the illustrative CAD servo, not a measured value.
+pub const CUPCAKE_CONTROLLER_MASS_KG: f64 = 0.007;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShoulderModel {
@@ -93,7 +95,7 @@ impl Arm {
             ShoulderModel::Placeholder => Self::default(),
             // Illustrative printed paddle; replace with weighed moving mass.
             ShoulderModel::CupCakeReverseT => Self {
-                mass_kg: 0.007,
+                mass_kg: CUPCAKE_CONTROLLER_MASS_KG,
                 ..Self::default()
             },
         }
@@ -112,6 +114,8 @@ pub struct Frame {
 pub struct Rehearsal {
     pub frames: Vec<Frame>,
     pub peak_error_deg: f64,
+    /// RMS error during commanded motion (excludes the settling tail).
+    pub motion_rms_error_deg: f64,
     pub final_error_deg: f64,
     pub peak_torque_nm: f64,
     pub torque_limited_steps: usize,
@@ -174,20 +178,32 @@ pub fn rehearse_with_model(
     };
     let inertia = arm.mass_kg * inertia_per_kg_m2;
     let gravity_lever = arm.mass_kg * 9.81 * lever_m;
-    let (kp, kd, passive_damping) = match model {
-        ShoulderModel::Placeholder => (0.14, 0.012, 0.001),
+    let (kp, kd, passive_damping, controller_gravity) = match model {
+        ShoulderModel::Placeholder => (0.14, 0.012, 0.001, gravity_lever),
         ShoulderModel::CupCakeReverseT => {
-            // The stock gains would make the much lighter CAD paddle oscillate
-            // numerically at this timestep. Choose bandwidth and damping for
-            // the simulated plant; these are not physical servo gains.
+            // Keep the controller and plant separate: changing the moving mass
+            // must not silently retune the servo or its gravity estimate.
+            let reference_inertia = CUPCAKE_CONTROLLER_MASS_KG * inertia_per_kg_m2;
             let omega = std::f64::consts::TAU * 10.0;
             (
-                inertia * omega.powi(2),
-                2.0 * 0.85 * omega * inertia,
-                1.5 * inertia,
+                reference_inertia * omega.powi(2),
+                2.0 * 0.85 * omega * reference_inertia,
+                1.5 * reference_inertia,
+                CUPCAKE_CONTROLLER_MASS_KG * 9.81 * lever_m,
             )
         }
     };
+    // Light plants need a smaller integration step under fixed gains.
+    // Keep the nominal 240 Hz regression unchanged and the output grid fixed.
+    let substeps = match model {
+        ShoulderModel::Placeholder => 1,
+        ShoulderModel::CupCakeReverseT => {
+            (CUPCAKE_CONTROLLER_MASS_KG / arm.mass_kg).ceil().max(1.0) as usize
+        }
+    };
+    let sub_dt = DT_S / substeps as f64;
+    let mut motion_error_sq = 0.0;
+    let mut motion_samples = 0;
     let stop = STOP_DEG.to_radians();
     let rate = RATE_DEG_S.to_radians();
     let mut angle = 0.0_f64;
@@ -201,6 +217,7 @@ pub fn rehearse_with_model(
             applied_torque_nm: 0.0,
         }],
         peak_error_deg: 0.0,
+        motion_rms_error_deg: 0.0,
         final_error_deg: 0.0,
         peak_torque_nm: 0.0,
         torque_limited_steps: 0,
@@ -216,24 +233,40 @@ pub fn rehearse_with_model(
         let (b, end) = knots[segment + 1];
         let u = ((t - a) / (b - a)).clamp(0.0, 1.0);
         let target = start + (end - start) * u * u * (3.0 - 2.0 * u);
-        // PD with model gravity compensation, then explicitly limited torque.
-        let request = kp * (target - angle) - kd * speed + gravity_lever * angle.sin();
-        let torque = request.clamp(-arm.torque_limit_nm, arm.torque_limit_nm);
-        result.torque_limited_steps += usize::from(torque != request);
-        let next_speed = speed
-            + DT_S * (torque - gravity_lever * angle.sin() - passive_damping * speed) / inertia;
-        speed = next_speed.clamp(-rate, rate);
-        result.rate_limited_steps += usize::from(next_speed != speed);
-        let next_angle = angle + DT_S * speed;
-        angle = next_angle.clamp(-stop, stop);
-        if angle != next_angle {
-            result.hard_stop_steps += 1;
-            speed = 0.0;
+        // Fixed controller gravity estimate is distinct from actual plant gravity.
+        // Count each output tick once if any internal substep clips.
+        let mut torque_clipped = false;
+        let mut speed_clipped = false;
+        let mut stop_hit = false;
+        let mut torque = 0.0;
+        for _ in 0..substeps {
+            let request = kp * (target - angle) - kd * speed + controller_gravity * angle.sin();
+            torque = request.clamp(-arm.torque_limit_nm, arm.torque_limit_nm);
+            torque_clipped |= torque != request;
+            let next_speed = speed
+                + sub_dt * (torque - gravity_lever * angle.sin() - passive_damping * speed)
+                    / inertia;
+            speed = next_speed.clamp(-rate, rate);
+            speed_clipped |= next_speed != speed;
+            let next_angle = angle + sub_dt * speed;
+            angle = next_angle.clamp(-stop, stop);
+            if angle != next_angle {
+                stop_hit = true;
+                speed = 0.0;
+            }
+            result.peak_torque_nm = result.peak_torque_nm.max(torque.abs());
         }
+        result.torque_limited_steps += usize::from(torque_clipped);
+        result.rate_limited_steps += usize::from(speed_clipped);
+        result.hard_stop_steps += usize::from(stop_hit);
         let angle_deg = angle.to_degrees();
         let target_deg = target.to_degrees();
-        result.peak_torque_nm = result.peak_torque_nm.max(torque.abs());
-        result.peak_error_deg = result.peak_error_deg.max((target_deg - angle_deg).abs());
+        let error_deg = (target_deg - angle_deg).abs();
+        result.peak_error_deg = result.peak_error_deg.max(error_deg);
+        if t <= motion_end {
+            motion_error_sq += error_deg * error_deg;
+            motion_samples += 1;
+        }
         result.frames.push(Frame {
             elapsed_s: t,
             target_deg,
@@ -241,6 +274,7 @@ pub fn rehearse_with_model(
             applied_torque_nm: torque,
         });
     }
+    result.motion_rms_error_deg = (motion_error_sq / motion_samples as f64).sqrt();
     result.final_error_deg = (final_target - angle).abs().to_degrees();
     Ok(result)
 }
@@ -319,22 +353,86 @@ mod cad_profile_tests {
         );
         assert!(profile.base_bound_mm > 9.0 && profile.base_bound_mm <= profile.base_sample_min_mm);
 
-        let arm = Arm::default();
+        let arm = Arm::for_model(ShoulderModel::CupCakeReverseT);
         let wave = rehearse_with_model(arm, &CUPCAKE_WAVE, ShoulderModel::CupCakeReverseT).unwrap();
-        assert!((0.0..9.0).contains(&wave.peak_error_deg));
+        assert!((2.58..2.60).contains(&wave.peak_error_deg));
         assert!(wave.final_error_deg < 0.2);
         assert_eq!(wave.hard_stop_steps, 0);
         assert_eq!(
             wave.frames.len(),
-            rehearse(arm, &CUPCAKE_WAVE).unwrap().frames.len()
+            rehearse(Arm::default(), &CUPCAKE_WAVE)
+                .unwrap()
+                .frames
+                .len()
         );
-        assert_ne!(wave, rehearse(arm, &CUPCAKE_WAVE).unwrap());
-        for mass_kg in [0.001, 0.007, 0.15] {
-            let arm = Arm { mass_kg, ..arm };
-            let wave =
-                rehearse_with_model(arm, &CUPCAKE_WAVE, ShoulderModel::CupCakeReverseT).unwrap();
-            assert!(wave.final_error_deg < 0.2);
-            assert_eq!(wave.hard_stop_steps, 0);
+    }
+
+    #[test]
+    fn fixed_cad_controller_exposes_load_mismatch() {
+        let model = ShoulderModel::CupCakeReverseT;
+        let nominal = Arm::for_model(model);
+        let reference = rehearse_with_model(nominal, &CUPCAKE_WAVE, model).unwrap();
+        for mass_kg in [0.001, 0.0105, 0.035, 0.15] {
+            let arm = Arm { mass_kg, ..nominal };
+            let wave = rehearse_with_model(arm, &CUPCAKE_WAVE, model).unwrap();
+            assert!(wave.frames.iter().all(|f| f.angle_deg.is_finite()
+                && f.angle_deg.abs() <= STOP_DEG
+                && f.applied_torque_nm.abs() <= arm.torque_limit_nm));
+            assert_eq!(wave.frames.len(), reference.frames.len());
+            assert!(wave.motion_rms_error_deg.is_finite());
+            assert_eq!(
+                wave,
+                rehearse_with_model(arm, &CUPCAKE_WAVE, model).unwrap()
+            );
+            if mass_kg >= 0.035 {
+                assert!(wave.peak_error_deg > reference.peak_error_deg * 2.0);
+                assert!(wave.motion_rms_error_deg > reference.motion_rms_error_deg);
+            }
+            println!(
+                "{mass_kg:.4} kg: peak {:.3}, RMS {:.3}, final {:.3}, limited {}/{}/{}",
+                wave.peak_error_deg,
+                wave.motion_rms_error_deg,
+                wave.final_error_deg,
+                wave.torque_limited_steps,
+                wave.rate_limited_steps,
+                wave.hard_stop_steps
+            );
+        }
+    }
+    #[test]
+    fn fixed_cad_controller_handles_fast_reversals_and_torque_caps() {
+        let model = ShoulderModel::CupCakeReverseT;
+        let plan = [
+            KeyPose {
+                degrees: -60.0,
+                duration_s: 0.1,
+            },
+            KeyPose {
+                degrees: 60.0,
+                duration_s: 0.1,
+            },
+            KeyPose {
+                degrees: -30.0,
+                duration_s: 0.3,
+            },
+        ];
+        for mass_kg in [0.001, 0.007, 0.035, 0.15] {
+            let arm = Arm {
+                mass_kg,
+                torque_limit_nm: 0.005,
+                ..Arm::for_model(model)
+            };
+            let run = rehearse_with_model(arm, &plan, model).unwrap();
+            assert!(run.peak_error_deg > 20.0);
+            assert!(run.torque_limited_steps > 0);
+            assert!(run.peak_torque_nm <= arm.torque_limit_nm);
+            assert!(run.motion_rms_error_deg <= run.peak_error_deg);
+            assert!(
+                run.frames
+                    .iter()
+                    .all(|f| f.angle_deg.is_finite() && f.angle_deg.abs() <= STOP_DEG)
+            );
+            assert!(run.hard_stop_steps < run.frames.len());
         }
     }
 }

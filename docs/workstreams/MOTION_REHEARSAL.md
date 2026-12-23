@@ -12,7 +12,7 @@ mechanical design.
    the current request. The plot compares them over the same time axis.
 3. Use **Pause** or drag the timeline to inspect a frame. Editing a pose or
    load clears the old result. **Restore preset** restores the defaults.
-4. Check the peak and final angle error, peak applied torque, and counts of
+4. Check the peak, moving RMS and final angle error, peak applied torque, and counts of
    time steps limited by torque, speed, or a joint stop.
 
 The model is a 120 mm planar rigid arm with uniform mass, gravity and
@@ -41,8 +41,14 @@ Select **CupCake CAD** in the same desktop tool. The dynamics now use the center
 of mass and inertia per unit mass of the real CAD paddle about its mirrored
 shoulder X axis. Enter the measured moving mass when you have it; until then the
 mass (7 g by default in this mode), servo torque and speed are still assumptions.
-The controller gains are scaled for the lighter simulated arm; they are not
-settings for a physical servo. The view is schematic, not
+The controller gains and gravity estimate are fixed at the illustrative 7 g
+reference, while the simulated plant uses the entered mass. This exposes
+tracking errors from load changes instead of silently retuning the controller.
+The panel also shows the 7 g reference with the same poses and torque cap.
+These are not settings for a physical servo. The moving RMS excludes the
+0.35 s settling tail; a small final error does not imply good motion tracking.
+Lighter plants use bounded internal integration substeps while retaining the
+240 Hz output grid; clipping counts refer to output ticks with any clipping. The view is schematic, not
 a CAD viewer or a live contact solver. Placeholder mode remains available.
 
 The profile uses the [CupCake Reverse-T design source](https://github.com/BayazidHabibSiddikee/CupCake/blob/42d131e3a05d25b23fd12513682059561c4d0f73/cupcake_robot_cad.py),
@@ -64,6 +70,7 @@ path for comparison; a changed source fingerprint will be rejected.
 ```sh
 python3 examples/cupcake-cad/audit_shoulder.py /path/to/cupcake_robot_cad.py /tmp/cupcake-shoulder.json
 cargo run -p mecha-application --example motion_wave -- --cupcake-cad
+cargo run -p mecha-application --example motion_wave -- --cupcake-cad --mass-kg 0.035
 cargo test -p mecha-application --lib motion_rehearsal
 ```
 

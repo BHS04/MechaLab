@@ -15,6 +15,7 @@ pub struct MotionRehearsalWorkbench {
     model: ShoulderModel,
     plan: [KeyPose; CUPCAKE_WAVE.len()],
     run: Option<Rehearsal>,
+    reference_run: Option<Rehearsal>,
     error: Option<&'static str>,
     cursor: f64,
     started: Option<Instant>,
@@ -28,6 +29,7 @@ impl Default for MotionRehearsalWorkbench {
             model: ShoulderModel::default(),
             plan: CUPCAKE_WAVE,
             run: None,
+            reference_run: None,
             error: None,
             cursor: 0.0,
             started: None,
@@ -76,6 +78,7 @@ impl MotionRehearsalWorkbench {
                         (cad.base_bound_mm * 100.0).floor() / 100.0,
                     ));
                     ui.weak("Pinned Reverse-T CAD. No servo horn, wires, print tolerances, or hardware check. Diagram is schematic.");
+                    ui.weak("Servo gains and gravity estimate stay fixed at the illustrative 7 g reference. Change arm mass to test load mismatch, not to retune the servo.");
                 } else {
                     ui.weak("Placeholder arm. No CupCake CAD, collision checks, or hardware connection.");
                 }
@@ -137,15 +140,8 @@ impl MotionRehearsalWorkbench {
                 }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Play wave").clicked() {
-                        self.clear();
-                        match rehearse_with_model(self.arm, &self.plan, self.model) {
-                            Ok(run) => {
-                                self.started = Some(Instant::now());
-                                self.run = Some(run);
-                                ctx.request_repaint();
-                            }
-                            Err(error) => self.error = Some(error),
-                        }
+                        self.play();
+                        ctx.request_repaint();
                     }
                     if ui
                         .add_enabled(self.started.is_some(), egui::Button::new("Pause"))
@@ -185,9 +181,15 @@ impl MotionRehearsalWorkbench {
                         ui.colored_label(TARGET, "Requested pose");
                     });
                     ui.label(format!(
-                        "Peak tracking error {:.1}° · final error {:.1}° · peak torque {:.3} N·m",
-                        run.peak_error_deg, run.final_error_deg, run.peak_torque_nm
+                        "Peak error {:.1}° · moving RMS {:.1}° · final error {:.1}° · peak torque {:.3} N·m",
+                        run.peak_error_deg, run.motion_rms_error_deg, run.final_error_deg, run.peak_torque_nm
                     ));
+                    if let Some(reference) = &self.reference_run {
+                        ui.label(format!(
+                            "7 g reference (same poses and torque cap): peak {:.1}° · moving RMS {:.1}°",
+                            reference.peak_error_deg, reference.motion_rms_error_deg,
+                        ));
+                    }
                     if run.torque_limited_steps + run.rate_limited_steps + run.hard_stop_steps > 0 {
                         ui.colored_label(
                             Color32::YELLOW,
@@ -210,8 +212,28 @@ impl MotionRehearsalWorkbench {
         self.open = open;
     }
 
+    fn play(&mut self) {
+        self.clear();
+        match rehearse_with_model(self.arm, &self.plan, self.model) {
+            Ok(run) => {
+                self.started = Some(Instant::now());
+                self.run = Some(run);
+                if self.model == ShoulderModel::CupCakeReverseT {
+                    let reference = Arm {
+                        mass_kg: Arm::for_model(self.model).mass_kg,
+                        ..self.arm
+                    };
+                    self.reference_run =
+                        rehearse_with_model(reference, &self.plan, self.model).ok();
+                }
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     fn clear(&mut self) {
         self.run = None;
+        self.reference_run = None;
         self.error = None;
         self.cursor = 0.0;
         self.started = None;
@@ -287,4 +309,40 @@ fn draw_curves(ui: &mut egui::Ui, run: &Rehearsal, cursor: f64) {
         ],
         Stroke::new(1.0, Color32::LIGHT_GRAY),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cad_play_compares_fixed_reference_and_clears_stale_results() {
+        let mut panel = MotionRehearsalWorkbench {
+            model: ShoulderModel::CupCakeReverseT,
+            arm: Arm {
+                mass_kg: 0.035,
+                ..Arm::for_model(ShoulderModel::CupCakeReverseT)
+            },
+            ..MotionRehearsalWorkbench::default()
+        };
+        panel.play();
+        assert!(panel.started.is_some());
+        let actual = panel.run.as_ref().unwrap();
+        let nominal = panel.reference_run.as_ref().unwrap();
+        assert!(actual.motion_rms_error_deg > nominal.motion_rms_error_deg * 4.0);
+        panel.open = true;
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| panel.draw(ui.ctx()));
+        // Headless frame: no GPU renderer consumes the texture updates.
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty());
+        assert!(panel.run.is_some() && panel.reference_run.is_some());
+        panel.clear();
+        assert!(panel.run.is_none() && panel.reference_run.is_none());
+        assert!(panel.started.is_none());
+        panel.model = ShoulderModel::Placeholder;
+        panel.arm = Arm::default();
+        panel.play();
+        assert!(panel.run.is_some() && panel.reference_run.is_none());
+    }
 }
