@@ -63,6 +63,17 @@ can differ. These are physics-solver samples, not derivatives of animation
 frames or actual sensor data. Save before resetting or loading another scene.
 The 30-second episode cap bounds the trace even for the maximum 24 bodies.
 
+### Moving CAD wireframe preview
+
+After **Load saved CAD assembly**, the preview draws the verified saved mesh
+triangles at the solver's current body poses, without editing the project.
+Each body retains at most 512 evenly selected triangles; dense meshes are
+explicitly labeled as sampled and may omit visible details. Bodies without
+mesh data still use their proxy or origin marker. **Overlay collision boxes**
+shows the box proxies in orange on top of the wireframe. The wireframe is
+visualization only: contact geometry remains the box proxy, not the CAD mesh.
+This does not qualify precise clearance or mesh collision.
+
 ### Planar four-bar
 
 In **Assembly Physics**, choose **Load four-bar demo**, then **Run**. The demo

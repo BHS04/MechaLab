@@ -184,6 +184,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     // This must not change persisted geometry, body identity or the manifest.
     let (before, fingerprint) = mecha_project::load_project_with_fingerprint(&path)?;
     let input = read_saved(&path, Some(&before), 0.5)?;
+    if input.bodies.iter().any(|body| {
+        body.preview
+            .as_ref()
+            .is_none_or(|mesh| mesh.source_triangles != 12 || mesh.sampled())
+    }) {
+        return Err("verified saved CAD mesh preview was not retained".into());
+    }
     let mut masses: Vec<_> = input.bodies.iter().map(|body| body.input.mass_kg).collect();
     masses[2] = Some(0.75);
     let revised = input.with_body_masses(&masses)?;
@@ -223,6 +230,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("MECHALAB_SAVED_SETTINGS result=ok equal_ticks=120");
+    println!("MECHALAB_SAVED_CAD_PREVIEW result=ok bodies=4 triangles=48");
     let (after, after_fingerprint) = mecha_project::load_project_with_fingerprint(&path)?;
     if before != after || fingerprint != after_fingerprint {
         return Err("simulation unexpectedly changed the saved assembly".into());

@@ -171,6 +171,7 @@ pub struct AssemblyPhysicsWorkbench {
     floor: bool,
     yaw: f64,
     zoom: f64,
+    show_collision_boxes: bool,
     error: Option<String>,
     export_status: Option<(bool, String)>,
     settings_status: Option<(bool, String)>,
@@ -192,6 +193,7 @@ impl Default for AssemblyPhysicsWorkbench {
             floor: true,
             yaw: 0.55,
             zoom: 1.0,
+            show_collision_boxes: false,
             error: None,
             export_status: None,
             settings_status: None,
@@ -604,10 +606,19 @@ impl AssemblyPhysicsWorkbench {
                     };
                     ui.monospace(format!("{}. {name}: {detail}", i + 1));
                 }
+                let meshes = scene.inputs.bodies.iter().filter(|b| b.preview.is_some()).count();
+                let sampled = scene.inputs.bodies.iter().filter(|b| b.preview.as_ref().is_some_and(|m| m.sampled())).count();
+                if meshes > 0 {
+                    ui.label(format!("CAD wireframe: {meshes}/{} bodies • {sampled} sampled", scene.inputs.bodies.len()));
+                    ui.checkbox(&mut self.show_collision_boxes, "Overlay collision boxes (orange)");
+                    ui.weak("Wireframes follow simulated body poses. Sampled meshes may omit detail. Physics still uses box proxies, not mesh contact.");
+                } else {
+                    ui.weak("Collision boxes only (no saved mesh preview).");
+                }
                 let (response,painter) = ui.allocate_painter(egui::vec2(ui.available_width().max(240.0),300.0),egui::Sense::drag());
                 if response.dragged() { self.yaw += f64::from(ui.input(|i| i.pointer.delta().x))*0.012; }
                 ui.add(egui::Slider::new(&mut self.zoom,0.35..=3.0).text("Preview zoom"));
-                paint(&painter,response.rect,&scene.inputs,&frame,self.yaw,self.zoom);
+                paint(&painter,response.rect,&scene.inputs,&frame,self.yaw,self.zoom,self.show_collision_boxes);
                 ui.weak("Drag the preview to orbit. Nudge applies a simulated impulse, not a hardware command.");
             }
         });
@@ -621,6 +632,25 @@ impl AssemblyPhysicsWorkbench {
     }
 }
 
+fn proxy_corners(
+    pose: mecha_simulation::native_3d::Pose,
+    bounds: mecha_simulation::assembly_3d::BoxProxy,
+) -> [[f64; 3]; 8] {
+    std::array::from_fn(|i| {
+        rotate(
+            pose,
+            std::array::from_fn(|axis| {
+                bounds.center_m[axis]
+                    + if i & (1 << axis) == 0 {
+                        -bounds.half_m[axis]
+                    } else {
+                        bounds.half_m[axis]
+                    }
+            }),
+        )
+    })
+}
+
 fn paint(
     p: &egui::Painter,
     rect: egui::Rect,
@@ -628,6 +658,7 @@ fn paint(
     frame: &Frame,
     yaw: f64,
     zoom: f64,
+    show_collision_boxes: bool,
 ) {
     let p = p.with_clip_rect(rect);
     p.rect_filled(rect, 8.0, Color32::from_rgb(17, 24, 35));
@@ -640,7 +671,12 @@ fn paint(
             .max((m[1] - first[1]).abs())
             .max((m[2] - first[2]).abs());
         if let Some(c) = body.input.collider {
-            extent = extent.max(c.half_m.into_iter().fold(0.0_f64, f64::max));
+            // Include off-centre meshes in the stable initial camera extent.
+            for corner in proxy_corners(body.input.pose, c) {
+                for axis in 0..3 {
+                    extent = extent.max((corner[axis] - first[axis]).abs());
+                }
+            }
         }
     }
     let target = [first[0], first[1], first[2] - 0.2 * extent];
@@ -660,20 +696,26 @@ fn paint(
         } else {
             Color32::LIGHT_BLUE
         };
+        if let Some(mesh) = &body.preview {
+            for triangle in mesh.triangles.iter() {
+                let points = triangle.map(|point| project(rotate(*pose, point.map(f64::from))));
+                // A single closed wire path per triangle; never invent missing faces.
+                p.add(egui::Shape::closed_line(
+                    points.to_vec(),
+                    Stroke::new(0.8, color),
+                ));
+            }
+            if !show_collision_boxes {
+                continue;
+            }
+        }
+        let color = if body.preview.is_some() {
+            Color32::from_rgb(255, 158, 66)
+        } else {
+            color
+        };
         if let Some(b) = body.input.collider {
-            let points: [_; 8] = std::array::from_fn(|i| {
-                rotate(
-                    *pose,
-                    std::array::from_fn(|axis| {
-                        b.center_m[axis]
-                            + if i & (1 << axis) == 0 {
-                                -b.half_m[axis]
-                            } else {
-                                b.half_m[axis]
-                            }
-                    }),
-                )
-            });
+            let points = proxy_corners(*pose, b);
             for i in 0..8 {
                 for bit in [1, 2, 4] {
                     if i & bit == 0 {
@@ -719,6 +761,80 @@ pub fn check_embedded_assembly() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wireframe_draws_local_mesh_at_live_solver_pose_with_optional_box_overlay() {
+        use mecha_application::native_assembly::PreviewMesh;
+        let mut inputs = demo();
+        let local = [
+            [0.001, 0.002, 0.003],
+            [0.02, 0.005, 0.01],
+            [0.008, 0.025, 0.001],
+        ];
+        // Deliberately asymmetric; cannot be reconstructed from a proxy box.
+        inputs.bodies[3].preview = Some(PreviewMesh {
+            triangles: vec![local].into(),
+            source_triangles: 1,
+        });
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.install_scene(inputs, None, true, 0.6).unwrap();
+        let initial = panel.scene.as_ref().unwrap().world.frame();
+        panel
+            .scene
+            .as_mut()
+            .unwrap()
+            .world
+            .impulse(3, [0.05, 0.0, 0.0])
+            .unwrap();
+        for _ in 0..24 {
+            panel.step();
+        }
+        let scene = panel.scene.as_ref().unwrap();
+        let moved = scene.world.frame();
+        assert_ne!(initial.bodies[3], moved.bodies[3]);
+
+        // Observe the actual shapes submitted by the preview painter.
+        let render = |frame: &Frame, overlay| {
+            let ctx = egui::Context::default();
+            let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint(ui.painter(), rect, &scene.inputs, frame, 0.0, 1.0, overlay);
+            });
+            let paths: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Path(path) if path.closed && path.points.len() == 3 => {
+                        Some(path.points.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let box_edges = output
+                .shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::Shape::LineSegment { .. }))
+                .count();
+            let mesh = ctx.tessellate(output.shapes, output.pixels_per_point);
+            output.textures_delta.clear();
+            assert!(!mesh.is_empty());
+            assert_eq!(paths.len(), 1);
+            (paths[0].clone(), box_edges)
+        };
+        let (before, edges) = render(&initial, false);
+        let (after, _) = render(&moved, false);
+        let (with_boxes, overlay_edges) = render(&moved, true);
+        assert_eq!(after, with_boxes);
+        assert_eq!(overlay_edges, edges + 12);
+        assert_ne!(before, after);
+        // At yaw zero the projected x displacement must follow the live x
+        // translation, with the same pixel/metre scale for every vertex.
+        let shift = after[0].x - before[0].x;
+        assert!(shift > 0.0);
+        for i in 1..3 {
+            assert!(((after[i].x - before[i].x) - shift).abs() < 0.01);
+        }
+    }
 
     #[test]
     fn telemetry_records_world_velocity_and_saved_body_ids() {
@@ -954,7 +1070,7 @@ mod tests {
                 screen_rect: Some(rect),
                 ..Default::default()
             },
-            |root| paint(root.painter(), rect, &scene.inputs, &frame, 0.5, 1.0),
+            |root| paint(root.painter(), rect, &scene.inputs, &frame, 0.5, 1.0, false),
         );
         let primitives = ctx.tessellate(
             std::mem::take(&mut frame_output.shapes),

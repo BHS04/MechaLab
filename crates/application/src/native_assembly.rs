@@ -3,6 +3,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     io::{Read, Write},
     path::Path,
+    sync::Arc,
 };
 
 use mecha_domain::{JointType, ProjectDocument, Transform};
@@ -14,11 +15,45 @@ use mecha_simulation::{
 
 use crate::sketch_placement::{RigidTransform, resolve_rigid_component_transform};
 
+/// Bounded, immutable CAD wireframe display data, in the body's local metres.
+/// Collision and mass properties continue to use the full mesh bounds.
+pub const MAX_PREVIEW_TRIANGLES: usize = 512;
+
+#[derive(Clone, Debug)]
+pub struct PreviewMesh {
+    pub triangles: Arc<[[[f32; 3]; 3]]>,
+    pub source_triangles: usize,
+}
+
+impl PreviewMesh {
+    // Called only after canonical mesh decoding has validated every index.
+    fn from_verified_mesh(mesh: &mecha_geometry::TriangleMesh) -> Self {
+        let source_triangles = mesh.indices.len() / 3;
+        let count = source_triangles.min(MAX_PREVIEW_TRIANGLES);
+        let triangles = (0..count)
+            .map(|i| {
+                let offset = (i * source_triangles / count) * 3;
+                std::array::from_fn(|j| mesh.positions_m[mesh.indices[offset + j] as usize])
+            })
+            .collect::<Vec<_>>()
+            .into();
+        Self {
+            triangles,
+            source_triangles,
+        }
+    }
+
+    pub fn sampled(&self) -> bool {
+        self.triangles.len() < self.source_triangles
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NamedBody {
     pub name: String,
     pub id: Option<uuid::Uuid>,
     pub input: Body,
+    pub preview: Option<PreviewMesh>,
 }
 
 #[derive(Clone, Debug)]
@@ -265,6 +300,7 @@ pub fn read_saved(
     let mesh_data = mecha_project::load_selected_mesh_snapshot(path, &sha, &keys, 12 * 1024 * 1024)
         .map_err(|err| format!("Cannot verify assembly collision meshes: {err}"))?;
     let mut proxies = HashMap::new();
+    let mut previews = HashMap::new();
     for (key, asset) in keys.into_iter().zip(mesh_data) {
         let caps = MeshDecodeLimits {
             vertices: 180_000,
@@ -280,7 +316,7 @@ pub fn read_saved(
             ));
         }
         let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for point in mesh.positions_m {
+        for point in &mesh.positions_m {
             for axis in 0..3 {
                 let v = f64::from(point[axis]);
                 min[axis] = min[axis].min(v);
@@ -294,6 +330,7 @@ pub fn read_saved(
                 "Asset {key} needs verified 3D bounds with at least 1 mm thickness on each axis."
             ));
         }
+        previews.insert(key, PreviewMesh::from_verified_mesh(&mesh));
         proxies.insert(
             key,
             BoxProxy {
@@ -309,6 +346,7 @@ pub fn read_saved(
         bodies.push(NamedBody {
             id: Some(b.id),
             name: b.name.clone(),
+            preview: key.map(|id| previews[&id].clone()),
             input: Body {
                 pose: sim_pose(placement),
                 mass_kg: (!b.grounded).then_some(moving_mass_kg),
@@ -369,6 +407,7 @@ pub fn demo() -> AssemblySnapshot {
     let box_ = |name: &str, position_m, mass_kg, half_m| NamedBody {
         name: name.into(),
         id: None,
+        preview: None,
         input: Body {
             pose: pose(position_m),
             mass_kg,
@@ -492,6 +531,7 @@ pub fn four_bar_demo() -> AssemblySnapshot {
             NamedBody {
                 name: names[i].into(),
                 id: None,
+                preview: None,
                 input: Body {
                     pose: sim_pose(body[i]),
                     mass_kg: (i != 0).then_some(0.5),
@@ -712,6 +752,45 @@ fn qualify_demo(input: &AssemblySnapshot) -> Result<FourBarCheck, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_preserves_local_vertices_and_bounds_its_sampling() {
+        let mesh = mecha_geometry::TriangleMesh {
+            positions_m: vec![
+                [0.0, 0.1, 0.2],
+                [0.3, 0.2, 0.0],
+                [0.2, 0.4, 0.5],
+                [0.5, 0.0, 0.1],
+            ],
+            indices: vec![2, 0, 3, 1, 3, 2],
+        };
+        let preview = PreviewMesh::from_verified_mesh(&mesh);
+        assert!(!preview.sampled());
+        assert_eq!(
+            &*preview.triangles,
+            &[
+                [
+                    mesh.positions_m[2],
+                    mesh.positions_m[0],
+                    mesh.positions_m[3]
+                ],
+                [
+                    mesh.positions_m[1],
+                    mesh.positions_m[3],
+                    mesh.positions_m[2]
+                ],
+            ]
+        );
+        assert!(Arc::ptr_eq(&preview.triangles, &preview.clone().triangles));
+        let larger = mecha_geometry::TriangleMesh {
+            positions_m: mesh.positions_m,
+            indices: mesh.indices.repeat(MAX_PREVIEW_TRIANGLES * 2),
+        };
+        let preview = PreviewMesh::from_verified_mesh(&larger);
+        assert_eq!(preview.source_triangles, 4 * MAX_PREVIEW_TRIANGLES);
+        assert_eq!(preview.triangles.len(), MAX_PREVIEW_TRIANGLES);
+        assert!(preview.sampled());
+    }
 
     fn saved_settings_fixture() -> AssemblySnapshot {
         let mut snapshot = demo();
