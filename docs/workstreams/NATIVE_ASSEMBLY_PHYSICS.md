@@ -104,6 +104,15 @@ plate test preserved 4, 8 and 16 mm through-slots for a 2 mm gauge and
 detected the solid control. The test is not a physical clearance certificate,
 and oblique or curved surfaces still need another mode.
 
+### Fast simulation reset
+
+Reset and applying individual body mass assumptions reuse immutable validated
+collision geometry from the current loaded snapshot. A new solver recreates
+authored body poses, joints, friction, floor and masses, with no old motion,
+contacts, drive state or solver history. Geometry or collision-mode changes
+still rebuild collision shapes. A failed reset leaves the prior paused scene
+and trace unchanged. Reuse never writes to the CAD file.
+
 ### Save and reuse simulation settings
 
 For a saved CAD assembly, **Save applied settings…** writes a separate,

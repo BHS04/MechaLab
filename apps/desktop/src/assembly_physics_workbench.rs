@@ -235,6 +235,18 @@ impl AssemblyPhysicsWorkbench {
         friction: f64,
     ) -> Result<(), String> {
         let world = inputs.start(floor, friction)?;
+        self.commit_scene(inputs, source, world, floor, friction);
+        Ok(())
+    }
+
+    fn commit_scene(
+        &mut self,
+        inputs: AssemblySnapshot,
+        source: Option<(Uuid, u64)>,
+        world: AssemblyWorld,
+        floor: bool,
+        friction: f64,
+    ) {
         let mut trace = RunTrace::new(&inputs, floor, friction);
         trace.append(&world.frame(), None);
         let scene = Scene {
@@ -265,7 +277,31 @@ impl AssemblyPhysicsWorkbench {
         self.settings_status = None;
         self.drive_joint = None;
         self.error = None;
-        Ok(())
+    }
+
+    /// Derive the new snapshot only from the current scene. New CAD and
+    /// collision modes use install_scene and rebuild their geometry.
+    fn restart_current(&mut self, mass_edits: Option<Vec<Option<f64>>>) {
+        self.pause();
+        let Some(scene) = &self.scene else { return };
+        let source = scene.source;
+        let revised = match mass_edits {
+            Some(masses) => scene.inputs.with_body_masses(&masses),
+            None => Ok(scene.inputs.clone()),
+        };
+        let result = revised.and_then(|input| {
+            let masses: Vec<_> = input.bodies.iter().map(|b| b.input.mass_kg).collect();
+            scene
+                .world
+                .restart(&masses, self.floor, self.friction)
+                .map(|world| (input, world))
+        });
+        match result {
+            Ok((input, world)) => {
+                self.commit_scene(input, source, world, self.floor, self.friction)
+            }
+            Err(error) => self.error = Some(error),
+        }
     }
 
     fn load_four_bar_demo(&mut self) {
@@ -321,9 +357,7 @@ impl AssemblyPhysicsWorkbench {
             self.error = Some("CAD changed. Reload the assembly to edit assumptions.".into());
             return;
         }
-        let source = scene.source;
-        let revised = scene.inputs.with_body_masses(&self.pending_masses);
-        self.set_scene(revised, source);
+        self.restart_current(Some(self.pending_masses.clone()));
     }
 
     fn switch_collision_mode(&mut self, current: (Uuid, u64), mode: CollisionMode) {
@@ -350,7 +384,7 @@ impl AssemblyPhysicsWorkbench {
         {
             self.bind(session, path);
         } else {
-            self.set_scene(Ok(scene.inputs.clone()), scene.source);
+            self.restart_current(None);
         }
     }
 
@@ -993,6 +1027,33 @@ mod tests {
                 .unwrap()
                 .ends_with(",box_proxies")
         );
+    }
+
+    #[test]
+    fn failed_cached_restart_keeps_prior_scene_and_trace() {
+        let session =
+            DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Restart test")).unwrap();
+        let mut model = demo();
+        for body in &mut model.bodies {
+            body.input.pose.position_m[2] -= 1.0;
+        }
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.install_scene(model, None, false, 0.6).unwrap();
+        panel.step();
+        let before = panel.scene.as_ref().unwrap().world.frame();
+        let trace = panel.scene.as_ref().unwrap().trace.csv.clone();
+        panel.floor = true;
+        panel.reset_scene(&session, None);
+        assert!(panel.error.is_some());
+        let scene = panel.scene.as_ref().unwrap();
+        assert_eq!(scene.world.frame(), before);
+        assert_eq!(scene.trace.csv, trace);
+        assert!(!scene.floor);
+        panel.floor = false;
+        panel.reset_scene(&session, None);
+        assert!(panel.error.is_none());
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame().ticks, 0);
+        assert_eq!(panel.scene.as_ref().unwrap().trace.samples, 1);
     }
 
     #[test]

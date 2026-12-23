@@ -93,7 +93,19 @@ struct Drive {
     sample: DriveSample,
 }
 
+#[derive(Clone)]
+struct PreparedCollider {
+    shape: SharedShape,
+    local_pose: Isometry<f64>,
+    zero_density: bool,
+}
+
 pub struct AssemblyWorld {
+    // Immutable collision geometry plus authored rest configuration. No
+    // previous positions, velocities, contacts, or motor state are cached.
+    original_parts: Vec<Body>,
+    original_links: Vec<Joint>,
+    prepared: Vec<Option<PreparedCollider>>,
     pipeline: PhysicsPipeline,
     settings: IntegrationParameters,
     islands: IslandManager,
@@ -775,6 +787,7 @@ impl AssemblyWorld {
             false,
             false,
             false,
+            None,
         )
     }
 
@@ -787,7 +800,7 @@ impl AssemblyWorld {
         faces: &[Option<&[[u32; 3]]>],
     ) -> Result<Self, String> {
         Self::new_with_mesh_geometry(
-            parts, links, floor, friction, hulls, faces, true, false, false,
+            parts, links, floor, friction, hulls, faces, true, false, false, None,
         )
     }
 
@@ -800,7 +813,7 @@ impl AssemblyWorld {
         faces: &[Option<&[[u32; 3]]>],
     ) -> Result<Self, String> {
         Self::new_with_mesh_geometry(
-            parts, links, floor, friction, hulls, faces, true, true, false,
+            parts, links, floor, friction, hulls, faces, true, true, false, None,
         )
     }
 
@@ -813,7 +826,40 @@ impl AssemblyWorld {
         faces: &[Option<&[[u32; 3]]>],
     ) -> Result<Self, String> {
         Self::new_with_mesh_geometry(
-            parts, links, floor, friction, hulls, faces, true, false, true,
+            parts, links, floor, friction, hulls, faces, true, false, true, None,
+        )
+    }
+
+    /// Start a fresh episode with validated geometry from this world.
+    /// Callers may change masses/friction/floor only; authored joint frames,
+    /// placements, grounding and shape mode cannot change.
+    pub fn restart(
+        &self,
+        masses: &[Option<f64>],
+        floor: bool,
+        friction: f64,
+    ) -> Result<Self, String> {
+        if masses.len() != self.original_parts.len() {
+            return Err("restart mass table does not match the assembly".into());
+        }
+        let mut parts = self.original_parts.clone();
+        for (i, (body, mass)) in parts.iter_mut().zip(masses).enumerate() {
+            if body.mass_kg.is_some() != mass.is_some() {
+                return Err(format!("body {} grounding cannot change on restart", i + 1));
+            }
+            body.mass_kg = *mass;
+        }
+        Self::new_with_mesh_geometry(
+            &parts,
+            &self.original_links,
+            floor,
+            friction,
+            &[],
+            &[],
+            false,
+            false,
+            false,
+            Some(&self.prepared),
         )
     }
 
@@ -827,6 +873,7 @@ impl AssemblyWorld {
         moving_compounds: bool,
         approximate_decomposition: bool,
         orthogonal: bool,
+        reuse: Option<&[Option<PreparedCollider>]>,
     ) -> Result<Self, String> {
         if orthogonal && parts.iter().filter(|b| b.mass_kg.is_some()).count() > 8 {
             return Err("orthogonal cells support at most eight moving bodies".into());
@@ -864,6 +911,7 @@ impl AssemblyWorld {
         let mut bodies = RigidBodySet::new();
         let mut colliders = ColliderSet::new();
         let mut handles = Vec::with_capacity(parts.len());
+        let mut prepared = Vec::with_capacity(parts.len());
         if floor {
             colliders.insert(
                 ColliderBuilder::cuboid(50.0, 50.0, 0.1)
@@ -904,7 +952,12 @@ impl AssemblyWorld {
                 {
                     return Err(format!("body {} has invalid collision dimensions", i + 1));
                 }
-                let builder = if hulls.is_empty() {
+                let builder = if let Some(cached) = reuse {
+                    let spec = cached[i]
+                        .as_ref()
+                        .ok_or("missing prepared collision shape")?;
+                    ColliderBuilder::new(spec.shape.clone()).position(spec.local_pose)
+                } else if hulls.is_empty() {
                     let [x, y, z] = box_.half_m;
                     ColliderBuilder::cuboid(x, y, z).translation(Vector::from(box_.center_m))
                 } else {
@@ -977,8 +1030,17 @@ impl AssemblyWorld {
                         hull
                     }
                 };
+                let zero_density = reuse
+                    .map_or(faces.is_some() && body.mass_kg.is_none(), |cached| {
+                        cached[i].as_ref().unwrap().zero_density
+                    });
+                prepared.push(Some(PreparedCollider {
+                    shape: builder.shape.clone(),
+                    local_pose: builder.position,
+                    zero_density,
+                }));
                 let builder = builder.friction(friction);
-                let c = if faces.is_some() && body.mass_kg.is_none() {
+                let c = if zero_density {
                     builder.density(0.0).build()
                 } else {
                     builder.mass(body.mass_kg.unwrap_or(1.0)).build()
@@ -996,6 +1058,9 @@ impl AssemblyWorld {
                     "body {} has hull points without collision bounds",
                     i + 1
                 ));
+            }
+            if body.collider.is_none() {
+                prepared.push(None);
             }
             handles.push(handle);
         }
@@ -1076,6 +1141,9 @@ impl AssemblyWorld {
             settings.num_solver_iterations = std::num::NonZeroUsize::new(16).expect("nonzero");
         }
         Ok(Self {
+            original_parts: parts.to_vec(),
+            original_links: links.to_vec(),
+            prepared,
             pipeline: PhysicsPipeline::new(),
             settings,
             islands: IslandManager::new(),
@@ -1737,9 +1805,54 @@ mod tests {
             world.frame()
         };
         let box_like = run(&parts, false).bodies[1].position_m[2];
-        let first = run(&parts, true);
+        let pts = [Some(post_points.as_slice()), Some(points.as_slice()), None];
+        let fs = [Some(&post_faces[..12]), Some(faces.as_slice()), None];
+        let cold_start = std::time::Instant::now();
+        let mut cold =
+            AssemblyWorld::new_with_decomposition(&parts, &joints, true, 0.6, &pts, &fs).unwrap();
+        let cold_ms = cold_start.elapsed().as_secs_f64() * 1000.0;
+        let initial = cold.frame();
+        for _ in 0..480 {
+            cold.step().unwrap();
+        }
+        let first = cold.frame();
         let compound = first.bodies[1].position_m[2];
-        assert_eq!(first, run(&parts, true));
+        let warm_start = std::time::Instant::now();
+        let mut restarted = cold.restart(&[None, Some(1.0), None], true, 0.6).unwrap();
+        let warm_ms = warm_start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(restarted.frame(), initial);
+        for i in 0..2 {
+            assert!(std::sync::Arc::ptr_eq(
+                &cold.prepared[i].as_ref().unwrap().shape.0,
+                &restarted.prepared[i].as_ref().unwrap().shape.0
+            ));
+        }
+        assert_eq!(cold.frame(), first);
+        for _ in 0..480 {
+            restarted.step().unwrap();
+        }
+        assert_eq!(first, restarted.frame());
+        assert_eq!(first, run(&parts, true)); // independent fresh rebuild
+        let heavier = cold.restart(&[None, Some(2.0), None], true, 0.3).unwrap();
+        assert_eq!(heavier.frame().ticks, 0);
+        assert!((heavier.bodies[heavier.handles[1]].mass() - 2.0).abs() < 1e-9);
+        assert!(std::sync::Arc::ptr_eq(
+            &cold.prepared[1].as_ref().unwrap().shape.0,
+            &heavier.prepared[1].as_ref().unwrap().shape.0
+        ));
+        assert!(
+            cold.restart(&[Some(1.0), Some(1.0), None], true, 0.6)
+                .is_err()
+        );
+        assert!(cold.restart(&[None, Some(0.0), None], true, 0.6).is_err());
+        assert!(
+            cold.restart(&[None, Some(1.0), None], true, f64::NAN)
+                .is_err()
+        );
+        assert_eq!(cold.frame(), first);
+        println!(
+            "decomposed bracket cold={cold_ms:.3} ms restart={warm_ms:.3} ms replay_ticks=480"
+        );
         assert!((0.235..0.26).contains(&box_like), "{box_like}");
         assert!((-0.025..0.05).contains(&compound), "{compound}");
         // Same vertical slide, move the post under a solid bar.
@@ -1825,6 +1938,30 @@ mod tests {
         println!(
             "Orthogonal connected bracket: single hull={box_like:.6} m compound gap={compound:.6} m solid bar={hit:.6} m"
         );
+    }
+
+    #[test]
+    fn restart_rechecks_floor_and_mass_without_mutating_the_previous_world() {
+        let (mut parts, _, _) = contact_fixture();
+        parts[1].pose.position_m[2] = 0.01;
+        let mut source = AssemblyWorld::new(&parts, &[], false, 0.6).unwrap();
+        source.step().unwrap();
+        let before = source.frame();
+        assert!(source.restart(&[None, Some(0.4)], true, 0.6).is_err());
+        assert_eq!(source.frame(), before);
+        let mut restarted = source.restart(&[None, Some(0.8)], false, 0.2).unwrap();
+        let mut changed = parts;
+        changed[1].mass_kg = Some(0.8);
+        let mut fresh = AssemblyWorld::new(&changed, &[], false, 0.2).unwrap();
+        assert_eq!(fresh.frame(), restarted.frame());
+        fresh.impulse(1, [0.05, 0.0, 0.0]).unwrap();
+        restarted.impulse(1, [0.05, 0.0, 0.0]).unwrap();
+        for _ in 0..24 {
+            fresh.step().unwrap();
+            restarted.step().unwrap();
+        }
+        assert_eq!(fresh.frame(), restarted.frame());
+        assert_eq!(source.frame(), before);
     }
 
     #[test]

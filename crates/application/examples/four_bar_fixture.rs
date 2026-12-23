@@ -338,6 +338,43 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("MECHALAB_SAVED_ORTHOGONAL_SETTINGS result=ok equal_ticks=120");
+    for snapshot in [
+        &revised,
+        &hull_input,
+        &fixed_mesh,
+        &compound,
+        &decomposed,
+        &orthogonal,
+    ] {
+        let mut first = snapshot.start(true, 0.42)?;
+        let initial = first.frame();
+        first.configure_drive(Some(0), 2.0)?;
+        let mut trace = Vec::new();
+        for _ in 0..24 {
+            first.step()?;
+            trace.push(first.frame());
+        }
+        let masses: Vec<_> = snapshot
+            .bodies
+            .iter()
+            .map(|body| body.input.mass_kg)
+            .collect();
+        let mut replay = first.restart(&masses, true, 0.42)?;
+        if replay.frame() != initial {
+            return Err("cached restart retained prior state".into());
+        }
+        replay.configure_drive(Some(0), 2.0)?;
+        for sample in trace {
+            replay.step()?;
+            if replay.frame() != sample {
+                return Err("cached restart replay differed".into());
+            }
+        }
+        if first.frame() != replay.frame() {
+            return Err("cached restart modified original world".into());
+        }
+    }
+    println!("MECHALAB_SAVED_CACHED_RESTART result=ok modes=6 equal_ticks=24");
     let (after, after_fingerprint) = mecha_project::load_project_with_fingerprint(&path)?;
     if before != after || fingerprint != after_fingerprint {
         return Err("simulation unexpectedly changed the saved assembly".into());
