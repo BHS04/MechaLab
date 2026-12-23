@@ -87,13 +87,30 @@ U bracket opening; this is not exact arbitrary concave geometry or a mechanical
 fit certificate. Building the solver may take several seconds. Fixed bodies
 retain triangle contacts and the original CAD stays unchanged.
 
+### Orthogonal cell contacts
+
+**Orthogonal cells** is a separate deterministic mode for closed, consistently
+wound moving meshes with all faces axis-aligned in their local CAD frame.
+It checks full rectangular surface coverage and reconstructs the occupied
+volume from the actual vertex coordinate planes, rather than from a coarse
+voxel resolution. All three axes and the enclosed volume are cross-checked.
+Adjacent cells are combined into non-overlapping boxes. This preserves
+through-slots without needing approximate decomposition. The mode accepts
+up to eight moving bodies, 17 coordinate planes per axis, 512 cells and
+128 boxes and 2048 triangles per moving body, within the existing complete mesh size limits. Unsupported
+or inconsistent meshes are rejected without falling back. The fixed geometry
+continues to use triangle contacts. A valid axis-aligned 100 × 100 × 10 mm
+plate test preserved 4, 8 and 16 mm through-slots for a 2 mm gauge and
+detected the solid control. The test is not a physical clearance certificate,
+and oblique or curved surfaces still need another mode.
+
 ### Save and reuse simulation settings
 
 For a saved CAD assembly, **Save applied settings…** writes a separate,
 versioned JSON file with the applied floor, friction and named-body UUID/mass
 assumptions. Version 1 uses boxes; version 2 records convex hulls; version 3 records
 grounded triangle meshes with moving hulls; version 4 records moving island
-compounds; version 5 records approximate decomposition. It saves the actual
+compounds; version 5 records approximate decomposition; version 6 records orthogonal cells. It saves the actual
 running setup, not pending edits, and refuses to replace an existing file. The CAD manifest and mesh sidecars stay untouched.
 
 Open the original CAD project and choose **Load settings…**. MechaLab reloads
@@ -122,7 +139,8 @@ velocity in m/s, and angular velocity in rad/s. The origin and centre of mass
 can differ. These are physics-solver samples, not derivatives of animation
 frames or actual sensor data. The final collision_model column identifies
 box_proxies, convex_hulls, fixed_meshes_moving_hulls,
-fixed_meshes_moving_island_hulls or fixed_meshes_moving_vhacd32. Save before
+fixed_meshes_moving_island_hulls, fixed_meshes_moving_vhacd32 or
+fixed_meshes_moving_orthogonal_cells. Save before
 resetting or loading another scene.
 The 30-second episode cap bounds the trace even for the maximum 24 bodies.
 

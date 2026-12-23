@@ -476,6 +476,262 @@ fn decomposed_mesh(points: &[Point<f64>], faces: &[[u32; 3]]) -> Result<Collider
     })
 }
 
+/// Clip a projected triangle to an elementary rectangle. Coordinates are
+/// relative to the rectangle to avoid cancellation for offset CAD geometry.
+fn clipped_area(triangle: [[f64; 2]; 3], lo: [f64; 2], hi: [f64; 2]) -> f64 {
+    let mut polygon: Vec<_> = triangle
+        .iter()
+        .map(|p| [p[0] - lo[0], p[1] - lo[1]])
+        .collect();
+    let size = [hi[0] - lo[0], hi[1] - lo[1]];
+    for (axis, bound, upper) in [
+        (0, 0.0, false),
+        (0, size[0], true),
+        (1, 0.0, false),
+        (1, size[1], true),
+    ] {
+        if polygon.is_empty() {
+            return 0.0;
+        }
+        let mut next = Vec::new();
+        let inside = |p: [f64; 2]| {
+            if upper {
+                p[axis] <= bound
+            } else {
+                p[axis] >= bound
+            }
+        };
+        let mut a = *polygon.last().unwrap();
+        for &b in &polygon {
+            if inside(a) != inside(b) {
+                let t = (bound - a[axis]) / (b[axis] - a[axis]);
+                let mut point = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                point[axis] = bound;
+                next.push(point);
+            }
+            if inside(b) {
+                next.push(b);
+            }
+            a = b;
+        }
+        polygon = next;
+    }
+    if polygon.len() < 3 {
+        return 0.0;
+    }
+    let mut area = 0.0;
+    for i in 0..polygon.len() {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % polygon.len()];
+        area += a[0] * b[1] - a[1] * b[0];
+    }
+    area.abs() * 0.5
+}
+
+// Separating-axis test for positive-area overlap of coplanar triangles.
+// Shared edges and vertices are permitted; overlapping face interiors are not.
+fn triangles_overlap(a: [[f64; 2]; 3], b: [[f64; 2]; 3]) -> bool {
+    for triangle in [a, b] {
+        for i in 0..3 {
+            let p = triangle[i];
+            let q = triangle[(i + 1) % 3];
+            let normal = [q[1] - p[1], p[0] - q[0]];
+            let project = |t: [[f64; 2]; 3]| {
+                t.iter()
+                    .map(|v| (v[0] - p[0]) * normal[0] + (v[1] - p[1]) * normal[1])
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                        (lo.min(v), hi.max(v))
+                    })
+            };
+            let (al, ah) = project(a);
+            let (bl, bh) = project(b);
+            let tolerance = ((ah - al).max(bh - bl)) * 1e-10;
+            if ah.min(bh) - al.max(bl) <= tolerance {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Exact coordinate-cell subdivision for a restricted orthogonal mesh.
+/// Verify full rectangular boundary coverage in all axes before making
+/// non-overlapping boxes. No voxel approximation, snapping, or hull fallback.
+fn orthogonal_cells(points: &[Point<f64>], faces: &[[u32; 3]]) -> Result<ColliderBuilder, String> {
+    use std::collections::BTreeMap;
+    if faces.len() > 2048 {
+        return Err("orthogonal mode supports at most 2048 moving triangles per body".into());
+    }
+    let mut edges = BTreeMap::<(usize, usize), (u32, i32)>::new();
+    let mut used = vec![false; points.len()];
+    let mut volume = 0.0;
+    let origin = points[0];
+    for [a, b, c] in faces.iter().map(|f| f.map(|i| i as usize)) {
+        for i in [a, b, c] {
+            used[i] = true;
+        }
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let e = edges.entry((u.min(v), u.max(v))).or_default();
+            e.0 += 1;
+            e.1 += if u < v { 1 } else { -1 };
+        }
+        volume +=
+            (points[a] - origin).dot(&(points[b] - origin).cross(&(points[c] - origin))) / 6.0;
+    }
+    if used.iter().any(|v| !v)
+        || edges.values().any(|v| *v != (2, 0))
+        || !bounded(volume.abs(), 1e-12, 8000.0)
+    {
+        return Err("orthogonal cells require a closed, consistently wound solid".into());
+    }
+    let normalize = |x: f64| if x == 0.0 { 0.0 } else { x };
+    let axes: [Vec<f64>; 3] = std::array::from_fn(|axis| {
+        let mut values: Vec<_> = points.iter().map(|p| normalize(p[axis])).collect();
+        values.sort_by(f64::total_cmp);
+        values.dedup();
+        values
+    });
+    if axes.iter().any(|a| a.len() < 2 || a.len() > 17) {
+        return Err("orthogonal grid needs 2–17 coordinate planes per axis".into());
+    }
+    let n = axes.each_ref().map(|a| a.len() - 1);
+    if n.iter().product::<usize>() > 512 {
+        return Err("orthogonal grid exceeds 512 cells".into());
+    }
+    // Map (axis, plane, interval-u, interval-v) -> (unsigned,signed area).
+    let mut coverage = BTreeMap::<(usize, usize, usize, usize), (f64, f64)>::new();
+    let mut plane_triangles = BTreeMap::<(usize, usize), Vec<[[f64; 2]; 3]>>::new();
+    for [a, b, c] in faces.iter().map(|f| f.map(|i| i as usize)) {
+        let ps = [points[a], points[b], points[c]];
+        let axis = (0..3)
+            .find(|&axis| ps[0][axis] == ps[1][axis] && ps[0][axis] == ps[2][axis])
+            .ok_or("non-axis-aligned triangle: use another collision mode")?;
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let plane = axes[axis]
+            .binary_search_by(|x| x.total_cmp(&normalize(ps[0][axis])))
+            .map_err(|_| "missing coordinate plane")?;
+        let normal = (ps[1] - ps[0]).cross(&(ps[2] - ps[0]));
+        let sign = normal[axis].signum() * volume.signum();
+        let triangle = ps.map(|p| [p[u], p[v]]);
+        let previous = plane_triangles.entry((axis, plane)).or_default();
+        if previous
+            .iter()
+            .any(|other| triangles_overlap(*other, triangle))
+        {
+            return Err("overlapping coplanar triangle interiors in orthogonal mesh".into());
+        }
+        previous.push(triangle);
+        for i in 0..n[u] {
+            for j in 0..n[v] {
+                let lo = [axes[u][i], axes[v][j]];
+                let hi = [axes[u][i + 1], axes[v][j + 1]];
+                let area = clipped_area(triangle, lo, hi);
+                if area > 0.0 {
+                    let e = coverage.entry((axis, plane, i, j)).or_default();
+                    e.0 += area;
+                    e.1 += area * sign;
+                }
+            }
+        }
+    }
+    let mut boundaries = BTreeMap::new();
+    for ((axis, plane, i, j), (unsigned, signed)) in coverage {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let area = (axes[u][i + 1] - axes[u][i]) * (axes[v][j + 1] - axes[v][j]);
+        if unsigned <= area * 1e-9 {
+            continue;
+        }
+        if (unsigned - area).abs() > area * 1e-7 || (signed.abs() - area).abs() > area * 1e-7 {
+            return Err("orthogonal boundary has partial or overlapping cell coverage".into());
+        }
+        boundaries.insert((axis, plane, i, j), if signed > 0.0 { 1i8 } else { -1i8 });
+    }
+    let index = |i: usize, j: usize, k: usize| (i * n[1] + j) * n[2] + k;
+    let mut occupied = vec![false; n.iter().product()];
+    for j in 0..n[1] {
+        for k in 0..n[2] {
+            let mut inside = false;
+            for i in 0..=n[0] {
+                match *boundaries.get(&(0, i, j, k)).unwrap_or(&0) {
+                    -1 if !inside => inside = true,
+                    1 if inside => inside = false,
+                    0 => {}
+                    _ => return Err("inconsistent orthogonal solid winding".into()),
+                }
+                if i < n[0] {
+                    occupied[index(i, j, k)] = inside;
+                }
+            }
+            if inside {
+                return Err("unclosed orthogonal cell column".into());
+            }
+        }
+    }
+    // Every face in the original surface must exactly match the reconstructed
+    // occupancy boundary, including the two other axes.
+    for axis in 0..3 {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        for plane in 0..=n[axis] {
+            for i in 0..n[u] {
+                for j in 0..n[v] {
+                    let cell = |a: usize| {
+                        let mut p = [0; 3];
+                        p[axis] = a;
+                        p[u] = i;
+                        p[v] = j;
+                        occupied[index(p[0], p[1], p[2])]
+                    };
+                    let left = plane > 0 && cell(plane - 1);
+                    let right = plane < n[axis] && cell(plane);
+                    let expected = if left && !right {
+                        1
+                    } else if !left && right {
+                        -1
+                    } else {
+                        0
+                    };
+                    if *boundaries.get(&(axis, plane, i, j)).unwrap_or(&0) != expected {
+                        return Err("orthogonal cell topology does not match all CAD faces".into());
+                    }
+                }
+            }
+        }
+    }
+    let mut shapes = Vec::new();
+    let mut cell_volume = 0.0;
+    for j in 0..n[1] {
+        for k in 0..n[2] {
+            let mut i = 0;
+            while i < n[0] {
+                if !occupied[index(i, j, k)] {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < n[0] && occupied[index(i, j, k)] {
+                    i += 1;
+                }
+                let lo = [axes[0][start], axes[1][j], axes[2][k]];
+                let hi = [axes[0][i], axes[1][j + 1], axes[2][k + 1]];
+                let half: [f64; 3] = std::array::from_fn(|a| (hi[a] - lo[a]) / 2.0);
+                let center: [f64; 3] = std::array::from_fn(|a| (lo[a] + hi[a]) / 2.0);
+                if half.iter().any(|x| *x < 1e-6) {
+                    return Err("orthogonal cell has sub-micrometre half thickness".into());
+                }
+                cell_volume += 8.0 * half.iter().product::<f64>();
+                shapes.push((
+                    Isometry::translation(center[0], center[1], center[2]),
+                    SharedShape::cuboid(half[0], half[1], half[2]),
+                ));
+            }
+        }
+    }
+    if shapes.is_empty() || shapes.len() > 128 || (cell_volume / volume.abs() - 1.0).abs() > 1e-7 {
+        return Err("orthogonal cells exceed 128 pieces or disagree with source volume".into());
+    }
+    Ok(ColliderBuilder::compound(shapes))
+}
+
 impl AssemblyWorld {
     pub fn new(
         parts: &[Body],
@@ -518,6 +774,7 @@ impl AssemblyWorld {
             fixed_faces,
             false,
             false,
+            false,
         )
     }
 
@@ -529,7 +786,9 @@ impl AssemblyWorld {
         hulls: &[Option<&[[f32; 3]]>],
         faces: &[Option<&[[u32; 3]]>],
     ) -> Result<Self, String> {
-        Self::new_with_mesh_geometry(parts, links, floor, friction, hulls, faces, true, false)
+        Self::new_with_mesh_geometry(
+            parts, links, floor, friction, hulls, faces, true, false, false,
+        )
     }
 
     pub fn new_with_decomposition(
@@ -540,7 +799,22 @@ impl AssemblyWorld {
         hulls: &[Option<&[[f32; 3]]>],
         faces: &[Option<&[[u32; 3]]>],
     ) -> Result<Self, String> {
-        Self::new_with_mesh_geometry(parts, links, floor, friction, hulls, faces, true, true)
+        Self::new_with_mesh_geometry(
+            parts, links, floor, friction, hulls, faces, true, true, false,
+        )
+    }
+
+    pub fn new_with_orthogonal_cells(
+        parts: &[Body],
+        links: &[Joint],
+        floor: bool,
+        friction: f64,
+        hulls: &[Option<&[[f32; 3]]>],
+        faces: &[Option<&[[u32; 3]]>],
+    ) -> Result<Self, String> {
+        Self::new_with_mesh_geometry(
+            parts, links, floor, friction, hulls, faces, true, false, true,
+        )
     }
 
     fn new_with_mesh_geometry(
@@ -552,7 +826,11 @@ impl AssemblyWorld {
         fixed_faces: &[Option<&[[u32; 3]]>],
         moving_compounds: bool,
         approximate_decomposition: bool,
+        orthogonal: bool,
     ) -> Result<Self, String> {
+        if orthogonal && parts.iter().filter(|b| b.mass_kg.is_some()).count() > 8 {
+            return Err("orthogonal cells support at most eight moving bodies".into());
+        }
         if approximate_decomposition && parts.iter().filter(|b| b.mass_kg.is_some()).count() > 4 {
             return Err("experimental decomposition supports at most four moving bodies".into());
         }
@@ -672,7 +950,9 @@ impl AssemblyWorld {
                             ));
                         }
                         if moving_compounds && body.mass_kg.is_some() {
-                            if approximate_decomposition {
+                            if orthogonal {
+                                orthogonal_cells(&points, faces)
+                            } else if approximate_decomposition {
                                 decomposed_mesh(&points, faces)
                             } else {
                                 moving_island_compound(&points, faces)
@@ -1210,6 +1490,104 @@ mod tests {
         (vertices, faces)
     }
 
+    fn slotted_plate(width_m: f32) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+        use std::collections::BTreeMap;
+        let x = [-0.05, -width_m / 2.0, width_m / 2.0, 0.05];
+        let y = [-0.05, -0.025, 0.025, 0.05];
+        let z = [0.0, 0.01];
+        let mut vertices = Vec::new();
+        let mut indices = BTreeMap::new();
+        let mut faces = Vec::new();
+        let occupied = |i: i32, j: i32, k: i32| {
+            k == 0 && (0..3).contains(&i) && (0..3).contains(&j) && (i != 1 || j != 1)
+        };
+        for i in 0..3i32 {
+            for j in 0..3i32 {
+                if !occupied(i, j, 0) {
+                    continue;
+                }
+                let corners: [[i32; 3]; 8] = std::array::from_fn(|v| {
+                    [
+                        i + (v & 1) as i32,
+                        j + ((v >> 1) & 1) as i32,
+                        ((v >> 2) & 1) as i32,
+                    ]
+                });
+                for (di, dj, dk, quad) in [
+                    (-1, 0, 0, [0, 4, 6, 2]),
+                    (1, 0, 0, [1, 3, 7, 5]),
+                    (0, -1, 0, [0, 1, 5, 4]),
+                    (0, 1, 0, [2, 6, 7, 3]),
+                    (0, 0, -1, [0, 2, 3, 1]),
+                    (0, 0, 1, [4, 5, 7, 6]),
+                ] {
+                    if occupied(i + di, j + dj, dk) {
+                        continue;
+                    }
+                    let q = quad.map(|v| {
+                        *indices.entry(corners[v]).or_insert_with(|| {
+                            let [a, b, c] = corners[v].map(|v| v as usize);
+                            let idx = vertices.len() as u32;
+                            vertices.push([x[a], y[b], z[c]]);
+                            idx
+                        })
+                    });
+                    faces.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+                }
+            }
+        }
+        (vertices, faces)
+    }
+
+    #[test]
+    fn orthogonal_slots_preserve_narrow_openings_and_solid_controls() {
+        use rapier3d_f64::parry::query::{ShapeCastOptions, cast_shapes};
+        for mm in [4, 8, 16] {
+            let (points, faces) = slotted_plate(mm as f32 / 1000.0);
+            let pts: Vec<_> = points
+                .iter()
+                .map(|p| Point::from(p.map(f64::from)))
+                .collect();
+            let fixed = ColliderBuilder::trimesh(pts.clone(), faces.clone()).unwrap();
+            let gauge = ColliderBuilder::cuboid(0.001, 0.001, 0.001);
+            let cast = |shape: &ColliderBuilder, x: f64| {
+                cast_shapes(
+                    &Isometry::identity(),
+                    &Vector::zeros(),
+                    &*shape.shape,
+                    &Isometry::translation(x, 0.0, 0.025),
+                    &vector![0.0, 0.0, -0.04],
+                    &*gauge.shape,
+                    ShapeCastOptions {
+                        max_time_of_impact: 1.0,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .is_some()
+            };
+            assert!(!cast(&fixed, 0.0));
+            assert!(cast(&fixed, 0.03));
+            let now = std::time::Instant::now();
+            let proxy = orthogonal_cells(&pts, &faces).unwrap();
+            let pieces = proxy.shape.as_compound().unwrap().shapes().len();
+            println!(
+                "orthogonal slot={mm}mm pieces={pieces} build_us={} clear={} solid={}",
+                now.elapsed().as_micros(),
+                !cast(&proxy, 0.0),
+                cast(&proxy, 0.03)
+            );
+            assert!(!cast(&proxy, 0.0));
+            assert!(cast(&proxy, 0.03));
+            let expected = (0.1 * 0.1 - mm as f64 / 1000.0 * 0.05) * 0.01;
+            assert!((proxy.shape.mass_properties(1.0).mass() - expected).abs() < 1e-10);
+            assert!(orthogonal_cells(&pts, &faces[..faces.len() - 1]).is_err());
+            let mut diagonal = pts.clone();
+            diagonal[0].x += 0.001;
+            assert!(orthogonal_cells(&diagonal, &faces).is_err());
+        }
+    }
+
     #[test]
     fn approximate_decomposition_builds_connected_u() {
         let (points, faces) = connected_u_mesh();
@@ -1370,6 +1748,82 @@ mod tests {
         assert!((0.21..0.29).contains(&hit), "{hit}");
         println!(
             "Decomposed connected bracket: single hull={box_like:.6} m compound gap={compound:.6} m solid bar={hit:.6} m"
+        );
+    }
+
+    #[test]
+    fn orthogonal_connected_bracket_moves_around_fixed_post() {
+        let (old, _, post_faces, _) = bracket_fixture();
+        let (points, faces) = connected_u_mesh();
+        let mut bracket = old[0];
+        bracket.mass_kg = Some(1.0);
+        bracket.pose.position_m[2] = 0.45;
+        let post = Body {
+            pose: Pose {
+                position_m: [0.5, 0.0, 0.0],
+                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+            },
+            mass_kg: None,
+            collider: Some(BoxProxy {
+                center_m: [0.0, 0.0, 0.125],
+                half_m: [0.03125, 0.03125, 0.125],
+            }),
+        };
+        let post_points: [[f32; 3]; 8] = std::array::from_fn(|i| {
+            [
+                if i & 1 == 0 { -0.03125 } else { 0.03125 },
+                if i & 2 == 0 { -0.03125 } else { 0.03125 },
+                if i & 4 == 0 { 0.0 } else { 0.25 },
+            ]
+        });
+        let anchor = Body {
+            pose: bracket.pose,
+            mass_kg: None,
+            collider: None,
+        };
+        let identity = Pose {
+            position_m: [0.0; 3],
+            rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+        };
+        let joints = [Joint {
+            endpoints: [2, 1],
+            frames: [identity; 2],
+            kind: JointKind::Prismatic { metres: None },
+        }];
+        let mut parts = [post, bracket, anchor];
+        let run = |parts: &[Body], compound| {
+            let pts = [Some(post_points.as_slice()), Some(points.as_slice()), None];
+            let fs = [Some(&post_faces[..12]), Some(faces.as_slice()), None];
+            let mut world = if compound {
+                AssemblyWorld::new_with_orthogonal_cells(parts, &joints, true, 0.6, &pts, &fs)
+            } else {
+                AssemblyWorld::new_with_fixed_meshes(
+                    parts,
+                    &joints,
+                    true,
+                    0.6,
+                    &pts,
+                    &[fs[0], None, None],
+                )
+            }
+            .unwrap();
+            for _ in 0..480 {
+                world.step().unwrap();
+            }
+            world.frame()
+        };
+        let box_like = run(&parts, false).bodies[1].position_m[2];
+        let first = run(&parts, true);
+        let compound = first.bodies[1].position_m[2];
+        assert_eq!(first, run(&parts, true));
+        assert!((0.235..0.26).contains(&box_like), "{box_like}");
+        assert!((-0.025..0.05).contains(&compound), "{compound}");
+        // Same vertical slide, move the post under a solid bar.
+        parts[0].pose.position_m[1] = 0.1875;
+        let hit = run(&parts, true).bodies[1].position_m[2];
+        assert!((0.21..0.29).contains(&hit), "{hit}");
+        println!(
+            "Orthogonal connected bracket: single hull={box_like:.6} m compound gap={compound:.6} m solid bar={hit:.6} m"
         );
     }
 

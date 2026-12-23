@@ -318,6 +318,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("MECHALAB_SAVED_DECOMPOSITION_SETTINGS result=ok equal_ticks=120");
+    let orthogonal = revised.with_collision_mode(CollisionMode::OrthogonalCells)?;
+    let ortho_path = directory.join("assembly-orthogonal-settings.json");
+    AssemblySettings::from_snapshot(&orthogonal, true, 0.42)?.save_new(&ortho_path)?;
+    let ortho_settings = AssemblySettings::load(&ortho_path)?;
+    let restored = ortho_settings.apply_to(&reopened)?;
+    if restored.collision_mode() != CollisionMode::OrthogonalCells {
+        return Err("orthogonal mode not preserved".into());
+    }
+    let mut a = orthogonal.start(true, 0.42)?;
+    let mut b = restored.start(ortho_settings.floor, ortho_settings.friction)?;
+    a.configure_drive(Some(0), 2.0)?;
+    b.configure_drive(Some(0), 2.0)?;
+    for _ in 0..120 {
+        a.step()?;
+        b.step()?;
+        if a.frame() != b.frame() {
+            return Err("orthogonal settings replay differed".into());
+        }
+    }
+    println!("MECHALAB_SAVED_ORTHOGONAL_SETTINGS result=ok equal_ticks=120");
     let (after, after_fingerprint) = mecha_project::load_project_with_fingerprint(&path)?;
     if before != after || fingerprint != after_fingerprint {
         return Err("simulation unexpectedly changed the saved assembly".into());

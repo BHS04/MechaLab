@@ -71,6 +71,7 @@ pub struct AssemblySnapshot {
     pub fixed_mesh_contacts: bool,
     pub moving_compounds: bool,
     pub approximate_decomposition: bool,
+    pub orthogonal_cells: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,6 +81,7 @@ pub enum CollisionMode {
     FixedMeshes,
     MovingCompounds,
     ApproximateDecomposition,
+    OrthogonalCells,
 }
 
 impl CollisionMode {
@@ -90,6 +92,7 @@ impl CollisionMode {
             Self::FixedMeshes => "fixed_meshes_moving_hulls",
             Self::MovingCompounds => "fixed_meshes_moving_island_hulls",
             Self::ApproximateDecomposition => "fixed_meshes_moving_vhacd32",
+            Self::OrthogonalCells => "fixed_meshes_moving_orthogonal_cells",
         }
     }
 }
@@ -122,7 +125,9 @@ impl AssemblySnapshot {
     }
 
     pub fn collision_mode(&self) -> CollisionMode {
-        if self.approximate_decomposition {
+        if self.orthogonal_cells {
+            CollisionMode::OrthogonalCells
+        } else if self.approximate_decomposition {
             CollisionMode::ApproximateDecomposition
         } else if self.moving_compounds {
             CollisionMode::MovingCompounds
@@ -170,7 +175,9 @@ impl AssemblySnapshot {
         }
         if matches!(
             mode,
-            CollisionMode::MovingCompounds | CollisionMode::ApproximateDecomposition
+            CollisionMode::MovingCompounds
+                | CollisionMode::ApproximateDecomposition
+                | CollisionMode::OrthogonalCells
         ) && self
             .bodies
             .iter()
@@ -187,12 +194,16 @@ impl AssemblySnapshot {
             CollisionMode::FixedMeshes
                 | CollisionMode::MovingCompounds
                 | CollisionMode::ApproximateDecomposition
+                | CollisionMode::OrthogonalCells
         );
         copy.moving_compounds = matches!(
             mode,
-            CollisionMode::MovingCompounds | CollisionMode::ApproximateDecomposition
+            CollisionMode::MovingCompounds
+                | CollisionMode::ApproximateDecomposition
+                | CollisionMode::OrthogonalCells
         );
         copy.approximate_decomposition = mode == CollisionMode::ApproximateDecomposition;
+        copy.orthogonal_cells = mode == CollisionMode::OrthogonalCells;
         Ok(copy)
     }
 
@@ -202,6 +213,7 @@ impl AssemblySnapshot {
         if (self.fixed_mesh_contacts && !self.convex_hulls)
             || (self.moving_compounds && !self.fixed_mesh_contacts)
             || (self.approximate_decomposition && !self.moving_compounds)
+            || (self.orthogonal_cells && (!self.moving_compounds || self.approximate_decomposition))
         {
             return Err("Invalid collision mode.".into());
         }
@@ -223,7 +235,11 @@ impl AssemblySnapshot {
                         }
                     })
                     .collect();
-                if self.approximate_decomposition {
+                if self.orthogonal_cells {
+                    AssemblyWorld::new_with_orthogonal_cells(
+                        &bodies, &joints, floor, friction, &hulls, &faces,
+                    )
+                } else if self.approximate_decomposition {
                     AssemblyWorld::new_with_decomposition(
                         &bodies, &joints, floor, friction, &hulls, &faces,
                     )
@@ -262,6 +278,8 @@ pub struct AssemblySettings {
     moving_compounds: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approximate_decomposition: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    orthogonal_cells: Option<bool>,
     bodies: Vec<BodyMass>,
 }
 
@@ -295,11 +313,13 @@ impl AssemblySettings {
                 CollisionMode::FixedMeshes => 3,
                 CollisionMode::MovingCompounds => 4,
                 CollisionMode::ApproximateDecomposition => 5,
+                CollisionMode::OrthogonalCells => 6,
             },
             convex_hulls: snapshot.convex_hulls.then_some(true),
             fixed_mesh_contacts: snapshot.fixed_mesh_contacts.then_some(true),
             moving_compounds: snapshot.moving_compounds.then_some(true),
             approximate_decomposition: snapshot.approximate_decomposition.then_some(true),
+            orthogonal_cells: snapshot.orthogonal_cells.then_some(true),
             source_sha256: snapshot
                 .saved_sha256
                 .clone()
@@ -328,13 +348,15 @@ impl AssemblySettings {
                 self.convex_hulls,
                 self.fixed_mesh_contacts,
                 self.moving_compounds,
-                self.approximate_decomposition
+                self.approximate_decomposition,
+                self.orthogonal_cells
             ),
-            (1, None, None, None, None)
-                | (2, Some(true), None, None, None)
-                | (3, Some(true), Some(true), None, None)
-                | (4, Some(true), Some(true), Some(true), None)
-                | (5, Some(true), Some(true), Some(true), Some(true))
+            (1, None, None, None, None, None)
+                | (2, Some(true), None, None, None, None)
+                | (3, Some(true), Some(true), None, None, None)
+                | (4, Some(true), Some(true), Some(true), None, None)
+                | (5, Some(true), Some(true), Some(true), Some(true), None)
+                | (6, Some(true), Some(true), Some(true), None, Some(true))
         ) {
             return Err("Unsupported assembly settings version.".into());
         }
@@ -396,6 +418,7 @@ impl AssemblySettings {
                 3 => CollisionMode::FixedMeshes,
                 4 => CollisionMode::MovingCompounds,
                 5 => CollisionMode::ApproximateDecomposition,
+                6 => CollisionMode::OrthogonalCells,
                 _ => return Err("Unsupported assembly settings version.".into()),
             })
     }
@@ -603,6 +626,7 @@ pub fn read_saved(
         fixed_mesh_contacts: false,
         moving_compounds: false,
         approximate_decomposition: false,
+        orthogonal_cells: false,
     })
 }
 
@@ -717,6 +741,7 @@ pub fn demo() -> AssemblySnapshot {
         fixed_mesh_contacts: false,
         moving_compounds: false,
         approximate_decomposition: false,
+        orthogonal_cells: false,
     }
 }
 
@@ -789,6 +814,7 @@ pub fn four_bar_demo() -> AssemblySnapshot {
         fixed_mesh_contacts: false,
         moving_compounds: false,
         approximate_decomposition: false,
+        orthogonal_cells: false,
     }
 }
 
