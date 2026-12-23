@@ -41,7 +41,17 @@ target=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'impo
 # supported packaging path.
 install -m 0755 "$target/debug/mechalab" "$stage/mechalab"
 strip --strip-unneeded "$stage/mechalab"
-glibc=$(readelf --version-info "$stage/mechalab" | grep -oE 'GLIBC_[0-9]+([.][0-9]+)+' | sort -Vu | tail -n 1)
+# Optional ROS interoperability tools, built from the same pinned sources.
+cargo build --locked -p mecha-application --features physics-3d \
+    --example native_sim_stream --example native_body_meshes -j "$jobs"
+mkdir "$stage/ros2"
+for tool in native_sim_stream native_body_meshes; do
+    install -m 0755 "$target/debug/examples/$tool" "$stage/ros2/$tool"
+    strip --strip-unneeded "$stage/ros2/$tool"
+done
+cp examples/ros2-native/{bridge.py,visuals.py,saved_body_view.rviz,PACKAGE-README.md} "$stage/ros2/"
+# All executable components must meet the same glibc baseline.
+glibc=$(readelf --version-info "$stage/mechalab" "$stage/ros2/native_sim_stream" "$stage/ros2/native_body_meshes" | grep -oE 'GLIBC_[0-9]+([.][0-9]+)+' | sort -Vu | tail -n 1)
 [[ -n "$glibc" ]]
 printf '%s\n' "$glibc" > "$stage/GLIBC_REQUIRED.txt"
 if (( ! local_only )); then
@@ -69,7 +79,9 @@ else
 fi
 cat > "$stage/START-HERE.txt" <<README
 MechaLab pre-release preview — $label
-Bundled native dynamics; no ROS, MuJoCo, Python, or Rust required at runtime.
+Bundled native dynamics; no ROS, MuJoCo, Python, or Rust required by the core.
+Settings lists optional ROS 2 Jazzy and KiCad packages. The optional ros2/
+bridge requires Python and ROS for live publication; see ros2/PACKAGE-README.md.
 A graphical Linux session and normal system graphics libraries are required.
 Actual executable glibc symbol requirement: $glibc.
 Run ./mechalab. Open examples/four-bar/planar-four-bar.json or
@@ -98,6 +110,13 @@ tar -xJf "$archive.incomplete" -C "$extracted"
     grep -Eq '^MECHALAB_NATIVE_PHYSICS result=ok travel_m=' "$out/native-physics-check.txt"
     env -i PATH=/no-external-programs ./mechalab --check-native-four-bar examples/four-bar/planar-four-bar.json | tee "$out/native-four-bar-check.txt"
     grep -Eq '^MECHALAB_SAVED_FOUR_BAR result=ok max_pin_error_m=' "$out/native-four-bar-check.txt"
+    env -i PATH=/no-external-programs ./ros2/native_sim_stream --fast --body-poses \
+        examples/four-bar/planar-four-bar.json \
+        | PYTHONDONTWRITEBYTECODE=1 python3 ros2/bridge.py --check --publish-tf \
+        | tee "$out/ros2-stream-check.txt"
+    grep -Fxq 'Validated 100 native physics samples.' "$out/ros2-stream-check.txt"
+    env -i PATH=/no-external-programs ./ros2/native_body_meshes \
+        examples/four-bar/planar-four-bar.json "$out/ros2-visual-check"
     if (( ! local_only )); then
         mkdir -m 700 "$out/runtime"
         XDG_RUNTIME_DIR="$out/runtime" LIBGL_ALWAYS_SOFTWARE=1 WGPU_BACKEND=vulkan \

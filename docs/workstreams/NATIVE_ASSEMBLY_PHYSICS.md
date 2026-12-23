@@ -267,3 +267,31 @@ It still tests the extracted executable and saved example but explicitly
 does not qualify the graphics runtime or Ubuntu baseline. Neither option
 publishes a release. This is pre-release qualification, not an installer
 or a reference-machine performance test.
+
+
+### Optional package settings and ROS integration
+
+Open **Settings** in the desktop toolbar to see ROS 2 Jazzy Base, RViz,
+ROS Desktop, ROS development tools, the full ROS Desktop + development
+bundle, and KiCad. Status checks are local, read-only APT queries on a
+background worker. The native workbenches do not depend on any optional
+package.
+
+Installation controls are enabled only for Ubuntu 24.04 Noble, x86-64 or
+ARM64, with cached APT candidates for the selected missing packages.
+The user reviews the exact fixed package list, then explicitly opens a
+system terminal running interactive `sudo apt-get install`. There is no
+automatic upgrade, repository addition, password collection, shell
+execution, or `-y` confirmation bypass. A missing official ROS repository
+must be configured using the linked Jazzy guide in Settings. Other Linux
+distributions and source-built ROS installations remain manual; the APT
+status indicator does not verify an active ROS environment. Refresh after
+the terminal finishes to verify installed package versions.
+
+The standalone local packaging script now includes the native simulation
+stream and body mesh exporter binaries, ROS bridge scripts and RViz config
+under `ros2/`, with a separate packaged quick-start guide. The extracted
+archive is checked for 100 native joint/body samples without importing ROS,
+and for visual export. This is not yet a live feed from the desktop
+workbench and does not enable robot control. Live ROS publication and
+RViz rendering have their own real-host qualification.

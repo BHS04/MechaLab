@@ -10,6 +10,7 @@ pub mod feature_worker;
 pub mod geometry_snap;
 #[cfg(feature = "physics-3d")]
 mod native_3d_workbench;
+mod package_settings;
 #[cfg(feature = "rover-bench")]
 mod rover_bench_workbench;
 mod saved_motion_workbench;
@@ -269,6 +270,7 @@ struct MechaLabApp {
     viewport_scratch: viewport::ViewportScratch,
     viewport_camera: viewport::ViewportCamera,
     viewport_gpu: Option<viewport_gpu::GpuViewportRenderer>,
+    package_settings: package_settings::PackageSettings,
     show_import_settings: bool,
     pending_import_path: Option<PathBuf>,
     import_unit: LengthUnit,
@@ -429,6 +431,7 @@ impl Default for MechaLabApp {
             viewport_scratch: viewport::ViewportScratch::default(),
             viewport_camera: viewport::ViewportCamera::default(),
             viewport_gpu: None,
+            package_settings: package_settings::PackageSettings::default(),
             show_import_settings: false,
             pending_import_path: None,
             import_unit: LengthUnit::Unknown,
@@ -5269,6 +5272,9 @@ impl eframe::App for MechaLabApp {
         egui::Panel::top("main_toolbar").show(root, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("MechaLab");
+                if ui.button("Settings").clicked() {
+                    self.package_settings.open = true;
+                }
                 ui.separator();
 
                 ui.label("New project name");
@@ -5513,6 +5519,7 @@ impl eframe::App for MechaLabApp {
 
         self.draw_unsaved_changes_dialog(&ctx);
         self.draw_import_settings(&ctx);
+        self.package_settings.draw(&ctx);
         self.draw_reconciliation_review(&ctx);
         self.draw_import_recovery(&ctx);
         self.draw_sketch_workbench(&ctx);
