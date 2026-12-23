@@ -10,6 +10,7 @@ pub const MAX_BODIES: usize = 24;
 pub const MAX_JOINTS: usize = 48;
 pub const MAX_HULL_POINTS: usize = 4096;
 pub const MAX_FIXED_TRIANGLES: usize = 8192;
+pub const MAX_COMPOUND_ISLANDS: usize = 16;
 const FRAME_ERROR_M: f64 = 1.0e-4;
 const FRAME_ERROR_RAD: f64 = 1.0e-3;
 const LOOP_DRIFT_M: f64 = 1.0e-3;
@@ -297,6 +298,71 @@ impl FourBarGuard {
     }
 }
 
+/// Partition a verified, indexed mesh into closed vertex-connected islands.
+/// Each island becomes a convex hull, not arbitrary concave decomposition.
+/// Reject overlapping bounds to avoid double-counted mass between islands.
+fn moving_island_compound(
+    points: &[Point<f64>],
+    faces: &[[u32; 3]],
+) -> Result<ColliderBuilder, String> {
+    use std::collections::BTreeMap;
+    let mut parents: Vec<_> = (0..points.len()).collect();
+    let root = |p: &[usize], mut i: usize| {
+        while p[i] != i {
+            i = p[i];
+        }
+        i
+    };
+    let mut edges = BTreeMap::new();
+    let mut used = vec![false; points.len()];
+    for [a, b, c] in faces.iter().map(|f| f.map(|i| i as usize)) {
+        for i in [a, b, c] {
+            used[i] = true;
+        }
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let edge = (u.min(v), u.max(v));
+            *edges.entry(edge).or_insert(0u32) += 1;
+            let (ru, rv) = (root(&parents, u), root(&parents, v));
+            if ru != rv {
+                parents[rv] = ru;
+            }
+        }
+    }
+    if used.iter().any(|v| !v) || edges.values().any(|count| *count != 2) {
+        return Err("moving islands require closed indexed surfaces with every edge used twice and no unused vertices".into());
+    }
+    let mut groups = BTreeMap::<usize, Vec<Point<f64>>>::new();
+    for (i, point) in points.iter().enumerate() {
+        groups.entry(root(&parents, i)).or_default().push(*point);
+    }
+    if groups.len() > MAX_COMPOUND_ISLANDS {
+        return Err(format!(
+            "at most {MAX_COMPOUND_ISLANDS} moving mesh islands are supported"
+        ));
+    }
+    let mut shapes = Vec::new();
+    let mut bounds: Vec<Aabb> = Vec::new();
+    for group in groups.values() {
+        let shape = SharedShape::convex_hull(group).ok_or("moving island has no 3D hull")?;
+        if !bounded(shape.mass_properties(1.0).mass(), 1e-12, 8000.0) {
+            return Err("moving island has invalid volume".into());
+        }
+        let aabb = shape.compute_local_aabb();
+        if bounds.iter().any(|other| {
+            (0..3).all(|i| aabb.maxs[i].min(other.maxs[i]) - aabb.mins[i].max(other.mins[i]) > 1e-8)
+        }) {
+            return Err("moving island bounds overlap; compound mass would not be reliable".into());
+        }
+        bounds.push(aabb);
+        shapes.push((Isometry::identity(), shape));
+    }
+    if shapes.len() == 1 {
+        Ok(ColliderBuilder::new(shapes.pop().unwrap().1))
+    } else {
+        Ok(ColliderBuilder::compound(shapes))
+    }
+}
+
 impl AssemblyWorld {
     pub fn new(
         parts: &[Body],
@@ -330,13 +396,40 @@ impl AssemblyWorld {
         hulls: &[Option<&[[f32; 3]]>],
         fixed_faces: &[Option<&[[u32; 3]]>],
     ) -> Result<Self, String> {
+        Self::new_with_mesh_geometry(parts, links, floor, friction, hulls, fixed_faces, false)
+    }
+
+    pub fn new_with_moving_compounds(
+        parts: &[Body],
+        links: &[Joint],
+        floor: bool,
+        friction: f64,
+        hulls: &[Option<&[[f32; 3]]>],
+        faces: &[Option<&[[u32; 3]]>],
+    ) -> Result<Self, String> {
+        Self::new_with_mesh_geometry(parts, links, floor, friction, hulls, faces, true)
+    }
+
+    fn new_with_mesh_geometry(
+        parts: &[Body],
+        links: &[Joint],
+        floor: bool,
+        friction: f64,
+        hulls: &[Option<&[[f32; 3]]>],
+        fixed_faces: &[Option<&[[u32; 3]]>],
+        moving_compounds: bool,
+    ) -> Result<Self, String> {
         let mesh_mode = !fixed_faces.is_empty();
+        if moving_compounds && !mesh_mode {
+            return Err("Compound mode requires complete mesh tables.".into());
+        }
         if mesh_mode
             && (fixed_faces.len() != parts.len()
                 || hulls.len() != parts.len()
-                || !parts
-                    .iter()
-                    .any(|b| b.mass_kg.is_none() && b.collider.is_some()))
+                || (!moving_compounds
+                    && !parts
+                        .iter()
+                        .any(|b| b.mass_kg.is_none() && b.collider.is_some())))
         {
             return Err(
                 "Fixed mesh mode requires a complete body table and a meshed grounded body.".into(),
@@ -366,7 +459,9 @@ impl AssemblyWorld {
         }
         for (i, body) in parts.iter().enumerate() {
             let faces = fixed_faces.get(i).copied().flatten();
-            if mesh_mode && (faces.is_some() != (body.mass_kg.is_none() && body.collider.is_some()))
+            if mesh_mode
+                && (faces.is_some()
+                    != ((moving_compounds || body.mass_kg.is_none()) && body.collider.is_some()))
             {
                 return Err(format!(
                     "body {} fixed triangle table does not match grounded mesh identity",
@@ -439,10 +534,14 @@ impl AssemblyWorld {
                                 i + 1
                             ));
                         }
-                        // Keep the verified surface triangles; do not fill
-                        // holes or require an oriented closed solid.
-                        ColliderBuilder::trimesh(points, faces.to_vec())
-                            .map_err(|e| format!("body {} fixed mesh: {e}", i + 1))?
+                        if moving_compounds && body.mass_kg.is_some() {
+                            moving_island_compound(&points, faces)
+                                .map_err(|e| format!("body {}: {e}", i + 1))?
+                        } else {
+                            // Grounded surface triangles are not filled.
+                            ColliderBuilder::trimesh(points, faces.to_vec())
+                                .map_err(|e| format!("body {} fixed mesh: {e}", i + 1))?
+                        }
                     } else {
                         let hull = ColliderBuilder::convex_hull(&points).ok_or_else(|| {
                             format!("body {} lacks a nondegenerate 3D convex hull", i + 1)
@@ -458,7 +557,7 @@ impl AssemblyWorld {
                     }
                 };
                 let builder = builder.friction(friction);
-                let c = if faces.is_some() {
+                let c = if faces.is_some() && body.mass_kg.is_none() {
                     builder.density(0.0).build()
                 } else {
                     builder.mass(body.mass_kg.unwrap_or(1.0)).build()
@@ -919,6 +1018,96 @@ mod tests {
         println!(
             "U-bracket opening: hull={z_hull:.6} m fixed mesh={z_mesh:.6} m; solid bar={z_bar:.6} m"
         );
+    }
+
+    #[test]
+    fn moving_compound_keeps_bracket_gap_around_fixed_post() {
+        let (old, points, faces, _) = bracket_fixture();
+        let mut bracket = old[0];
+        bracket.mass_kg = Some(1.0);
+        bracket.pose.position_m[2] = 0.45;
+        let post = Body {
+            pose: Pose {
+                position_m: [0.5, 0.0, 0.0],
+                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+            },
+            mass_kg: None,
+            collider: Some(BoxProxy {
+                center_m: [0.0, 0.0, 0.125],
+                half_m: [0.03125, 0.03125, 0.125],
+            }),
+        };
+        let post_points: [[f32; 3]; 8] = std::array::from_fn(|i| {
+            [
+                if i & 1 == 0 { -0.03125 } else { 0.03125 },
+                if i & 2 == 0 { -0.03125 } else { 0.03125 },
+                if i & 4 == 0 { 0.0 } else { 0.25 },
+            ]
+        });
+        let anchor = Body {
+            pose: bracket.pose,
+            mass_kg: None,
+            collider: None,
+        };
+        let identity = Pose {
+            position_m: [0.0; 3],
+            rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+        };
+        let joints = [Joint {
+            endpoints: [2, 1],
+            frames: [identity; 2],
+            kind: JointKind::Prismatic { metres: None },
+        }];
+        let mut parts = [post, bracket, anchor];
+        let run = |parts: &[Body], compound| {
+            let pts = [Some(post_points.as_slice()), Some(points.as_slice()), None];
+            let fs = [Some(&faces[..12]), Some(faces.as_slice()), None];
+            let mut world = if compound {
+                AssemblyWorld::new_with_moving_compounds(parts, &joints, true, 0.6, &pts, &fs)
+            } else {
+                AssemblyWorld::new_with_fixed_meshes(
+                    parts,
+                    &joints,
+                    true,
+                    0.6,
+                    &pts,
+                    &[fs[0], None, None],
+                )
+            }
+            .unwrap();
+            for _ in 0..480 {
+                world.step().unwrap();
+            }
+            world.frame()
+        };
+        let box_like = run(&parts, false).bodies[1].position_m[2];
+        let compound = run(&parts, true).bodies[1].position_m[2];
+        assert!((0.235..0.26).contains(&box_like), "{box_like}");
+        assert!((-0.012..0.02).contains(&compound), "{compound}");
+        // Same vertical slide, move the post under a solid bar.
+        parts[0].pose.position_m[1] = 0.1875;
+        let hit = run(&parts, true).bodies[1].position_m[2];
+        assert!((0.235..0.26).contains(&hit), "{hit}");
+        println!(
+            "Moving bracket: single hull={box_like:.6} m compound gap={compound:.6} m solid bar={hit:.6} m"
+        );
+    }
+
+    #[test]
+    fn moving_compounds_reject_open_and_overlapping_islands() {
+        let (_, points, faces, _) = bracket_fixture();
+        let points: Vec<_> = points
+            .into_iter()
+            .map(|p| Point::from(p.map(f64::from)))
+            .collect();
+        assert!(moving_island_compound(&points, &faces).is_ok());
+        assert!(moving_island_compound(&points, &faces[..faces.len() - 1]).is_err());
+        let mut overlap = points.clone();
+        // Shift the right bar into the left bar's bounds.
+        for p in &mut overlap[8..16] {
+            p.x -= 0.375;
+        }
+        assert!(moving_island_compound(&overlap, &faces).is_err());
     }
 
     #[test]

@@ -278,6 +278,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("MECHALAB_SAVED_FIXED_MESH_SETTINGS result=ok equal_ticks=120");
+    let compound = revised.with_collision_mode(CollisionMode::MovingCompounds)?;
+    let compound_path = directory.join("assembly-compound-settings.json");
+    AssemblySettings::from_snapshot(&compound, true, 0.42)?.save_new(&compound_path)?;
+    let compound_settings = AssemblySettings::load(&compound_path)?;
+    let restored = compound_settings.apply_to(&reopened)?;
+    if restored.collision_mode() != CollisionMode::MovingCompounds {
+        return Err("compound mode not preserved".into());
+    }
+    let mut a = compound.start(true, 0.42)?;
+    let mut b = restored.start(compound_settings.floor, compound_settings.friction)?;
+    a.configure_drive(Some(0), 2.0)?;
+    b.configure_drive(Some(0), 2.0)?;
+    for _ in 0..120 {
+        a.step()?;
+        b.step()?;
+        if a.frame() != b.frame() {
+            return Err("compound settings replay differed".into());
+        }
+    }
+    println!("MECHALAB_SAVED_COMPOUND_SETTINGS result=ok equal_ticks=120");
     let (after, after_fingerprint) = mecha_project::load_project_with_fingerprint(&path)?;
     if before != after || fingerprint != after_fingerprint {
         return Err("simulation unexpectedly changed the saved assembly".into());

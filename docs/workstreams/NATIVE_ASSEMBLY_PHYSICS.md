@@ -58,12 +58,26 @@ rotated U-shaped bracket whose gap remains open while the solid bar stops a
 falling probe. The collision solver continues to filter directly jointed
 neighbors.
 
+### Moving compound contacts
+
+**Moving compounds** uses grounded triangle meshes and builds a separate convex
+hull for each closed, vertex-connected indexed island in each moving body.
+This preserves space between separately indexed bars of an assembly, such as
+a U bracket moving along a post. It is not automatic concave decomposition:
+holes within a single connected island remain filled. Up to 16 islands per
+body, 4096 vertices and 8192 triangles are supported. Open surfaces, unused
+vertices, degenerate geometry, excessive islands and overlapping island
+bounds are rejected rather than silently falling back. Touching island
+bounds are allowed. Compound mass/inertia are approximated from the hull
+volumes and user-entered total mass, not measured material properties.
+Switching pauses and resets; export previous traces first.
+
 ### Save and reuse simulation settings
 
 For a saved CAD assembly, **Save applied settings…** writes a separate,
 versioned JSON file with the applied floor, friction and named-body UUID/mass
 assumptions. Version 1 uses boxes; version 2 records convex hulls; version 3 records
-grounded triangle meshes with moving hulls. It saves the actual running setup,
+grounded triangle meshes with moving hulls; version 4 records moving island compounds. It saves the actual running setup,
 not pending edits, and refuses to replace an existing file. The CAD manifest and mesh sidecars stay untouched.
 
 Open the original CAD project and choose **Load settings…**. MechaLab reloads
@@ -91,7 +105,7 @@ in metres, orientation quaternion XYZW, world-space centre-of-mass linear
 velocity in m/s, and angular velocity in rad/s. The origin and centre of mass
 can differ. These are physics-solver samples, not derivatives of animation
 frames or actual sensor data. The final collision_model column identifies
-box_proxies, convex_hulls or fixed_meshes_moving_hulls. Save before resetting
+box_proxies, convex_hulls, fixed_meshes_moving_hulls or fixed_meshes_moving_island_hulls. Save before resetting
 or loading another scene.
 The 30-second episode cap bounds the trace even for the maximum 24 bodies.
 

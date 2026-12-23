@@ -59,7 +59,7 @@ pub struct NamedBody {
     pub preview: Option<PreviewMesh>,
     /// Complete verified point cloud, never the sampled display mesh.
     pub hull_points: Option<Arc<[[f32; 3]]>>,
-    pub fixed_faces: Option<Arc<[[u32; 3]]>>,
+    pub mesh_faces: Option<Arc<[[u32; 3]]>>,
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +69,7 @@ pub struct AssemblySnapshot {
     pub saved_sha256: Option<String>,
     pub convex_hulls: bool,
     pub fixed_mesh_contacts: bool,
+    pub moving_compounds: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,6 +77,7 @@ pub enum CollisionMode {
     Boxes,
     ConvexHulls,
     FixedMeshes,
+    MovingCompounds,
 }
 
 impl CollisionMode {
@@ -84,6 +86,7 @@ impl CollisionMode {
             Self::Boxes => "box_proxies",
             Self::ConvexHulls => "convex_hulls",
             Self::FixedMeshes => "fixed_meshes_moving_hulls",
+            Self::MovingCompounds => "fixed_meshes_moving_island_hulls",
         }
     }
 }
@@ -116,7 +119,9 @@ impl AssemblySnapshot {
     }
 
     pub fn collision_mode(&self) -> CollisionMode {
-        if self.fixed_mesh_contacts {
+        if self.moving_compounds {
+            CollisionMode::MovingCompounds
+        } else if self.fixed_mesh_contacts {
             CollisionMode::FixedMeshes
         } else if self.convex_hulls {
             CollisionMode::ConvexHulls
@@ -152,22 +157,38 @@ impl AssemblySnapshot {
                 .iter()
                 .filter(|b| b.input.mass_kg.is_none() && b.input.collider.is_some())
                 .peekable();
-            if fixed.peek().is_none() || fixed.any(|b| b.fixed_faces.is_none()) {
+            if fixed.peek().is_none() || fixed.any(|b| b.mesh_faces.is_none()) {
                 return Err(format!(
                     "Fixed mesh contacts need every meshed grounded body to have complete triangles (up to {MAX_FIXED_TRIANGLES}); use hulls or boxes otherwise."
                 ));
             }
         }
+        if mode == CollisionMode::MovingCompounds
+            && self
+                .bodies
+                .iter()
+                .any(|b| b.input.collider.is_some() && b.mesh_faces.is_none())
+        {
+            return Err(
+                "Moving compounds need complete indexed triangles for all meshed bodies.".into(),
+            );
+        }
         let mut copy = self.clone();
         copy.convex_hulls = enabled;
-        copy.fixed_mesh_contacts = mode == CollisionMode::FixedMeshes;
+        copy.fixed_mesh_contacts = matches!(
+            mode,
+            CollisionMode::FixedMeshes | CollisionMode::MovingCompounds
+        );
+        copy.moving_compounds = mode == CollisionMode::MovingCompounds;
         Ok(copy)
     }
 
     pub fn start(&self, floor: bool, friction: f64) -> Result<AssemblyWorld, String> {
         let bodies: Vec<_> = self.bodies.iter().map(|body| body.input).collect();
         let joints: Vec<_> = self.joints.iter().map(|(_, input)| *input).collect();
-        if self.fixed_mesh_contacts && !self.convex_hulls {
+        if (self.fixed_mesh_contacts && !self.convex_hulls)
+            || (self.moving_compounds && !self.fixed_mesh_contacts)
+        {
             return Err("Invalid collision mode.".into());
         }
         if self.convex_hulls {
@@ -180,11 +201,23 @@ impl AssemblySnapshot {
                 let faces: Vec<_> = self
                     .bodies
                     .iter()
-                    .map(|b| b.fixed_faces.as_deref())
+                    .map(|b| {
+                        if self.moving_compounds || b.input.mass_kg.is_none() {
+                            b.mesh_faces.as_deref()
+                        } else {
+                            None
+                        }
+                    })
                     .collect();
-                AssemblyWorld::new_with_fixed_meshes(
-                    &bodies, &joints, floor, friction, &hulls, &faces,
-                )
+                if self.moving_compounds {
+                    AssemblyWorld::new_with_moving_compounds(
+                        &bodies, &joints, floor, friction, &hulls, &faces,
+                    )
+                } else {
+                    AssemblyWorld::new_with_fixed_meshes(
+                        &bodies, &joints, floor, friction, &hulls, &faces,
+                    )
+                }
             } else {
                 AssemblyWorld::new_with_hulls(&bodies, &joints, floor, friction, &hulls)
             }
@@ -207,6 +240,8 @@ pub struct AssemblySettings {
     convex_hulls: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fixed_mesh_contacts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moving_compounds: Option<bool>,
     bodies: Vec<BodyMass>,
 }
 
@@ -238,9 +273,11 @@ impl AssemblySettings {
                 CollisionMode::Boxes => 1,
                 CollisionMode::ConvexHulls => 2,
                 CollisionMode::FixedMeshes => 3,
+                CollisionMode::MovingCompounds => 4,
             },
             convex_hulls: snapshot.convex_hulls.then_some(true),
             fixed_mesh_contacts: snapshot.fixed_mesh_contacts.then_some(true),
+            moving_compounds: snapshot.moving_compounds.then_some(true),
             source_sha256: snapshot
                 .saved_sha256
                 .clone()
@@ -264,8 +301,16 @@ impl AssemblySettings {
 
     fn validate(&self) -> Result<(), String> {
         if !matches!(
-            (self.version, self.convex_hulls, self.fixed_mesh_contacts),
-            (1, None, None) | (2, Some(true), None) | (3, Some(true), Some(true))
+            (
+                self.version,
+                self.convex_hulls,
+                self.fixed_mesh_contacts,
+                self.moving_compounds
+            ),
+            (1, None, None, None)
+                | (2, Some(true), None, None)
+                | (3, Some(true), Some(true), None)
+                | (4, Some(true), Some(true), Some(true))
         ) {
             return Err("Unsupported assembly settings version.".into());
         }
@@ -325,6 +370,7 @@ impl AssemblySettings {
                 1 => CollisionMode::Boxes,
                 2 => CollisionMode::ConvexHulls,
                 3 => CollisionMode::FixedMeshes,
+                4 => CollisionMode::MovingCompounds,
                 _ => return Err("Unsupported assembly settings version.".into()),
             })
     }
@@ -419,7 +465,7 @@ pub fn read_saved(
     let mut proxies = HashMap::new();
     let mut previews = HashMap::new();
     let mut hull_points = HashMap::new();
-    let mut fixed_faces = HashMap::new();
+    let mut mesh_faces = HashMap::new();
     for (key, asset) in keys.into_iter().zip(mesh_data) {
         let caps = MeshDecodeLimits {
             vertices: 180_000,
@@ -452,7 +498,7 @@ pub fn read_saved(
         previews.insert(key, PreviewMesh::from_verified_mesh(&mesh));
         if (4..=MAX_HULL_POINTS).contains(&mesh.positions_m.len()) {
             if mesh.indices.len() / 3 <= MAX_FIXED_TRIANGLES {
-                fixed_faces.insert(
+                mesh_faces.insert(
                     key,
                     Arc::from(
                         mesh.indices
@@ -481,11 +527,7 @@ pub fn read_saved(
             name: b.name.clone(),
             preview: key.map(|id| previews[&id].clone()),
             hull_points: key.and_then(|id| hull_points.get(&id).cloned()),
-            fixed_faces: if b.grounded {
-                key.and_then(|id| fixed_faces.get(&id).cloned())
-            } else {
-                None
-            },
+            mesh_faces: key.and_then(|id| mesh_faces.get(&id).cloned()),
             input: Body {
                 pose: sim_pose(placement),
                 mass_kg: (!b.grounded).then_some(moving_mass_kg),
@@ -534,6 +576,7 @@ pub fn read_saved(
         saved_sha256: Some(sha),
         convex_hulls: false,
         fixed_mesh_contacts: false,
+        moving_compounds: false,
     })
 }
 
@@ -550,7 +593,7 @@ pub fn demo() -> AssemblySnapshot {
         id: None,
         preview: None,
         hull_points: None,
-        fixed_faces: None,
+        mesh_faces: None,
         input: Body {
             pose: pose(position_m),
             mass_kg,
@@ -646,6 +689,7 @@ pub fn demo() -> AssemblySnapshot {
         saved_sha256: None,
         convex_hulls: false,
         fixed_mesh_contacts: false,
+        moving_compounds: false,
     }
 }
 
@@ -678,7 +722,7 @@ pub fn four_bar_demo() -> AssemblySnapshot {
                 id: None,
                 preview: None,
                 hull_points: None,
-                fixed_faces: None,
+                mesh_faces: None,
                 input: Body {
                     pose: sim_pose(body[i]),
                     mass_kg: (i != 0).then_some(0.5),
@@ -716,6 +760,7 @@ pub fn four_bar_demo() -> AssemblySnapshot {
         saved_sha256: None,
         convex_hulls: false,
         fixed_mesh_contacts: false,
+        moving_compounds: false,
     }
 }
 
@@ -984,7 +1029,7 @@ mod tests {
                 .is_err()
         );
         // Only the grounded body needs the fixed triangle table.
-        complete.bodies[0].fixed_faces = Some(vec![[0, 1, 2]].into());
+        complete.bodies[0].mesh_faces = Some(vec![[0, 1, 2]].into());
         let fixed = complete
             .with_collision_mode(CollisionMode::FixedMeshes)
             .unwrap();

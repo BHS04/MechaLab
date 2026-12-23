@@ -531,19 +531,21 @@ impl AssemblyPhysicsWorkbench {
                     CollisionMode::Boxes => "Collision: box proxies",
                     CollisionMode::ConvexHulls => "Collision: convex hulls",
                     CollisionMode::FixedMeshes => "Collision: fixed triangle meshes / moving hulls",
+                    CollisionMode::MovingCompounds => "Collision: fixed triangle meshes / moving island hulls",
                 });
                 ui.horizontal_wrapped(|ui| {
                     for (choice, label) in [
                         (CollisionMode::Boxes, "Boxes"),
                         (CollisionMode::ConvexHulls, "Convex hulls"),
                         (CollisionMode::FixedMeshes, "Fixed mesh contacts"),
+                        (CollisionMode::MovingCompounds, "Moving compounds"),
                     ] {
                         if ui.add_enabled(can_switch && choice != mode, egui::Button::new(label)).clicked() {
                             self.switch_collision_mode(current, choice);
                         }
                     }
                 });
-                ui.weak("Switching resets the run; export CSV first. Fixed mesh contacts preserve grounded openings (up to 8192 triangles); moving bodies are still convex hulls. No moving concave collision.");
+                ui.weak("Switching resets the run; export CSV first. Fixed meshes preserve grounded openings. Moving compounds use one hull per closed indexed island (up to 16); holes inside an individual island are still filled.");
             }
             if pending {
                 ui.colored_label(Color32::YELLOW, "Unapplied mass assumptions. Apply or discard before running.");
@@ -651,11 +653,12 @@ impl AssemblyPhysicsWorkbench {
                 let sampled = scene.inputs.bodies.iter().filter(|b| b.preview.as_ref().is_some_and(|m| m.sampled())).count();
                 if meshes > 0 {
                     ui.label(format!("CAD wireframe: {meshes}/{} bodies • {sampled} sampled", scene.inputs.bodies.len()));
-                    ui.checkbox(&mut self.show_collision_boxes, if scene.inputs.convex_hulls { "Overlay mesh bounds (orange; not hulls)" } else { "Overlay collision boxes (orange)" });
-                    ui.weak(if scene.inputs.convex_hulls {
-                        "Wireframes show CAD; contacts use convex hulls, not exact mesh surfaces. Sampled display meshes may omit detail."
-                    } else {
-                        "Wireframes follow simulated body poses. Sampled meshes may omit detail. Physics uses box proxies, not mesh contact."
+                    ui.checkbox(&mut self.show_collision_boxes, if scene.inputs.convex_hulls { "Overlay mesh bounds (orange; not contact shapes)" } else { "Overlay collision boxes (orange)" });
+                    ui.weak(match scene.inputs.collision_mode() {
+                        CollisionMode::Boxes => "Physics uses box proxies; display meshes may omit detail.",
+                        CollisionMode::ConvexHulls => "Contacts use convex hulls; display meshes may omit detail.",
+                        CollisionMode::FixedMeshes => "Grounded contacts use full triangle surfaces; moving contacts use hulls.",
+                        CollisionMode::MovingCompounds => "Grounded contacts use triangle surfaces; moving contacts use one hull per closed indexed island.",
                     });
                 } else {
                     ui.weak("Collision boxes only (no saved mesh preview).");
@@ -880,7 +883,7 @@ mod tests {
             panel.scene.as_ref().unwrap().inputs.collision_mode(),
             CollisionMode::ConvexHulls
         );
-        panel.scene.as_mut().unwrap().inputs.bodies[0].fixed_faces = Some(
+        panel.scene.as_mut().unwrap().inputs.bodies[0].mesh_faces = Some(
             vec![
                 [0, 2, 1],
                 [1, 2, 3],
@@ -910,6 +913,33 @@ mod tests {
                 .last()
                 .unwrap()
                 .ends_with(",fixed_meshes_moving_hulls")
+        );
+        panel.switch_collision_mode(source, CollisionMode::MovingCompounds);
+        assert!(panel.error.is_some());
+        assert_eq!(
+            panel.scene.as_ref().unwrap().inputs.collision_mode(),
+            CollisionMode::FixedMeshes
+        );
+        let bodies = &mut panel.scene.as_mut().unwrap().inputs.bodies;
+        let faces = bodies[0].mesh_faces.clone();
+        for body in bodies {
+            body.mesh_faces = faces.clone();
+        }
+        panel.switch_collision_mode(source, CollisionMode::MovingCompounds);
+        assert!(panel.error.is_none(), "{:?}", panel.error);
+        let scene = panel.scene.as_ref().unwrap();
+        assert_eq!(
+            scene.inputs.collision_mode(),
+            CollisionMode::MovingCompounds
+        );
+        assert!(
+            scene
+                .trace
+                .csv
+                .lines()
+                .last()
+                .unwrap()
+                .ends_with(",fixed_meshes_moving_island_hulls")
         );
         panel.switch_collision_mode(source, CollisionMode::Boxes);
         assert!(!panel.scene.as_ref().unwrap().inputs.convex_hulls);
