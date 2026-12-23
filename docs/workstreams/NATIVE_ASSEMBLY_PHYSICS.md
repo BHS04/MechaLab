@@ -72,13 +72,29 @@ bounds are allowed. Compound mass/inertia are approximated from the hull
 volumes and user-entered total mass, not measured material properties.
 Switching pauses and resets; export previous traces first.
 
+### Experimental approximate concave decomposition
+
+**Approximate decomposition** uses bundled VHACD at resolution 32 to split
+a connected closed and consistently wound moving mesh into up to 16 convex
+pieces; already convex meshes can use their full hull directly. Up to four
+moving bodies, 1024 vertices and 2048 triangles per moving body are supported.
+Meshes with invalid winding, invalid pieces or summed hull volume outside
+75–125% of source volume are rejected. If voxel decomposition is needed,
+thin extents below the voxel resolution are rejected.
+The generated shapes may be inaccurate locally even if volume agrees, and
+overlap may affect inertia. The documented test concerns a relatively wide
+U bracket opening; this is not exact arbitrary concave geometry or a mechanical
+fit certificate. Building the solver may take several seconds. Fixed bodies
+retain triangle contacts and the original CAD stays unchanged.
+
 ### Save and reuse simulation settings
 
 For a saved CAD assembly, **Save applied settings…** writes a separate,
 versioned JSON file with the applied floor, friction and named-body UUID/mass
 assumptions. Version 1 uses boxes; version 2 records convex hulls; version 3 records
-grounded triangle meshes with moving hulls; version 4 records moving island compounds. It saves the actual running setup,
-not pending edits, and refuses to replace an existing file. The CAD manifest and mesh sidecars stay untouched.
+grounded triangle meshes with moving hulls; version 4 records moving island
+compounds; version 5 records approximate decomposition. It saves the actual
+running setup, not pending edits, and refuses to replace an existing file. The CAD manifest and mesh sidecars stay untouched.
 
 Open the original CAD project and choose **Load settings…**. MechaLab reloads
 and verifies its saved mesh sidecars, checks the exact CAD manifest fingerprint
@@ -105,8 +121,9 @@ in metres, orientation quaternion XYZW, world-space centre-of-mass linear
 velocity in m/s, and angular velocity in rad/s. The origin and centre of mass
 can differ. These are physics-solver samples, not derivatives of animation
 frames or actual sensor data. The final collision_model column identifies
-box_proxies, convex_hulls, fixed_meshes_moving_hulls or fixed_meshes_moving_island_hulls. Save before resetting
-or loading another scene.
+box_proxies, convex_hulls, fixed_meshes_moving_hulls,
+fixed_meshes_moving_island_hulls or fixed_meshes_moving_vhacd32. Save before
+resetting or loading another scene.
 The 30-second episode cap bounds the trace even for the maximum 24 bodies.
 
 ### Moving CAD wireframe preview

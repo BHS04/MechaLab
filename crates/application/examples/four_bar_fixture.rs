@@ -298,6 +298,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("MECHALAB_SAVED_COMPOUND_SETTINGS result=ok equal_ticks=120");
+    let decomposed = revised.with_collision_mode(CollisionMode::ApproximateDecomposition)?;
+    let decomp_path = directory.join("assembly-decomposition-settings.json");
+    AssemblySettings::from_snapshot(&decomposed, true, 0.42)?.save_new(&decomp_path)?;
+    let decomp_settings = AssemblySettings::load(&decomp_path)?;
+    let restored = decomp_settings.apply_to(&reopened)?;
+    if restored.collision_mode() != CollisionMode::ApproximateDecomposition {
+        return Err("decomposition mode not preserved".into());
+    }
+    let mut a = decomposed.start(true, 0.42)?;
+    let mut b = restored.start(decomp_settings.floor, decomp_settings.friction)?;
+    a.configure_drive(Some(0), 2.0)?;
+    b.configure_drive(Some(0), 2.0)?;
+    for _ in 0..120 {
+        a.step()?;
+        b.step()?;
+        if a.frame() != b.frame() {
+            return Err("decomposition settings replay differed".into());
+        }
+    }
+    println!("MECHALAB_SAVED_DECOMPOSITION_SETTINGS result=ok equal_ticks=120");
     let (after, after_fingerprint) = mecha_project::load_project_with_fingerprint(&path)?;
     if before != after || fingerprint != after_fingerprint {
         return Err("simulation unexpectedly changed the saved assembly".into());

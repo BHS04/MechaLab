@@ -363,6 +363,119 @@ fn moving_island_compound(
     }
 }
 
+/// Experimental bounded approximate decomposition of a closed oriented mesh.
+/// Reject invalid or grossly different mass volume rather than silently
+/// accepting an incomplete decomposition.
+fn decomposed_mesh(points: &[Point<f64>], faces: &[[u32; 3]]) -> Result<ColliderBuilder, String> {
+    use rapier3d_f64::parry::transformation::vhacd::{VHACD, VHACDParameters};
+    use std::collections::BTreeMap;
+    if points.len() > 1024 || faces.len() > 2048 {
+        return Err("experimental decomposition is limited to 1024 vertices and 2048 triangles per moving body".into());
+    }
+    let mut edges = BTreeMap::<(usize, usize), (u32, i32)>::new();
+    let mut used = vec![false; points.len()];
+    let mut signed_volume = 0.0;
+    let origin = points[0];
+    for [a, b, c] in faces.iter().map(|f| f.map(|i| i as usize)) {
+        for i in [a, b, c] {
+            used[i] = true;
+        }
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let entry = edges.entry((u.min(v), u.max(v))).or_default();
+            entry.0 += 1;
+            entry.1 += if u < v { 1 } else { -1 };
+        }
+        signed_volume +=
+            (points[a] - origin).dot(&(points[b] - origin).cross(&(points[c] - origin))) / 6.0;
+    }
+    let volume = signed_volume.abs();
+    if used.iter().any(|v| !v)
+        || edges.values().any(|v| *v != (2, 0))
+        || !bounded(volume, 1e-12, 8000.0)
+    {
+        return Err(
+            "decomposition requires a closed consistently wound mesh with nonzero enclosed volume"
+                .into(),
+        );
+    }
+    // A mesh already convex by enclosed volume needs no voxel processing.
+    if let Some(hull) = SharedShape::convex_hull(points) {
+        let ratio = hull.mass_properties(1.0).mass() / volume;
+        if bounded(ratio, 0.9999, 1.0001) {
+            return Ok(ColliderBuilder::new(hull));
+        }
+    }
+    let mut indices = faces.to_vec();
+    if signed_volume < 0.0 {
+        for f in &mut indices {
+            f.swap(1, 2);
+        }
+    }
+    let mut min = points[0];
+    let mut max = points[0];
+    for point in points {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(point[axis]);
+            max[axis] = max[axis].max(point[axis]);
+        }
+    }
+    let span = max - min;
+    if span.min() < span.max() / 32.0 {
+        return Err("mesh is too thin for the bounded decomposition resolution".into());
+    }
+    let params = VHACDParameters {
+        resolution: 32,
+        max_convex_hulls: 16,
+        concavity: 0.01,
+        ..Default::default()
+    };
+    let parts = std::panic::catch_unwind(|| {
+        let result = VHACD::decompose(&params, points, &indices, true);
+        result.compute_exact_convex_hulls(points, &indices)
+    })
+    .map_err(|_| "convex decomposition could not process this geometry")?;
+    if parts.is_empty() || parts.len() > 16 {
+        return Err("decomposition exceeded the available convex piece budget".into());
+    }
+    let mut shapes = Vec::new();
+    let mut recovered = 0.0;
+    for (vertices, triangles) in parts {
+        if vertices.is_empty()
+            || vertices.len() > 4096
+            || triangles.len() > 8192
+            || triangles.is_empty()
+            || triangles
+                .iter()
+                .any(|face| face.iter().any(|i| *i as usize >= vertices.len()))
+            || vertices.iter().any(|p| {
+                (0..3)
+                    .any(|i| !bounded(p[i], min[i] - span.max() / 32.0, max[i] + span.max() / 32.0))
+            })
+        {
+            return Err("decomposed geometry exceeded its finite bounds or piece budget".into());
+        }
+        let shape = SharedShape::convex_mesh(vertices, &triangles)
+            .ok_or("decomposition returned a degenerate convex piece")?;
+        let part_volume = shape.mass_properties(1.0).mass();
+        if !bounded(part_volume, 1e-12, 8000.0) {
+            return Err("decomposition returned invalid piece volume".into());
+        }
+        recovered += part_volume;
+        shapes.push((Isometry::identity(), shape));
+    }
+    if !bounded(recovered / volume, 0.75, 1.25) {
+        return Err(format!(
+            "decomposed volume differs excessively from source ({:.1}%)",
+            100.0 * recovered / volume
+        ));
+    }
+    Ok(if shapes.len() == 1 {
+        ColliderBuilder::new(shapes.pop().unwrap().1)
+    } else {
+        ColliderBuilder::compound(shapes)
+    })
+}
+
 impl AssemblyWorld {
     pub fn new(
         parts: &[Body],
@@ -396,7 +509,16 @@ impl AssemblyWorld {
         hulls: &[Option<&[[f32; 3]]>],
         fixed_faces: &[Option<&[[u32; 3]]>],
     ) -> Result<Self, String> {
-        Self::new_with_mesh_geometry(parts, links, floor, friction, hulls, fixed_faces, false)
+        Self::new_with_mesh_geometry(
+            parts,
+            links,
+            floor,
+            friction,
+            hulls,
+            fixed_faces,
+            false,
+            false,
+        )
     }
 
     pub fn new_with_moving_compounds(
@@ -407,7 +529,18 @@ impl AssemblyWorld {
         hulls: &[Option<&[[f32; 3]]>],
         faces: &[Option<&[[u32; 3]]>],
     ) -> Result<Self, String> {
-        Self::new_with_mesh_geometry(parts, links, floor, friction, hulls, faces, true)
+        Self::new_with_mesh_geometry(parts, links, floor, friction, hulls, faces, true, false)
+    }
+
+    pub fn new_with_decomposition(
+        parts: &[Body],
+        links: &[Joint],
+        floor: bool,
+        friction: f64,
+        hulls: &[Option<&[[f32; 3]]>],
+        faces: &[Option<&[[u32; 3]]>],
+    ) -> Result<Self, String> {
+        Self::new_with_mesh_geometry(parts, links, floor, friction, hulls, faces, true, true)
     }
 
     fn new_with_mesh_geometry(
@@ -418,7 +551,11 @@ impl AssemblyWorld {
         hulls: &[Option<&[[f32; 3]]>],
         fixed_faces: &[Option<&[[u32; 3]]>],
         moving_compounds: bool,
+        approximate_decomposition: bool,
     ) -> Result<Self, String> {
+        if approximate_decomposition && parts.iter().filter(|b| b.mass_kg.is_some()).count() > 4 {
+            return Err("experimental decomposition supports at most four moving bodies".into());
+        }
         let mesh_mode = !fixed_faces.is_empty();
         if moving_compounds && !mesh_mode {
             return Err("Compound mode requires complete mesh tables.".into());
@@ -535,8 +672,12 @@ impl AssemblyWorld {
                             ));
                         }
                         if moving_compounds && body.mass_kg.is_some() {
-                            moving_island_compound(&points, faces)
-                                .map_err(|e| format!("body {}: {e}", i + 1))?
+                            if approximate_decomposition {
+                                decomposed_mesh(&points, faces)
+                            } else {
+                                moving_island_compound(&points, faces)
+                            }
+                            .map_err(|e| format!("body {}: {e}", i + 1))?
                         } else {
                             // Grounded surface triangles are not filled.
                             ColliderBuilder::trimesh(points, faces.to_vec())
@@ -1020,6 +1161,69 @@ mod tests {
         );
     }
 
+    fn connected_u_mesh() -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+        use std::collections::BTreeMap;
+        let x = [-0.25, -0.125, 0.125, 0.25];
+        let y = [-0.25, 0.125, 0.25];
+        let z = [0.0, 0.125];
+        let mut vertices = Vec::new();
+        let mut indices = BTreeMap::new();
+        let mut faces = Vec::new();
+        let occupied = |i: i32, j: i32, k: i32| {
+            k == 0 && (0..3).contains(&i) && (0..2).contains(&j) && (i != 1 || j == 1)
+        };
+        for i in 0..3i32 {
+            for j in 0..2i32 {
+                if !occupied(i, j, 0) {
+                    continue;
+                }
+                let corners: [[i32; 3]; 8] = std::array::from_fn(|v| {
+                    [
+                        i + (v & 1) as i32,
+                        j + ((v >> 1) & 1) as i32,
+                        ((v >> 2) & 1) as i32,
+                    ]
+                });
+                for (di, dj, dk, quad) in [
+                    (-1, 0, 0, [0, 4, 6, 2]),
+                    (1, 0, 0, [1, 3, 7, 5]),
+                    (0, -1, 0, [0, 1, 5, 4]),
+                    (0, 1, 0, [2, 6, 7, 3]),
+                    (0, 0, -1, [0, 2, 3, 1]),
+                    (0, 0, 1, [4, 5, 7, 6]),
+                ] {
+                    if occupied(i + di, j + dj, dk) {
+                        continue;
+                    }
+                    let q = quad.map(|v| {
+                        *indices.entry(corners[v]).or_insert_with(|| {
+                            let [a, b, c] = corners[v].map(|v| v as usize);
+                            let idx = vertices.len() as u32;
+                            vertices.push([x[a], y[b], z[c]]);
+                            idx
+                        })
+                    });
+                    faces.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+                }
+            }
+        }
+        (vertices, faces)
+    }
+
+    #[test]
+    fn approximate_decomposition_builds_connected_u() {
+        let (points, faces) = connected_u_mesh();
+        let points: Vec<_> = points
+            .iter()
+            .map(|p| Point::from(p.map(f64::from)))
+            .collect();
+        let collider = decomposed_mesh(&points, &faces).unwrap();
+        let count = collider.shape.as_compound().map_or(1, |s| s.shapes().len());
+        println!("connected U decomposition pieces={count}");
+        assert!((2..=16).contains(&count));
+        assert!(decomposed_mesh(&points, &faces[..faces.len() - 1]).is_err());
+    }
+
     #[test]
     fn moving_compound_keeps_bracket_gap_around_fixed_post() {
         let (old, points, faces, _) = bracket_fixture();
@@ -1090,6 +1294,82 @@ mod tests {
         assert!((0.235..0.26).contains(&hit), "{hit}");
         println!(
             "Moving bracket: single hull={box_like:.6} m compound gap={compound:.6} m solid bar={hit:.6} m"
+        );
+    }
+
+    #[test]
+    fn decomposed_connected_bracket_moves_around_fixed_post() {
+        let (old, _, post_faces, _) = bracket_fixture();
+        let (points, faces) = connected_u_mesh();
+        let mut bracket = old[0];
+        bracket.mass_kg = Some(1.0);
+        bracket.pose.position_m[2] = 0.45;
+        let post = Body {
+            pose: Pose {
+                position_m: [0.5, 0.0, 0.0],
+                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+            },
+            mass_kg: None,
+            collider: Some(BoxProxy {
+                center_m: [0.0, 0.0, 0.125],
+                half_m: [0.03125, 0.03125, 0.125],
+            }),
+        };
+        let post_points: [[f32; 3]; 8] = std::array::from_fn(|i| {
+            [
+                if i & 1 == 0 { -0.03125 } else { 0.03125 },
+                if i & 2 == 0 { -0.03125 } else { 0.03125 },
+                if i & 4 == 0 { 0.0 } else { 0.25 },
+            ]
+        });
+        let anchor = Body {
+            pose: bracket.pose,
+            mass_kg: None,
+            collider: None,
+        };
+        let identity = Pose {
+            position_m: [0.0; 3],
+            rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+        };
+        let joints = [Joint {
+            endpoints: [2, 1],
+            frames: [identity; 2],
+            kind: JointKind::Prismatic { metres: None },
+        }];
+        let mut parts = [post, bracket, anchor];
+        let run = |parts: &[Body], compound| {
+            let pts = [Some(post_points.as_slice()), Some(points.as_slice()), None];
+            let fs = [Some(&post_faces[..12]), Some(faces.as_slice()), None];
+            let mut world = if compound {
+                AssemblyWorld::new_with_decomposition(parts, &joints, true, 0.6, &pts, &fs)
+            } else {
+                AssemblyWorld::new_with_fixed_meshes(
+                    parts,
+                    &joints,
+                    true,
+                    0.6,
+                    &pts,
+                    &[fs[0], None, None],
+                )
+            }
+            .unwrap();
+            for _ in 0..480 {
+                world.step().unwrap();
+            }
+            world.frame()
+        };
+        let box_like = run(&parts, false).bodies[1].position_m[2];
+        let first = run(&parts, true);
+        let compound = first.bodies[1].position_m[2];
+        assert_eq!(first, run(&parts, true));
+        assert!((0.235..0.26).contains(&box_like), "{box_like}");
+        assert!((-0.025..0.05).contains(&compound), "{compound}");
+        // Same vertical slide, move the post under a solid bar.
+        parts[0].pose.position_m[1] = 0.1875;
+        let hit = run(&parts, true).bodies[1].position_m[2];
+        assert!((0.21..0.29).contains(&hit), "{hit}");
+        println!(
+            "Decomposed connected bracket: single hull={box_like:.6} m compound gap={compound:.6} m solid bar={hit:.6} m"
         );
     }
 

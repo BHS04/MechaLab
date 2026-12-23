@@ -70,6 +70,7 @@ pub struct AssemblySnapshot {
     pub convex_hulls: bool,
     pub fixed_mesh_contacts: bool,
     pub moving_compounds: bool,
+    pub approximate_decomposition: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,6 +79,7 @@ pub enum CollisionMode {
     ConvexHulls,
     FixedMeshes,
     MovingCompounds,
+    ApproximateDecomposition,
 }
 
 impl CollisionMode {
@@ -87,6 +89,7 @@ impl CollisionMode {
             Self::ConvexHulls => "convex_hulls",
             Self::FixedMeshes => "fixed_meshes_moving_hulls",
             Self::MovingCompounds => "fixed_meshes_moving_island_hulls",
+            Self::ApproximateDecomposition => "fixed_meshes_moving_vhacd32",
         }
     }
 }
@@ -119,7 +122,9 @@ impl AssemblySnapshot {
     }
 
     pub fn collision_mode(&self) -> CollisionMode {
-        if self.moving_compounds {
+        if self.approximate_decomposition {
+            CollisionMode::ApproximateDecomposition
+        } else if self.moving_compounds {
             CollisionMode::MovingCompounds
         } else if self.fixed_mesh_contacts {
             CollisionMode::FixedMeshes
@@ -163,11 +168,13 @@ impl AssemblySnapshot {
                 ));
             }
         }
-        if mode == CollisionMode::MovingCompounds
-            && self
-                .bodies
-                .iter()
-                .any(|b| b.input.collider.is_some() && b.mesh_faces.is_none())
+        if matches!(
+            mode,
+            CollisionMode::MovingCompounds | CollisionMode::ApproximateDecomposition
+        ) && self
+            .bodies
+            .iter()
+            .any(|b| b.input.collider.is_some() && b.mesh_faces.is_none())
         {
             return Err(
                 "Moving compounds need complete indexed triangles for all meshed bodies.".into(),
@@ -177,9 +184,15 @@ impl AssemblySnapshot {
         copy.convex_hulls = enabled;
         copy.fixed_mesh_contacts = matches!(
             mode,
-            CollisionMode::FixedMeshes | CollisionMode::MovingCompounds
+            CollisionMode::FixedMeshes
+                | CollisionMode::MovingCompounds
+                | CollisionMode::ApproximateDecomposition
         );
-        copy.moving_compounds = mode == CollisionMode::MovingCompounds;
+        copy.moving_compounds = matches!(
+            mode,
+            CollisionMode::MovingCompounds | CollisionMode::ApproximateDecomposition
+        );
+        copy.approximate_decomposition = mode == CollisionMode::ApproximateDecomposition;
         Ok(copy)
     }
 
@@ -188,6 +201,7 @@ impl AssemblySnapshot {
         let joints: Vec<_> = self.joints.iter().map(|(_, input)| *input).collect();
         if (self.fixed_mesh_contacts && !self.convex_hulls)
             || (self.moving_compounds && !self.fixed_mesh_contacts)
+            || (self.approximate_decomposition && !self.moving_compounds)
         {
             return Err("Invalid collision mode.".into());
         }
@@ -209,7 +223,11 @@ impl AssemblySnapshot {
                         }
                     })
                     .collect();
-                if self.moving_compounds {
+                if self.approximate_decomposition {
+                    AssemblyWorld::new_with_decomposition(
+                        &bodies, &joints, floor, friction, &hulls, &faces,
+                    )
+                } else if self.moving_compounds {
                     AssemblyWorld::new_with_moving_compounds(
                         &bodies, &joints, floor, friction, &hulls, &faces,
                     )
@@ -242,6 +260,8 @@ pub struct AssemblySettings {
     fixed_mesh_contacts: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moving_compounds: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approximate_decomposition: Option<bool>,
     bodies: Vec<BodyMass>,
 }
 
@@ -274,10 +294,12 @@ impl AssemblySettings {
                 CollisionMode::ConvexHulls => 2,
                 CollisionMode::FixedMeshes => 3,
                 CollisionMode::MovingCompounds => 4,
+                CollisionMode::ApproximateDecomposition => 5,
             },
             convex_hulls: snapshot.convex_hulls.then_some(true),
             fixed_mesh_contacts: snapshot.fixed_mesh_contacts.then_some(true),
             moving_compounds: snapshot.moving_compounds.then_some(true),
+            approximate_decomposition: snapshot.approximate_decomposition.then_some(true),
             source_sha256: snapshot
                 .saved_sha256
                 .clone()
@@ -305,12 +327,14 @@ impl AssemblySettings {
                 self.version,
                 self.convex_hulls,
                 self.fixed_mesh_contacts,
-                self.moving_compounds
+                self.moving_compounds,
+                self.approximate_decomposition
             ),
-            (1, None, None, None)
-                | (2, Some(true), None, None)
-                | (3, Some(true), Some(true), None)
-                | (4, Some(true), Some(true), Some(true))
+            (1, None, None, None, None)
+                | (2, Some(true), None, None, None)
+                | (3, Some(true), Some(true), None, None)
+                | (4, Some(true), Some(true), Some(true), None)
+                | (5, Some(true), Some(true), Some(true), Some(true))
         ) {
             return Err("Unsupported assembly settings version.".into());
         }
@@ -371,6 +395,7 @@ impl AssemblySettings {
                 2 => CollisionMode::ConvexHulls,
                 3 => CollisionMode::FixedMeshes,
                 4 => CollisionMode::MovingCompounds,
+                5 => CollisionMode::ApproximateDecomposition,
                 _ => return Err("Unsupported assembly settings version.".into()),
             })
     }
@@ -577,6 +602,7 @@ pub fn read_saved(
         convex_hulls: false,
         fixed_mesh_contacts: false,
         moving_compounds: false,
+        approximate_decomposition: false,
     })
 }
 
@@ -690,6 +716,7 @@ pub fn demo() -> AssemblySnapshot {
         convex_hulls: false,
         fixed_mesh_contacts: false,
         moving_compounds: false,
+        approximate_decomposition: false,
     }
 }
 
@@ -761,6 +788,7 @@ pub fn four_bar_demo() -> AssemblySnapshot {
         convex_hulls: false,
         fixed_mesh_contacts: false,
         moving_compounds: false,
+        approximate_decomposition: false,
     }
 }
 

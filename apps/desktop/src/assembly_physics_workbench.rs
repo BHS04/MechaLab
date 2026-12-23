@@ -532,6 +532,7 @@ impl AssemblyPhysicsWorkbench {
                     CollisionMode::ConvexHulls => "Collision: convex hulls",
                     CollisionMode::FixedMeshes => "Collision: fixed triangle meshes / moving hulls",
                     CollisionMode::MovingCompounds => "Collision: fixed triangle meshes / moving island hulls",
+                    CollisionMode::ApproximateDecomposition => "Collision: fixed triangle meshes / approximate moving decomposition",
                 });
                 ui.horizontal_wrapped(|ui| {
                     for (choice, label) in [
@@ -539,13 +540,14 @@ impl AssemblyPhysicsWorkbench {
                         (CollisionMode::ConvexHulls, "Convex hulls"),
                         (CollisionMode::FixedMeshes, "Fixed mesh contacts"),
                         (CollisionMode::MovingCompounds, "Moving compounds"),
+                        (CollisionMode::ApproximateDecomposition, "Approximate decomposition"),
                     ] {
                         if ui.add_enabled(can_switch && choice != mode, egui::Button::new(label)).clicked() {
                             self.switch_collision_mode(current, choice);
                         }
                     }
                 });
-                ui.weak("Switching resets the run; export CSV first. Fixed meshes preserve grounded openings. Moving compounds use one hull per closed indexed island (up to 16); holes inside an individual island are still filled.");
+                ui.weak("Switching resets the run; export CSV first. Fixed meshes preserve grounded openings. Moving compounds use one hull per closed indexed island (up to 16); holes inside an individual island are still filled. Approximate decomposition is experimental (up to 4 moving bodies), may take several seconds and cannot certify clearances.");
             }
             if pending {
                 ui.colored_label(Color32::YELLOW, "Unapplied mass assumptions. Apply or discard before running.");
@@ -659,6 +661,7 @@ impl AssemblyPhysicsWorkbench {
                         CollisionMode::ConvexHulls => "Contacts use convex hulls; display meshes may omit detail.",
                         CollisionMode::FixedMeshes => "Grounded contacts use full triangle surfaces; moving contacts use hulls.",
                         CollisionMode::MovingCompounds => "Grounded contacts use triangle surfaces; moving contacts use one hull per closed indexed island.",
+                        CollisionMode::ApproximateDecomposition => "Grounded contacts use full triangles; moving collision shapes are approximate decomposed hulls, not the displayed CAD.",
                     });
                 } else {
                     ui.weak("Collision boxes only (no saved mesh preview).");
@@ -940,6 +943,22 @@ mod tests {
                 .last()
                 .unwrap()
                 .ends_with(",fixed_meshes_moving_island_hulls")
+        );
+        panel.switch_collision_mode(source, CollisionMode::ApproximateDecomposition);
+        assert!(panel.error.is_none(), "{:?}", panel.error);
+        let scene = panel.scene.as_ref().unwrap();
+        assert_eq!(
+            scene.inputs.collision_mode(),
+            CollisionMode::ApproximateDecomposition
+        );
+        assert!(
+            scene
+                .trace
+                .csv
+                .lines()
+                .last()
+                .unwrap()
+                .ends_with(",fixed_meshes_moving_vhacd32")
         );
         panel.switch_collision_mode(source, CollisionMode::Boxes);
         assert!(!panel.scene.as_ref().unwrap().inputs.convex_hulls);
