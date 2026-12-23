@@ -1,6 +1,7 @@
 //! Verified CAD-to-native-assembly snapshot. This does not write to the CAD model.
 use std::{
     collections::{BTreeSet, HashMap},
+    io::{Read, Write},
     path::Path,
 };
 
@@ -58,6 +59,150 @@ impl AssemblySnapshot {
         let bodies: Vec<_> = self.bodies.iter().map(|body| body.input).collect();
         let joints: Vec<_> = self.joints.iter().map(|(_, input)| *input).collect();
         AssemblyWorld::new(&bodies, &joints, floor, friction)
+    }
+}
+
+/// Separate, versioned simulation settings for an exact saved CAD snapshot.
+/// Does not contain geometry, live state, or motor commands.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssemblySettings {
+    version: u32,
+    source_sha256: String,
+    pub floor: bool,
+    pub friction: f64,
+    bodies: Vec<BodyMass>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BodyMass {
+    body_id: uuid::Uuid,
+    // Missing is invalid rather than a silent conversion to a fixed body.
+    #[serde(deserialize_with = "required_mass")]
+    mass_kg: Option<f64>,
+}
+
+fn required_mass<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f64>, D::Error> {
+    serde::Deserialize::deserialize(deserializer)
+}
+
+const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
+
+impl AssemblySettings {
+    pub fn from_snapshot(
+        snapshot: &AssemblySnapshot,
+        floor: bool,
+        friction: f64,
+    ) -> Result<Self, String> {
+        let settings = Self {
+            version: 1,
+            source_sha256: snapshot
+                .saved_sha256
+                .clone()
+                .ok_or("Settings require a verified saved CAD assembly.")?,
+            floor,
+            friction,
+            bodies: snapshot
+                .bodies
+                .iter()
+                .map(|body| {
+                    Ok(BodyMass {
+                        body_id: body.id.ok_or("Saved CAD body has no persistent ID.")?,
+                        mass_kg: body.input.mass_kg,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+        };
+        settings.apply_to(snapshot)?;
+        Ok(settings)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
+            return Err("Unsupported assembly settings version.".into());
+        }
+        if self.source_sha256.len() != 64
+            || !self.source_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("Invalid saved CAD fingerprint.".into());
+        }
+        if !(0.0..=2.0).contains(&self.friction)
+            || self.bodies.is_empty()
+            || self.bodies.len() > MAX_BODIES
+        {
+            return Err("Invalid friction or body count in assembly settings.".into());
+        }
+        let mut ids = BTreeSet::new();
+        for body in &self.bodies {
+            if !ids.insert(body.body_id)
+                || body
+                    .mass_kg
+                    .is_some_and(|mass| !(0.025..=250.0).contains(&mass))
+            {
+                return Err("Duplicate body ID or invalid mass in assembly settings.".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Exact source binding is intentional: changed or unrelated CAD must not
+    /// silently inherit assumptions. Match by UUID, not display name or order.
+    pub fn apply_to(&self, snapshot: &AssemblySnapshot) -> Result<AssemblySnapshot, String> {
+        self.validate()?;
+        if snapshot.saved_sha256.as_deref() != Some(self.source_sha256.as_str()) {
+            return Err("Settings refer to a different saved CAD revision. Load the original assembly or create new settings.".into());
+        }
+        if self.bodies.len() != snapshot.bodies.len() {
+            return Err("Settings body count does not match the assembly.".into());
+        }
+        let by_id: HashMap<_, _> = self.bodies.iter().map(|b| (b.body_id, b.mass_kg)).collect();
+        let mut used = BTreeSet::new();
+        let masses = snapshot
+            .bodies
+            .iter()
+            .map(|body| {
+                let id = body.id.ok_or("Saved CAD body has no persistent ID.")?;
+                if !used.insert(id) {
+                    return Err("Duplicate body ID in the assembly snapshot.".to_owned());
+                }
+                by_id
+                    .get(&id)
+                    .copied()
+                    .ok_or_else(|| format!("No settings for body {}.", body.name))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        snapshot.with_body_masses(&masses)
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(|e| e.to_string())?
+            .take(MAX_SETTINGS_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_SETTINGS_BYTES {
+            return Err("Assembly settings file exceeds 64 KiB.".into());
+        }
+        let settings: Self = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Invalid assembly settings: {e}"))?;
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    pub fn save_new(&self, path: &Path) -> Result<(), String> {
+        self.validate()?;
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|e| format!("Cannot create settings file: {e}"))?;
+        file.write_all(&bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())
     }
 }
 
@@ -567,6 +712,86 @@ fn qualify_demo(input: &AssemblySnapshot) -> Result<FourBarCheck, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved_settings_fixture() -> AssemblySnapshot {
+        let mut snapshot = demo();
+        snapshot.saved_sha256 = Some("a".repeat(64));
+        for (i, body) in snapshot.bodies.iter_mut().enumerate() {
+            body.id = Some(uuid::Uuid::from_u128(i as u128 + 1));
+        }
+        snapshot
+    }
+
+    #[test]
+    fn settings_round_trip_binds_mass_by_id_and_preserves_grounding() {
+        let snapshot = saved_settings_fixture();
+        let mut masses: Vec<_> = snapshot.bodies.iter().map(|b| b.input.mass_kg).collect();
+        masses[3] = Some(1.2);
+        let revised = snapshot.with_body_masses(&masses).unwrap();
+        let mut settings = AssemblySettings::from_snapshot(&revised, false, 0.31).unwrap();
+        settings.bodies.reverse();
+        let path =
+            std::env::temp_dir().join(format!("mechalab-settings-{}.json", uuid::Uuid::new_v4()));
+        settings.save_new(&path).unwrap();
+        assert!(settings.save_new(&path).is_err());
+        let loaded = AssemblySettings::load(&path).unwrap();
+        assert_eq!(loaded, settings);
+        let applied = loaded.apply_to(&snapshot).unwrap();
+        assert_eq!(applied.bodies[3].input.mass_kg, Some(1.2));
+        assert_eq!(applied.bodies[0].input.mass_kg, None);
+        assert_eq!(snapshot.bodies[3].input.mass_kg, Some(0.4));
+        applied.start(loaded.floor, loaded.friction).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn settings_reject_changed_cad_bad_values_and_unsupported_schema() {
+        let snapshot = saved_settings_fixture();
+        let settings = AssemblySettings::from_snapshot(&snapshot, true, 0.6).unwrap();
+        let mut changed = snapshot.clone();
+        changed.saved_sha256 = Some("b".repeat(64));
+        assert!(settings.apply_to(&changed).is_err());
+        changed = snapshot.clone();
+        changed.bodies[0].id = changed.bodies[1].id;
+        assert!(settings.apply_to(&changed).is_err());
+        for modified in [
+            AssemblySettings {
+                version: 2,
+                ..settings.clone()
+            },
+            AssemblySettings {
+                friction: f64::NAN,
+                ..settings.clone()
+            },
+        ] {
+            assert!(modified.apply_to(&snapshot).is_err());
+        }
+        let mut invalid = settings.clone();
+        invalid.bodies[0].mass_kg = Some(1.0);
+        assert!(invalid.apply_to(&snapshot).is_err());
+        invalid = settings.clone();
+        invalid.bodies[3].body_id = invalid.bodies[2].body_id;
+        assert!(invalid.apply_to(&snapshot).is_err());
+        assert!(AssemblySettings::from_snapshot(&demo(), true, 0.6).is_err());
+        let path = std::env::temp_dir().join(format!(
+            "mechalab-settings-bad-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, vec![b' '; MAX_SETTINGS_BYTES as usize + 1]).unwrap();
+        assert!(AssemblySettings::load(&path).is_err());
+        let mut json = serde_json::to_value(&settings).unwrap();
+        json["unexpected"] = true.into();
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(AssemblySettings::load(&path).is_err());
+        let mut missing = serde_json::to_value(&settings).unwrap();
+        missing["bodies"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("mass_kg");
+        std::fs::write(&path, serde_json::to_vec(&missing).unwrap()).unwrap();
+        assert!(AssemblySettings::load(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn snapshot_mass_overrides_are_atomic_and_move_only_dynamic_bodies() {

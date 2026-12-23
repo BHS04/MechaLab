@@ -29,6 +29,22 @@ into the saved CAD, estimates material density, or changes authored grounding. U
 instead of silently being ignored. Adjacent jointed contacts are filtered;
 this is not exact mesh collision, interference certification, or general FEA.
 
+### Save and reuse simulation settings
+
+For a saved CAD assembly, **Save applied settings…** writes a separate,
+versioned JSON file with the applied floor, friction and named-body UUID/mass
+assumptions. It saves the actual running setup, not pending edits, and refuses
+to replace an existing file. The CAD manifest and mesh sidecars stay untouched.
+
+Open the original CAD project and choose **Load settings…**. MechaLab reloads
+and verifies its saved mesh sidecars, checks the exact CAD manifest fingerprint
+and all body IDs, and starts a fresh, paused run using the stored assumptions.
+It rejects unrelated or changed CAD, unknown schema versions and invalid
+values rather than guessing which parts to modify. This is intentionally a
+setup file, not a snapshot of live simulator state or a recording: select the
+test circuit again and export a CSV if you need the trajectory. Demo-only
+scenes do not save settings.
+
 ### Export a run
 
 Choose **Export run CSV** after stepping or running. Export pauses playback
@@ -81,7 +97,7 @@ its archive records the executable’s glibc symbol requirement. Minimal X11
 installations also need the normal graphics stack and libxkbcommon-x11-0.
 
 
-To author, reopen, check independent mass overrides without touching the saved CAD,
+To author, reopen, check independent mass overrides and a repeatable settings-file round trip without touching the saved CAD,
 and qualify a fresh copy of the sample (the destination must
 not already exist):
 

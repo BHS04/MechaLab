@@ -2,7 +2,9 @@
 //! reopen its verified sidecars, and qualify its native physics.
 use std::{error::Error, fmt::Write as _, fs, path::PathBuf};
 
-use mecha_application::native_assembly::{check_four_bar_fixture, four_bar_demo, read_saved};
+use mecha_application::native_assembly::{
+    AssemblySettings, check_four_bar_fixture, four_bar_demo, read_saved,
+};
 use mecha_domain::{
     AssemblyBody, AssemblyJoint, Component, ComponentKind, GeometryAsset, JointType, LengthUnit,
     ProjectDocument, ReferenceFrame, Transform, UpAxis,
@@ -200,6 +202,27 @@ fn main() -> Result<(), Box<dyn Error>> {
     for _ in 0..24 {
         world.step()?;
     }
+    // Save a reusable settings file, reload the CAD with a deliberately
+    // different default mass, and verify that the applied setup reproduces
+    // the original simulation. The drive is explicitly selected anew.
+    let settings_path = directory.join("assembly-settings.json");
+    let settings = AssemblySettings::from_snapshot(&revised, true, 0.42)?;
+    settings.save_new(&settings_path)?;
+    let restored = AssemblySettings::load(&settings_path)?;
+    let reopened = read_saved(&path, Some(&before), 1.0)?;
+    let restored_input = restored.apply_to(&reopened)?;
+    let mut first_run = revised.start(settings.floor, settings.friction)?;
+    let mut second_run = restored_input.start(restored.floor, restored.friction)?;
+    first_run.configure_drive(Some(0), 2.0)?;
+    second_run.configure_drive(Some(0), 2.0)?;
+    for _ in 0..120 {
+        first_run.step()?;
+        second_run.step()?;
+        if first_run.frame() != second_run.frame() {
+            return Err("loaded settings did not reproduce the original trace".into());
+        }
+    }
+    println!("MECHALAB_SAVED_SETTINGS result=ok equal_ticks=120");
     let (after, after_fingerprint) = mecha_project::load_project_with_fingerprint(&path)?;
     if before != after || fingerprint != after_fingerprint {
         return Err("simulation unexpectedly changed the saved assembly".into());

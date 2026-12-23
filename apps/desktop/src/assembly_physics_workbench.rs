@@ -7,7 +7,9 @@ use std::{
 use eframe::egui::{self, Color32, Stroke};
 use mecha_application::{
     DocumentSession,
-    native_assembly::{AssemblySnapshot, check_four_bar_demo, demo, four_bar_demo, read_saved},
+    native_assembly::{
+        AssemblySettings, AssemblySnapshot, check_four_bar_demo, demo, four_bar_demo, read_saved,
+    },
 };
 use mecha_simulation::{
     assembly_3d::{AssemblyWorld, Frame, JointKind},
@@ -106,6 +108,8 @@ struct Scene {
     world: AssemblyWorld,
     trace: RunTrace,
     source: Option<(Uuid, u64)>,
+    floor: bool,
+    friction: f64,
 }
 
 pub struct AssemblyPhysicsWorkbench {
@@ -125,6 +129,7 @@ pub struct AssemblyPhysicsWorkbench {
     zoom: f64,
     error: Option<String>,
     export_status: Option<(bool, String)>,
+    settings_status: Option<(bool, String)>,
 }
 
 impl Default for AssemblyPhysicsWorkbench {
@@ -145,6 +150,7 @@ impl Default for AssemblyPhysicsWorkbench {
             zoom: 1.0,
             error: None,
             export_status: None,
+            settings_status: None,
         }
     }
 }
@@ -164,37 +170,53 @@ impl AssemblyPhysicsWorkbench {
 
     fn set_scene(&mut self, config: Result<AssemblySnapshot, String>, source: Option<(Uuid, u64)>) {
         self.pause();
-        match config.and_then(|inputs| {
-            let world = inputs.start(self.floor, self.friction)?;
-            let mut trace = RunTrace::new(&inputs, self.floor, self.friction);
-            trace.append(&world.frame(), None);
-            Ok(Scene {
-                inputs,
-                world,
-                source,
-                trace,
-            })
-        }) {
-            Ok(scene) => {
-                self.selected = scene
-                    .inputs
-                    .bodies
-                    .iter()
-                    .position(|b| b.input.mass_kg.is_some())
-                    .unwrap_or(0);
-                self.pending_masses = scene
-                    .inputs
-                    .bodies
-                    .iter()
-                    .map(|b| b.input.mass_kg)
-                    .collect();
-                self.scene = Some(scene);
-                self.export_status = None;
-                self.drive_joint = None;
-                self.error = None;
-            }
-            Err(error) => self.error = Some(error),
+        if let Err(error) =
+            config.and_then(|inputs| self.install_scene(inputs, source, self.floor, self.friction))
+        {
+            self.error = Some(error);
         }
+    }
+
+    /// Build and validate the new world before replacing any current state.
+    fn install_scene(
+        &mut self,
+        inputs: AssemblySnapshot,
+        source: Option<(Uuid, u64)>,
+        floor: bool,
+        friction: f64,
+    ) -> Result<(), String> {
+        let world = inputs.start(floor, friction)?;
+        let mut trace = RunTrace::new(&inputs, floor, friction);
+        trace.append(&world.frame(), None);
+        let scene = Scene {
+            inputs,
+            world,
+            source,
+            trace,
+            floor,
+            friction,
+        };
+        self.pause();
+        self.selected = scene
+            .inputs
+            .bodies
+            .iter()
+            .position(|b| b.input.mass_kg.is_some())
+            .unwrap_or(0);
+        self.pending_masses = scene
+            .inputs
+            .bodies
+            .iter()
+            .map(|b| b.input.mass_kg)
+            .collect();
+        self.scene = Some(scene);
+        self.floor = floor;
+        self.friction = friction;
+        self.export_status = None;
+        self.settings_status = None;
+        self.drive_joint = None;
+        self.error = None;
+        Ok(())
     }
 
     fn load_four_bar_demo(&mut self) {
@@ -265,6 +287,71 @@ impl AssemblyPhysicsWorkbench {
         } else {
             self.set_scene(Ok(scene.inputs.clone()), scene.source);
         }
+    }
+
+    fn save_settings_to_path(
+        &self,
+        path: &Path,
+        current_source: (Uuid, u64),
+    ) -> Result<(), String> {
+        let scene = self
+            .scene
+            .as_ref()
+            .ok_or("Load a saved CAD assembly first.")?;
+        if scene.source != Some(current_source) {
+            return Err("Load the current saved CAD assembly before saving settings.".into());
+        }
+        // Save applied values, never an uncommitted mass/floor/friction edit.
+        AssemblySettings::from_snapshot(&scene.inputs, scene.floor, scene.friction)?.save_new(path)
+    }
+
+    fn load_settings_from_path(
+        &mut self,
+        settings_path: &Path,
+        session: &DocumentSession,
+        project_path: Option<&Path>,
+    ) -> Result<(), String> {
+        let settings = AssemblySettings::load(settings_path)?;
+        let path = project_path.ok_or("Save the current CAD assembly before loading settings.")?;
+        // Read the current saved CAD afresh; no stale snapshot or settings
+        // from a different revision can be applied.
+        let snapshot = read_saved(path, Some(session.document()), self.moving_mass)?;
+        let revised = settings.apply_to(&snapshot)?;
+        self.install_scene(
+            revised,
+            Some((session.document().project_id, session.revision())),
+            settings.floor,
+            settings.friction,
+        )
+    }
+
+    fn save_settings(&mut self, current_source: (Uuid, u64)) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Assembly settings", &["json"])
+            .set_file_name("mechalab-assembly-settings.json")
+            .save_file()
+        else {
+            return;
+        };
+        self.settings_status = Some(match self.save_settings_to_path(&path, current_source) {
+            Ok(()) => (true, "Saved applied simulation settings.".into()),
+            Err(error) => (false, error),
+        });
+    }
+
+    fn load_settings(&mut self, session: &DocumentSession, project_path: Option<&Path>) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Assembly settings", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.settings_status = Some(
+            match self.load_settings_from_path(&path, session, project_path) {
+                Ok(()) => (true, "Settings loaded; ready to start a fresh run.".into()),
+                Err(error) => (false, error),
+            },
+        );
     }
 
     fn export_run(&mut self) {
@@ -380,6 +467,22 @@ impl AssemblyPhysicsWorkbench {
                     if ui.button("Discard mass edits").clicked() { self.discard_mass_draft(); }
                 });
             }
+            ui.horizontal_wrapped(|ui| {
+                let current = (session.document().project_id, session.revision());
+                let can_save = !stale && self.scene.as_ref().is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some());
+                if ui.add_enabled(can_save, egui::Button::new("Save applied settings…")).clicked() {
+                    self.pause();
+                    self.save_settings(current);
+                }
+                if ui.add_enabled(path.is_some(), egui::Button::new("Load settings…")).clicked() {
+                    self.pause();
+                    self.load_settings(session, path);
+                }
+            });
+            ui.weak("Settings are a separate file for an exact saved CAD revision. Loading resets the run; save CSV first. No drive or live state is stored.");
+            if let Some((saved, message)) = &self.settings_status {
+                ui.colored_label(if *saved { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, message);
+            }
             if let Some(error) = &self.error { ui.colored_label(Color32::LIGHT_RED,error); }
             if let Some((saved, message)) = &self.export_status {
                 ui.colored_label(if *saved { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, message);
@@ -388,7 +491,9 @@ impl AssemblyPhysicsWorkbench {
                 self.pause();
                 self.export_run();
             }
-            let enabled = !stale && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
+            let current = (session.document().project_id, session.revision());
+            let stale_now = self.scene.as_ref().and_then(|s| s.source).is_some_and(|source| source != current);
+            let enabled = !stale_now && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
             ui.horizontal_wrapped(|ui| {
                 let label = if self.last.is_some() {"Pause"} else {"Run"};
                 if ui.add_enabled(enabled,egui::Button::new(label)).clicked() {
@@ -563,6 +668,51 @@ pub fn check_embedded_assembly() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_save_applied_not_draft_and_failed_load_preserves_world() {
+        let session =
+            DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Settings test"))
+                .unwrap();
+        let source = (session.document().project_id, session.revision());
+        let mut inputs = demo();
+        inputs.saved_sha256 = Some("a".repeat(64));
+        for (i, body) in inputs.bodies.iter_mut().enumerate() {
+            body.id = Some(Uuid::from_u128(i as u128 + 1));
+        }
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel
+            .install_scene(inputs.clone(), Some(source), false, 0.27)
+            .unwrap();
+        panel.step();
+        panel.floor = true;
+        panel.friction = 1.5;
+        panel.pending_masses[3] = Some(1.2);
+        let path =
+            std::env::temp_dir().join(format!("mechalab-ui-settings-{}.json", Uuid::new_v4()));
+        panel.save_settings_to_path(&path, source).unwrap();
+        let settings = AssemblySettings::load(&path).unwrap();
+        assert!(!settings.floor);
+        assert_eq!(settings.friction, 0.27);
+        assert_eq!(
+            settings.apply_to(&inputs).unwrap().bodies[3].input.mass_kg,
+            Some(0.4)
+        );
+        assert!(
+            panel
+                .save_settings_to_path(&path, (source.0, source.1 + 1))
+                .is_err()
+        );
+        assert!(
+            panel
+                .load_settings_from_path(&path, &session, None)
+                .is_err()
+        );
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame().ticks, 1);
+        assert_eq!(panel.pending_masses[3], Some(1.2));
+        assert_eq!(panel.friction, 1.5);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn mass_edits_reset_simulation_without_changing_ground_or_other_bodies() {
