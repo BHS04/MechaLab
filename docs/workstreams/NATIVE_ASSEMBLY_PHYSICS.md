@@ -442,3 +442,52 @@ Use the separate run CSV for ground truth if needed. No rewards, terminal
 labels, policy training, or device control are performed by this export.
 Split datasets by complete episodes rather than random adjacent rows to
 avoid temporal leakage in later evaluation.
+
+### Headless saved training episode
+
+In Assembly Physics, save the applied simulation settings and a joint
+position timeline for an exact saved project. Attach the virtual IMU and
+encoders, then use **Save episode sensor setup…**. All three settings
+files are versioned and bound to the same saved CAD fingerprint.
+
+Run the desktop executable in headless mode, without X11, Wayland, ROS
+or MuJoCo:
+
+```sh
+mechalab --training-episode assembly.json settings.json position-timeline.json episode-sensors.json episode-001.csv
+```
+
+It loads the original CAD, validates the saved settings, timeline and
+sensor schema before simulating, starts from the authored pose, samples
+actual motor commands at fixed 240 Hz ticks, and emits the same
+observation/action/next-observation dataset used in the desktop.
+An episode is bounded to 30 simulated seconds. Timeline playback is
+deterministic for identical inputs on the same build and platform. A
+failed solver or sensor read aborts before writing the dataset.
+Output files are created exclusively; existing files are not overwritten.
+The original project and input files are not changed. Separate runs can
+be scripted with distinct filenames and different authored timelines.
+
+The sensor configuration is a small JSON file, e.g. (replace the
+fingerprint with the exact saved source; indices are one-based in the
+assembly/joint ordering):
+
+```json
+{
+  "version": 1,
+  "source_sha256": "<saved CAD SHA-256>",
+  "imu": {
+    "body_index": 3,
+    "offset_from_com_body_m": [0, 0, 0],
+    "sensor_to_body_xyzw": [0, 0, 0, 1]
+  },
+  "encoders": [
+    {"kind": "linear", "joint_index": 2, "metres_per_count": 0.0001}
+  ]
+}
+```
+
+For a rotary joint, use `"kind": "rotary"` and `"counts_per_turn": 4096`
+instead. Export the config from the GUI to avoid guessing the body and
+joint ordering. This is fixed-timeline data generation, not a live policy
+interface, domain randomization, or hardware control.

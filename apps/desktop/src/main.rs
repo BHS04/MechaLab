@@ -13,6 +13,8 @@ mod imu_recording;
 #[cfg(feature = "physics-3d")]
 mod encoder_recording;
 #[cfg(feature = "physics-3d")]
+mod episode_sensors;
+#[cfg(feature = "physics-3d")]
 mod training_dataset;
 #[cfg(feature = "physics-3d")]
 mod native_3d_workbench;
@@ -5655,6 +5657,27 @@ fn main() -> std::process::ExitCode {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--training-episode") {
+        args.next();
+        let paths = args.map(PathBuf::from).collect::<Vec<_>>();
+        let [project, settings, timeline, sensors, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --training-episode PROJECT.json SETTINGS.json TIMELINE.json SENSORS.json OUTPUT.csv");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match assembly_physics_workbench::export_headless_episode(
+            project, settings, timeline, sensors, output,
+        ) {
+            Ok(rows) => {
+                println!("MECHALAB_TRAINING_EPISODE result=ok transitions={rows}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_TRAINING_EPISODE result=error {err}");
                 std::process::ExitCode::FAILURE
             }
         };

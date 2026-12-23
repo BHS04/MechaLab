@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use super::{
     encoder_recording::{EncoderRecording, MAX_ENCODERS},
+    episode_sensors::EpisodeSensors,
     imu_recording::ImuRecording,
     native_3d_workbench::rotate,
     training_dataset::TrainingDataset,
@@ -205,6 +206,72 @@ impl RunTrace {
             .open(path)?
             .write_all(self.csv.as_bytes())
     }
+}
+
+/// Replay a validated timeline from authored state without initializing a desktop
+/// display. All actuator commands remain inside the simulation.
+fn simulate_training_episode(
+    input: &AssemblySnapshot,
+    floor: bool,
+    friction: f64,
+    timeline: &PositionTimeline,
+    imu_mount: ImuMount,
+    encoder_mounts: Vec<EncoderMount>,
+) -> Result<TrainingDataset, String> {
+    timeline.validate_for(input)?;
+    if !timeline.can_play() || timeline.last_tick() < 2 {
+        return Err("Training timeline must cover at least two native solver ticks.".into());
+    }
+    let mut world = input.start(floor, friction)?;
+    world.configure_position_drives(&timeline.sample_at(input, 0)?)?;
+    let initial = world.frame();
+    let mut trace = RunTrace::new(input, floor, friction);
+    trace.append(&initial, None);
+    let mut imu = ImuRecording::new(input, imu_mount, &initial, floor, friction)?;
+    let mut enc = EncoderRecording::new(input, encoder_mounts, &initial, floor, friction)?;
+    for tick in 1..=timeline.last_tick() {
+        world.configure_position_drives(&timeline.sample_at(input, tick)?)?;
+        world
+            .step()
+            .map_err(|err| format!("Physics failed at tick {tick}: {err}"))?;
+        let frame = world.frame();
+        trace.append(&frame, None);
+        imu.observe(&frame);
+        enc.observe(&frame);
+        if let Some(err) = imu.error.as_ref().or(enc.error.as_ref()) {
+            return Err(format!("Sensor failed at tick {tick}: {err}"));
+        }
+    }
+    TrainingDataset::build(&trace.csv, imu.csv(), enc.csv(), enc.mounts().len(), false)
+}
+
+pub fn export_headless_episode(
+    project: &Path,
+    settings_path: &Path,
+    timeline_path: &Path,
+    sensors_path: &Path,
+    output: &Path,
+) -> Result<usize, String> {
+    if output.exists() {
+        return Err("Choose a new output filename; existing files are not overwritten.".into());
+    }
+    let settings = AssemblySettings::load(settings_path)?;
+    let input = settings.apply_to(&read_saved(project, None, 1.0)?)?;
+    let timeline = PositionTimeline::load(&input, timeline_path)?;
+    let sensors = EpisodeSensors::load(&input, sensors_path)?;
+    let (imu, mounts) = sensors.mounts(&input)?;
+    let dataset = simulate_training_episode(
+        &input,
+        settings.floor,
+        settings.friction,
+        &timeline,
+        imu,
+        mounts,
+    )?;
+    dataset
+        .save_new(output)
+        .map_err(|err| format!("Could not save dataset: {err}"))?;
+    Ok(dataset.transitions)
 }
 
 struct Scene {
@@ -763,6 +830,34 @@ impl AssemblyPhysicsWorkbench {
         )
     }
 
+    fn save_episode_sensors(&mut self) {
+        self.pause();
+        let Some(scene) = &self.scene else { return };
+        let Some(imu) = &scene.imu else { return };
+        let Some(enc) = &scene.encoders else { return };
+        let config = match EpisodeSensors::new(&scene.inputs, imu.mount(), enc.mounts()) {
+            Ok(c) => c,
+            Err(err) => {
+                self.export_status = Some((false, err));
+                return;
+            }
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON", &["json"])
+            .set_file_name("mechalab-episode-sensors.json")
+            .save_file()
+        else {
+            return;
+        };
+        self.export_status = Some(match config.save_new(&path) {
+            Ok(()) => (
+                true,
+                "Saved sensor configuration for headless replay.".into(),
+            ),
+            Err(err) => (false, format!("Sensor configuration not saved: {err}")),
+        });
+    }
+
     fn export_training(&mut self) {
         self.pause();
         let dataset = match self.training_dataset() {
@@ -1218,6 +1313,8 @@ impl AssemblyPhysicsWorkbench {
                 self.export_training();
             }
             ui.weak("Training CSV: observation at tick t, command applied over the next tick, then next observation. Attach IMU/encoders before reset or replay; no nudges. Ground-truth poses and contact labels are excluded.");
+            if ui.add_enabled(self.scene.as_ref().is_some_and(|s|s.inputs.saved_sha256.is_some() && s.imu.is_some() && s.encoders.is_some()),egui::Button::new("Save episode sensor setup…")).clicked(){self.save_episode_sensors();}
+            ui.weak("Use saved CAD, timeline, applied simulation settings and sensor setup with --training-episode to replay in a terminal without opening the GUI.");
             let current = (session.document().project_id, session.revision());
             let stale_now = self.scene.as_ref().and_then(|s| s.source).is_some_and(|source| source != current);
             let enabled = !stale_now && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
@@ -2290,6 +2387,17 @@ mod tests {
         let dataset = panel.training_dataset().unwrap();
         assert_eq!(dataset.transitions, 479);
         let training_csv = dataset.csv().to_owned();
+        let headless = simulate_training_episode(
+            &scene.inputs,
+            scene.floor,
+            scene.friction,
+            panel.timeline.as_ref().unwrap(),
+            imu.mount(),
+            enc.mounts().to_vec(),
+        )
+        .unwrap();
+        assert_eq!(headless.csv(), training_csv);
+
         let mut rows = training_csv.lines();
         let columns = rows.next().unwrap().split(',').collect::<Vec<_>>();
         let row = rows.next().unwrap().split(',').collect::<Vec<_>>();

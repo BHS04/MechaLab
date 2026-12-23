@@ -20,6 +20,7 @@ mecha-simulation = { path = "../../crates/simulation", optional = true }
 sha2.workspace = true
 rfd.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 uuid.workspace = true
 
 [features]
