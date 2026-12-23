@@ -11,3 +11,5 @@ pub mod native_3d;
 
 #[cfg(feature = "physics-3d")]
 pub mod assembly_3d;
+#[cfg(feature = "physics-3d")]
+pub mod virtual_imu;

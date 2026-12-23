@@ -209,6 +209,38 @@ reloaded timeline reproduced all 480 physics ticks exactly, with the
 opening reaching 15.95 mm height and the obstructed plate stopping at
 48.05 mm in the tested run.
 
+### Virtual IMU (ideal accelerometer and gyro)
+
+Open **Virtual IMU** in Assembly Physics, pause, select one body and attach
+the sensor. The mount inputs are a body-local offset **from the solver's
+centre of mass**, not from the CAD origin, plus sensor-to-body roll, pitch
+and yaw. Mount values are simulation assumptions. The sensor follows that
+body through its transformations; a draft mount does not change the
+currently attached sensor until Attach / replace is pressed.
+
+The accelerometer reports ideal specific force in sensor axes:
+the difference of consecutive mounted-point velocities divided by
+the 240 Hz step, minus world gravity, rotated into the current sensor
+frame. The mounted-point velocity is COM velocity plus the cross product
+of angular velocity and the rotating COM-to-sensor offset. The gyro reports
+the instantaneous angular velocity in sensor axes. A supported upright
+sensor reads approximately +9.81 m/s² on Z, whereas an ideal unsupported
+falling body reads near zero. The first or non-consecutive acceleration
+sample is explicitly unknown. This is a finite-step ideal model, not
+Bosch BNO055 fused linear acceleration, a calibrated physical reading,
+filtered contact shock, noise, bias, latency, or magnetometer data.
+
+Export IMU CSV separately from the ground-truth physics trace. It contains
+solver tick/time, saved manifest fingerprint, body UUID/index, applied mass,
+floor/friction and collision model, mount offset and rotation and the six
+sensor-axis measurements. Unknown acceleration cells are blank.
+Resetting or replaying the same loaded scene retains the mount and creates
+a fresh sensor history, with no first-sample acceleration. Different CAD
+or collision-mode loading disconnects the sensor. Export before replacing,
+detaching, resetting or reloading it. The sensor does not actuate or
+communicate with a physical device; ROS publishing, sensor calibration and
+training are separate future work.
+
 ### Save and reuse simulation settings
 
 For a saved CAD assembly, **Save applied settings…** writes a separate,

@@ -368,13 +368,37 @@ fn qualify(path: &std::path::Path, solid: bool) -> Result<(), Box<dyn Error>> {
     let mut b = reopened.start(restored.floor, restored.friction)?;
     a.configure_position_drives(&timeline.sample_at(&snapshot, 0)?)?;
     b.configure_position_drives(&loaded.sample_at(&reopened, 0)?)?;
+    let mount = mecha_simulation::virtual_imu::ImuMount::from_euler_degrees(
+        1,
+        [0.02, 0., 0.],
+        [0., 90., 0.],
+    )?;
+    let mut imu_a = mecha_simulation::virtual_imu::IdealImu::new(mount)?;
+    let mut imu_b = mecha_simulation::virtual_imu::IdealImu::new(mount)?;
+    assert!(
+        imu_a
+            .observe(&a.frame())?
+            .specific_force_sensor_m_s2
+            .is_none()
+    );
+    assert!(
+        imu_b
+            .observe(&b.frame())?
+            .specific_force_sensor_m_s2
+            .is_none()
+    );
     for tick in 1..=timeline.last_tick() {
         a.configure_position_drives(&timeline.sample_at(&snapshot, tick)?)?;
         b.configure_position_drives(&loaded.sample_at(&reopened, tick)?)?;
         a.step()?;
         b.step()?;
-        assert_eq!(a.frame(), b.frame());
+        let (af, bf) = (a.frame(), b.frame());
+        assert_eq!(af, bf);
+        let observed = imu_a.observe(&af)?;
+        assert!(observed.specific_force_sensor_m_s2.is_some());
+        assert_eq!(observed, imu_b.observe(&bf)?);
     }
+    println!("saved IMU timeline solid={solid} equal_sensor_ticks=480");
     let timeline_z = a.frame().bodies[1].position_m[2];
     println!("saved timeline solid={solid} z_m={timeline_z:.6} equal_ticks=480");
     if solid {

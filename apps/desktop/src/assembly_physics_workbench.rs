@@ -17,10 +17,11 @@ use mecha_application::{
 use mecha_simulation::{
     assembly_3d::{AssemblyWorld, Frame, JointKind, MAX_POSITION_DRIVES, PositionDrive},
     native_3d::STEP_S,
+    virtual_imu::ImuMount,
 };
 use uuid::Uuid;
 
-use super::native_3d_workbench::rotate;
+use super::{imu_recording::ImuRecording, native_3d_workbench::rotate};
 
 #[derive(Default)]
 struct RunTrace {
@@ -204,6 +205,7 @@ struct Scene {
     inputs: AssemblySnapshot,
     world: AssemblyWorld,
     trace: RunTrace,
+    imu: Option<ImuRecording>,
     source: Option<(Uuid, u64)>,
     floor: bool,
     friction: f64,
@@ -248,6 +250,10 @@ pub struct AssemblyPhysicsWorkbench {
     drive_voltage: f64,
     position_draft: Vec<Option<PositionDrive>>,
     position_status: Option<String>,
+    imu_body: usize,
+    imu_offset: [f64; 3],
+    imu_euler: [f64; 3],
+    imu_status: Option<String>,
     timeline: Option<PositionTimeline>,
     timeline_active: bool,
     next_keyframe_s: f64,
@@ -278,6 +284,10 @@ impl Default for AssemblyPhysicsWorkbench {
             drive_voltage: 6.0,
             position_draft: Vec::new(),
             position_status: None,
+            imu_body: 0,
+            imu_offset: [0.; 3],
+            imu_euler: [0.; 3],
+            imu_status: None,
             timeline: None,
             timeline_active: false,
             next_keyframe_s: 1.0,
@@ -451,6 +461,7 @@ impl AssemblyPhysicsWorkbench {
             world,
             source,
             trace,
+            imu: None,
             floor,
             friction,
         };
@@ -467,6 +478,10 @@ impl AssemblyPhysicsWorkbench {
             .iter()
             .map(|b| b.input.mass_kg)
             .collect();
+        self.imu_body = self.selected;
+        self.imu_offset = [0.; 3];
+        self.imu_euler = [0.; 3];
+        self.imu_status = None;
         self.position_draft = scene.world.position_drives().to_vec();
         self.position_status = None;
         self.timeline = None;
@@ -488,6 +503,8 @@ impl AssemblyPhysicsWorkbench {
         self.pause();
         let Some(scene) = &self.scene else { return };
         let source = scene.source;
+        let imu_mount = scene.imu.as_ref().map(ImuRecording::mount);
+        let imu_draft = (self.imu_body, self.imu_offset, self.imu_euler);
         let revised = match mass_edits {
             Some(masses) => scene.inputs.with_body_masses(&masses),
             None => Ok(scene.inputs.clone()),
@@ -501,7 +518,11 @@ impl AssemblyPhysicsWorkbench {
         });
         match result {
             Ok((input, world)) => {
-                self.commit_scene(input, source, world, self.floor, self.friction)
+                self.commit_scene(input, source, world, self.floor, self.friction);
+                if let Some(mount) = imu_mount {
+                    self.restore_imu(mount);
+                    (self.imu_body, self.imu_offset, self.imu_euler) = imu_draft;
+                }
             }
             Err(error) => self.error = Some(error),
         }
@@ -772,6 +793,8 @@ impl AssemblyPhysicsWorkbench {
             return;
         };
         let Some(scene) = &self.scene else { return };
+        let imu_mount = scene.imu.as_ref().map(ImuRecording::mount);
+        let imu_draft = (self.imu_body, self.imu_offset, self.imu_euler);
         let result = (|| {
             timeline.validate_for(&scene.inputs)?;
             let masses = scene
@@ -793,6 +816,10 @@ impl AssemblyPhysicsWorkbench {
         match result {
             Ok((input, source, world, floor, friction)) => {
                 self.commit_scene(input, source, world, floor, friction);
+                if let Some(mount) = imu_mount {
+                    self.restore_imu(mount);
+                    (self.imu_body, self.imu_offset, self.imu_euler) = imu_draft;
+                }
                 self.next_keyframe_s = (f64::from(timeline.last_tick()) * STEP_S + 1.0).min(30.0);
                 self.timeline = Some(timeline);
                 self.timeline_active = true;
@@ -810,6 +837,34 @@ impl AssemblyPhysicsWorkbench {
         self.timeline_active = false;
         self.timeline_status =
             Some("Timeline stopped; current position targets remain applied.".into());
+    }
+
+    fn restore_imu(&mut self, mount: ImuMount) {
+        let Some(scene) = &mut self.scene else { return };
+        match ImuRecording::new(
+            &scene.inputs,
+            mount,
+            &scene.world.frame(),
+            scene.floor,
+            scene.friction,
+        ) {
+            Ok(rec) => {
+                scene.imu = Some(rec);
+                self.imu_status =
+                    Some("IMU attached; acceleration needs the next solver tick.".into());
+            }
+            Err(err) => self.imu_status = Some(format!("IMU not attached: {err}")),
+        }
+    }
+
+    fn attach_imu(&mut self) {
+        if self.last.is_some() {
+            return;
+        }
+        match ImuMount::from_euler_degrees(self.imu_body, self.imu_offset, self.imu_euler) {
+            Ok(mount) => self.restore_imu(mount),
+            Err(err) => self.imu_status = Some(err.into()),
+        }
     }
 
     fn step(&mut self) {
@@ -846,10 +901,13 @@ impl AssemblyPhysicsWorkbench {
             }
             match scene.world.step() {
                 Ok(()) => {
-                    scene.trace.append(
-                        &scene.world.frame(),
-                        self.drive_joint.map(|i| (i, self.drive_voltage)),
-                    );
+                    let frame = scene.world.frame();
+                    scene
+                        .trace
+                        .append(&frame, self.drive_joint.map(|i| (i, self.drive_voltage)));
+                    if let Some(imu) = &mut scene.imu {
+                        imu.observe(&frame);
+                    }
                     if self.timeline_active
                         && self
                             .timeline
@@ -1205,6 +1263,66 @@ impl AssemblyPhysicsWorkbench {
                     }
                     Err(err)=>format!("Timeline not loaded: {err}"),
                 });
+            }
+            let mut attach_imu=false;
+            let mut detach_imu=false;
+            let mut export_imu=false;
+            if let Some(scene)=&self.scene{
+                ui.collapsing("Virtual IMU (accelerometer + gyro)",|ui|{
+                    ui.weak("Ideal sensor axes, specific force and angular velocity at native solver ticks. No noise, bias, fusion or hardware. A level supported sensor reads +9.81 m/s² on Z; free fall reads near zero.");
+                    ui.add_enabled_ui(enabled && self.last.is_none(),|ui|{
+                        let label=scene.inputs.bodies.get(self.imu_body).map_or("Select body",|b|b.name.as_str());
+                        egui::ComboBox::from_id_salt("imu_body").selected_text(label).show_ui(ui,|ui|{
+                            for (i,b) in scene.inputs.bodies.iter().enumerate(){ui.selectable_value(&mut self.imu_body,i,&b.name);}
+                        });
+                        ui.label("Sensor offset from solver COM, in body-local metres");
+                        ui.horizontal_wrapped(|ui|{
+                            for (i,axis) in ["X","Y","Z"].iter().enumerate(){
+                                ui.label(*axis);
+                                ui.add(egui::DragValue::new(&mut self.imu_offset[i]).range(-2.0..=2.0).speed(0.001).suffix(" m"));
+                            }
+                        });
+                        ui.label("Sensor-to-body Euler orientation (roll X, pitch Y, yaw Z)");
+                        ui.horizontal_wrapped(|ui|{
+                            for (i,axis) in ["X","Y","Z"].iter().enumerate(){
+                                ui.label(*axis);
+                                ui.add(egui::DragValue::new(&mut self.imu_euler[i]).range(-180.0..=180.0).speed(1.).suffix("°"));
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.button("Attach / replace IMU").clicked(){attach_imu=true;}
+                            if ui.add_enabled(scene.imu.is_some(),egui::Button::new("Detach IMU")).clicked(){detach_imu=true;}
+                        });
+                    });
+                    if let Some(rec)=&scene.imu{
+                        let mount=rec.mount();
+                        ui.strong(format!("Attached: {}",scene.inputs.bodies[mount.body_index].name));
+                        ui.monospace(format!("Tick {} | {} samples | offset {:?} m",rec.latest.tick,rec.samples,mount.offset_from_com_body_m));
+                        ui.monospace(format!("Applied sensor-to-body XYZW: {:.3?}",mount.sensor_to_body_xyzw));
+                        if let Some(a)=rec.latest.specific_force_sensor_m_s2{
+                            ui.monospace(format!("Specific force {:+.3}, {:+.3}, {:+.3} m/s²",a[0],a[1],a[2]));
+                        }else{ui.weak("Specific force: unknown until consecutive solver ticks.");}
+                        let g=rec.latest.gyro_sensor_rad_s;
+                        ui.monospace(format!("Gyro {:+.3}, {:+.3}, {:+.3} rad/s",g[0],g[1],g[2]));
+                        if let Some(err)=&rec.error{ui.colored_label(Color32::LIGHT_RED,format!("Sensor stopped: {err}"));}
+                        if ui.button("Export IMU CSV…").clicked(){export_imu=true;}
+                    }
+                    if let Some(status)=&self.imu_status{ui.label(status);}
+                    ui.weak("Export before replacing/detaching. Reset or replay of this scene retains the mount but starts fresh sensor history; new CAD and collision-mode builds disconnect it.");
+                });
+            }
+            if attach_imu {self.attach_imu();}
+            if detach_imu {if let Some(scene)=&mut self.scene{scene.imu=None;}self.imu_status=Some("IMU detached.".into());}
+            if export_imu {
+                self.pause();
+                if let Some(rec)=self.scene.as_ref().and_then(|s|s.imu.as_ref())
+                    && let Some(path)=rfd::FileDialog::new().add_filter("CSV",&["csv"]).set_file_name("mechalab-imu.csv").save_file()
+                {
+                    self.imu_status=Some(match rec.save_new(&path){
+                        Ok(())=>format!("Saved {} ideal sensor samples.",rec.samples),
+                        Err(err)=>format!("IMU trace not exported: {err}"),
+                    });
+                }
             }
             if let Some(scene) = &mut self.scene {
                 ui.collapsing("Simulated hinge circuit", |ui| {
@@ -1884,6 +2002,22 @@ mod tests {
         let mut panel = AssemblyPhysicsWorkbench::default();
         panel.set_scene(Ok(demo()), None);
         panel.open = true;
+        panel.imu_body = 2;
+        panel.imu_offset = [0.08, 0.0, 0.0];
+        panel.imu_euler = [0.0, 90.0, 0.0];
+        panel.attach_imu();
+        assert!(
+            panel
+                .scene
+                .as_ref()
+                .unwrap()
+                .imu
+                .as_ref()
+                .unwrap()
+                .latest
+                .specific_force_sensor_m_s2
+                .is_none()
+        );
         let hinge = PositionDrive {
             target: 0.,
             stiffness: 120.,
@@ -1934,6 +2068,20 @@ mod tests {
         let scene = panel.scene.as_ref().unwrap();
         let first = scene.world.frame();
         let csv = scene.trace.csv.clone();
+        let imu = scene.imu.as_ref().unwrap();
+        assert_eq!(imu.samples, 481);
+        assert!(imu.error.is_none());
+        assert!(imu.latest.specific_force_sensor_m_s2.is_some());
+        let imu_csv = imu.csv().to_owned();
+        let mut sensor_rows = imu_csv.lines();
+        let header = sensor_rows.next().unwrap().split(',').collect::<Vec<_>>();
+        let initial = sensor_rows.next().unwrap().split(',').collect::<Vec<_>>();
+        let last = sensor_rows.last().unwrap().split(',').collect::<Vec<_>>();
+        let index = |name| header.iter().position(|&h| h == name).unwrap();
+        assert_eq!(initial[index("specific_force_sensor_x_m_s2")], "");
+        assert_eq!(initial[index("tick")], "0");
+        assert_eq!(last[index("tick")], "480");
+        assert_eq!(last.len(), header.len());
         assert_eq!(scene.trace.samples, 481);
         let mut lines = csv.lines();
         let header: Vec<_> = lines.next().unwrap().split(',').collect();
@@ -1950,9 +2098,13 @@ mod tests {
         let scene = panel.scene.as_ref().unwrap();
         assert_eq!(scene.world.frame(), first);
         assert_eq!(scene.trace.csv, csv);
+        assert_eq!(scene.imu.as_ref().unwrap().csv(), imu_csv);
         panel.reset_scene(&session, None);
         assert!(panel.timeline.is_none());
         assert!(!panel.timeline_active);
+        let reset = panel.scene.as_ref().unwrap().imu.as_ref().unwrap();
+        assert_eq!(reset.samples, 1);
+        assert!(reset.latest.specific_force_sensor_m_s2.is_none());
     }
 
     #[test]

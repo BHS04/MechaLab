@@ -9,6 +9,8 @@ mod engineering_validation_workbench;
 pub mod feature_worker;
 pub mod geometry_snap;
 #[cfg(feature = "physics-3d")]
+mod imu_recording;
+#[cfg(feature = "physics-3d")]
 mod native_3d_workbench;
 mod package_settings;
 #[cfg(feature = "rover-bench")]

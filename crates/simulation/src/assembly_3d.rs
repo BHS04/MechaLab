@@ -7,6 +7,7 @@ use rapier3d_f64::{
 use crate::native_3d::{EPISODE_STEPS, MAX_VOLTS, Pose, STEP_S, Setup, circuit_step};
 
 pub const MAX_BODIES: usize = 24;
+pub const GRAVITY_M_S2: [f64; 3] = [0.0, 0.0, -9.81];
 pub const MAX_JOINTS: usize = 48;
 pub const MAX_HULL_POINTS: usize = 4096;
 pub const MAX_FIXED_TRIANGLES: usize = 8192;
@@ -1410,7 +1411,7 @@ impl AssemblyWorld {
             self.bodies[bh].apply_torque_impulse(axis * torque * STEP_S, true);
         }
         self.pipeline.step(
-            &vector![0.0, 0.0, -9.81],
+            &Vector::from(GRAVITY_M_S2),
             &self.settings,
             &mut self.islands,
             &mut self.broad,
