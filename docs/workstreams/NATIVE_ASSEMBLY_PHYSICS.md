@@ -171,6 +171,44 @@ tested run the opening reached 15.9 mm while the solid control stopped at
 48.4 mm. This is a contact/position-controller regression, not a
 precision or fit certificate.
 
+### Joint-motion timeline
+
+Pause **Assembly Physics**, enable the desired joint position motors and
+set their draft target values. In **Joint-motion timeline**, capture the
+initial pose at 0 s, change targets in Joint position control, and capture
+subsequent poses at increasing times. No motor must be applied merely to
+capture a draft pose. The timeline retains the same enabled joints,
+stiffness, damping and effort limits at every keyframe; change those
+assumptions by creating a new sequence. Copy an earlier pose back into the
+draft or remove the last keyframe to revise the sequence.
+
+**Play timeline from reset** starts at the authored CAD pose using the
+currently applied mass, floor, friction and collision assumptions. It
+replaces the prior trace, so export it first. Targets are linearly
+interpolated at exact 240 Hz native ticks; unlimited rotary joints use the
+shortest angular path. Actual motion remains constrained by solver
+contacts, effort limits and joint limits. This is not collision-free
+trajectory planning or a guaranteed speed/acceleration profile.
+Pause/resume or step the sequence; at the final tick it pauses and keeps
+the final target applied. Stop cancels playback and retains the current
+targets. Manual nudges and target editing are disabled during playback.
+A replay from reset on the same machine uses the same tick sequence.
+
+A saved assembly can store a separate, versioned timeline JSON (maximum
+64 keyframes, 30 simulated seconds, 256 KiB), bound to the exact saved
+manifest fingerprint and ordered joint names. Loading checks every
+target, duration and motor parameter; unrelated CAD, out-of-limit targets,
+closed loops and inconsistent keyframes are rejected without replacing the
+previous sequence. Saving never overwrites an existing file or edits CAD.
+Demos can play in memory; normally resetting/loading a scene clears the
+in-memory timeline. Keep matching assembly settings for reproducible mass
+and collision assumptions. The exported CSV already records the applied
+position targets and solver samples. The rotated-slot fixture now includes
+position-timeline.json in each of its gap and solid projects; the saved and
+reloaded timeline reproduced all 480 physics ticks exactly, with the
+opening reaching 15.95 mm height and the obstructed plate stopping at
+48.05 mm in the tested run.
+
 ### Save and reuse simulation settings
 
 For a saved CAD assembly, **Save applied settings…** writes a separate,

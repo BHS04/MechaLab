@@ -25,6 +25,8 @@ pub mod native_3d;
 #[cfg(feature = "physics-3d")]
 pub mod native_assembly;
 pub mod pocket_feature;
+#[cfg(feature = "physics-3d")]
+pub mod position_timeline;
 pub mod reconcile;
 pub mod rover_visual_export;
 pub mod saved_clearance;

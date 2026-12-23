@@ -12,6 +12,7 @@ use mecha_application::{
         AssemblySettings, AssemblySnapshot, CollisionMode, check_four_bar_demo, demo,
         four_bar_demo, read_saved,
     },
+    position_timeline::{MAX_KEYFRAMES, PositionTimeline},
 };
 use mecha_simulation::{
     assembly_3d::{AssemblyWorld, Frame, JointKind, MAX_POSITION_DRIVES, PositionDrive},
@@ -247,6 +248,10 @@ pub struct AssemblyPhysicsWorkbench {
     drive_voltage: f64,
     position_draft: Vec<Option<PositionDrive>>,
     position_status: Option<String>,
+    timeline: Option<PositionTimeline>,
+    timeline_active: bool,
+    next_keyframe_s: f64,
+    timeline_status: Option<String>,
     moving_mass: f64,
     /// Draft assumptions bound to the current snapshot body ordering.
     pending_masses: Vec<Option<f64>>,
@@ -273,6 +278,10 @@ impl Default for AssemblyPhysicsWorkbench {
             drive_voltage: 6.0,
             position_draft: Vec::new(),
             position_status: None,
+            timeline: None,
+            timeline_active: false,
+            next_keyframe_s: 1.0,
+            timeline_status: None,
             moving_mass: 1.0,
             pending_masses: Vec::new(),
             friction: 0.6,
@@ -460,6 +469,10 @@ impl AssemblyPhysicsWorkbench {
             .collect();
         self.position_draft = scene.world.position_drives().to_vec();
         self.position_status = None;
+        self.timeline = None;
+        self.timeline_active = false;
+        self.next_keyframe_s = 1.0;
+        self.timeline_status = None;
         self.scene = Some(scene);
         self.floor = floor;
         self.friction = friction;
@@ -720,14 +733,136 @@ impl AssemblyPhysicsWorkbench {
         self.position_status = None;
     }
 
+    fn capture_keyframe(&mut self) {
+        if self.timeline_active || self.last.is_some() {
+            return;
+        }
+        let Some(scene) = &self.scene else { return };
+        let result = if let Some(timeline) = &mut self.timeline {
+            if !self.next_keyframe_s.is_finite() || !(0.0..=30.0).contains(&self.next_keyframe_s) {
+                Err("Enter a keyframe time from 0 to 30 seconds.".into())
+            } else {
+                let tick = (self.next_keyframe_s / STEP_S).round() as u32;
+                timeline.append(&scene.inputs, tick, &self.position_draft)
+            }
+        } else {
+            PositionTimeline::new(&scene.inputs, &self.position_draft).map(|t| {
+                self.timeline = Some(t);
+            })
+        };
+        self.timeline_status = Some(match result {
+            Ok(()) => {
+                let timeline = self.timeline.as_ref().unwrap();
+                self.next_keyframe_s = (f64::from(timeline.last_tick()) * STEP_S + 1.0).min(30.0);
+                format!("Captured {} keyframe(s).", timeline.len())
+            }
+            Err(err) => format!("Keyframe not captured: {err}"),
+        });
+    }
+
+    fn start_timeline(&mut self, now: Instant) {
+        if self.timeline_active
+            || self.last.is_some()
+            || self.mass_draft_changed()
+            || self.pending_build.is_some()
+        {
+            return;
+        }
+        let Some(timeline) = self.timeline.clone().filter(PositionTimeline::can_play) else {
+            return;
+        };
+        let Some(scene) = &self.scene else { return };
+        let result = (|| {
+            timeline.validate_for(&scene.inputs)?;
+            let masses = scene
+                .inputs
+                .bodies
+                .iter()
+                .map(|b| b.input.mass_kg)
+                .collect::<Vec<_>>();
+            let mut world = scene.world.restart(&masses, scene.floor, scene.friction)?;
+            world.configure_position_drives(&timeline.sample_at(&scene.inputs, 0)?)?;
+            Ok::<_, String>((
+                scene.inputs.clone(),
+                scene.source,
+                world,
+                scene.floor,
+                scene.friction,
+            ))
+        })();
+        match result {
+            Ok((input, source, world, floor, friction)) => {
+                self.commit_scene(input, source, world, floor, friction);
+                self.next_keyframe_s = (f64::from(timeline.last_tick()) * STEP_S + 1.0).min(30.0);
+                self.timeline = Some(timeline);
+                self.timeline_active = true;
+                self.last = Some(now);
+                self.timeline_status = Some(
+                    "Playing from the authored pose and applied simulation assumptions.".into(),
+                );
+            }
+            Err(err) => self.timeline_status = Some(format!("Timeline not started: {err}")),
+        }
+    }
+
+    fn stop_timeline(&mut self) {
+        self.pause();
+        self.timeline_active = false;
+        self.timeline_status =
+            Some("Timeline stopped; current position targets remain applied.".into());
+    }
+
     fn step(&mut self) {
         if let Some(scene) = &mut self.scene {
+            if self.timeline_active {
+                let Some(timeline) = &self.timeline else {
+                    self.timeline_active = false;
+                    self.pause();
+                    return;
+                };
+                let next = scene.world.ticks() + 1;
+                if next > timeline.last_tick() {
+                    self.stop_timeline();
+                    return;
+                }
+                let result = timeline
+                    .sample_at(&scene.inputs, next)
+                    .and_then(|commands| {
+                        scene
+                            .world
+                            .configure_position_drives(&commands)
+                            .map_err(str::to_owned)?;
+                        Ok(commands)
+                    });
+                match result {
+                    Ok(commands) => self.position_draft = commands,
+                    Err(err) => {
+                        self.timeline_active = false;
+                        self.pause();
+                        self.error = Some(err);
+                        return;
+                    }
+                }
+            }
             match scene.world.step() {
-                Ok(()) => scene.trace.append(
-                    &scene.world.frame(),
-                    self.drive_joint.map(|i| (i, self.drive_voltage)),
-                ),
+                Ok(()) => {
+                    scene.trace.append(
+                        &scene.world.frame(),
+                        self.drive_joint.map(|i| (i, self.drive_voltage)),
+                    );
+                    if self.timeline_active
+                        && self
+                            .timeline
+                            .as_ref()
+                            .is_some_and(|t| scene.world.ticks() >= t.last_tick())
+                    {
+                        self.timeline_active = false;
+                        self.pause();
+                        self.timeline_status=Some("Timeline complete. Final targets remain applied; export the trace or replay from reset.".into());
+                    }
+                }
                 Err(err) => {
+                    self.timeline_active = false;
                     self.pause();
                     self.error = Some(err.to_owned());
                 }
@@ -896,7 +1031,7 @@ impl AssemblyPhysicsWorkbench {
                             ui.selectable_value(&mut self.selected,i, &p.name);
                         }
                     });
-                    if ui.add_enabled(run_enabled,egui::Button::new("Nudge +X")).clicked()
+                    if ui.add_enabled(run_enabled && !self.timeline_active,egui::Button::new("Nudge +X")).clicked()
                         && let Err(err) = scene.world.impulse(self.selected, [0.5,0.0,0.0]) {
                             self.error = Some(err.to_owned());
                     }
@@ -912,7 +1047,7 @@ impl AssemblyPhysicsWorkbench {
                         ui.weak("Closed loops use the existing four-bar/DC circuit workflow.");
                         return;
                     }
-                    let can_edit = enabled && self.last.is_none();
+                    let can_edit = enabled && self.last.is_none() && !self.timeline_active;
                     if self.drive_joint.is_some() {
                         ui.weak("Disconnect the simulated hinge circuit before applying position motors.");
                     }
@@ -977,6 +1112,100 @@ impl AssemblyPhysicsWorkbench {
             }
             if apply_targets { self.apply_position_draft(); }
             if discard_targets { self.discard_position_draft(); }
+            let mut capture=false;
+            let mut start_timeline=false;
+            let mut stop_timeline=false;
+            let mut remove_last=false;
+            let mut clear_timeline=false;
+            let mut save_timeline=false;
+            let mut load_timeline=false;
+            let mut pose_to_draft=None;
+            if let Some(scene)=&self.scene {
+                ui.collapsing("Joint-motion timeline",|ui|{
+                    ui.weak("Set draft joint targets above, capture a pose at time zero, then add later keyframes. Keep the same enabled motors and gains. Targets interpolate at 240 Hz through real simulation, not by teleporting CAD.");
+                    if scene.world.frame().closed_loop.is_some() {
+                        ui.weak("Position timelines currently require an open-chain assembly.");
+                        return;
+                    }
+                    if let Some(timeline)=&self.timeline {
+                        ui.label(format!("{} / {MAX_KEYFRAMES} keyframes | {:.3} s", timeline.len(),f64::from(timeline.last_tick())*STEP_S));
+                        if self.timeline_active {
+                            let now=f64::from(scene.world.ticks())*STEP_S;
+                            ui.add(egui::ProgressBar::new((scene.world.ticks() as f32/timeline.last_tick().max(1) as f32).clamp(0.0,1.0)).text(format!("{now:.3} s")));
+                            ui.weak("Use Run/Pause or Step to continue the timeline. Editing targets and nudging are disabled.");
+                            if ui.button("Stop timeline").clicked(){stop_timeline=true;}
+                        }
+                        egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui|{
+                            for tick in timeline.ticks() {
+                                ui.horizontal_wrapped(|ui|{
+                                    ui.strong(format!("{:.3} s",f64::from(tick)*STEP_S));
+                                    if let Ok(pose)=timeline.sample_at(&scene.inputs,tick) {
+                                        for (i,drive) in pose.iter().enumerate(){
+                                            if let Some(d)=drive {
+                                                let (scale,unit)=if matches!(scene.inputs.joints[i].1.kind,JointKind::Revolute{..}){(180.0/std::f64::consts::PI,"°")}else{(1000.0," mm")};
+                                                ui.label(format!("{} {:.2}{unit}",scene.inputs.joints[i].0,d.target*scale));
+                                            }
+                                        }
+                                        if ui.add_enabled(enabled && !self.timeline_active && self.last.is_none(),egui::Button::new("Copy to draft")).clicked(){pose_to_draft=Some(pose);}
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    let edit=enabled && self.last.is_none() && !self.timeline_active;
+                    ui.add_enabled_ui(edit,|ui|{
+                        ui.horizontal_wrapped(|ui|{
+                            if self.timeline.is_some(){
+                                ui.label("Next time");
+                                ui.add(egui::DragValue::new(&mut self.next_keyframe_s).range(0.0..=30.0).speed(STEP_S).suffix(" s"));
+                            }
+                            let label=if self.timeline.is_some(){"Capture next pose"}else{"Capture initial pose (0 s)"};
+                            if ui.button(label).clicked(){capture=true;}
+                            if ui.add_enabled(self.timeline.as_ref().is_some_and(|t|t.len()>1),egui::Button::new("Remove last keyframe")).clicked(){remove_last=true;}
+                            if ui.add_enabled(self.timeline.is_some(),egui::Button::new("Clear timeline")).clicked(){clear_timeline=true;}
+                        });
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.add_enabled(self.timeline.as_ref().is_some_and(PositionTimeline::can_play),egui::Button::new("Play timeline from reset")).clicked(){start_timeline=true;}
+                            let saved=scene.inputs.saved_sha256.is_some() && scene.source.is_some();
+                            if ui.add_enabled(saved && self.timeline.is_some(),egui::Button::new("Save timeline…")).clicked(){save_timeline=true;}
+                            if ui.add_enabled(saved,egui::Button::new("Load timeline…")).clicked(){load_timeline=true;}
+                        });
+                    });
+                    ui.weak("Playing replaces the run from its authored pose using applied collision, floor, friction and masses. Export any trace first. Timelines can be saved separately for an exact saved CAD revision; resetting/reloading normally clears the in-memory timeline.");
+                    if let Some(status)=&self.timeline_status {ui.label(status);}
+                });
+            }
+            if let Some(pose)=pose_to_draft {self.position_draft=pose;}
+            if capture {self.capture_keyframe();}
+            if remove_last {
+                if let Some(t)=&mut self.timeline {t.remove_last(); self.next_keyframe_s=(f64::from(t.last_tick())*STEP_S+1.0).min(30.0);}
+            }
+            if clear_timeline {self.timeline=None;self.timeline_status=None;self.next_keyframe_s=1.0;}
+            if stop_timeline {self.stop_timeline();}
+            if start_timeline {self.start_timeline(now);}
+            if save_timeline
+                && let Some(scene)=&self.scene
+                && let Some(timeline)=&self.timeline
+                && let Some(path)=rfd::FileDialog::new().add_filter("MechaLab timeline",&["json"]).set_file_name("position-timeline.json").save_file()
+            {
+                self.timeline_status=Some(match timeline.save_new(&scene.inputs,&path){
+                    Ok(())=>"Saved timeline to a new file.".into(),
+                    Err(err)=>format!("Timeline not saved: {err}"),
+                });
+            }
+            if load_timeline
+                && let Some(scene)=&self.scene
+                && let Some(path)=rfd::FileDialog::new().add_filter("MechaLab timeline",&["json"]).pick_file()
+            {
+                self.timeline_status=Some(match PositionTimeline::load(&scene.inputs,&path){
+                    Ok(timeline)=>{
+                        self.next_keyframe_s=(f64::from(timeline.last_tick())*STEP_S+1.0).min(30.0);
+                        self.timeline=Some(timeline);
+                        "Loaded timeline for this saved assembly. Play explicitly to start.".into()
+                    }
+                    Err(err)=>format!("Timeline not loaded: {err}"),
+                });
+            }
             if let Some(scene) = &mut self.scene {
                 ui.collapsing("Simulated hinge circuit", |ui| {
                     let before = self.drive_joint;
@@ -984,7 +1213,7 @@ impl AssemblyPhysicsWorkbench {
                         .map_or("Disconnected", |(name,_)| name.as_str());
                     let position_active = scene.world.position_drives().iter().any(Option::is_some);
                     if position_active { ui.weak("Clear and apply position targets before connecting this circuit."); }
-                    ui.add_enabled_ui(enabled && !position_active, |ui| ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(enabled && !position_active && !self.timeline_active, |ui| ui.horizontal_wrapped(|ui| {
                         egui::ComboBox::from_id_salt("assembly_hinge_motor").selected_text(label).show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.drive_joint,None,"Disconnected");
                             for (i,(label,j)) in scene.inputs.joints.iter().enumerate() {
@@ -1648,6 +1877,82 @@ mod tests {
         assert_eq!(panel.pending_masses[3], Some(1.2));
         assert_eq!(panel.friction, 1.5);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn desktop_timeline_capture_pause_replay_and_csv_are_repeatable() {
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.set_scene(Ok(demo()), None);
+        panel.open = true;
+        let hinge = PositionDrive {
+            target: 0.,
+            stiffness: 120.,
+            damping: 8.,
+            max_effort: 15.,
+        };
+        let slide = PositionDrive {
+            target: 0.,
+            stiffness: 200.,
+            damping: 20.,
+            max_effort: 30.,
+        };
+        panel.position_draft = vec![None, Some(hinge), Some(slide)];
+        panel.capture_keyframe();
+        panel.position_draft[1].as_mut().unwrap().target = 0.6;
+        panel.position_draft[2].as_mut().unwrap().target = 0.1;
+        panel.next_keyframe_s = 1.;
+        panel.capture_keyframe();
+        panel.position_draft[1].as_mut().unwrap().target = -0.3;
+        panel.position_draft[2].as_mut().unwrap().target = -0.1;
+        panel.next_keyframe_s = 2.;
+        panel.capture_keyframe();
+        assert_eq!(panel.timeline.as_ref().unwrap().len(), 3);
+        panel.start_timeline(Instant::now());
+        assert!(panel.timeline_active);
+        assert_eq!(panel.scene.as_ref().unwrap().world.ticks(), 0);
+        for _ in 0..120 {
+            panel.step();
+        }
+        panel.pause();
+        assert!(panel.timeline_active);
+        assert_eq!(panel.scene.as_ref().unwrap().world.ticks(), 120);
+        assert!(!panel.position_draft_changed());
+        let session =
+            DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Timeline test"))
+                .unwrap();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel.draw(ui.ctx(), &session, None)
+        });
+        output.textures_delta.clear();
+        assert_eq!(panel.scene.as_ref().unwrap().world.ticks(), 120);
+        for _ in 120..480 {
+            panel.step();
+        }
+        assert!(!panel.timeline_active);
+        assert!(panel.last.is_none());
+        let scene = panel.scene.as_ref().unwrap();
+        let first = scene.world.frame();
+        let csv = scene.trace.csv.clone();
+        assert_eq!(scene.trace.samples, 481);
+        let mut lines = csv.lines();
+        let header: Vec<_> = lines.next().unwrap().split(',').collect();
+        let target = header
+            .iter()
+            .position(|&name| name == "position_joint_02_target_rad")
+            .unwrap();
+        let row = lines.nth(120).unwrap().split(',').collect::<Vec<_>>();
+        assert_eq!(row[target], "0.300000000000");
+        panel.start_timeline(Instant::now());
+        for _ in 0..480 {
+            panel.step();
+        }
+        let scene = panel.scene.as_ref().unwrap();
+        assert_eq!(scene.world.frame(), first);
+        assert_eq!(scene.trace.csv, csv);
+        panel.reset_scene(&session, None);
+        assert!(panel.timeline.is_none());
+        assert!(!panel.timeline_active);
     }
 
     #[test]

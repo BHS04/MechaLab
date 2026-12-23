@@ -156,7 +156,7 @@ impl PositionDrive {
         }
     }
 
-    fn validate(self, kind: JointKind) -> bool {
+    pub fn is_valid_for(self, kind: JointKind) -> bool {
         let Some([lo, hi]) = Self::target_range(kind) else {
             return false;
         };
@@ -1336,7 +1336,7 @@ impl AssemblyWorld {
             }
         }
         for (i, command) in commands.iter().enumerate() {
-            if command.is_some_and(|d| !d.validate(self.relations[i].2)) {
+            if command.is_some_and(|d| !d.is_valid_for(self.relations[i].2)) {
                 return Err("invalid position target, joint limit or motor parameter");
             }
             if self.joints.get(self.joint_handles[i]).is_none() {
@@ -1356,7 +1356,18 @@ impl AssemblyWorld {
                 .get_mut(self.joint_handles[i], true)
                 .expect("validated native joint handle")
                 .data;
-            data.motors[axis as usize] = JointMotor::default();
+            // A changing trajectory target keeps the same solver motor and
+            // warm-start state when its physical assumptions are unchanged.
+            let same_parameters = self.position_drives[i]
+                .zip(command)
+                .is_some_and(|(old, new)| {
+                    old.stiffness == new.stiffness
+                        && old.damping == new.damping
+                        && old.max_effort == new.max_effort
+                });
+            if !same_parameters {
+                data.motors[axis as usize] = JointMotor::default();
+            }
             if let Some(drive) = command {
                 data.set_motor_model(axis, MotorModel::ForceBased)
                     .set_motor_position(axis, drive.target, drive.stiffness, drive.damping)
@@ -1371,6 +1382,10 @@ impl AssemblyWorld {
 
     pub fn position_drives(&self) -> &[Option<PositionDrive>] {
         &self.position_drives
+    }
+
+    pub fn ticks(&self) -> u32 {
+        self.ticks
     }
 
     pub fn step(&mut self) -> Result<(), &'static str> {

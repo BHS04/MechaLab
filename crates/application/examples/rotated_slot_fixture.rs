@@ -335,6 +335,53 @@ fn qualify(path: &std::path::Path, solid: bool) -> Result<(), Box<dyn Error>> {
         assert!((0.015..0.025).contains(&controlled_z));
         assert!((actual - slide.target).abs() < 0.005);
     }
+    // A timeline saved separately from CAD must reproduce the commanded
+    // movement through the same verified geometry and collision mode.
+    let mut timeline = mecha_application::position_timeline::PositionTimeline::new(
+        &snapshot,
+        &[
+            None,
+            Some(mecha_simulation::assembly_3d::PositionDrive {
+                target: 0.0,
+                ..slide
+            }),
+        ],
+    )?;
+    timeline.append(
+        &snapshot,
+        120,
+        &[
+            None,
+            Some(mecha_simulation::assembly_3d::PositionDrive {
+                target: -0.04,
+                ..slide
+            }),
+        ],
+    )?;
+    timeline.append(&snapshot, 360, &[None, Some(slide)])?;
+    timeline.append(&snapshot, 480, &[None, Some(slide)])?;
+    let timeline_path = path.with_file_name("position-timeline.json");
+    timeline.save_new(&snapshot, &timeline_path)?;
+    let loaded =
+        mecha_application::position_timeline::PositionTimeline::load(&reopened, &timeline_path)?;
+    let mut a = snapshot.start(true, 0.4)?;
+    let mut b = reopened.start(restored.floor, restored.friction)?;
+    a.configure_position_drives(&timeline.sample_at(&snapshot, 0)?)?;
+    b.configure_position_drives(&loaded.sample_at(&reopened, 0)?)?;
+    for tick in 1..=timeline.last_tick() {
+        a.configure_position_drives(&timeline.sample_at(&snapshot, tick)?)?;
+        b.configure_position_drives(&loaded.sample_at(&reopened, tick)?)?;
+        a.step()?;
+        b.step()?;
+        assert_eq!(a.frame(), b.frame());
+    }
+    let timeline_z = a.frame().bodies[1].position_m[2];
+    println!("saved timeline solid={solid} z_m={timeline_z:.6} equal_ticks=480");
+    if solid {
+        assert!((0.04..0.06).contains(&timeline_z));
+    } else {
+        assert!((0.01..0.035).contains(&timeline_z));
+    }
     assert_eq!(
         mecha_project::load_project_with_fingerprint(path)?,
         (before, fingerprint)
