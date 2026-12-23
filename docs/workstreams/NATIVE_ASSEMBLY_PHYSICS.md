@@ -104,6 +104,17 @@ plate test preserved 4, 8 and 16 mm through-slots for a 2 mm gauge and
 detected the solid control. The test is not a physical clearance certificate,
 and oblique or curved surfaces still need another mode.
 
+### Background geometry preparation
+
+Loading a saved CAD assembly, changing the collision mode, or loading a
+saved settings file prepares the verified snapshot and new physics world on
+a background worker. CAD editing stays available while the simulation
+window displays its build status. At most one worker is active; discarding
+its result or closing the panel prevents installation but lets its bounded
+calculation finish. A changed project, document revision or path also discards
+the result. Only a successful build for the current document replaces the
+paused previous scene and trace. Failed builds keep the previous scene.
+
 ### Fast simulation reset
 
 Reset and applying individual body mass assumptions reuse immutable validated

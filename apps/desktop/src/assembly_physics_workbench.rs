@@ -1,6 +1,7 @@
 use std::{
     fmt::Write as _,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 
@@ -159,9 +160,38 @@ struct Scene {
     friction: f64,
 }
 
+struct BuiltScene {
+    inputs: AssemblySnapshot,
+    world: AssemblyWorld,
+    floor: bool,
+    friction: f64,
+}
+
+impl BuiltScene {
+    fn build(inputs: AssemblySnapshot, floor: bool, friction: f64) -> Result<Self, String> {
+        let world = inputs.start(floor, friction)?;
+        Ok(Self {
+            inputs,
+            world,
+            floor,
+            friction,
+        })
+    }
+}
+
+struct PendingBuild {
+    source: (Uuid, u64),
+    project_path: PathBuf,
+    receiver: Receiver<Result<BuiltScene, String>>,
+    cancelled: bool,
+    started: Instant,
+    settings_load: bool,
+}
+
 pub struct AssemblyPhysicsWorkbench {
     open: bool,
     scene: Option<Scene>,
+    pending_build: Option<PendingBuild>,
     last: Option<Instant>,
     debt_s: f64,
     selected: usize,
@@ -185,6 +215,7 @@ impl Default for AssemblyPhysicsWorkbench {
         Self {
             open: false,
             scene: None,
+            pending_build: None,
             last: None,
             debt_s: 0.0,
             selected: 0,
@@ -215,6 +246,111 @@ impl AssemblyPhysicsWorkbench {
     fn pause(&mut self) {
         self.last = None;
         self.debt_s = 0.0;
+    }
+
+    fn start_build(
+        &mut self,
+        source: (Uuid, u64),
+        project_path: PathBuf,
+        settings_load: bool,
+        job: impl FnOnce() -> Result<BuiltScene, String> + Send + 'static,
+    ) {
+        // One job at a time, even if the old job's result has been cancelled.
+        if self.pending_build.is_some() {
+            return;
+        }
+        self.pause();
+        self.error = None;
+        let (tx, rx) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("mechalab-assembly-build".into())
+            .spawn(move || {
+                let _ = tx.send(job());
+            }) {
+            Ok(_) => {
+                self.pending_build = Some(PendingBuild {
+                    source,
+                    project_path,
+                    receiver: rx,
+                    cancelled: false,
+                    started: Instant::now(),
+                    settings_load,
+                })
+            }
+            Err(e) => self.error = Some(format!("Could not start assembly build: {e}")),
+        }
+    }
+
+    fn poll_build(&mut self, current: (Uuid, u64), path: Option<&Path>) {
+        let Some(pending) = &mut self.pending_build else {
+            return;
+        };
+        if !self.open || pending.source != current || path != Some(pending.project_path.as_path()) {
+            pending.cancelled = true;
+        }
+        let result = match pending.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                Err("Assembly build worker stopped unexpectedly.".into())
+            }
+        };
+        let pending = self.pending_build.take().unwrap();
+        if pending.cancelled {
+            // The old world, trace and assumptions remain available.
+            self.settings_status = Some((
+                false,
+                "Build discarded; previous simulation retained.".into(),
+            ));
+            return;
+        }
+        match result {
+            Ok(built) => {
+                self.commit_scene(
+                    built.inputs,
+                    Some(pending.source),
+                    built.world,
+                    built.floor,
+                    built.friction,
+                );
+                if pending.settings_load {
+                    self.settings_status =
+                        Some((true, "Settings loaded; ready to start a fresh run.".into()));
+                }
+            }
+            Err(error) => {
+                self.error = Some(error);
+                if pending.settings_load {
+                    self.settings_status = Some((
+                        false,
+                        "Settings not loaded; previous simulation retained.".into(),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn draw_pending(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(pending) = &mut self.pending_build else {
+            return false;
+        };
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(if pending.cancelled {
+                "Discarding build result when worker finishes…"
+            } else {
+                "Preparing simulation geometry in background…"
+            });
+            ui.weak(format!("{:.1} s", pending.started.elapsed().as_secs_f64()));
+            if ui
+                .add_enabled(!pending.cancelled, egui::Button::new("Discard result"))
+                .clicked()
+            {
+                pending.cancelled = true;
+            }
+        });
+        ui.weak("Previous simulation and trace are preserved until a validated build is accepted. CAD editing remains available.");
+        true
     }
 
     fn set_scene(&mut self, config: Result<AssemblySnapshot, String>, source: Option<(Uuid, u64)>) {
@@ -318,15 +454,19 @@ impl AssemblyPhysicsWorkbench {
     }
 
     fn bind(&mut self, session: &DocumentSession, path: Option<&Path>) {
-        let input = path
-            .ok_or_else(|| {
-                "Save the assembly first so its mesh sidecars can be verified.".to_owned()
-            })
-            .and_then(|p| read_saved(p, Some(session.document()), self.moving_mass));
-        self.set_scene(
-            input,
-            Some((session.document().project_id, session.revision())),
-        );
+        let Some(path) = path else {
+            self.pause();
+            self.error =
+                Some("Save the assembly first so its mesh sidecars can be verified.".into());
+            return;
+        };
+        let source = (session.document().project_id, session.revision());
+        let expected = session.document().clone();
+        let (floor, friction, mass) = (self.floor, self.friction, self.moving_mass);
+        let path = path.to_path_buf();
+        self.start_build(source, path.clone(), false, move || {
+            BuiltScene::build(read_saved(&path, Some(&expected), mass)?, floor, friction)
+        });
     }
 
     fn mass_draft_changed(&self) -> bool {
@@ -360,6 +500,7 @@ impl AssemblyPhysicsWorkbench {
         self.restart_current(Some(self.pending_masses.clone()));
     }
 
+    #[cfg(test)]
     fn switch_collision_mode(&mut self, current: (Uuid, u64), mode: CollisionMode) {
         let Some(scene) = &self.scene else { return };
         if scene.source != Some(current) {
@@ -374,6 +515,29 @@ impl AssemblyPhysicsWorkbench {
             self.pause();
             self.error = Some(error);
         }
+    }
+
+    fn request_collision_mode(
+        &mut self,
+        current: (Uuid, u64),
+        path: Option<&Path>,
+        mode: CollisionMode,
+    ) {
+        let Some(scene) = &self.scene else { return };
+        let Some(path) = path else {
+            self.error = Some("Save or reopen the CAD assembly.".into());
+            return;
+        };
+        if scene.source != Some(current) {
+            self.error =
+                Some("Load the current saved CAD assembly before switching collision mode.".into());
+            return;
+        }
+        let revised = scene.inputs.with_collision_mode(mode);
+        let (floor, friction) = (scene.floor, scene.friction);
+        self.start_build(current, path.to_path_buf(), false, move || {
+            BuiltScene::build(revised?, floor, friction)
+        });
     }
 
     fn reset_scene(&mut self, session: &DocumentSession, path: Option<&Path>) {
@@ -404,26 +568,6 @@ impl AssemblyPhysicsWorkbench {
         AssemblySettings::from_snapshot(&scene.inputs, scene.floor, scene.friction)?.save_new(path)
     }
 
-    fn load_settings_from_path(
-        &mut self,
-        settings_path: &Path,
-        session: &DocumentSession,
-        project_path: Option<&Path>,
-    ) -> Result<(), String> {
-        let settings = AssemblySettings::load(settings_path)?;
-        let path = project_path.ok_or("Save the current CAD assembly before loading settings.")?;
-        // Read the current saved CAD afresh; no stale snapshot or settings
-        // from a different revision can be applied.
-        let snapshot = read_saved(path, Some(session.document()), self.moving_mass)?;
-        let revised = settings.apply_to(&snapshot)?;
-        self.install_scene(
-            revised,
-            Some((session.document().project_id, session.revision())),
-            settings.floor,
-            settings.friction,
-        )
-    }
-
     fn save_settings(&mut self, current_source: (Uuid, u64)) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Assembly settings", &["json"])
@@ -445,12 +589,35 @@ impl AssemblyPhysicsWorkbench {
         else {
             return;
         };
-        self.settings_status = Some(
-            match self.load_settings_from_path(&path, session, project_path) {
-                Ok(()) => (true, "Settings loaded; ready to start a fresh run.".into()),
-                Err(error) => (false, error),
-            },
-        );
+        self.request_settings_load(path, session, project_path);
+    }
+
+    fn request_settings_load(
+        &mut self,
+        path: PathBuf,
+        session: &DocumentSession,
+        project_path: Option<&Path>,
+    ) {
+        let Some(project_path) = project_path else {
+            self.settings_status = Some((
+                false,
+                "Save the current CAD assembly before loading settings.".into(),
+            ));
+            return;
+        };
+        let source = (session.document().project_id, session.revision());
+        let expected = session.document().clone();
+        let project_path = project_path.to_path_buf();
+        let mass = self.moving_mass;
+        self.start_build(source, project_path.clone(), true, move || {
+            let settings = AssemblySettings::load(&path)?;
+            let input = read_saved(&project_path, Some(&expected), mass)?;
+            BuiltScene::build(
+                settings.apply_to(&input)?,
+                settings.floor,
+                settings.friction,
+            )
+        });
     }
 
     fn export_run(&mut self) {
@@ -501,6 +668,10 @@ impl AssemblyPhysicsWorkbench {
     }
 
     pub fn draw(&mut self, ctx: &egui::Context, session: &DocumentSession, path: Option<&Path>) {
+        self.poll_build((session.document().project_id, session.revision()), path);
+        if self.pending_build.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
         if !self.open {
             self.pause();
             return;
@@ -519,12 +690,14 @@ impl AssemblyPhysicsWorkbench {
         egui::Window::new("Assembly Physics").open(&mut open).default_width(720.0).vscroll(true).show(ctx, |ui| {
             ui.label("Bundled 3D rigid-body solver • Fixed, revolute and prismatic constraints");
             ui.weak("Read-only simulation snapshot. Adjacent body contacts are filtered. Closed-loop support is limited to one planar four-bar without joint limits.");
+            if self.draw_pending(ui) { return; }
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Load demo mechanism").clicked() { self.set_scene(Ok(demo()),None); }
                 if ui.button("Load four-bar demo").clicked() { self.load_four_bar_demo(); }
                 if ui.button("Load saved CAD assembly").clicked() { self.bind(session,path); }
                 if ui.button("Reset simulation").clicked() { self.reset_scene(session, path); }
             });
+            if self.draw_pending(ui) { return; }
             ui.collapsing("Assumptions (apply by loading or resetting)",|ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut self.floor,"Add level floor");
@@ -579,12 +752,13 @@ impl AssemblyPhysicsWorkbench {
                         (CollisionMode::OrthogonalCells, "Orthogonal cells"),
                     ] {
                         if ui.add_enabled(can_switch && choice != mode, egui::Button::new(label)).clicked() {
-                            self.switch_collision_mode(current, choice);
+                            self.request_collision_mode(current,path,choice);
                         }
                     }
                 });
                 ui.weak("Switching resets the run; export CSV first. Fixed meshes preserve grounded openings. Moving compounds use one hull per closed indexed island (up to 16); holes inside an individual island are still filled. Approximate decomposition is experimental (up to 4 moving bodies), may take several seconds and cannot certify clearances. Orthogonal cells preserve axis-aligned openings; non-orthogonal bodies are rejected.");
             }
+            if self.draw_pending(ui) { return; }
             if pending {
                 ui.colored_label(Color32::YELLOW, "Unapplied mass assumptions. Apply or discard before running.");
                 ui.horizontal_wrapped(|ui| {
@@ -606,6 +780,7 @@ impl AssemblyPhysicsWorkbench {
                     self.load_settings(session, path);
                 }
             });
+            if self.draw_pending(ui) { return; }
             ui.weak("Settings are a separate file for an exact saved CAD revision. Loading resets the run; save CSV first. No drive or live state is stored.");
             if let Some((saved, message)) = &self.settings_status {
                 ui.colored_label(if *saved { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, message);
@@ -713,6 +888,12 @@ impl AssemblyPhysicsWorkbench {
         self.open = open;
         if !open {
             self.pause();
+            if let Some(pending) = &mut self.pending_build {
+                pending.cancelled = true;
+            }
+        }
+        if self.pending_build.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
         if self.last.is_some() {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -849,6 +1030,102 @@ pub fn check_embedded_assembly() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wait_for_worker(panel: &mut AssemblyPhysicsWorkbench, source: (Uuid, u64), path: &Path) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while panel.pending_build.is_some() {
+            panel.poll_build(source, Some(path));
+            assert!(Instant::now() < until, "background build did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn background_build_keeps_ui_and_old_trace_until_current_result_is_ready() {
+        let session =
+            DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Worker test")).unwrap();
+        let source = (session.document().project_id, session.revision());
+        let path = PathBuf::from("worker-test.json");
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.open();
+        panel.step();
+        let old = panel.scene.as_ref().unwrap().world.frame();
+        let trace = panel.scene.as_ref().unwrap().trace.csv.clone();
+        let (release, wait) = mpsc::channel::<()>();
+        panel.start_build(source, path.clone(), false, move || {
+            wait.recv().map_err(|e| e.to_string())?;
+            BuiltScene::build(four_bar_demo(), false, 0.31)
+        });
+        // Render while the worker is intentionally blocked. Must not wait for
+        // it or replace prior scene; a second launch must be ignored.
+        panel.start_build(source, path.clone(), false, || {
+            panic!("second worker launched")
+        });
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |root| {
+            panel.draw(root.ctx(), &session, Some(&path))
+        });
+        output.textures_delta.clear();
+        assert!(panel.pending_build.is_some());
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame(), old);
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, trace);
+        release.send(()).unwrap();
+        wait_for_worker(&mut panel, source, &path);
+        let scene = panel.scene.as_ref().unwrap();
+        assert_eq!(scene.source, Some(source));
+        assert_eq!(scene.world.frame().ticks, 0);
+        assert_eq!(scene.trace.samples, 1);
+        assert_eq!(scene.friction, 0.31);
+        assert!(!scene.floor);
+        assert!(panel.error.is_none());
+    }
+
+    #[test]
+    fn background_build_discards_stale_cancelled_closed_and_failed_results() {
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.open();
+        panel.step();
+        let old = panel.scene.as_ref().unwrap().world.frame();
+        let trace = panel.scene.as_ref().unwrap().trace.csv.clone();
+        let path = PathBuf::from("worker-test.json");
+        let source = (Uuid::new_v4(), 1);
+        for scenario in 0..4 {
+            let (release, wait) = mpsc::channel::<()>();
+            panel.open = true;
+            panel.start_build(source, path.clone(), true, move || {
+                wait.recv().map_err(|e| e.to_string())?;
+                if scenario == 3 {
+                    return Err("test build failed".into());
+                }
+                BuiltScene::build(four_bar_demo(), true, 0.6)
+            });
+            let observed = if scenario == 0 { (source.0, 2) } else { source };
+            if scenario == 1 {
+                panel.pending_build.as_mut().unwrap().cancelled = true;
+            }
+            if scenario == 2 {
+                panel.open = false;
+            }
+            // Detect invalidation before worker finishes.
+            panel.poll_build(observed, Some(&path));
+            release.send(()).unwrap();
+            wait_for_worker(&mut panel, observed, &path);
+            assert_eq!(panel.scene.as_ref().unwrap().world.frame(), old);
+            assert_eq!(panel.scene.as_ref().unwrap().trace.csv, trace);
+            if scenario == 3 {
+                assert_eq!(panel.error.as_deref(), Some("test build failed"));
+            } else {
+                assert!(panel.error.is_none());
+            }
+        }
+        // Path change for the same UUID/revision also invalidates the result.
+        panel.open = true;
+        panel.start_build(source, path.clone(), false, || {
+            BuiltScene::build(demo(), true, 0.6)
+        });
+        wait_for_worker(&mut panel, source, Path::new("other.json"));
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, trace);
+    }
 
     #[test]
     fn collision_mode_switch_is_atomic_and_records_the_applied_mode() {
@@ -1200,11 +1477,9 @@ mod tests {
                 .save_settings_to_path(&path, (source.0, source.1 + 1))
                 .is_err()
         );
-        assert!(
-            panel
-                .load_settings_from_path(&path, &session, None)
-                .is_err()
-        );
+        panel.request_settings_load(path.clone(), &session, None);
+        assert!(panel.pending_build.is_none());
+        assert!(!panel.settings_status.as_ref().unwrap().0);
         assert_eq!(panel.scene.as_ref().unwrap().world.frame().ticks, 1);
         assert_eq!(panel.pending_masses[3], Some(1.2));
         assert_eq!(panel.friction, 1.5);
