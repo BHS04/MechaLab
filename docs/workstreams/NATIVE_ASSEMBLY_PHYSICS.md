@@ -18,8 +18,14 @@ The open-tree path supports up to 24 rigid bodies, 48 joint records,
 and a verified 12 MiB aggregate mesh budget. It supports fixed, revolute and
 prismatic joints with compatible frames and optional revolute/prismatic limits.
 A grounded body may be a meshless anchor; each moving body needs a 3D mesh.
-Each moving body's mass is currently an explicit shared assumption from the
-workbench. Unsupported joints, unsupported loops and incompatible frames are rejected
+The mass on load is an explicit default assumption. Under
+**Individual body masses (simulation only)**, pause and enter a separate mass
+for each moving body (0.025–250 kg); grounded bodies remain fixed.
+**Apply masses and reset** starts a fresh run with those assumptions and
+disconnects the test circuit. Discard leaves the current run intact. Reset
+preserves applied masses for the current snapshot; loading a new assembly or
+reloading a changed CAD project uses the default. This never writes masses
+into the saved CAD, estimates material density, or changes authored grounding. Unsupported joints, unsupported loops and incompatible frames are rejected
 instead of silently being ignored. Adjacent jointed contacts are filtered;
 this is not exact mesh collision, interference certification, or general FEA.
 
@@ -31,7 +37,9 @@ and each successful solver tick (240 Hz of simulated time, not wall-clock time).
 The sheet includes numbered joint coordinates in radians or metres, active
 contact pairs, commanded voltage, simulated motor readings, and four-bar
 residuals when available. Joint numbers match the workbench. Blank values mean
-the measurement does not apply. Save before resetting or loading another scene.
+the measurement does not apply. The existing columns are followed by the
+applied floor, friction and per-body mass assumptions (numbered to match the
+mass table; blank mass denotes fixed). Save before resetting or loading another scene.
 
 ### Planar four-bar
 
@@ -48,9 +56,9 @@ or a possible toggle/branch change. It does not jump to another assembly branch.
 Nonplanar or compound loops, joint limits in loops, and general loop-closure
 mechanisms remain unsupported.
 
-The included sample is `examples/four-bar/planar-four-bar.json`; keep its
-`.assets` folder alongside it. Open that project first, then **Load saved CAD
-assembly**. For the documented reference run, set the moving-body assumption
+Generate the saved sample with the `four_bar_fixture` command below; keep its
+`.assets` folder alongside the project manifest. Open that project first, then
+**Load saved CAD assembly**. For the documented reference run, set the moving-body assumption
 to 0.5 kg, select **Drive pivot**, and use +2 V or −2 V for 0.5 seconds from
 reset. CI compares moving pins and rocker angle against the independent
 analytical solve at each measured crank angle and checks same-machine replay.
@@ -73,7 +81,8 @@ its archive records the executable’s glibc symbol requirement. Minimal X11
 installations also need the normal graphics stack and libxkbcommon-x11-0.
 
 
-To author, reopen, and qualify a fresh copy of the sample (the destination must
+To author, reopen, check independent mass overrides without touching the saved CAD,
+and qualify a fresh copy of the sample (the destination must
 not already exist):
 
 ```sh

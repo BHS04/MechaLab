@@ -21,10 +21,11 @@ use super::native_3d_workbench::rotate;
 struct RunTrace {
     csv: String,
     samples: usize,
+    assumptions_csv: String,
 }
 
 impl RunTrace {
-    fn new(input: &AssemblySnapshot) -> Self {
+    fn new(input: &AssemblySnapshot, floor: bool, friction: f64) -> Self {
         let mut csv = String::from(
             "tick,time_s,active_contact_pairs,drive_joint,drive_voltage_v,current_a,back_emf_v,torque_nm,hinge_gap_m,off_plane_m",
         );
@@ -36,8 +37,24 @@ impl RunTrace {
             };
             let _ = write!(csv, ",joint_{:02}_{unit}", i + 1);
         }
+        // Keep the existing joint columns stable. Append applied assumptions
+        // to every row so an exported trace is interpretable after resetting.
+        csv.push_str(",floor_enabled,friction");
+        let mut assumptions_csv = format!(",{floor},{friction:.12}");
+        for (i, body) in input.bodies.iter().enumerate() {
+            let _ = write!(csv, ",body_{:02}_mass_kg", i + 1);
+            if let Some(mass) = body.input.mass_kg {
+                let _ = write!(assumptions_csv, ",{mass:.12}");
+            } else {
+                assumptions_csv.push(',');
+            }
+        }
         csv.push('\n');
-        Self { csv, samples: 0 }
+        Self {
+            csv,
+            samples: 0,
+            assumptions_csv,
+        }
     }
 
     fn append(&mut self, frame: &Frame, drive: Option<(usize, f64)>) {
@@ -69,6 +86,7 @@ impl RunTrace {
         for q in &frame.joint_coordinate {
             let _ = write!(s, ",{q:.12}");
         }
+        s.push_str(&self.assumptions_csv);
         s.push('\n');
         self.samples += 1;
     }
@@ -99,6 +117,8 @@ pub struct AssemblyPhysicsWorkbench {
     drive_joint: Option<usize>,
     drive_voltage: f64,
     moving_mass: f64,
+    /// Draft assumptions bound to the current snapshot body ordering.
+    pending_masses: Vec<Option<f64>>,
     friction: f64,
     floor: bool,
     yaw: f64,
@@ -118,6 +138,7 @@ impl Default for AssemblyPhysicsWorkbench {
             drive_joint: None,
             drive_voltage: 6.0,
             moving_mass: 1.0,
+            pending_masses: Vec::new(),
             friction: 0.6,
             floor: true,
             yaw: 0.55,
@@ -145,7 +166,7 @@ impl AssemblyPhysicsWorkbench {
         self.pause();
         match config.and_then(|inputs| {
             let world = inputs.start(self.floor, self.friction)?;
-            let mut trace = RunTrace::new(&inputs);
+            let mut trace = RunTrace::new(&inputs, self.floor, self.friction);
             trace.append(&world.frame(), None);
             Ok(Scene {
                 inputs,
@@ -161,6 +182,12 @@ impl AssemblyPhysicsWorkbench {
                     .iter()
                     .position(|b| b.input.mass_kg.is_some())
                     .unwrap_or(0);
+                self.pending_masses = scene
+                    .inputs
+                    .bodies
+                    .iter()
+                    .map(|b| b.input.mass_kg)
+                    .collect();
                 self.scene = Some(scene);
                 self.export_status = None;
                 self.drive_joint = None;
@@ -193,6 +220,51 @@ impl AssemblyPhysicsWorkbench {
             input,
             Some((session.document().project_id, session.revision())),
         );
+    }
+
+    fn mass_draft_changed(&self) -> bool {
+        self.scene.as_ref().is_some_and(|scene| {
+            self.pending_masses.iter().copied().ne(scene
+                .inputs
+                .bodies
+                .iter()
+                .map(|b| b.input.mass_kg))
+        })
+    }
+
+    fn discard_mass_draft(&mut self) {
+        if let Some(scene) = &self.scene {
+            self.pending_masses = scene
+                .inputs
+                .bodies
+                .iter()
+                .map(|b| b.input.mass_kg)
+                .collect();
+        }
+    }
+
+    fn apply_mass_draft(&mut self, current_source: (Uuid, u64)) {
+        let Some(scene) = &self.scene else { return };
+        if scene.source.is_some_and(|source| source != current_source) {
+            self.pause();
+            self.error = Some("CAD changed. Reload the assembly to edit assumptions.".into());
+            return;
+        }
+        let source = scene.source;
+        let revised = scene.inputs.with_body_masses(&self.pending_masses);
+        self.set_scene(revised, source);
+    }
+
+    fn reset_scene(&mut self, session: &DocumentSession, path: Option<&Path>) {
+        let Some(scene) = &self.scene else { return };
+        if scene
+            .source
+            .is_some_and(|source| source != (session.document().project_id, session.revision()))
+        {
+            self.bind(session, path);
+        } else {
+            self.set_scene(Ok(scene.inputs.clone()), scene.source);
+        }
     }
 
     fn export_run(&mut self) {
@@ -265,22 +337,49 @@ impl AssemblyPhysicsWorkbench {
                 if ui.button("Load demo mechanism").clicked() { self.set_scene(Ok(demo()),None); }
                 if ui.button("Load four-bar demo").clicked() { self.load_four_bar_demo(); }
                 if ui.button("Load saved CAD assembly").clicked() { self.bind(session,path); }
-                if ui.button("Reset simulation").clicked() && let Some(scene)= &self.scene {
-                    if scene.source.is_some() { self.bind(session,path); }
-                    else { self.set_scene(Ok(scene.inputs.clone()),None); }
-                }
+                if ui.button("Reset simulation").clicked() { self.reset_scene(session, path); }
             });
             ui.collapsing("Assumptions (apply by loading or resetting)",|ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut self.floor,"Add level floor");
                     ui.label("Friction");
                     ui.add(egui::DragValue::new(&mut self.friction).range(0.0..=2.0).speed(0.02));
-                    ui.label("Each moving CAD body");
+                    ui.label("Default mass when loading CAD");
                     ui.add(egui::DragValue::new(&mut self.moving_mass).range(0.025..=250.0).speed(0.05).suffix(" kg"));
                 });
                 ui.weak("CAD boxes come from verified mesh bounds. They do not measure material properties or exact part interference.");
             });
             if stale { ui.colored_label(Color32::YELLOW,"CAD changed. Reload the saved assembly before running."); }
+            if let Some(scene) = &self.scene {
+                ui.collapsing("Individual body masses (simulation only)", |ui| {
+                    ui.weak("Pause to edit. Applying resets the run and disconnects the simulated drive. Save any trace first.");
+                    egui::Grid::new("assembly_body_masses").striped(true).show(ui, |ui| {
+                        ui.strong("Body");
+                        ui.strong("Mass");
+                        ui.end_row();
+                        for (index, body) in scene.inputs.bodies.iter().enumerate() {
+                            ui.label(format!("{}. {}", index + 1, body.name));
+                            if let Some(Some(mass)) = self.pending_masses.get_mut(index) {
+                                ui.add_enabled(!stale && self.last.is_none(), egui::DragValue::new(mass)
+                                    .range(0.025..=250.0).speed(0.025).suffix(" kg"));
+                            } else {
+                                ui.weak("Fixed");
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+            let pending = self.mass_draft_changed();
+            if pending {
+                ui.colored_label(Color32::YELLOW, "Unapplied mass assumptions. Apply or discard before running.");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(!stale && self.last.is_none(), egui::Button::new("Apply masses and reset")).clicked() {
+                        self.apply_mass_draft((session.document().project_id, session.revision()));
+                    }
+                    if ui.button("Discard mass edits").clicked() { self.discard_mass_draft(); }
+                });
+            }
             if let Some(error) = &self.error { ui.colored_label(Color32::LIGHT_RED,error); }
             if let Some((saved, message)) = &self.export_status {
                 ui.colored_label(if *saved { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, message);
@@ -289,7 +388,7 @@ impl AssemblyPhysicsWorkbench {
                 self.pause();
                 self.export_run();
             }
-            let enabled = !stale && self.error.is_none() && self.scene.is_some();
+            let enabled = !stale && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
             ui.horizontal_wrapped(|ui| {
                 let label = if self.last.is_some() {"Pause"} else {"Run"};
                 if ui.add_enabled(enabled,egui::Button::new(label)).clicked() {
@@ -314,7 +413,7 @@ impl AssemblyPhysicsWorkbench {
                     let before = self.drive_joint;
                     let label = self.drive_joint.and_then(|i| scene.inputs.joints.get(i))
                         .map_or("Disconnected", |(name,_)| name.as_str());
-                    ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(enabled, |ui| ui.horizontal_wrapped(|ui| {
                         egui::ComboBox::from_id_salt("assembly_hinge_motor").selected_text(label).show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.drive_joint,None,"Disconnected");
                             for (i,(label,j)) in scene.inputs.joints.iter().enumerate() {
@@ -327,7 +426,7 @@ impl AssemblyPhysicsWorkbench {
                         if (changed || self.drive_joint != before) && let Err(err) = scene.world.configure_drive(self.drive_joint,self.drive_voltage) {
                             self.error = Some(err.to_owned());
                         }
-                    });
+                    }));
                     ui.weak("Synthetic DC circuit only. This does not talk to controllers or hardware.");
                 });
                 let frame = scene.world.frame();
@@ -466,6 +565,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mass_edits_reset_simulation_without_changing_ground_or_other_bodies() {
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.open();
+        let session =
+            DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Mass test")).unwrap();
+        let source = (session.document().project_id, session.revision());
+        panel.scene.as_mut().unwrap().source = Some(source);
+        let original = panel.pending_masses.clone();
+        let moving = original.iter().position(Option::is_some).unwrap();
+        panel.step();
+        panel.pending_masses[moving] = Some(2.5);
+        assert!(panel.mass_draft_changed());
+        panel.apply_mass_draft((source.0, source.1 + 1));
+        assert!(panel.error.is_some());
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame().ticks, 1);
+        panel.apply_mass_draft(source);
+        assert!(panel.error.is_none());
+        let scene = panel.scene.as_ref().unwrap();
+        assert_eq!(scene.world.frame().ticks, 0);
+        assert_eq!(scene.source, Some(source));
+        for (i, body) in scene.inputs.bodies.iter().enumerate() {
+            assert_eq!(
+                body.input.mass_kg,
+                if i == moving { Some(2.5) } else { original[i] }
+            );
+        }
+        assert!(!panel.mass_draft_changed());
+        let trace_rows: Vec<_> = scene.trace.csv.lines().collect();
+        assert_eq!(trace_rows.len(), 2);
+        assert!(
+            trace_rows[1]
+                .split(',')
+                .any(|column| column == "2.500000000000")
+        );
+        panel.pending_masses[moving] = Some(3.0);
+        panel.discard_mass_draft();
+        assert_eq!(panel.pending_masses[moving], Some(2.5));
+        assert!(!panel.mass_draft_changed());
+        panel.step();
+        panel.reset_scene(&session, None);
+        let scene = panel.scene.as_ref().unwrap();
+        assert_eq!(scene.world.frame().ticks, 0);
+        assert_eq!(scene.inputs.bodies[moving].input.mass_kg, Some(2.5));
+        assert_eq!(scene.trace.samples, 1);
+
+        // Exercise headless rendering through the same window entry point.
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel.draw(ui.ctx(), &session, None)
+        });
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
     fn loads_and_drives_the_four_bar_from_the_workbench() {
         let mut workbench = AssemblyPhysicsWorkbench::default();
         workbench.open();
@@ -487,7 +641,22 @@ mod tests {
             .map(|line| line.split(',').collect())
             .collect();
         assert_eq!(scene.trace.samples, 121);
-        assert!(rows.iter().all(|row| row.len() == 14));
+        assert!(rows.iter().all(|row| row.len() == 20));
+        assert_eq!(
+            &rows[0][14..],
+            &[
+                "floor_enabled",
+                "friction",
+                "body_01_mass_kg",
+                "body_02_mass_kg",
+                "body_03_mass_kg",
+                "body_04_mass_kg"
+            ]
+        );
+        assert_eq!(rows[121][14], "true");
+        assert_eq!(rows[121][15], "0.600000000000");
+        assert_eq!(rows[121][16], "");
+        assert_eq!(rows[121][17], "0.500000000000");
         assert_eq!(rows[0][10], "joint_01_rad");
         assert_eq!(rows[1][0], "0");
         assert_eq!(rows[1][3], "");

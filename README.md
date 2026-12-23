@@ -35,7 +35,7 @@ MechaLab is a sibling project to:
 | Desktop UI | egui / eframe prototype |
 | Rendering | wgpu prototype |
 | CAD geometry | Backend-neutral API; opt-in Truck adapter is implemented as a proof-of-concept, with optional Boolean support; OCCT/XCAF remains the STEP import path |
-| Interactive rigid-body physics | Opt-in Rapier side-view rover bench; general 3D assembly dynamics remain open |
+| Interactive rigid-body physics | Bundled Rapier 3D rover and bounded fixed/hinge/slider assemblies, including one planar four-bar; general loops remain open |
 | Kinematics / assembly constraints | Independent domain layer and solver |
 | Project persistence | Versioned documents + asset files; SQLite only where indexing/query needs justify it |
 | Plugin model | Built-in capabilities first; versioned C ABI for trusted native plugins; IPC for external engines |
@@ -90,7 +90,7 @@ Technology selections are hypotheses until validated by the proof-of-concept gat
 | 3D viewport and geometry import | CPU/WGPU mesh viewport with depth-correct selection and bounded CPU picking; OBJ/STL/glTF/GLB and optional STEP/XCAF import are implemented. The initial OCCT prism proof remains opt-in; schema v12 introduced support for persisting native BREP separately from display meshes with backend identity |
 | Parametric CAD authoring | Schema v15 separates generated assets from imports. The Truck worker evaluates rigidly placed extrusions. Enable `truck-boolean` for Pocket. Committed edits can schedule automatic recompute, reuse eligible intermediate geometry, and publish one connected feature tree atomically. Pocket supports rigidly placed unique target occurrences. See [limitations and example](WORKSTREAM.md#placed-pocket-example) |
 | Assembly and kinematic solver | V2 persisted bodies, reference frames, six ideal joint types, Assembly Workbench, nominal mobility analysis, and driven four-bar preview using saved IDs without changing authored transforms; no general 3D constraint solver |
-| Rigid-body physics | Fixed-step 120 Hz, 2-D side-view Rapier bench with an explicitly bound saved inert fixture; not full 3D dynamics |
+| Rigid-body physics | Bundled fixed-step 240 Hz 3D physics for bounded rover and assembly snapshots; fixed, revolute, prismatic joints and one planar four-bar; editable per-body mass assumptions and CSV telemetry. Not exact mesh contact or arbitrary assembly dynamics. |
 | Motor and actuator models | Bounded SI DC winding model with rear-axle bench coupling; no thermal/hardware validation |
 | KiCad / PCB integration | Pinned connector/pin metadata, board-only STEP import, explicitly authored PCB placement and conservative visual clearance; no schematic or continuity verification |
 | MCP / external automation | Optional future integration; deferred until application and domain APIs are stable |

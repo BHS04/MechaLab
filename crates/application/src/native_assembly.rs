@@ -28,6 +28,32 @@ pub struct AssemblySnapshot {
 }
 
 impl AssemblySnapshot {
+    /// Clone the verified snapshot with explicit simulation-only mass overrides.
+    /// The body ordering is the snapshot ordering. An immovable body must stay
+    /// immovable; geometry, source fingerprint, IDs and authored poses are preserved.
+    pub fn with_body_masses(&self, masses: &[Option<f64>]) -> Result<Self, String> {
+        if masses.len() != self.bodies.len() {
+            return Err("Mass table does not match the assembly snapshot.".into());
+        }
+        let mut result = self.clone();
+        for (index, (body, mass)) in result.bodies.iter_mut().zip(masses).enumerate() {
+            if body.input.mass_kg.is_some() != mass.is_some() {
+                return Err(format!(
+                    "Body {} grounding cannot be changed in the mass table.",
+                    index + 1
+                ));
+            }
+            if mass.is_some_and(|kg| !(0.025..=250.0).contains(&kg)) {
+                return Err(format!(
+                    "Body {} needs a mass between 0.025 and 250 kg.",
+                    index + 1
+                ));
+            }
+            body.input.mass_kg = *mass;
+        }
+        Ok(result)
+    }
+
     pub fn start(&self, floor: bool, friction: f64) -> Result<AssemblyWorld, String> {
         let bodies: Vec<_> = self.bodies.iter().map(|body| body.input).collect();
         let joints: Vec<_> = self.joints.iter().map(|(_, input)| *input).collect();
@@ -541,6 +567,60 @@ fn qualify_demo(input: &AssemblySnapshot) -> Result<FourBarCheck, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_mass_overrides_are_atomic_and_move_only_dynamic_bodies() {
+        let snapshot = demo();
+        let original: Vec<_> = snapshot.bodies.iter().map(|b| b.input.mass_kg).collect();
+        let mut invalid = original.clone();
+        invalid[0] = Some(1.0);
+        assert!(snapshot.with_body_masses(&invalid).is_err());
+        let index = original.iter().position(Option::is_some).unwrap();
+        for mass in [f64::NAN, f64::INFINITY, 0.0, 251.0] {
+            invalid = original.clone();
+            invalid[index] = Some(mass);
+            assert!(snapshot.with_body_masses(&invalid).is_err());
+        }
+        assert!(
+            snapshot
+                .with_body_masses(&original[..original.len() - 1])
+                .is_err()
+        );
+        let mut proposed = original.clone();
+        proposed[index] = Some(2.5);
+        let revised = snapshot.with_body_masses(&proposed).unwrap();
+        assert_eq!(snapshot.bodies[index].input.mass_kg, original[index]);
+        assert_eq!(revised.bodies[index].input.mass_kg, Some(2.5));
+        assert_eq!(revised.saved_sha256, snapshot.saved_sha256);
+        for (before, after) in snapshot.bodies.iter().zip(&revised.bodies) {
+            assert_eq!(before.id, after.id);
+            assert_eq!(before.input.pose, after.input.pose);
+        }
+        revised.start(true, 0.6).unwrap();
+    }
+
+    #[test]
+    fn individual_slide_mass_changes_the_simulated_response() {
+        let snapshot = demo();
+        let mut masses: Vec<_> = snapshot.bodies.iter().map(|b| b.input.mass_kg).collect();
+        let mut travel = Vec::new();
+        for mass in [0.4, 1.2] {
+            masses[3] = Some(mass);
+            let mut world = snapshot
+                .with_body_masses(&masses)
+                .unwrap()
+                .start(true, 0.6)
+                .unwrap();
+            world.impulse(3, [0.05, 0.0, 0.0]).unwrap();
+            for _ in 0..24 {
+                world.step().unwrap();
+            }
+            travel.push(world.frame().joint_coordinate[2]);
+        }
+        println!("0.4 kg and 1.2 kg slider displacement: {travel:?} m");
+        assert!(travel[1] > 0.0 && travel[0] > 2.5 * travel[1]);
+        assert!(travel[0] < 0.18);
+    }
 
     #[test]
     fn native_four_bar_matches_analytic_kinematics_in_both_directions() {

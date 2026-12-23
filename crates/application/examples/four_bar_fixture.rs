@@ -2,7 +2,7 @@
 //! reopen its verified sidecars, and qualify its native physics.
 use std::{error::Error, fmt::Write as _, fs, path::PathBuf};
 
-use mecha_application::native_assembly::{check_four_bar_fixture, four_bar_demo};
+use mecha_application::native_assembly::{check_four_bar_fixture, four_bar_demo, read_saved};
 use mecha_domain::{
     AssemblyBody, AssemblyJoint, Component, ComponentKind, GeometryAsset, JointType, LengthUnit,
     ProjectDocument, ReferenceFrame, Transform, UpAxis,
@@ -177,6 +177,36 @@ fn main() -> Result<(), Box<dyn Error>> {
         report.max_rocker_error_rad,
         report.max_anchor_gap_m,
         report.max_off_plane_m
+    );
+    // Verify different assumed masses on a real, reopened CAD snapshot.
+    // This must not change persisted geometry, body identity or the manifest.
+    let (before, fingerprint) = mecha_project::load_project_with_fingerprint(&path)?;
+    let input = read_saved(&path, Some(&before), 0.5)?;
+    let mut masses: Vec<_> = input.bodies.iter().map(|body| body.input.mass_kg).collect();
+    masses[2] = Some(0.75);
+    let revised = input.with_body_masses(&masses)?;
+    if revised.saved_sha256.as_deref() != Some(fingerprint.as_str())
+        || revised.bodies[2].input.mass_kg != Some(0.75)
+        || input.bodies[2].input.mass_kg != Some(0.5)
+        || revised
+            .bodies
+            .iter()
+            .zip(&input.bodies)
+            .any(|(a, b)| a.id != b.id)
+    {
+        return Err("mass override did not preserve saved snapshot identity".into());
+    }
+    let mut world = revised.start(true, 0.6)?;
+    for _ in 0..24 {
+        world.step()?;
+    }
+    let (after, after_fingerprint) = mecha_project::load_project_with_fingerprint(&path)?;
+    if before != after || fingerprint != after_fingerprint {
+        return Err("simulation unexpectedly changed the saved assembly".into());
+    }
+    println!(
+        "MECHALAB_SAVED_MASS result=ok coupler_kg=0.75 ticks={} source_unchanged=true",
+        world.frame().ticks
     );
     Ok(())
 }
