@@ -756,7 +756,7 @@ impl AssemblyPhysicsWorkbench {
                         }
                     }
                 });
-                ui.weak("Switching resets the run; export CSV first. Fixed meshes preserve grounded openings. Moving compounds use one hull per closed indexed island (up to 16); holes inside an individual island are still filled. Approximate decomposition is experimental (up to 4 moving bodies), may take several seconds and cannot certify clearances. Orthogonal cells preserve axis-aligned openings; non-orthogonal bodies are rejected.");
+                ui.weak("Switching resets the run; export CSV first. Fixed meshes preserve grounded openings. Moving compounds use one hull per closed indexed island (up to 16); holes inside an individual island are still filled. Approximate decomposition is experimental (up to 4 moving bodies), may take several seconds and cannot certify clearances. Orthogonal cells preserve openings aligned to the saved local mesh axes. Assembly rotation is supported; diagonal, curved or otherwise unsupported local meshes are rejected.");
             }
             if self.draw_pending(ui) { return; }
             if pending {

@@ -61,3 +61,7 @@ required-features = ["physics-3d"]
 [[example]]
 name = "motor_episodes"
 required-features = ["physics-3d"]
+
+[[example]]
+name = "rotated_slot_fixture"
+required-features = ["physics-3d"]

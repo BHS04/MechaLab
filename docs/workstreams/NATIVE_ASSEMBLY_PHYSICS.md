@@ -102,7 +102,23 @@ or inconsistent meshes are rejected without falling back. The fixed geometry
 continues to use triangle contacts. A valid axis-aligned 100 × 100 × 10 mm
 plate test preserved 4, 8 and 16 mm through-slots for a 2 mm gauge and
 detected the solid control. The test is not a physical clearance certificate,
-and oblique or curved surfaces still need another mode.
+and oblique or curved surfaces still need another mode. Rotating an instance
+in the assembly does not change eligibility; rotating its vertices inside the
+saved local mesh does. For a repeatable imported OBJ verification, generate
+three fresh projects (the destination must not exist):
+
+```sh
+cargo run -p mecha-application --features physics-3d --example rotated_slot_fixture -- /tmp/rotated-slot
+```
+
+The fixture imports a plate with an off-centre 8 mm opening, places it at
+30° yaw and translates it, and slides it down over a grounded 2 mm probe.
+A second project places the probe under solid material. Both save/reload
+the original CAD and the orthogonal setup and compare 480 ticks exactly.
+A third project bakes the same yaw into the mesh and verifies explicit
+rejection rather than silent hull fallback; explicitly selecting hulls
+still works. This is a simulation regression for the local/world pose
+boundary, not a dimensional inspection or tolerance certificate.
 
 ### Background geometry preparation
 
