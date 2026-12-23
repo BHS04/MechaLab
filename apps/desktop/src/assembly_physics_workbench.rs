@@ -51,6 +51,39 @@ impl RunTrace {
                 assumptions_csv.push(',');
             }
         }
+        // Stable provenance for saved projects; blank for built-in demo scenes.
+        csv.push_str(",source_sha256");
+        assumptions_csv.push(',');
+        if let Some(sha) = &input.saved_sha256 {
+            assumptions_csv.push_str(sha);
+        }
+        for (i, body) in input.bodies.iter().enumerate() {
+            let _ = write!(csv, ",body_{:02}_uuid", i + 1);
+            assumptions_csv.push(',');
+            if let Some(id) = body.id {
+                let _ = write!(assumptions_csv, "{id}");
+            }
+        }
+        // Append body motion columns, preserving existing joint/mass columns.
+        for i in 1..=input.bodies.len() {
+            for field in [
+                "origin_x_m",
+                "origin_y_m",
+                "origin_z_m",
+                "qx",
+                "qy",
+                "qz",
+                "qw",
+                "com_vx_m_s",
+                "com_vy_m_s",
+                "com_vz_m_s",
+                "wx_rad_s",
+                "wy_rad_s",
+                "wz_rad_s",
+            ] {
+                let _ = write!(csv, ",body_{i:02}_{field}");
+            }
+        }
         csv.push('\n');
         Self {
             csv,
@@ -89,6 +122,17 @@ impl RunTrace {
             let _ = write!(s, ",{q:.12}");
         }
         s.push_str(&self.assumptions_csv);
+        for (pose, velocity) in frame.bodies.iter().zip(&frame.body_velocity) {
+            for v in pose
+                .position_m
+                .into_iter()
+                .chain(pose.rotation_xyzw)
+                .chain(velocity.linear_com_m_s)
+                .chain(velocity.angular_rad_s)
+            {
+                let _ = write!(s, ",{v:.9}");
+            }
+        }
         s.push('\n');
         self.samples += 1;
     }
@@ -545,6 +589,13 @@ impl AssemblyPhysicsWorkbench {
                 }
                 ui.monospace(format!("t {:.3} s | {} bodies | {} active contact pairs",
                     f64::from(frame.ticks)*STEP_S,frame.bodies.len(),frame.active_contacts));
+                if let Some(body) = scene.inputs.bodies.get(self.selected)
+                    && let Some(velocity) = frame.body_velocity.get(self.selected)
+                {
+                    let norm = |v: [f64; 3]| v.into_iter().map(|x| x*x).sum::<f64>().sqrt();
+                    ui.monospace(format!("{} | COM speed {:.4} m/s | angular speed {:.4} rad/s",
+                        body.name, norm(velocity.linear_com_m_s), norm(velocity.angular_rad_s)));
+                }
                 for (i, ((name, joint), displacement)) in scene.inputs.joints.iter().zip(&frame.joint_coordinate).enumerate() {
                     let detail = match joint.kind {
                         JointKind::Fixed => "fixed".into(),
@@ -670,6 +721,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn telemetry_records_world_velocity_and_saved_body_ids() {
+        let mut inputs = demo();
+        inputs.saved_sha256 = Some("c".repeat(64));
+        for (i, body) in inputs.bodies.iter_mut().enumerate() {
+            body.id = Some(Uuid::from_u128(i as u128 + 1));
+        }
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.install_scene(inputs, None, true, 0.6).unwrap();
+        panel
+            .scene
+            .as_mut()
+            .unwrap()
+            .world
+            .impulse(3, [0.05, 0.0, 0.0])
+            .unwrap();
+        panel.step();
+        let scene = panel.scene.as_ref().unwrap();
+        let frame = scene.world.frame();
+        let mut rows = scene.trace.csv.lines();
+        let header: Vec<_> = rows.next().unwrap().split(',').collect();
+        let zero: Vec<_> = rows.next().unwrap().split(',').collect();
+        let sample: Vec<_> = rows.next().unwrap().split(',').collect();
+        let column = |name| header.iter().position(|&h| h == name).unwrap();
+        assert_eq!(sample[column("source_sha256")], "c".repeat(64));
+        assert_eq!(
+            sample[column("body_04_uuid")],
+            Uuid::from_u128(4).to_string()
+        );
+        let vx = column("body_04_com_vx_m_s");
+        assert_eq!(zero[vx].parse::<f64>().unwrap(), 0.0);
+        assert!((sample[vx].parse::<f64>().unwrap() - 0.125).abs() < 1e-9);
+        assert!((frame.body_velocity[3].linear_com_m_s[0] - 0.125).abs() < 1e-9);
+        assert_eq!(sample.len(), header.len());
+    }
+
+    #[test]
     fn settings_save_applied_not_draft_and_failed_load_preserves_world() {
         let session =
             DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Settings test"))
@@ -791,9 +878,9 @@ mod tests {
             .map(|line| line.split(',').collect())
             .collect();
         assert_eq!(scene.trace.samples, 121);
-        assert!(rows.iter().all(|row| row.len() == 20));
+        assert!(rows.iter().all(|row| row.len() == 77));
         assert_eq!(
-            &rows[0][14..],
+            &rows[0][14..20],
             &[
                 "floor_enabled",
                 "friction",
@@ -807,6 +894,30 @@ mod tests {
         assert_eq!(rows[121][15], "0.600000000000");
         assert_eq!(rows[121][16], "");
         assert_eq!(rows[121][17], "0.500000000000");
+        assert_eq!(rows[0][20], "source_sha256");
+        assert_eq!(rows[121][20], "");
+        assert_eq!(rows[0][21], "body_01_uuid");
+        assert_eq!(rows[0][25], "body_01_origin_x_m");
+        // Ground body has exactly zero velocities at every point.
+        assert!(
+            rows.iter()
+                .skip(1)
+                .all(|row| row[32..38].iter().all(|v| v.parse::<f64>().unwrap() == 0.0))
+        );
+        // Compare every emitted body state component with the actual solver frame.
+        for (index, (pose, velocity)) in frame.bodies.iter().zip(&frame.body_velocity).enumerate() {
+            let offset = 25 + index * 13;
+            for (value, column) in pose
+                .position_m
+                .into_iter()
+                .chain(pose.rotation_xyzw)
+                .chain(velocity.linear_com_m_s)
+                .chain(velocity.angular_rad_s)
+                .zip(&rows[121][offset..offset + 13])
+            {
+                assert!((value - column.parse::<f64>().unwrap()).abs() < 5.1e-10);
+            }
+        }
         assert_eq!(rows[0][10], "joint_01_rad");
         assert_eq!(rows[1][0], "0");
         assert_eq!(rows[1][3], "");

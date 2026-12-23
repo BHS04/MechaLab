@@ -63,9 +63,18 @@ pub struct Frame {
     pub drive: Option<DriveSample>,
     pub ticks: u32,
     pub bodies: Vec<Pose>,
+    /// World-frame COM linear and angular velocity for each body in the same
+    /// order as its pose (the pose describes the body's local origin).
+    pub body_velocity: Vec<BodyVelocity>,
     pub joint_coordinate: Vec<f64>,
     pub active_contacts: usize,
     pub closed_loop: Option<LoopResidual>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyVelocity {
+    pub linear_com_m_s: [f64; 3],
+    pub angular_rad_s: [f64; 3],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -594,6 +603,17 @@ impl AssemblyWorld {
                     Pose {
                         position_m: (*b.translation()).into(),
                         rotation_xyzw: [q.i, q.j, q.k, q.w],
+                    }
+                })
+                .collect(),
+            body_velocity: self
+                .handles
+                .iter()
+                .map(|h| {
+                    let body = &self.bodies[*h];
+                    BodyVelocity {
+                        linear_com_m_s: (*body.linvel()).into(),
+                        angular_rad_s: (*body.angvel()).into(),
                     }
                 })
                 .collect(),

@@ -55,7 +55,13 @@ contact pairs, commanded voltage, simulated motor readings, and four-bar
 residuals when available. Joint numbers match the workbench. Blank values mean
 the measurement does not apply. The existing columns are followed by the
 applied floor, friction and per-body mass assumptions (numbered to match the
-mass table; blank mass denotes fixed). Save before resetting or loading another scene.
+mass table; blank mass denotes fixed). Each row also includes the source
+fingerprint and body UUIDs (blank for demos), world-space body-origin position
+in metres, orientation quaternion XYZW, world-space centre-of-mass linear
+velocity in m/s, and angular velocity in rad/s. The origin and centre of mass
+can differ. These are physics-solver samples, not derivatives of animation
+frames or actual sensor data. Save before resetting or loading another scene.
+The 30-second episode cap bounds the trace even for the maximum 24 bodies.
 
 ### Planar four-bar
 
