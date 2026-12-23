@@ -140,6 +140,37 @@ contacts, drive state or solver history. Geometry or collision-mode changes
 still rebuild collision shapes. A failed reset leaves the prior paused scene
 and trace unchanged. Reuse never writes to the CAD file.
 
+### Joint position control
+
+In **Assembly Physics**, load the demo mechanism or a verified saved open-chain
+assembly, pause, and expand **Joint position control**. Enable a hinge or
+slide, enter its target in degrees or millimetres, and set its stiffness,
+damping, and effort limit. Apply the draft atomically, then run or step.
+Up to eight position motors operate together using Rapier's force-based
+joint motor constraints; the bodies still move through the solver and
+contacts, not by directly setting CAD poses.
+
+Target ranges are limited to the authored joint limits. Unlimited rotary
+joints use a wrapped target and shortest angular path. Limited hinge
+travel wider than 180° is not supported by this first position-control
+mode; unlimited slides are bounded to ±2 m. The closed-loop four-bar
+and synthetic DC circuit remain separate, mutually exclusive control modes.
+Invalid/over-limit/nonfinite inputs do not replace the prior applied
+commands. Reset and loading settings disconnect position motors. The UI
+shows applied target and current position error. CSV records the solver's
+last motor impulse (N·s or N·m·s), not measured hardware torque, electrical
+current, or even an average force over a tick. The configured force/torque
+ceiling and broad scene limits remain in effect; no physical actuator
+calibration, hardware control or general trajectory tracking is claimed.
+The native demo regression drives a hinge toward 0.5 rad and a slide
+toward 0.1 m at the same time; after 480 ticks it measured about 0.518 rad
+and 0.100 m. The saved rotated-slot fixture additionally requests a
+vertical slide target corresponding to 20 mm plate height, with a
+30 N effort ceiling and explicit stiffness/damping assumptions. In the
+tested run the opening reached 15.9 mm while the solid control stopped at
+48.4 mm. This is a contact/position-controller regression, not a
+precision or fit certificate.
+
 ### Save and reuse simulation settings
 
 For a saved CAD assembly, **Save applied settings…** writes a separate,
@@ -173,11 +204,14 @@ fingerprint and body UUIDs (blank for demos), world-space body-origin position
 in metres, orientation quaternion XYZW, world-space centre-of-mass linear
 velocity in m/s, and angular velocity in rad/s. The origin and centre of mass
 can differ. These are physics-solver samples, not derivatives of animation
-frames or actual sensor data. The final collision_model column identifies
+frames or actual sensor data. The collision_model column identifies
 box_proxies, convex_hulls, fixed_meshes_moving_hulls,
 fixed_meshes_moving_island_hulls, fixed_meshes_moving_vhacd32 or
-fixed_meshes_moving_orthogonal_cells. Save before
-resetting or loading another scene.
+fixed_meshes_moving_orthogonal_cells. The existing columns retain their positions.
+New per-movable-joint position motor columns follow collision_model: applied
+target, stiffness, damping, maximum effort and absolute last solver impulse.
+Their units are indicated in the header, and disconnected motors have blank
+columns. Save before resetting or loading another scene.
 The 30-second episode cap bounds the trace even for the maximum 24 bodies.
 
 ### Moving CAD wireframe preview

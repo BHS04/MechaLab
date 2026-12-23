@@ -1002,6 +1002,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn independent_position_motors_reach_hinge_and_slide_targets_and_reset() {
+        use mecha_simulation::assembly_3d::PositionDrive;
+        let snapshot = demo();
+        let mut a = snapshot.start(true, 0.6).unwrap();
+        let mut b = snapshot.start(true, 0.6).unwrap();
+        let commands = [
+            None,
+            Some(PositionDrive {
+                target: 0.5,
+                stiffness: 120.0,
+                damping: 8.0,
+                max_effort: 15.0,
+            }),
+            Some(PositionDrive {
+                target: 0.1,
+                stiffness: 200.0,
+                damping: 20.0,
+                max_effort: 30.0,
+            }),
+        ];
+        a.configure_position_drives(&commands).unwrap();
+        b.configure_position_drives(&commands).unwrap();
+        for _ in 0..480 {
+            a.step().unwrap();
+            b.step().unwrap();
+            assert_eq!(a.frame(), b.frame());
+            for motor in a.frame().position_drives.iter().flatten() {
+                assert!(motor.last_solver_impulse_abs.is_finite());
+                assert!(
+                    motor.last_solver_impulse_abs
+                        <= motor.command.max_effort * mecha_simulation::native_3d::STEP_S + 1e-8
+                );
+            }
+        }
+        let frame = a.frame();
+        println!(
+            "position motors hinge={:.6} rad slide={:.6} m",
+            frame.joint_coordinate[1], frame.joint_coordinate[2]
+        );
+        assert!((frame.joint_coordinate[1] - 0.5).abs() < 0.05);
+        assert!((frame.joint_coordinate[2] - 0.1).abs() < 0.005);
+        assert_eq!(
+            frame.position_drives[1].unwrap().command,
+            commands[1].unwrap()
+        );
+        let mut wrong = commands;
+        wrong[2].as_mut().unwrap().target = 0.3;
+        assert!(a.configure_position_drives(&wrong).is_err());
+        assert_eq!(a.frame(), frame);
+        wrong = commands;
+        wrong[1].as_mut().unwrap().max_effort = f64::NAN;
+        assert!(a.configure_position_drives(&wrong).is_err());
+        assert_eq!(a.frame(), frame);
+        assert!(a.configure_drive(Some(1), 2.0).is_err());
+        a.configure_position_drives(&[None; 3]).unwrap();
+        assert!(a.frame().position_drives.iter().all(Option::is_none));
+        a.configure_drive(Some(1), 2.0).unwrap();
+        assert!(a.configure_position_drives(&commands).is_err());
+        let restarted = b
+            .restart(
+                &snapshot
+                    .bodies
+                    .iter()
+                    .map(|b| b.input.mass_kg)
+                    .collect::<Vec<_>>(),
+                true,
+                0.6,
+            )
+            .unwrap();
+        assert!(restarted.position_drives().iter().all(Option::is_none));
+        let mut loop_world = four_bar_demo().start(true, 0.6).unwrap();
+        assert!(
+            loop_world
+                .configure_position_drives(&[commands[1], None, None, None])
+                .is_err()
+        );
+    }
+
+    #[test]
     fn preview_preserves_local_vertices_and_bounds_its_sampling() {
         let mesh = mecha_geometry::TriangleMesh {
             positions_m: vec![

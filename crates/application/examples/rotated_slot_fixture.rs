@@ -308,6 +308,33 @@ fn qualify(path: &std::path::Path, solid: bool) -> Result<(), Box<dyn Error>> {
     } else {
         assert!((-0.005..0.005).contains(&z));
     }
+    // An effort-limited slide target below the solid probe must not
+    // teleport the saved plate through it. The clear opening can reach it.
+    let mut controlled = reopened.start(restored.floor, restored.friction)?;
+    let slide = mecha_simulation::assembly_3d::PositionDrive {
+        target: -0.1,
+        stiffness: 8000.0,
+        damping: 40.0,
+        max_effort: 30.0,
+    };
+    controlled.configure_position_drives(&[None, Some(slide)])?;
+    for _ in 0..480 {
+        controlled.step()?;
+    }
+    let frame = controlled.frame();
+    let controlled_z = frame.bodies[1].position_m[2];
+    let actual = frame.joint_coordinate[1];
+    println!(
+        "saved position controlled solid={solid} z_m={controlled_z:.6} actual_slide_m={actual:.6} contacts={} motor={:?}",
+        frame.active_contacts, frame.position_drives[1]
+    );
+    if solid {
+        assert!((0.04..0.06).contains(&controlled_z));
+        assert!((actual - slide.target).abs() > 0.02);
+    } else {
+        assert!((0.015..0.025).contains(&controlled_z));
+        assert!((actual - slide.target).abs() < 0.005);
+    }
     assert_eq!(
         mecha_project::load_project_with_fingerprint(path)?,
         (before, fingerprint)

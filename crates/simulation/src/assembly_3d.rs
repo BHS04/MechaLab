@@ -11,6 +11,7 @@ pub const MAX_JOINTS: usize = 48;
 pub const MAX_HULL_POINTS: usize = 4096;
 pub const MAX_FIXED_TRIANGLES: usize = 8192;
 pub const MAX_COMPOUND_ISLANDS: usize = 16;
+pub const MAX_POSITION_DRIVES: usize = 8;
 const FRAME_ERROR_M: f64 = 1.0e-4;
 const FRAME_ERROR_RAD: f64 = 1.0e-3;
 const LOOP_DRIFT_M: f64 = 1.0e-3;
@@ -64,6 +65,8 @@ pub struct Joint {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
     pub drive: Option<DriveSample>,
+    /// Per authored joint; absent when the position motor is disconnected.
+    pub position_drives: Vec<Option<PositionDriveSample>>,
     pub ticks: u32,
     pub bodies: Vec<Pose>,
     /// World-frame COM linear and angular velocity for each body in the same
@@ -85,6 +88,94 @@ pub struct DriveSample {
     pub current_a: f64,
     pub back_emf_v: f64,
     pub torque_nm: f64,
+}
+
+/// Ideal force-based position motor, not an electrical servo model.
+/// Revolute units are rad, N·m/rad, N·m·s/rad, N·m.
+/// Prismatic units are m, N/m, N·s/m, N.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PositionDrive {
+    pub target: f64,
+    pub stiffness: f64,
+    pub damping: f64,
+    pub max_effort: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PositionDriveSample {
+    pub command: PositionDrive,
+    /// Magnitude of Rapier's most recent motor solver impulse, in N·s
+    /// or N·m·s. This is not a measured force, current or motor rating.
+    pub last_solver_impulse_abs: f64,
+}
+
+impl PositionDrive {
+    pub fn target_range(kind: JointKind) -> Option<[f64; 2]> {
+        let range = match kind {
+            JointKind::Fixed => return None,
+            JointKind::Revolute {
+                radians: Some([lo, hi]),
+            } => {
+                // Rapier's angular target follows the shortest rotation;
+                // do not promise a path through a wider limited arc.
+                let pi = std::f64::consts::PI;
+                if !bounded(lo, -pi, pi) || !bounded(hi, -pi, pi) || hi - lo > pi {
+                    return None;
+                }
+                [lo, hi]
+            }
+            JointKind::Revolute { radians: None } => [-std::f64::consts::PI, std::f64::consts::PI],
+            JointKind::Prismatic { metres } => metres.unwrap_or([-2.0, 2.0]),
+        };
+        (range[0].is_finite() && range[1].is_finite() && range[0] < range[1]).then_some(range)
+    }
+
+    pub fn defaults(kind: JointKind, current: f64) -> Option<Self> {
+        let [lo, hi] = Self::target_range(kind)?;
+        if !current.is_finite() {
+            return None;
+        }
+        let (stiffness, damping, max_effort) = match kind {
+            JointKind::Fixed => return None,
+            JointKind::Revolute { .. } => (100.0, 5.0, 10.0),
+            JointKind::Prismatic { .. } => (200.0, 20.0, 50.0),
+        };
+        Some(Self {
+            target: current.clamp(lo, hi),
+            stiffness,
+            damping,
+            max_effort,
+        })
+    }
+
+    pub fn parameter_maxima(kind: JointKind) -> Option<[f64; 3]> {
+        match kind {
+            JointKind::Fixed => None,
+            JointKind::Revolute { .. } => Some([1000.0, 200.0, 100.0]),
+            JointKind::Prismatic { .. } => Some([10_000.0, 1000.0, 1000.0]),
+        }
+    }
+
+    fn validate(self, kind: JointKind) -> bool {
+        let Some([lo, hi]) = Self::target_range(kind) else {
+            return false;
+        };
+        let Some([k, d, effort]) = Self::parameter_maxima(kind) else {
+            return false;
+        };
+        bounded(self.target, lo, hi)
+            && bounded(self.stiffness, 0.001, k)
+            && bounded(self.damping, 0.001, d)
+            && bounded(self.max_effort, 0.001, effort)
+    }
+}
+
+fn position_axis(kind: JointKind) -> Option<JointAxis> {
+    match kind {
+        JointKind::Fixed => None,
+        JointKind::Revolute { .. } => Some(JointAxis::AngX),
+        JointKind::Prismatic { .. } => Some(JointAxis::LinX),
+    }
 }
 
 struct Drive {
@@ -118,6 +209,8 @@ pub struct AssemblyWorld {
     ccd: CCDSolver,
     handles: Vec<RigidBodyHandle>,
     relations: Vec<JointRelation>,
+    joint_handles: Vec<ImpulseJointHandle>,
+    position_drives: Vec<Option<PositionDrive>>,
     four_bar: Option<FourBarGuard>,
     ticks: u32,
     faulted: bool,
@@ -1066,6 +1159,7 @@ impl AssemblyWorld {
         }
         let mut joints = ImpulseJointSet::new();
         let mut relations = Vec::with_capacity(links.len());
+        let mut joint_handles = Vec::with_capacity(links.len());
         let candidate = four_bar_ring(parts, links);
         let mut authored_frames = Vec::with_capacity(links.len());
         let mut components: Vec<_> = (0..parts.len()).collect();
@@ -1127,7 +1221,7 @@ impl AssemblyWorld {
                 }
                 _ => {}
             }
-            joints.insert(handles[a], handles[b], builder, true);
+            joint_handles.push(joints.insert(handles[a], handles[b], builder, true));
             relations.push((spec.endpoints, rf, spec.kind));
         }
         let four_bar = candidate
@@ -1156,6 +1250,8 @@ impl AssemblyWorld {
             ccd: CCDSolver::new(),
             handles,
             relations,
+            joint_handles,
+            position_drives: vec![None; links.len()],
             four_bar,
             ticks: 0,
             faulted: false,
@@ -1191,6 +1287,9 @@ impl AssemblyWorld {
             self.drive = None;
             return Ok(());
         };
+        if self.position_drives.iter().any(Option::is_some) {
+            return Err("disconnect the position motors before attaching the test circuit");
+        }
         if !self
             .relations
             .get(joint)
@@ -1210,6 +1309,68 @@ impl AssemblyWorld {
             });
         }
         Ok(())
+    }
+
+    /// Atomically replace all simulated position targets. No electrical
+    /// circuit, external runtime or physical controller is involved.
+    pub fn configure_position_drives(
+        &mut self,
+        commands: &[Option<PositionDrive>],
+    ) -> Result<(), &'static str> {
+        if commands.len() != self.relations.len() {
+            return Err("position targets do not match the assembly joints");
+        }
+        let active = commands.iter().filter(|d| d.is_some()).count();
+        if active > MAX_POSITION_DRIVES {
+            return Err("at most eight position motors are supported");
+        }
+        if active > 0 {
+            if self.faulted || self.ticks >= EPISODE_STEPS {
+                return Err("reset the scene before applying position motors");
+            }
+            if self.four_bar.is_some() {
+                return Err("position motors currently support open-chain assemblies only");
+            }
+            if self.drive.is_some() {
+                return Err("disconnect the test circuit before applying position motors");
+            }
+        }
+        for (i, command) in commands.iter().enumerate() {
+            if command.is_some_and(|d| !d.validate(self.relations[i].2)) {
+                return Err("invalid position target, joint limit or motor parameter");
+            }
+            if self.joints.get(self.joint_handles[i]).is_none() {
+                return Err("position target joint is missing");
+            }
+        }
+        // Every handle and parameter has been validated; only now modify motors.
+        for (i, command) in commands.iter().copied().enumerate() {
+            if self.position_drives[i] == command {
+                continue;
+            }
+            let Some(axis) = position_axis(self.relations[i].2) else {
+                continue;
+            };
+            let data = &mut self
+                .joints
+                .get_mut(self.joint_handles[i], true)
+                .expect("validated native joint handle")
+                .data;
+            data.motors[axis as usize] = JointMotor::default();
+            if let Some(drive) = command {
+                data.set_motor_model(axis, MotorModel::ForceBased)
+                    .set_motor_position(axis, drive.target, drive.stiffness, drive.damping)
+                    .set_motor_max_force(axis, drive.max_effort);
+            } else {
+                data.motor_axes.remove(axis.into());
+            }
+        }
+        self.position_drives.copy_from_slice(commands);
+        Ok(())
+    }
+
+    pub fn position_drives(&self) -> &[Option<PositionDrive>] {
+        &self.position_drives
     }
 
     pub fn step(&mut self) -> Result<(), &'static str> {
@@ -1259,6 +1420,23 @@ impl AssemblyWorld {
             self.faulted = true;
             return Err("a body left the validated 3D scene envelope");
         }
+        for (i, command) in self.position_drives.iter().enumerate() {
+            if let Some(command) = command {
+                let valid = position_axis(self.relations[i].2)
+                    .and_then(|axis| self.joints.get(self.joint_handles[i])?.data.motor(axis))
+                    .is_some_and(|motor| {
+                        bounded(
+                            motor.impulse.abs(),
+                            0.0,
+                            command.max_effort * STEP_S + 1.0e-8,
+                        )
+                    });
+                if !valid {
+                    self.faulted = true;
+                    return Err("position motor exceeded its bounded solver impulse");
+                }
+            }
+        }
         if let Some(guard) = &self.four_bar {
             let (r, axes, p) = guard.measure(|i| self.world_frames(i));
             if r.anchor_gap_m > LOOP_DRIFT_M
@@ -1293,6 +1471,20 @@ impl AssemblyWorld {
     pub fn frame(&self) -> Frame {
         Frame {
             drive: self.drive.as_ref().map(|drive| drive.sample),
+            position_drives: self
+                .position_drives
+                .iter()
+                .enumerate()
+                .map(|(i, d)| {
+                    let command = (*d)?;
+                    let axis = position_axis(self.relations[i].2)?;
+                    let motor = self.joints.get(self.joint_handles[i])?.data.motor(axis)?;
+                    Some(PositionDriveSample {
+                        command,
+                        last_solver_impulse_abs: motor.impulse.abs(),
+                    })
+                })
+                .collect(),
             ticks: self.ticks,
             bodies: self
                 .handles

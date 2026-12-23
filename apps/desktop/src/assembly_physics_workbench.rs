@@ -14,7 +14,7 @@ use mecha_application::{
     },
 };
 use mecha_simulation::{
-    assembly_3d::{AssemblyWorld, Frame, JointKind},
+    assembly_3d::{AssemblyWorld, Frame, JointKind, MAX_POSITION_DRIVES, PositionDrive},
     native_3d::STEP_S,
 };
 use uuid::Uuid;
@@ -27,6 +27,7 @@ struct RunTrace {
     samples: usize,
     assumptions_csv: String,
     collision_model: &'static str,
+    position_columns: Vec<usize>,
 }
 
 impl RunTrace {
@@ -87,12 +88,42 @@ impl RunTrace {
                 let _ = write!(csv, ",body_{i:02}_{field}");
             }
         }
-        csv.push_str(",collision_model\n");
+        csv.push_str(",collision_model");
+        let position_columns: Vec<_> = input
+            .joints
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, joint))| {
+                let fields = match joint.kind {
+                    JointKind::Fixed => return None,
+                    JointKind::Revolute { .. } => [
+                        "target_rad",
+                        "stiffness_nm_rad",
+                        "damping_nms_rad",
+                        "effort_limit_nm",
+                        "last_impulse_abs_nms",
+                    ],
+                    JointKind::Prismatic { .. } => [
+                        "target_m",
+                        "stiffness_n_m",
+                        "damping_ns_m",
+                        "effort_limit_n",
+                        "last_impulse_abs_ns",
+                    ],
+                };
+                for field in fields {
+                    let _ = write!(csv, ",position_joint_{:02}_{field}", i + 1);
+                }
+                Some(i)
+            })
+            .collect();
+        csv.push('\n');
         Self {
             csv,
             samples: 0,
             assumptions_csv,
             collision_model: input.collision_mode().csv_name(),
+            position_columns,
         }
     }
 
@@ -137,7 +168,24 @@ impl RunTrace {
                 let _ = write!(s, ",{v:.9}");
             }
         }
-        let _ = writeln!(s, ",{}", self.collision_model);
+        let _ = write!(s, ",{}", self.collision_model);
+        for &index in &self.position_columns {
+            if let Some(motor) = frame.position_drives.get(index).copied().flatten() {
+                let command = motor.command;
+                let _ = write!(
+                    s,
+                    ",{:.12},{:.12},{:.12},{:.12},{:.12}",
+                    command.target,
+                    command.stiffness,
+                    command.damping,
+                    command.max_effort,
+                    motor.last_solver_impulse_abs
+                );
+            } else {
+                s.push_str(",,,,,");
+            }
+        }
+        s.push('\n');
         self.samples += 1;
     }
 
@@ -197,6 +245,8 @@ pub struct AssemblyPhysicsWorkbench {
     selected: usize,
     drive_joint: Option<usize>,
     drive_voltage: f64,
+    position_draft: Vec<Option<PositionDrive>>,
+    position_status: Option<String>,
     moving_mass: f64,
     /// Draft assumptions bound to the current snapshot body ordering.
     pending_masses: Vec<Option<f64>>,
@@ -221,6 +271,8 @@ impl Default for AssemblyPhysicsWorkbench {
             selected: 0,
             drive_joint: None,
             drive_voltage: 6.0,
+            position_draft: Vec::new(),
+            position_status: None,
             moving_mass: 1.0,
             pending_masses: Vec::new(),
             friction: 0.6,
@@ -406,6 +458,8 @@ impl AssemblyPhysicsWorkbench {
             .iter()
             .map(|b| b.input.mass_kg)
             .collect();
+        self.position_draft = scene.world.position_drives().to_vec();
+        self.position_status = None;
         self.scene = Some(scene);
         self.floor = floor;
         self.friction = friction;
@@ -638,6 +692,34 @@ impl AssemblyPhysicsWorkbench {
         });
     }
 
+    fn position_draft_changed(&self) -> bool {
+        self.scene
+            .as_ref()
+            .is_some_and(|scene| self.position_draft.as_slice() != scene.world.position_drives())
+    }
+
+    fn apply_position_draft(&mut self) {
+        self.pause();
+        if let Some(scene) = &mut self.scene {
+            self.position_status = Some(
+                match scene.world.configure_position_drives(&self.position_draft) {
+                    Ok(()) => format!(
+                        "Applied {} simulated position targets.",
+                        self.position_draft.iter().flatten().count()
+                    ),
+                    Err(err) => format!("Targets not applied: {err}"),
+                },
+            );
+        }
+    }
+
+    fn discard_position_draft(&mut self) {
+        if let Some(scene) = &self.scene {
+            self.position_draft = scene.world.position_drives().to_vec();
+        }
+        self.position_status = None;
+    }
+
     fn step(&mut self) {
         if let Some(scene) = &mut self.scene {
             match scene.world.step() {
@@ -796,12 +878,17 @@ impl AssemblyPhysicsWorkbench {
             let current = (session.document().project_id, session.revision());
             let stale_now = self.scene.as_ref().and_then(|s| s.source).is_some_and(|source| source != current);
             let enabled = !stale_now && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
+            let position_changed = self.position_draft_changed();
+            let run_enabled = enabled && !position_changed;
+            if position_changed {
+                ui.colored_label(Color32::YELLOW,"Unapplied position targets. Apply or discard before running.");
+            }
             ui.horizontal_wrapped(|ui| {
                 let label = if self.last.is_some() {"Pause"} else {"Run"};
-                if ui.add_enabled(enabled,egui::Button::new(label)).clicked() {
+                if ui.add_enabled(run_enabled,egui::Button::new(label)).clicked() {
                     if self.last.is_some() { self.pause(); } else { self.last = Some(now); }
                 }
-                if ui.add_enabled(enabled && self.last.is_none(),egui::Button::new("Step")).clicked() { self.step(); }
+                if ui.add_enabled(run_enabled && self.last.is_none(),egui::Button::new("Step")).clicked() { self.step(); }
                 if let Some(scene) = &mut self.scene {
                     let name = scene.inputs.bodies.get(self.selected).map_or("Select body", |body| body.name.as_str());
                     egui::ComboBox::from_id_salt("assembly_physics_body").selected_text(name).show_ui(ui, |ui| {
@@ -809,18 +896,95 @@ impl AssemblyPhysicsWorkbench {
                             ui.selectable_value(&mut self.selected,i, &p.name);
                         }
                     });
-                    if ui.add_enabled(enabled,egui::Button::new("Nudge +X")).clicked()
+                    if ui.add_enabled(run_enabled,egui::Button::new("Nudge +X")).clicked()
                         && let Err(err) = scene.world.impulse(self.selected, [0.5,0.0,0.0]) {
                             self.error = Some(err.to_owned());
                     }
                 }
             });
+            let mut apply_targets = false;
+            let mut discard_targets = false;
+            if let Some(scene) = &self.scene {
+                let frame = scene.world.frame();
+                ui.collapsing("Joint position control", |ui| {
+                    ui.weak("Ideal force-based simulated motors, not electrical or hardware commands. Up to eight independent targets, in open-chain assemblies only. Limited hinge travel must be 180° or less.");
+                    if frame.closed_loop.is_some() {
+                        ui.weak("Closed loops use the existing four-bar/DC circuit workflow.");
+                        return;
+                    }
+                    let can_edit = enabled && self.last.is_none();
+                    if self.drive_joint.is_some() {
+                        ui.weak("Disconnect the simulated hinge circuit before applying position motors.");
+                    }
+                    ui.add_enabled_ui(can_edit, |ui| {
+                        for (i, (name, joint)) in scene.inputs.joints.iter().enumerate() {
+                            let Some([lo, hi]) = PositionDrive::target_range(joint.kind) else { continue };
+                            let [max_k, max_d, max_effort] = PositionDrive::parameter_maxima(joint.kind).expect("movable joint");
+                            let Some(draft) = self.position_draft.get_mut(i) else { continue };
+                            let mut on = draft.is_some();
+                            ui.group(|ui| {
+                                if ui.checkbox(&mut on, format!("{}. {name}", i + 1)).changed() {
+                                    *draft = if on { PositionDrive::defaults(joint.kind, frame.joint_coordinate[i]) } else { None };
+                                }
+                                if let Some(command) = draft {
+                                    let (scale, unit, effort_unit) = match joint.kind {
+                                        JointKind::Revolute { .. } => (180.0 / std::f64::consts::PI, "°", "N·m"),
+                                        JointKind::Prismatic { .. } => (1000.0, " mm", "N"),
+                                        JointKind::Fixed => unreachable!(),
+                                    };
+                                    let mut target = command.target * scale;
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("Target");
+                                        if ui.add(egui::DragValue::new(&mut target).range(lo*scale..=hi*scale).speed(0.5).suffix(unit)).changed() {
+                                            command.target = (target / scale).clamp(lo, hi);
+                                        }
+                                        ui.label(format!("Actual: {:.2}{unit}",frame.joint_coordinate[i]*scale));
+                                        ui.label("Effort limit");
+                                        ui.add(egui::DragValue::new(&mut command.max_effort).range(0.001..=max_effort).speed(0.1).suffix(format!(" {effort_unit}")));
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        let (k_unit, d_unit) = if matches!(joint.kind, JointKind::Revolute { .. }) { (" N·m/rad", " N·m·s/rad") } else { (" N/m", " N·s/m") };
+                                        ui.label("Stiffness");
+                                        ui.add(egui::DragValue::new(&mut command.stiffness).range(0.001..=max_k).speed(1.0).suffix(k_unit));
+                                        ui.label("Damping");
+                                        ui.add(egui::DragValue::new(&mut command.damping).range(0.001..=max_d).speed(0.1).suffix(d_unit));
+                                    });
+                                }
+                                if let Some(sample) = frame.position_drives[i] {
+                                    let error = sample.command.target - frame.joint_coordinate[i];
+                                    let (scale, unit) = if matches!(joint.kind, JointKind::Revolute{..}) {(180.0/std::f64::consts::PI,"°")} else {(1000.0," mm")};
+                                    let error = if matches!(joint.kind, JointKind::Revolute{..}) {
+                                        (error + std::f64::consts::PI).rem_euclid(2.0*std::f64::consts::PI)-std::f64::consts::PI
+                                    } else {error};
+                                    ui.weak(format!("Applied target {:.2}{unit} | error {:+.2}{unit}",sample.command.target*scale,error*scale));
+                                }
+                            });
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            let count = self.position_draft.iter().flatten().count();
+                            if ui.add_enabled(self.drive_joint.is_none() && count <= MAX_POSITION_DRIVES && self.position_draft.as_slice() != scene.world.position_drives(),
+                                egui::Button::new("Apply joint targets")).clicked() {
+                                apply_targets = true;
+                            }
+                            if ui.button("Discard edits").clicked() { discard_targets = true; }
+                            if ui.button("Clear all targets (draft)").clicked() { self.position_draft.fill(None); }
+                            ui.label(format!("{count}/{MAX_POSITION_DRIVES} targets"));
+                        });
+                    });
+                    if let Some(status) = &self.position_status { ui.label(status); }
+                    ui.weak("Apply while paused. Resets and CAD reloads disconnect all motors. CSV includes applied targets, parameters and the last solver impulse, not hardware measurements.");
+                });
+            }
+            if apply_targets { self.apply_position_draft(); }
+            if discard_targets { self.discard_position_draft(); }
             if let Some(scene) = &mut self.scene {
                 ui.collapsing("Simulated hinge circuit", |ui| {
                     let before = self.drive_joint;
                     let label = self.drive_joint.and_then(|i| scene.inputs.joints.get(i))
                         .map_or("Disconnected", |(name,_)| name.as_str());
-                    ui.add_enabled_ui(enabled, |ui| ui.horizontal_wrapped(|ui| {
+                    let position_active = scene.world.position_drives().iter().any(Option::is_some);
+                    if position_active { ui.weak("Clear and apply position targets before connecting this circuit."); }
+                    ui.add_enabled_ui(enabled && !position_active, |ui| ui.horizontal_wrapped(|ui| {
                         egui::ComboBox::from_id_salt("assembly_hinge_motor").selected_text(label).show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.drive_joint,None,"Disconnected");
                             for (i,(label,j)) in scene.inputs.joints.iter().enumerate() {
@@ -1180,7 +1344,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap()
-                .ends_with(",convex_hulls")
+                .contains(",convex_hulls,")
         );
         let path = std::env::temp_dir().join(format!("mecha-hull-ui-{}.json", Uuid::new_v4()));
         panel.save_settings_to_path(&path, source).unwrap();
@@ -1229,7 +1393,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap()
-                .ends_with(",fixed_meshes_moving_hulls")
+                .contains(",fixed_meshes_moving_hulls,")
         );
         panel.switch_collision_mode(source, CollisionMode::MovingCompounds);
         assert!(panel.error.is_some());
@@ -1256,7 +1420,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap()
-                .ends_with(",fixed_meshes_moving_island_hulls")
+                .contains(",fixed_meshes_moving_island_hulls,")
         );
         panel.switch_collision_mode(source, CollisionMode::ApproximateDecomposition);
         assert!(panel.error.is_none(), "{:?}", panel.error);
@@ -1272,7 +1436,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap()
-                .ends_with(",fixed_meshes_moving_vhacd32")
+                .contains(",fixed_meshes_moving_vhacd32,")
         );
         panel.switch_collision_mode(source, CollisionMode::OrthogonalCells);
         assert!(panel.error.is_none(), "{:?}", panel.error);
@@ -1288,7 +1452,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap()
-                .ends_with(",fixed_meshes_moving_orthogonal_cells")
+                .contains(",fixed_meshes_moving_orthogonal_cells,")
         );
         panel.switch_collision_mode(source, CollisionMode::Boxes);
         assert!(!panel.scene.as_ref().unwrap().inputs.convex_hulls);
@@ -1302,7 +1466,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap()
-                .ends_with(",box_proxies")
+                .contains(",box_proxies,")
         );
     }
 
@@ -1487,6 +1651,88 @@ mod tests {
     }
 
     #[test]
+    fn desktop_position_control_applies_atomically_exports_and_clears_on_reset() {
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.set_scene(Ok(demo()), None);
+        panel.open = true;
+        let hinge = PositionDrive {
+            target: 0.5,
+            stiffness: 120.0,
+            damping: 8.0,
+            max_effort: 15.0,
+        };
+        let slider = PositionDrive {
+            target: 0.1,
+            stiffness: 200.0,
+            damping: 20.0,
+            max_effort: 30.0,
+        };
+        panel.position_draft = vec![None, Some(hinge), Some(slider)];
+        assert!(panel.position_draft_changed());
+        assert!(
+            panel
+                .scene
+                .as_ref()
+                .unwrap()
+                .world
+                .position_drives()
+                .iter()
+                .all(Option::is_none)
+        );
+        panel.apply_position_draft();
+        assert!(!panel.position_draft_changed());
+        for _ in 0..480 {
+            panel.step();
+        }
+        let scene = panel.scene.as_ref().unwrap();
+        let frame = scene.world.frame();
+        let mut lines = scene.trace.csv.lines();
+        let header: Vec<_> = lines.next().unwrap().split(',').collect();
+        let row: Vec<_> = lines.last().unwrap().split(',').collect();
+        let value = |name| row[header.iter().position(|&column| column == name).unwrap()];
+        assert_eq!(row.len(), header.len());
+        assert_eq!(value("position_joint_02_target_rad"), "0.500000000000");
+        assert_eq!(value("position_joint_03_target_m"), "0.100000000000");
+        assert_eq!(value("position_joint_03_effort_limit_n"), "30.000000000000");
+        assert!(
+            (value("position_joint_02_last_impulse_abs_nms")
+                .parse::<f64>()
+                .unwrap()
+                - frame.position_drives[1].unwrap().last_solver_impulse_abs)
+                .abs()
+                < 1e-11
+        );
+        panel.position_draft[2].as_mut().unwrap().target = 0.3;
+        panel.apply_position_draft();
+        assert!(panel.position_draft_changed());
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame(), frame);
+        assert!(panel.error.is_none());
+        panel.discard_position_draft();
+        assert!(!panel.position_draft_changed());
+        let session =
+            DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Position test"))
+                .unwrap();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel.draw(ui.ctx(), &session, None)
+        });
+        output.textures_delta.clear();
+        panel.reset_scene(&session, None);
+        assert!(panel.position_draft.iter().all(Option::is_none));
+        assert!(
+            panel
+                .scene
+                .as_ref()
+                .unwrap()
+                .world
+                .position_drives()
+                .iter()
+                .all(Option::is_none)
+        );
+        assert_eq!(panel.scene.as_ref().unwrap().trace.samples, 1);
+    }
+
+    #[test]
     fn mass_edits_reset_simulation_without_changing_ground_or_other_bodies() {
         let mut panel = AssemblyPhysicsWorkbench::default();
         panel.open();
@@ -1563,7 +1809,7 @@ mod tests {
             .map(|line| line.split(',').collect())
             .collect();
         assert_eq!(scene.trace.samples, 121);
-        assert!(rows.iter().all(|row| row.len() == 78));
+        assert!(rows.iter().all(|row| row.len() == 98));
         assert_eq!(
             &rows[0][14..20],
             &[
