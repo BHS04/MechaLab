@@ -210,7 +210,7 @@ impl RunTrace {
 
 /// Replay a validated timeline from authored state without initializing a desktop
 /// display. All actuator commands remain inside the simulation.
-fn simulate_training_episode(
+pub(crate) fn simulate_training_episode(
     input: &AssemblySnapshot,
     floor: bool,
     friction: f64,

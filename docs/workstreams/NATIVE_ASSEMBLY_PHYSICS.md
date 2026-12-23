@@ -491,3 +491,50 @@ For a rotary joint, use `"kind": "rotary"` and `"counts_per_turn": 4096`
 instead. Export the config from the GUI to avoid guessing the body and
 joint ordering. This is fixed-timeline data generation, not a live policy
 interface, domain randomization, or hardware control.
+
+### Sequential homogeneous training batches
+
+Create a version 1 plan with one saved CAD project, one sensor setup, and
+up to 32 cases. Each case supplies its own saved settings and position
+timeline for that same source, plus a unique ID, engineer-defined
+command/condition family and whole-episode split. Paths resolve relative
+to the plan file; absolute paths are also supported.
+
+```json
+{
+  "version": 1,
+  "project": "assembly.json",
+  "sensors": "episode-sensors.json",
+  "episodes": [
+    {"id":"forward","family":"forward","split":"train","settings":"settings.json","timeline":"forward.json"},
+    {"id":"reversal","family":"reversal","split":"test","settings":"settings.json","timeline":"reversal.json"}
+  ]
+}
+```
+
+```sh
+mechalab --training-batch plan.json new-dataset-directory
+```
+
+Runs are sequential and bounded; only one physics world and dataset are
+generated at a time. The complete `manifest.json` contains the project
+fingerprint, sensor configuration, joint names, kind, unit, endpoint
+body identity and authored local frames, per-case normalized input
+hashes, output hash, expected and actual transitions, split and outcome.
+Use only complete manifests and unique outputs. An identical input within
+the same split is an alias rather than another independent example; an
+identical output within the same split is also deduplicated. A family or
+identical input/output fingerprint crossing splits is rejected. Failed
+runs leave no complete manifest; partial CSVs are not a training set.
+Existing directories/files are never overwritten.
+
+Per-case project and sensor overrides are intentionally unsupported:
+matching numbered CSV headers are not a channel contract (a hinge can
+use radians where another design uses metres). Separate designs require
+an explicit engineer-authored shared role/axis/unit mapping before any
+pooling; this tool does not implement such mapping. Assign related cases
+to the same family and hold out genuinely different command/condition
+families. The exporter cannot infer all semantic similarities. Labels
+and measured observations are not interchangeable; actions are applied
+commands/limits, not measured torque. This is batch data generation,
+not model training or proof of a learned control policy.

@@ -15,6 +15,8 @@ mod encoder_recording;
 #[cfg(feature = "physics-3d")]
 mod episode_sensors;
 #[cfg(feature = "physics-3d")]
+mod training_batch;
+#[cfg(feature = "physics-3d")]
 mod training_dataset;
 #[cfg(feature = "physics-3d")]
 mod native_3d_workbench;
@@ -5657,6 +5659,25 @@ fn main() -> std::process::ExitCode {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--training-batch") {
+        args.next();
+        let paths = args.map(PathBuf::from).collect::<Vec<_>>();
+        let [plan, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --training-batch PLAN.json NEW_DIRECTORY");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_batch::run(plan, output) {
+            Ok((cases, unique)) => {
+                println!("MECHALAB_TRAINING_BATCH result=ok cases={cases} unique_datasets={unique}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_TRAINING_BATCH result=error {err}");
                 std::process::ExitCode::FAILURE
             }
         };
