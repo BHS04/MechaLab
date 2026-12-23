@@ -240,3 +240,30 @@ not already exist):
 cargo run -p mecha-application --features physics-3d --example four_bar_fixture -- /tmp/planar-four-bar
 ./mechalab --check-native-four-bar /tmp/planar-four-bar/planar-four-bar.json
 ```
+
+### Local Linux preview packaging
+
+You can prepare the same native desktop feature set without spending CI
+minutes. In a clean Linux x86-64 checkout with Rust, the desktop build
+dependencies, and a software Vulkan driver and Xvfb available:
+
+```sh
+bash scripts/package-linux-preview.sh /tmp/mechalab-preview
+```
+
+The script builds with two jobs by default (adjust using
+`MECHALAB_BUILD_JOBS`), uses one Cargo lockfile, includes the original
+saved four-bar and rotated-slot examples, and collects dependency notices.
+It extracts a candidate archive, verifies its file hashes, runs both
+bundled physics checks with an empty environment and no external program
+path, checks actual WGPU rendering, and verifies the hashes again. It
+requires an executable glibc symbol baseline no newer than 2.39 for the
+qualified Linux preview. The final archive name and qualification marker are
+only written on success; an existing output directory is never overwritten.
+
+On a build host without Xvfb or an appropriate Ubuntu-compatible libc,
+`--headless-local` produces a separately named **local diagnostic** archive.
+It still tests the extracted executable and saved example but explicitly
+does not qualify the graphics runtime or Ubuntu baseline. Neither option
+publishes a release. This is pre-release qualification, not an installer
+or a reference-machine performance test.

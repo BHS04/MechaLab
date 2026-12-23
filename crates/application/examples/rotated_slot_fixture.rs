@@ -83,6 +83,11 @@ fn obj(points: &[[f32; 3]], faces: &[[u32; 3]], baked: bool) -> String {
     out
 }
 
+struct Placement {
+    pose: Transform,
+    grounded: bool,
+}
+
 fn add_part(
     project: &mut ProjectDocument,
     objects: &mut Vec<AssetObject>,
@@ -90,8 +95,7 @@ fn add_part(
     id: u128,
     name: &str,
     source_obj: String,
-    pose: Transform,
-    grounded: bool,
+    placement: Placement,
 ) -> Result<(), Box<dyn Error>> {
     let filename = format!("part-{id}.obj");
     let from = directory.join(&filename);
@@ -140,9 +144,9 @@ fn add_part(
     let mut component = Component::placeholder(name.to_owned());
     component.id = fixture_id(20 + id);
     component.kind = ComponentKind::Part;
-    component.transform = pose;
+    component.transform = placement.pose;
     component.geometry_asset_id = Some(fixture_id(10 + id));
-    let mut member = AssemblyBody::new(name.to_owned(), component.id, grounded);
+    let mut member = AssemblyBody::new(name.to_owned(), component.id, placement.grounded);
     member.id = fixture_id(30 + id);
 
     project.components.push(component);
@@ -207,8 +211,10 @@ fn make_fixture(
         0,
         "Post",
         obj(&post, &faces, false),
-        post_pose.clone(),
-        true,
+        Placement {
+            pose: post_pose.clone(),
+            grounded: true,
+        },
     )?;
     add_part(
         &mut project,
@@ -217,8 +223,10 @@ fn make_fixture(
         1,
         "Slotted plate",
         obj(&points, &plate_faces, baked),
-        plate_pose.clone(),
-        false,
+        Placement {
+            pose: plate_pose.clone(),
+            grounded: false,
+        },
     )?;
     // A fixed intermediate guide keeps the plate's vertical slide independent
     // of the probe's contacts (joint endpoints themselves do not collide).
@@ -230,8 +238,10 @@ fn make_fixture(
         2,
         "Slide guide",
         obj(&guide, &faces, false),
-        plate_pose.clone(),
-        false,
+        Placement {
+            pose: plate_pose.clone(),
+            grounded: false,
+        },
     )?;
     let a = ReferenceFrame::new(
         "Probe guide mount",
