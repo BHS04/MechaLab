@@ -399,3 +399,23 @@ archive is checked for 100 native joint/body samples without importing ROS,
 and for visual export. This is not yet a live feed from the desktop
 workbench and does not enable robot control. Live ROS publication and
 RViz rendering have their own real-host qualification.
+
+### Virtual absolute joint encoders
+
+Pause Assembly Physics and open **Virtual joint encoders**. Select up to
+eight distinct revolute or prismatic joints and configure each sensor:
+rotary resolution is 2–1,048,576 counts per turn; linear resolution is
+0.001–100 mm/count. A reading rounds to the nearest count. Rotary counts
+wrap to zero at a complete revolution (radians in [0, 2π)); prismatic
+counts are signed with metres as the exported position unit. These are
+ideal absolute position sensors, not incremental multiturn encoders or
+velocity estimates.
+
+Each attached encoder is sampled on the same successful 240 Hz solver
+tick, alongside the existing IMU and assembly telemetry. The separate
+long-format CSV records source fingerprint, joint index, endpoint IDs,
+collision mode, floor/friction, masses, resolution, count and quantized
+position. Changing the attachment set starts a new trace; export first.
+Same-scene reset and timeline playback retain mounts and restart the
+trace. New CAD or collision-mode builds disconnect them. No real device
+commands, sensor noise or calibration are modeled.
