@@ -7,7 +7,7 @@ or enable the test circuit on a hinge. The motor uses the same signed DC
 simulation as the rover; it is not a hardware interface or circuit importer.
 
 For your own saved work, open a compatible CAD project and choose **Load saved
-CAD assembly**. MechaLab verifies the saved mesh sidecars and builds an
+CAD assembly**. MechaLab verifies the saved mesh sidecars and defaults to an
 oriented box from each solid's local bounds. Body poses, joint frames, units,
 and joint limits come from the project. You can run, pause, single-step, reset,
 inspect joint coordinates and contacts, and orbit the proxy view. The solver
@@ -32,23 +32,39 @@ this is not exact mesh collision, interference certification, or general FEA.
 ### Optional convex hull collision
 
 For a saved assembly with 4–4096 complete mesh vertices per meshed body, pause
-and choose **Use convex hulls and reset**. The solver builds a convex solid from
+and choose **Convex hulls**. The solver builds a convex solid from
 all saved vertices (not the sampled display mesh). This avoids some false
 contacts caused by empty corners of a bounding box and provides hull-based
 inertia under the assumed mass. Grounded meshless anchors remain fixed and
 noncolliding. A hull still fills concave gaps, holes and cavities; it is not
 triangle-mesh contact, a clearance certificate, or material identification.
 Invalid, oversized or degenerate hulls reject the entire switch, preserving
-the previous paused run. **Use boxes and reset** restores the compatibility
+the previous paused run. **Boxes** restores the compatibility
 mode. Reset/switch starts a new run and disconnects the test drive; export
 your trace first.
+
+### Concave grounded geometry
+
+Choose **Fixed mesh contacts** while paused on a saved assembly. It uses all
+verified triangles of every meshed grounded body (4–4096 vertices, at most
+8192 triangles per mesh), preserving openings and concavities represented in
+those surfaces. Moving bodies still use convex hulls; dynamic concave
+geometry is not supported. Meshless anchors remain noncolliding. Invalid
+indices, degenerate faces or missing/excessive mesh data reject the whole
+switch without replacing the previous run. Triangle surfaces are not a solid
+volume or tolerance certificate: initial overlaps, thin surfaces and contact
+at triangle seams can still require careful review. Tests demonstrate a
+rotated U-shaped bracket whose gap remains open while the solid bar stops a
+falling probe. The collision solver continues to filter directly jointed
+neighbors.
 
 ### Save and reuse simulation settings
 
 For a saved CAD assembly, **Save applied settings…** writes a separate,
 versioned JSON file with the applied floor, friction and named-body UUID/mass
-assumptions. Version 1 uses boxes; version 2 records the opt-in convex hull mode. It saves the actual running setup, not pending edits, and refuses
-to replace an existing file. The CAD manifest and mesh sidecars stay untouched.
+assumptions. Version 1 uses boxes; version 2 records convex hulls; version 3 records
+grounded triangle meshes with moving hulls. It saves the actual running setup,
+not pending edits, and refuses to replace an existing file. The CAD manifest and mesh sidecars stay untouched.
 
 Open the original CAD project and choose **Load settings…**. MechaLab reloads
 and verifies its saved mesh sidecars, checks the exact CAD manifest fingerprint
@@ -75,7 +91,8 @@ in metres, orientation quaternion XYZW, world-space centre-of-mass linear
 velocity in m/s, and angular velocity in rad/s. The origin and centre of mass
 can differ. These are physics-solver samples, not derivatives of animation
 frames or actual sensor data. The final collision_model column identifies
-box_proxies or convex_hulls. Save before resetting or loading another scene.
+box_proxies, convex_hulls or fixed_meshes_moving_hulls. Save before resetting
+or loading another scene.
 The 30-second episode cap bounds the trace even for the maximum 24 bodies.
 
 ### Moving CAD wireframe preview
@@ -86,9 +103,9 @@ Each body retains at most 512 evenly selected triangles; dense meshes are
 explicitly labeled as sampled and may omit visible details. Bodies without
 mesh data still use their proxy or origin marker. **Overlay collision boxes**
 shows the box proxies in orange on top of the wireframe, or the mesh bounds
-only (not collision shapes) in convex hull mode. The wireframe is visualization
-only: contacts use the selected proxy shape, not the CAD mesh.
-This does not qualify precise clearance or mesh collision.
+only (not collision shapes) in hull or fixed mesh mode. The sampled wireframe
+is visualization only; contacts use the selected solver geometry rather than
+display triangles. This does not certify precise clearance.
 
 ### Planar four-bar
 

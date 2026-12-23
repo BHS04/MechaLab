@@ -3,7 +3,7 @@
 use std::{error::Error, fmt::Write as _, fs, path::PathBuf};
 
 use mecha_application::native_assembly::{
-    AssemblySettings, check_four_bar_fixture, four_bar_demo, read_saved,
+    AssemblySettings, CollisionMode, check_four_bar_fixture, four_bar_demo, read_saved,
 };
 use mecha_domain::{
     AssemblyBody, AssemblyJoint, Component, ComponentKind, GeometryAsset, JointType, LengthUnit,
@@ -253,6 +253,31 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("MECHALAB_SAVED_HULL_SETTINGS result=ok equal_ticks=120");
+    // Grounded triangle geometry is retained from the verified sidecar, while
+    // moving bodies still use convex hulls. Preserve the mixed mode on replay.
+    let fixed_mesh = revised.with_collision_mode(CollisionMode::FixedMeshes)?;
+    let fixed_setup_path = directory.join("assembly-fixed-mesh-settings.json");
+    AssemblySettings::from_snapshot(&fixed_mesh, true, 0.42)?.save_new(&fixed_setup_path)?;
+    let fixed_settings = AssemblySettings::load(&fixed_setup_path)?;
+    let restored_fixed = fixed_settings.apply_to(&reopened)?;
+    if restored_fixed.collision_mode() != CollisionMode::FixedMeshes
+        || restored_hull.collision_mode() != CollisionMode::ConvexHulls
+        || restored_input.collision_mode() != CollisionMode::Boxes
+    {
+        return Err("fixed mesh mode was not preserved independently of legacy settings".into());
+    }
+    let mut a = fixed_mesh.start(true, 0.42)?;
+    let mut b = restored_fixed.start(fixed_settings.floor, fixed_settings.friction)?;
+    a.configure_drive(Some(0), 2.0)?;
+    b.configure_drive(Some(0), 2.0)?;
+    for _ in 0..120 {
+        a.step()?;
+        b.step()?;
+        if a.frame() != b.frame() {
+            return Err("fixed mesh settings replay differed".into());
+        }
+    }
+    println!("MECHALAB_SAVED_FIXED_MESH_SETTINGS result=ok equal_ticks=120");
     let (after, after_fingerprint) = mecha_project::load_project_with_fingerprint(&path)?;
     if before != after || fingerprint != after_fingerprint {
         return Err("simulation unexpectedly changed the saved assembly".into());

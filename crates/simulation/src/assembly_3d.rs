@@ -9,6 +9,7 @@ use crate::native_3d::{EPISODE_STEPS, MAX_VOLTS, Pose, STEP_S, Setup, circuit_st
 pub const MAX_BODIES: usize = 24;
 pub const MAX_JOINTS: usize = 48;
 pub const MAX_HULL_POINTS: usize = 4096;
+pub const MAX_FIXED_TRIANGLES: usize = 8192;
 const FRAME_ERROR_M: f64 = 1.0e-4;
 const FRAME_ERROR_RAD: f64 = 1.0e-3;
 const LOOP_DRIFT_M: f64 = 1.0e-3;
@@ -316,6 +317,31 @@ impl AssemblyWorld {
         friction: f64,
         hulls: &[Option<&[[f32; 3]]>],
     ) -> Result<Self, String> {
+        Self::new_with_fixed_meshes(parts, links, floor, friction, hulls, &[])
+    }
+
+    /// Grounded meshes use their complete triangle surfaces. Moving bodies
+    /// still use full convex hulls. Neither mode substitutes boxes on failure.
+    pub fn new_with_fixed_meshes(
+        parts: &[Body],
+        links: &[Joint],
+        floor: bool,
+        friction: f64,
+        hulls: &[Option<&[[f32; 3]]>],
+        fixed_faces: &[Option<&[[u32; 3]]>],
+    ) -> Result<Self, String> {
+        let mesh_mode = !fixed_faces.is_empty();
+        if mesh_mode
+            && (fixed_faces.len() != parts.len()
+                || hulls.len() != parts.len()
+                || !parts
+                    .iter()
+                    .any(|b| b.mass_kg.is_none() && b.collider.is_some()))
+        {
+            return Err(
+                "Fixed mesh mode requires a complete body table and a meshed grounded body.".into(),
+            );
+        }
         if !hulls.is_empty() && hulls.len() != parts.len() {
             return Err("Hull table does not match assembly body ordering.".into());
         }
@@ -339,6 +365,14 @@ impl AssemblyWorld {
             );
         }
         for (i, body) in parts.iter().enumerate() {
+            let faces = fixed_faces.get(i).copied().flatten();
+            if mesh_mode && (faces.is_some() != (body.mass_kg.is_none() && body.collider.is_some()))
+            {
+                return Err(format!(
+                    "body {} fixed triangle table does not match grounded mesh identity",
+                    i + 1
+                ));
+            }
             let pose = isometry(body.pose).map_err(|e| format!("body {}: {e}", i + 1))?;
             let builder = if let Some(mass) = body.mass_kg {
                 if body.collider.is_none() || !bounded(mass, 0.025, 250.0) {
@@ -386,22 +420,49 @@ impl AssemblyWorld {
                         .iter()
                         .map(|p| Point::from(p.map(f64::from)))
                         .collect();
-                    let hull = ColliderBuilder::convex_hull(&points).ok_or_else(|| {
-                        format!("body {} lacks a nondegenerate 3D convex hull", i + 1)
-                    })?;
-                    let volume = hull.shape.mass_properties(1.0).mass();
-                    if !bounded(volume, 1.0e-12, 8000.0) {
-                        return Err(format!(
-                            "body {} has a zero, tiny or invalid convex hull volume",
-                            i + 1
-                        ));
+                    if let Some(faces) = faces {
+                        if faces.is_empty()
+                            || faces.len() > MAX_FIXED_TRIANGLES
+                            || faces.iter().any(|face| {
+                                let [a, b, c] = face.map(|j| j as usize);
+                                a >= points.len()
+                                    || b >= points.len()
+                                    || c >= points.len()
+                                    || (points[b] - points[a])
+                                        .cross(&(points[c] - points[a]))
+                                        .norm_squared()
+                                        < 1e-24
+                            })
+                        {
+                            return Err(format!(
+                                "body {} has invalid, degenerate or excessive fixed triangles",
+                                i + 1
+                            ));
+                        }
+                        // Keep the verified surface triangles; do not fill
+                        // holes or require an oriented closed solid.
+                        ColliderBuilder::trimesh(points, faces.to_vec())
+                            .map_err(|e| format!("body {} fixed mesh: {e}", i + 1))?
+                    } else {
+                        let hull = ColliderBuilder::convex_hull(&points).ok_or_else(|| {
+                            format!("body {} lacks a nondegenerate 3D convex hull", i + 1)
+                        })?;
+                        let volume = hull.shape.mass_properties(1.0).mass();
+                        if !bounded(volume, 1.0e-12, 8000.0) {
+                            return Err(format!(
+                                "body {} has a zero, tiny or invalid convex hull volume",
+                                i + 1
+                            ));
+                        }
+                        hull
                     }
-                    hull
                 };
-                let c = builder
-                    .friction(friction)
-                    .mass(body.mass_kg.unwrap_or(1.0))
-                    .build();
+                let builder = builder.friction(friction);
+                let c = if faces.is_some() {
+                    builder.density(0.0).build()
+                } else {
+                    builder.mass(body.mass_kg.unwrap_or(1.0)).build()
+                };
                 let aabb = c.shape().compute_aabb(&(pose * c.position()));
                 if floor && body.mass_kg.is_some() && aabb.mins.z < -FRAME_ERROR_M {
                     return Err(format!(
@@ -767,6 +828,119 @@ mod tests {
         assert_eq!(box_world.frame().active_contacts, 1);
         assert_eq!(hull_world.frame().active_contacts, 1);
         println!("occupied triangle: box height={box_z:.6} m; hull height={hull_z:.6} m");
+    }
+
+    fn bracket_fixture() -> ([Body; 2], Vec<[f32; 3]>, Vec<[u32; 3]>, [[f32; 3]; 8]) {
+        let (mut parts, _, cube) = contact_fixture();
+        parts[0].pose.position_m = [0.5, 0.0, 0.0];
+        parts[0].pose.rotation_xyzw = [
+            0.0,
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ];
+        parts[0].collider = Some(BoxProxy {
+            center_m: [0.0, 0.0, 0.0625],
+            half_m: [0.25, 0.25, 0.0625],
+        });
+        parts[1].pose.position_m = [0.5, 0.0, 0.4];
+        let mut points = Vec::new();
+        let mut faces = Vec::new();
+        // Three intersecting-edge (not overlapping-volume) bars form a U in XY.
+        for (min, max) in [
+            ([-0.25, -0.25, 0.0], [-0.125, 0.25, 0.125]),
+            ([0.125, -0.25, 0.0], [0.25, 0.25, 0.125]),
+            ([-0.125, 0.125, 0.0], [0.125, 0.25, 0.125]),
+        ] {
+            let offset = points.len() as u32;
+            points.extend((0..8).map(|i| {
+                std::array::from_fn(|axis| {
+                    if i & (1 << axis) == 0 {
+                        min[axis]
+                    } else {
+                        max[axis]
+                    }
+                })
+            }));
+            for face in [
+                [0, 2, 1],
+                [1, 2, 3],
+                [4, 5, 6],
+                [5, 7, 6],
+                [0, 1, 4],
+                [1, 5, 4],
+                [2, 6, 3],
+                [3, 6, 7],
+                [0, 4, 2],
+                [2, 4, 6],
+                [1, 3, 5],
+                [3, 7, 5],
+            ] {
+                faces.push(face.map(|j| j + offset));
+            }
+        }
+        (parts, points, faces, cube)
+    }
+
+    #[test]
+    fn fixed_triangle_mesh_preserves_bracket_opening_and_solid_bar_contact() {
+        let (mut parts, points, faces, cube) = bracket_fixture();
+        let step = |parts: &[Body], fixed: bool| {
+            let mut world = if fixed {
+                AssemblyWorld::new_with_fixed_meshes(
+                    parts,
+                    &[],
+                    true,
+                    0.6,
+                    &[Some(&points), Some(&cube)],
+                    &[Some(&faces), None],
+                )
+            } else {
+                AssemblyWorld::new_with_hulls(parts, &[], true, 0.6, &[Some(&points), Some(&cube)])
+            }
+            .unwrap();
+            for _ in 0..360 {
+                world.step().unwrap();
+            }
+            world.frame()
+        };
+        let hull = step(&parts, false);
+        let mesh = step(&parts, true);
+        let z_hull = hull.bodies[1].position_m[2];
+        let z_mesh = mesh.bodies[1].position_m[2];
+        assert!((0.135..0.16).contains(&z_hull), "{z_hull}");
+        assert!((0.01..0.04).contains(&z_mesh), "{z_mesh}");
+        // Above the right bar, transformed into world space by the fixed body.
+        parts[1].pose.position_m = [0.5, 0.1875, 0.4];
+        let bar = step(&parts, true);
+        let z_bar = bar.bodies[1].position_m[2];
+        assert!((0.135..0.16).contains(&z_bar), "{z_bar}");
+        assert_eq!(bar.active_contacts, 1);
+        println!(
+            "U-bracket opening: hull={z_hull:.6} m fixed mesh={z_mesh:.6} m; solid bar={z_bar:.6} m"
+        );
+    }
+
+    #[test]
+    fn fixed_mesh_mode_rejects_missing_degenerate_out_of_range_and_moving_faces() {
+        let (parts, points, faces, cube) = bracket_fixture();
+        let build = |f: &[Option<&[[u32; 3]]>]| {
+            AssemblyWorld::new_with_fixed_meshes(
+                &parts,
+                &[],
+                true,
+                0.6,
+                &[Some(&points), Some(&cube)],
+                f,
+            )
+        };
+        assert!(build(&[None, None]).is_err());
+        assert!(build(&[Some(&faces), Some(&[[0, 1, 2]])]).is_err());
+        assert!(build(&[Some(&[[0, 1, 99]]), None]).is_err());
+        assert!(build(&[Some(&[[0, 0, 1]]), None]).is_err());
+        assert!(build(&[Some(&[]), None]).is_err());
+        let excess = vec![[0, 1, 2]; MAX_FIXED_TRIANGLES + 1];
+        assert!(build(&[Some(&excess), None]).is_err());
     }
 
     #[test]

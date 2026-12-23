@@ -8,7 +8,8 @@ use eframe::egui::{self, Color32, Stroke};
 use mecha_application::{
     DocumentSession,
     native_assembly::{
-        AssemblySettings, AssemblySnapshot, check_four_bar_demo, demo, four_bar_demo, read_saved,
+        AssemblySettings, AssemblySnapshot, CollisionMode, check_four_bar_demo, demo,
+        four_bar_demo, read_saved,
     },
 };
 use mecha_simulation::{
@@ -90,11 +91,7 @@ impl RunTrace {
             csv,
             samples: 0,
             assumptions_csv,
-            collision_model: if input.convex_hulls {
-                "convex_hulls"
-            } else {
-                "box_proxies"
-            },
+            collision_model: input.collision_mode().csv_name(),
         }
     }
 
@@ -329,13 +326,13 @@ impl AssemblyPhysicsWorkbench {
         self.set_scene(revised, source);
     }
 
-    fn switch_collision_mode(&mut self, current: (Uuid, u64)) {
+    fn switch_collision_mode(&mut self, current: (Uuid, u64), mode: CollisionMode) {
         let Some(scene) = &self.scene else { return };
         if scene.source != Some(current) {
             self.error = Some("Load a saved CAD assembly before switching collision mode.".into());
             return;
         }
-        let revised = scene.inputs.with_convex_hulls(!scene.inputs.convex_hulls);
+        let revised = scene.inputs.with_collision_mode(mode);
         let (floor, friction) = (scene.floor, scene.friction);
         let result =
             revised.and_then(|input| self.install_scene(input, Some(current), floor, friction));
@@ -528,15 +525,25 @@ impl AssemblyPhysicsWorkbench {
             let pending = self.mass_draft_changed();
             if let Some(scene) = &self.scene {
                 let current = (session.document().project_id, session.revision());
-                let hulls = scene.inputs.convex_hulls;
+                let mode = scene.inputs.collision_mode();
                 let can_switch = scene.source == Some(current) && !pending && self.last.is_none();
+                ui.label(match mode {
+                    CollisionMode::Boxes => "Collision: box proxies",
+                    CollisionMode::ConvexHulls => "Collision: convex hulls",
+                    CollisionMode::FixedMeshes => "Collision: fixed triangle meshes / moving hulls",
+                });
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(if hulls { "Collision: convex hulls" } else { "Collision: box proxies" });
-                    if ui.add_enabled(can_switch, egui::Button::new(if hulls { "Use boxes and reset" } else { "Use convex hulls and reset" })).clicked() {
-                        self.switch_collision_mode(current);
+                    for (choice, label) in [
+                        (CollisionMode::Boxes, "Boxes"),
+                        (CollisionMode::ConvexHulls, "Convex hulls"),
+                        (CollisionMode::FixedMeshes, "Fixed mesh contacts"),
+                    ] {
+                        if ui.add_enabled(can_switch && choice != mode, egui::Button::new(label)).clicked() {
+                            self.switch_collision_mode(current, choice);
+                        }
                     }
                 });
-                ui.weak("Convex hull mode uses all saved vertices (4–4096 per mesh), fills cavities and resets the run. No exact concave contact.");
+                ui.weak("Switching resets the run; export CSV first. Fixed mesh contacts preserve grounded openings (up to 8192 triangles); moving bodies are still convex hulls. No moving concave collision.");
             }
             if pending {
                 ui.colored_label(Color32::YELLOW, "Unapplied mass assumptions. Apply or discard before running.");
@@ -813,7 +820,7 @@ mod tests {
             .install_scene(inputs.clone(), Some(source), true, 0.27)
             .unwrap();
         panel.step();
-        panel.switch_collision_mode(source);
+        panel.switch_collision_mode(source, CollisionMode::ConvexHulls);
         assert!(panel.error.is_some());
         assert_eq!(panel.scene.as_ref().unwrap().world.frame().ticks, 1);
         assert!(!panel.scene.as_ref().unwrap().inputs.convex_hulls);
@@ -839,7 +846,7 @@ mod tests {
             .unwrap();
         panel.step();
         panel.friction = 1.0; // unapplied edit must not be included
-        panel.switch_collision_mode(source);
+        panel.switch_collision_mode(source, CollisionMode::ConvexHulls);
         let scene = panel.scene.as_ref().unwrap();
         assert!(panel.error.is_none(), "{:?}", panel.error);
         assert!(scene.inputs.convex_hulls);
@@ -865,7 +872,46 @@ mod tests {
                 .convex_hulls
         );
         std::fs::remove_file(path).unwrap();
-        panel.switch_collision_mode(source);
+        panel.step();
+        panel.switch_collision_mode(source, CollisionMode::FixedMeshes);
+        assert!(panel.error.is_some());
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame().ticks, 1);
+        assert_eq!(
+            panel.scene.as_ref().unwrap().inputs.collision_mode(),
+            CollisionMode::ConvexHulls
+        );
+        panel.scene.as_mut().unwrap().inputs.bodies[0].fixed_faces = Some(
+            vec![
+                [0, 2, 1],
+                [1, 2, 3],
+                [4, 5, 6],
+                [5, 7, 6],
+                [0, 1, 4],
+                [1, 5, 4],
+                [2, 6, 3],
+                [3, 6, 7],
+                [0, 4, 2],
+                [2, 4, 6],
+                [1, 3, 5],
+                [3, 7, 5],
+            ]
+            .into(),
+        );
+        panel.switch_collision_mode(source, CollisionMode::FixedMeshes);
+        assert!(panel.error.is_none(), "{:?}", panel.error);
+        let scene = panel.scene.as_ref().unwrap();
+        assert_eq!(scene.world.frame().ticks, 0);
+        assert_eq!(scene.inputs.collision_mode(), CollisionMode::FixedMeshes);
+        assert!(
+            scene
+                .trace
+                .csv
+                .lines()
+                .last()
+                .unwrap()
+                .ends_with(",fixed_meshes_moving_hulls")
+        );
+        panel.switch_collision_mode(source, CollisionMode::Boxes);
         assert!(!panel.scene.as_ref().unwrap().inputs.convex_hulls);
         assert!(
             panel
