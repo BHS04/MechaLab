@@ -1,13 +1,17 @@
+use crate::viewport::ViewportMesh;
 use eframe::egui;
 use mecha_application::{
     DocumentSession,
+    clearance::{BroadPhaseStatus, ClearanceTolerance},
     component_duplicate::{
         CircularAxis, CircularPattern, DuplicateDraft, GridPlane, MAX_PATTERN_COPIES,
         PatternRequest, RectangularPattern, apply_pattern, begin_duplicate, grid_copy_count,
         preview_pattern,
     },
     component_placement::PlacementPreview,
+    pattern_fit::{PatternFitReview, review_pattern_fit},
 };
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Default, PartialEq, Eq)]
@@ -38,6 +42,8 @@ pub struct DuplicateEditor {
     error: Option<String>,
     preview_key: Option<(String, [u64; 8])>,
     preview_result: Option<Result<PlacementPreview, String>>,
+    fit_gap_mm: f64,
+    fit_result: Option<Result<PatternFitReview, String>>,
 }
 
 impl DuplicateEditor {
@@ -46,6 +52,8 @@ impl DuplicateEditor {
         self.error = None;
         self.preview_key = None;
         self.preview_result = None;
+        self.fit_gap_mm = 1.0;
+        self.fit_result = None;
         self.offset_mm = [50.0, 0.0, 0.0];
         self.count = 1;
         self.mode = PatternMode::Linear;
@@ -139,6 +147,7 @@ impl DuplicateEditor {
         else {
             self.preview_key = None;
             self.preview_result = None;
+            self.fit_result = None;
             return;
         };
         let request = self.request();
@@ -150,6 +159,7 @@ impl DuplicateEditor {
         {
             return;
         }
+        self.fit_result = None;
         self.preview_result = Some(preview_pattern(session, draft, &self.name, request));
         self.preview_key = Some((self.name.clone(), bits));
         self.error = None;
@@ -166,11 +176,36 @@ impl DuplicateEditor {
             .and_then(|result| result.as_ref().ok())
     }
 
+    pub fn fit_warning_ids(&self) -> HashSet<Uuid> {
+        self.fit_result
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(|r| r.warning_ids.clone())
+            .unwrap_or_default()
+    }
+
+    fn review_fit(&mut self, session: &DocumentSession, mesh_cache: &HashMap<Uuid, ViewportMesh>) {
+        self.fit_result = Some((|| {
+            let draft = self.draft.as_ref().ok_or("No pattern draft.")?;
+            let preview = self
+                .preview_result
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .ok_or("No valid pattern preview.")?;
+            let tolerance =
+                ClearanceTolerance::new(self.fit_gap_mm / 1000.0).map_err(|e| e.to_string())?;
+            review_pattern_fit(session, draft, preview, tolerance, |id| {
+                mesh_cache.get(&id).map(ViewportMesh::measurement_bounds)
+            })
+        })());
+    }
+
     pub fn draw(
         &mut self,
         ctx: &egui::Context,
         session: &mut DocumentSession,
         locked: bool,
+        mesh_cache: &HashMap<Uuid, ViewportMesh>,
     ) -> Option<Uuid> {
         if !self.open {
             return None;
@@ -178,7 +213,7 @@ impl DuplicateEditor {
         let previous_key = self.preview_key.clone();
         let mut open = self.open;
         let mut added = None;
-        egui::Window::new("Duplicate / patterns").open(&mut open).default_width(340.0).show(ctx, |ui| {
+        egui::Window::new("Duplicate / patterns").open(&mut open).default_width(380.0).vscroll(true).show(ctx, |ui| {
             if let Some(draft) = self.draft.clone() {
                 ui.strong(&draft.source_name);
                 ui.label(format!("Parent: {}", draft.parent_name.as_deref().unwrap_or("Project root")));
@@ -281,7 +316,38 @@ impl DuplicateEditor {
                         None => {}
                     }
                     let valid=self.preview_result.as_ref().is_some_and(|p|p.is_ok());
-                    if ui.add_enabled(valid,egui::Button::new("Create pattern")).clicked() {
+                    ui.separator();
+                    ui.label("Fit review (conservative mesh bounds)");
+                    ui.horizontal(|ui| {
+                        ui.label("Minimum gap");
+                        if ui.add(egui::DragValue::new(&mut self.fit_gap_mm).range(0.0..=1.0e12).speed(0.1).suffix(" mm")).changed() {
+                            self.fit_result=None;
+                            ctx.request_repaint();
+                        }
+                    });
+                    if ui.add_enabled(valid,egui::Button::new("Review fit")).clicked() {
+                        self.review_fit(session,mesh_cache);
+                        ctx.request_repaint();
+                    }
+                    match &self.fit_result {
+                        Some(Ok(report)) => {
+                            ui.label(format!("{}/{} mesh pairs checked; {} possible interference; {} margin not established.",
+                                report.checked_pairs,report.expected_pairs,report.possible_interference_pairs,report.margin_not_established_pairs));
+                            if report.unavailable_mesh_occurrences>0 || report.meshless_leaves>0 {
+                                ui.colored_label(egui::Color32::YELLOW,format!("Incomplete review: {} unavailable mesh occurrence(s), {} meshless leaf/leaves.",report.unavailable_mesh_occurrences, report.meshless_leaves));
+                            }
+                            if let Some(gap)=report.closest_gap_m {ui.label(format!("Smallest reviewed box gap: {:.3} mm",gap*1000.));}
+                            for finding in &report.examples {
+                                let kind=if finding.status==BroadPhaseStatus::PossibleInterference {"Possible interference"} else {"Margin not established"};
+                                ui.colored_label(egui::Color32::YELLOW,format!("{} / {}: {kind} ({:.3} mm)",finding.first,finding.second,finding.gap_m*1000.));
+                            }
+                            ui.weak("Red copies have a flagged pair. Box overlap is not proof of collision; exact geometry and hardware fit are not evaluated.");
+                        }
+                        Some(Err(error)) => {ui.colored_label(egui::Color32::YELLOW,error);}
+                        None => {ui.weak("Fit not reviewed. Load source meshes and run review before fabrication.");}
+                    }
+                    let caution=self.fit_result.as_ref().map_or(true,|r|r.as_ref().map_or(true,|r| !r.warning_ids.is_empty() || r.unavailable_mesh_occurrences>0 || r.meshless_leaves>0));
+                    if ui.add_enabled(valid,egui::Button::new(if caution {"Create pattern (fit not certified)"}else{"Create pattern"})).clicked() {
                         match apply_pattern(session,&draft,&self.name,self.request()) {
                             Ok(ids) => added=ids.last().copied(),
                             Err(error) => self.error=Some(error),
@@ -321,6 +387,15 @@ mod tests {
             })
             .unwrap();
         let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let mut meshes = HashMap::new();
+        for asset in &doc.geometry_assets {
+            let (metadata, object) =
+                mecha_project::load_project_geometry_mesh(&path, asset.id).unwrap();
+            meshes.insert(
+                asset.id,
+                ViewportMesh::decode_with_budget(&metadata, &object.bytes, 1).unwrap(),
+            );
+        }
         let mut editor = DuplicateEditor::default();
         editor.open(&session, source.id);
         assert!(editor.draft.is_some());
@@ -329,8 +404,21 @@ mod tests {
         let preview = editor.viewport_preview(&session, false).unwrap().clone();
         assert_eq!(preview.total_occurrences, 7);
         assert_eq!(editor.viewport_preview(&session, false).unwrap(), &preview);
+        editor.review_fit(&session, &meshes);
+        let report = editor.fit_result.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(
+            report.checked_pairs,
+            7 * doc
+                .components
+                .iter()
+                .filter(|c| c.geometry_asset_id.is_some())
+                .count()
+                + 21
+        );
+        assert_eq!(report.unavailable_mesh_occurrences, 0);
         editor.sweep_deg = 0.;
         assert!(editor.viewport_preview(&session, false).is_none());
+        assert!(editor.fit_result.is_none());
         editor.sweep_deg = 360.;
         assert!(editor.viewport_preview(&session, true).is_none());
         assert!(editor.viewport_preview(&session, false).is_some());
@@ -338,7 +426,11 @@ mod tests {
         editor.columns = 4;
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            assert!(editor.draw(ui.ctx(), &mut session, false).is_none());
+            assert!(
+                editor
+                    .draw(ui.ctx(), &mut session, false, &meshes)
+                    .is_none()
+            );
         });
         output.textures_delta.clear();
         assert_eq!(session.document(), &doc);

@@ -1101,4 +1101,127 @@ mod tests {
         assert_eq!(session.document(), &doc);
         assert!(!session.can_undo());
     }
+    #[test]
+    fn pattern_fit_checks_existing_and_proposed_pairs_and_handles_missing_geometry() {
+        use crate::{
+            clearance::ClearanceTolerance, live_measurement::CachedMeshBounds,
+            pattern_fit::review_pattern_fit,
+        };
+        let (mut doc, id) = fixture();
+        // Same source mesh on a second occurrence far from the pattern and a
+        // separately registered but unavailable asset, plus a meshless leaf.
+        let mut second = doc.components[1].clone();
+        second.id = Uuid::new_v4();
+        second.name = "Other".into();
+        second.transform.position_m[0] += 0.5;
+        doc.components.push(second);
+        let mut missing_asset = doc.geometry_assets[0].clone();
+        missing_asset.id = Uuid::new_v4();
+        let missing = Component::imported_part("Missing", missing_asset.id, Transform::identity());
+        doc.geometry_assets.push(missing_asset);
+        doc.components.push(missing);
+        doc.components.push(Component::placeholder("Unknown"));
+        let session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_duplicate(&session, id).unwrap();
+        let asset = doc.geometry_assets[0].id;
+        let digest = doc.geometry_assets[0].mesh_sha256.as_str();
+        let lookup = |key| {
+            (key == asset).then_some(CachedMeshBounds {
+                mesh_sha256: digest,
+                min_m: [-0.01; 3],
+                max_m: [0.01; 3],
+            })
+        };
+        let tolerance = ClearanceTolerance::new(0.005).unwrap();
+        let preview = preview_pattern(
+            &session,
+            &draft,
+            "Fit",
+            PatternRequest::Linear {
+                step_mm: [8., 0., 0.],
+                count: 2,
+            },
+        )
+        .unwrap();
+        let review = review_pattern_fit(&session, &draft, &preview, tolerance, lookup).unwrap();
+        assert_eq!(review.expected_pairs, 7);
+        assert_eq!(review.checked_pairs, 5);
+        assert_eq!(review.unavailable_mesh_occurrences, 1);
+        assert_eq!(review.meshless_leaves, 1);
+        assert_eq!(review.possible_interference_pairs, 3);
+        assert_eq!(review.warning_ids.len(), 2);
+        assert_eq!(review.closest_gap_m, Some(0.));
+        assert_eq!(session.document(), &doc);
+        assert!(review_pattern_fit(&session, &draft, &preview, tolerance, |_| None).is_err());
+        assert!(
+            review_pattern_fit(&session, &draft, &preview, tolerance, |_| Some(
+                CachedMeshBounds {
+                    mesh_sha256: "wrong",
+                    min_m: [-0.01; 3],
+                    max_m: [0.01; 3]
+                }
+            ))
+            .is_err()
+        );
+        let separated = preview_pattern(
+            &session,
+            &draft,
+            "Far",
+            PatternRequest::Linear {
+                step_mm: [100., 0., 0.],
+                count: 2,
+            },
+        )
+        .unwrap();
+        let review = review_pattern_fit(&session, &draft, &separated, tolerance, lookup).unwrap();
+        assert_eq!(review.possible_interference_pairs, 0);
+        assert_eq!(review.margin_not_established_pairs, 0);
+        assert!(review.warning_ids.is_empty());
+        // A partial report never establishes clearance against missing assets.
+        assert!(review.checked_pairs < review.expected_pairs);
+    }
+
+    #[test]
+    fn pattern_fit_reports_insufficient_gap_without_claiming_collision() {
+        use crate::{
+            clearance::ClearanceTolerance, live_measurement::CachedMeshBounds,
+            pattern_fit::review_pattern_fit,
+        };
+        let (doc, id) = fixture();
+        let session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_duplicate(&session, id).unwrap();
+        let preview = preview_pattern(
+            &session,
+            &draft,
+            "Fit",
+            PatternRequest::Linear {
+                step_mm: [21., 0., 0.],
+                count: 1,
+            },
+        )
+        .unwrap();
+        let review = review_pattern_fit(
+            &session,
+            &draft,
+            &preview,
+            ClearanceTolerance::new(0.005).unwrap(),
+            |_| {
+                Some(CachedMeshBounds {
+                    mesh_sha256: &doc.geometry_assets[0].mesh_sha256,
+                    min_m: [-0.01; 3],
+                    max_m: [0.01; 3],
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(review.checked_pairs, 1);
+        assert_eq!(review.possible_interference_pairs, 0);
+        assert_eq!(review.margin_not_established_pairs, 1);
+        assert!((review.closest_gap_m.unwrap() - 0.002).abs() < 1e-12);
+        assert!(
+            review
+                .warning_ids
+                .contains(&preview.occurrences[0].component_id)
+        );
+    }
 }

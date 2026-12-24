@@ -5052,6 +5052,7 @@ impl MechaLabApp {
         self.viewport_scratch.pattern_preview = self.duplicate_editor.viewport_preview(
             &self.session, self.busy || self.pending_reconciliation.is_some()
         ).cloned();
+        self.viewport_scratch.pattern_warning_ids = self.duplicate_editor.fit_warning_ids();
         if let Some(gpu) = &self.viewport_gpu {
             viewport::draw_gpu_with_scratch(
                 ui,
@@ -5540,7 +5541,7 @@ impl eframe::App for MechaLabApp {
         if let Some(status) = self.placement_editor.draw(&ctx, &mut self.session, document_locked) {
             self.status = status;
         }
-        if let Some(id) = self.duplicate_editor.draw(&ctx, &mut self.session, document_locked) {
+        if let Some(id) = self.duplicate_editor.draw(&ctx, &mut self.session, document_locked, &self.viewport_mesh_cache) {
             self.selected_component = Some(id);
             self.status = "Created occurrence(s) of shared imported geometry.".into();
         }

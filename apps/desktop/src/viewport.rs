@@ -1098,6 +1098,7 @@ pub struct ViewportScratch {
     /// Revision-bound, display-only placement snapshot.
     pub placement_preview: Option<mecha_application::component_placement::PlacementPreview>,
     pub pattern_preview: Option<mecha_application::component_placement::PlacementPreview>,
+    pub pattern_warning_ids: std::collections::HashSet<Uuid>,
     /// Monotonic token used to reject late geometry-worker preview results.
     #[cfg(test)]
     transient_preview_generation: u64,
@@ -3367,6 +3368,11 @@ fn draw_internal(
         let finite = |p: egui::Pos2| p.x.is_finite() && p.y.is_finite();
         let mut boxes = 0usize;
         for occurrence in &preview.occurrences {
+            let color = if is_pattern && scratch.pattern_warning_ids.contains(&occurrence.component_id) {
+                Color32::from_rgb(255, 83, 93)
+            } else {
+                color
+            };
             if let Some(id) = occurrence.asset_id
                 && let Some(asset_index) = scratch.asset_indices.get(&id).copied()
                 && let Some(digest) = mesh_digest_at(project, asset_index)
@@ -5173,6 +5179,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pattern.total_occurrences, 3);
+        scratch.pattern_warning_ids.insert(pattern.occurrences[0].component_id);
         scratch.pattern_preview = Some(pattern);
         let mut camera = ViewportCamera::default();
         let mut selected = Some(component.id);
@@ -5214,6 +5221,11 @@ mod tests {
             })
             .sum();
         assert!(orange_vertices > 30);
+        let red_vertices: usize = primitives.iter().filter_map(|p| match &p.primitive {
+            egui::epaint::Primitive::Mesh(mesh) => Some(mesh.vertices.iter().filter(|v|v.color==Color32::from_rgb(255,83,93)).count()),
+            _ => None,
+        }).sum();
+        assert!(red_vertices > 30);
         let cyan_vertices = primitives
             .iter()
             .filter_map(|p| match &p.primitive {
