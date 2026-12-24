@@ -1,4 +1,4 @@
-//! CPU-only direct linear encoder forecasting, with measured history at forecast origin.
+//! CPU-only direct linear and rotary encoder forecasting, with measured history at forecast origin.
 //! Trains only on manifest train episodes, not on validation/test.
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,6 +24,61 @@ const FEATURES: [&str; N] = [
     "imu_wy",
     "imu_wz",
 ];
+const ROTARY_FEATURES: [&str; N] = [
+    "sin_position",
+    "previous_shortest_delta_rad",
+    "applied_target_error_rad",
+    "cos_position",
+    "stiffness_nm_rad",
+    "damping_nms_rad",
+    "effort_limit_nm",
+    "imu_ax",
+    "imu_ay",
+    "imu_az",
+    "imu_wx",
+    "imu_wy",
+    "imu_wz",
+];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Coordinate {
+    Linear,
+    Rotary,
+}
+impl Coordinate {
+    fn unit(self) -> &'static str {
+        match self {
+            Self::Linear => "m",
+            Self::Rotary => "rad",
+        }
+    }
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Linear => "prismatic",
+            Self::Rotary => "revolute",
+        }
+    }
+    fn mode(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Rotary => "rotary",
+        }
+    }
+    fn diff(self, to: f64, from: f64) -> f64 {
+        let d = to - from;
+        match self {
+            Self::Linear => d,
+            Self::Rotary => {
+                (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+            }
+        }
+    }
+    fn features(self) -> &'static [&'static str; N] {
+        match self {
+            Self::Linear => &FEATURES,
+            Self::Rotary => &ROTARY_FEATURES,
+        }
+    }
+}
 const N: usize = 13;
 const RIDGE: f64 = 0.001;
 const MAX_ROWS: usize = 7200;
@@ -63,6 +118,8 @@ struct Entry {
 #[derive(Clone)]
 struct Sample {
     x: [f64; N],
+    position: f64,
+    next_position: f64,
     delta: f64,
     previous_delta: f64,
 }
@@ -142,6 +199,7 @@ fn read_episode(
     source: &str,
     joint: usize,
     expected: usize,
+    coordinate: Coordinate,
     header_contract: &mut Option<String>,
     sensor_contract: &mut Option<Vec<String>>,
 ) -> Result<Vec<Sample>, String> {
@@ -174,13 +232,31 @@ fn read_episode(
     let source_col = col("meta_source_sha256")?;
     let pos = col(&format!("obs_encoder_{tag}_position"))?;
     let next = col(&format!("next_obs_encoder_{tag}_position"))?;
-    let target = col(&format!("action_position_joint_{tag}_target_m"))?;
-    let k = col(&format!("action_position_joint_{tag}_stiffness_n_m"))?;
-    let d = col(&format!("action_position_joint_{tag}_damping_ns_m"))?;
-    let effort = col(&format!("action_position_joint_{tag}_effort_limit_n"))?;
+    let (target_name, k_name, d_name, effort_name, resolution_name) = match coordinate {
+        Coordinate::Linear => (
+            "target_m",
+            "stiffness_n_m",
+            "damping_ns_m",
+            "effort_limit_n",
+            "metres_per_count",
+        ),
+        Coordinate::Rotary => (
+            "target_rad",
+            "stiffness_nm_rad",
+            "damping_nms_rad",
+            "effort_limit_nm",
+            "counts_per_turn",
+        ),
+    };
+    let target = col(&format!("action_position_joint_{tag}_{target_name}"))?;
+    let k = col(&format!("action_position_joint_{tag}_{k_name}"))?;
+    let d = col(&format!("action_position_joint_{tag}_{d_name}"))?;
+    let effort = col(&format!("action_position_joint_{tag}_{effort_name}"))?;
     let mode = col(&format!("meta_encoder_{tag}_encoder_mode"))?;
     let unit = col(&format!("meta_encoder_{tag}_position_unit"))?;
-    let resolution = col(&format!("meta_encoder_{tag}_metres_per_count"))?;
+    let resolution = col(&format!("meta_encoder_{tag}_{resolution_name}"))?;
+    let count = col(&format!("obs_encoder_{tag}_count"))?;
+    let next_count = col(&format!("next_obs_encoder_{tag}_count"))?;
     let imu = [
         "specific_force_sensor_x_m_s2",
         "specific_force_sensor_y_m_s2",
@@ -213,13 +289,12 @@ fn read_episode(
         if r.len() != header.len()
             || r[version] != "1"
             || r[source_col] != source
-            || r[mode] != "linear"
-            || r[unit] != "m"
+            || r[mode] != coordinate.mode()
+            || r[unit] != coordinate.unit()
             || r[tick].parse::<usize>().ok() != Some(rows)
             || r[ntick].parse::<usize>().ok() != Some(rows + 1)
-            || !(0.000001..=0.1).contains(&number(r[resolution])?)
         {
-            return Err("Episode timing, source or linear encoder contract is invalid.".into());
+            return Err("Episode timing, source or encoder contract is invalid.".into());
         }
         let meta = sensor_cols
             .iter()
@@ -236,6 +311,29 @@ fn read_episode(
         }
         let q = number(r[pos])?;
         let qn = number(r[next])?;
+        match coordinate {
+            Coordinate::Linear if !(0.000001..=0.1).contains(&number(r[resolution])?) => {
+                return Err("Invalid linear encoder resolution".into());
+            }
+            Coordinate::Rotary => {
+                let n = r[resolution]
+                    .parse::<u32>()
+                    .map_err(|_| "Invalid rotary resolution")?;
+                if !(2..=1_048_576).contains(&n) {
+                    return Err("Invalid rotary encoder resolution".into());
+                }
+                for (v, c) in [(q, r[count]), (qn, r[next_count])] {
+                    let c = c.parse::<u32>().map_err(|_| "Invalid rotary count")?;
+                    if c >= n
+                        || !(0.0..std::f64::consts::TAU).contains(&v)
+                        || (v - c as f64 * std::f64::consts::TAU / n as f64).abs() > 1e-10
+                    {
+                        return Err("Rotary count and position disagree".into());
+                    }
+                }
+            }
+            Coordinate::Linear => {}
+        }
         let command = number(r[target])?;
         // All inputs at t or the commanded action t→t+1. No next observations
         // enter features; the first row is dropped to get history within episode.
@@ -243,13 +341,21 @@ fn read_episode(
             if (prior_next - q).abs() > 1e-10 {
                 return Err("Discontinuous encoder observations".into());
             }
-            let v = q - prior_q;
+            let v = coordinate.diff(q, prior_q);
             let mut x = [0.; N];
             x[..7].copy_from_slice(&[
-                q,
+                if coordinate == Coordinate::Rotary {
+                    q.sin()
+                } else {
+                    q
+                },
                 v,
-                command - q,
-                command - prior_target,
+                coordinate.diff(command, q),
+                if coordinate == Coordinate::Rotary {
+                    q.cos()
+                } else {
+                    command - prior_target
+                },
                 number(r[k])?,
                 number(r[d])?,
                 number(r[effort])?,
@@ -259,7 +365,9 @@ fn read_episode(
             }
             samples.push(Sample {
                 x,
-                delta: qn - q,
+                position: q,
+                next_position: qn,
+                delta: coordinate.diff(qn, q),
                 previous_delta: v,
             });
         }
@@ -274,7 +382,11 @@ fn read_episode(
 // Build direct endpoint labels within one episode. Only the origin sample
 // contributes input features; future measured position appears exclusively in
 // the supervised label. Constant velocity is frozen at the origin.
-fn direct_horizon(samples: Vec<Sample>, ticks: usize) -> Result<Vec<Sample>, String> {
+fn direct_horizon(
+    samples: Vec<Sample>,
+    ticks: usize,
+    coordinate: Coordinate,
+) -> Result<Vec<Sample>, String> {
     if ![1, 6, 24].contains(&ticks) {
         return Err("Forecast horizon must be 1, 6 or 24 ticks.".into());
     }
@@ -289,7 +401,11 @@ fn direct_horizon(samples: Vec<Sample>, ticks: usize) -> Result<Vec<Sample>, Str
         .map(|window| {
             let mut s = window[0].clone();
             let end = &window[ticks - 1];
-            s.delta = end.x[0] + end.delta - s.x[0];
+            s.delta = if coordinate == Coordinate::Linear {
+                end.position + end.delta - s.position
+            } else {
+                coordinate.diff(end.next_position, s.position)
+            };
             s.previous_delta *= ticks as f64;
             s
         })
@@ -395,33 +511,58 @@ impl Model {
     }
 }
 impl Errors {
-    fn observe(&mut self, s: &Sample, p: f64, guarded: f64, fallback: bool) {
+    fn observe(
+        &mut self,
+        s: &Sample,
+        p: f64,
+        guarded: f64,
+        fallback: bool,
+        coordinate: Coordinate,
+    ) {
         self.n += 1;
-        self.model_sq += (p - s.delta).powi(2);
-        self.guarded_sq += (guarded - s.delta).powi(2);
+        self.model_sq += coordinate.diff(p, s.delta).powi(2);
+        self.guarded_sq += coordinate.diff(guarded, s.delta).powi(2);
         self.fallback_samples += usize::from(fallback);
         self.persist_sq += s.delta.powi(2);
-        self.velocity_sq += (s.previous_delta - s.delta).powi(2);
+        self.velocity_sq += coordinate.diff(s.previous_delta, s.delta).powi(2);
     }
-    fn json(self) -> serde_json::Value {
-        if self.n == 0 {
-            return json!({"samples":0,"model_rmse_m":null,"guarded_rmse_m":null,"fallback_samples":0,"carry_last_rmse_m":null,"constant_velocity_rmse_m":null});
+    fn json(self, coordinate: Coordinate) -> serde_json::Value {
+        let rmse = |v: f64| (self.n != 0).then(|| (v / self.n as f64).sqrt());
+        let mut m = serde_json::Map::new();
+        m.insert("samples".into(), json!(self.n));
+        m.insert("fallback_samples".into(), json!(self.fallback_samples));
+        for (name, error) in [
+            ("model", self.model_sq),
+            ("guarded", self.guarded_sq),
+            ("carry_last", self.persist_sq),
+            ("constant_velocity", self.velocity_sq),
+        ] {
+            m.insert(
+                format!("{name}_rmse_{}", coordinate.unit()),
+                json!(rmse(error)),
+            );
         }
-        let rmse = |v: f64| (v / self.n as f64).sqrt();
-        json!({"samples":self.n,"model_rmse_m":rmse(self.model_sq),"guarded_rmse_m":rmse(self.guarded_sq),"fallback_samples":self.fallback_samples,"carry_last_rmse_m":rmse(self.persist_sq),"constant_velocity_rmse_m":rmse(self.velocity_sq)})
+        json!(m)
     }
 }
 impl Metrics {
-    fn observe(&mut self, s: &Sample, p: f64, guarded: f64, fallback: bool) {
-        self.all.observe(s, p, guarded, fallback);
+    fn observe(
+        &mut self,
+        s: &Sample,
+        p: f64,
+        guarded: f64,
+        fallback: bool,
+        coordinate: Coordinate,
+    ) {
+        self.all.observe(s, p, guarded, fallback, coordinate);
         if s.delta.abs() > 1e-12 {
-            self.moving.observe(s, p, guarded, fallback);
+            self.moving.observe(s, p, guarded, fallback, coordinate);
         } else {
-            self.stationary.observe(s, p, guarded, fallback);
+            self.stationary.observe(s, p, guarded, fallback, coordinate);
         }
     }
-    fn json(&self) -> serde_json::Value {
-        json!({"all":self.all.json(),"moving":self.moving.json(),"stationary":self.stationary.json()})
+    fn json(&self, coordinate: Coordinate) -> serde_json::Value {
+        json!({"all":self.all.json(coordinate),"moving":self.moving.json(coordinate),"stationary":self.stationary.json(coordinate)})
     }
 }
 
@@ -434,6 +575,23 @@ pub fn run_at_horizon(
     joint: usize,
     horizon_ticks: usize,
     output: &Path,
+) -> Result<(f64, f64, f64, usize), String> {
+    run_coordinate(dir, joint, horizon_ticks, output, Coordinate::Linear)
+}
+pub fn run_rotary(
+    dir: &Path,
+    joint: usize,
+    horizon_ticks: usize,
+    output: &Path,
+) -> Result<(f64, f64, f64, usize), String> {
+    run_coordinate(dir, joint, horizon_ticks, output, Coordinate::Rotary)
+}
+fn run_coordinate(
+    dir: &Path,
+    joint: usize,
+    horizon_ticks: usize,
+    output: &Path,
+    coordinate: Coordinate,
 ) -> Result<(f64, f64, f64, usize), String> {
     if ![1, 6, 24].contains(&horizon_ticks) {
         return Err("Forecast horizon must be 1, 6 or 24 ticks.".into());
@@ -448,12 +606,13 @@ pub fn run_at_horizon(
         || m.sample_rate_hz != 240
         || m.status != "complete"
         || !(1..=32).contains(&m.episodes.len())
-        || !m
-            .joint_contract
-            .iter()
-            .any(|c| c.joint_index == joint && c.kind == "prismatic" && c.coordinate_unit == "m")
+        || !m.joint_contract.iter().any(|c| {
+            c.joint_index == joint
+                && c.kind == coordinate.kind()
+                && c.coordinate_unit == coordinate.unit()
+        })
     {
-        return Err("Need a complete homogeneous batch and a prismatic joint index.".into());
+        return Err("Need a complete homogeneous batch and a compatible joint index.".into());
     }
     let mut families = BTreeMap::new();
     let mut inputs = BTreeMap::new();
@@ -497,6 +656,7 @@ pub fn run_at_horizon(
             &m.source_sha256,
             joint,
             e.actual_transitions,
+            coordinate,
             &mut header,
             &mut sensors,
         )?;
@@ -504,7 +664,7 @@ pub fn run_at_horizon(
             id: e.id.clone(),
             family: e.family.clone(),
             split: e.split.clone(),
-            samples: direct_horizon(samples, horizon_ticks)?,
+            samples: direct_horizon(samples, horizon_ticks, coordinate)?,
         });
     }
     if episodes.len() != m.unique_dataset_count || !episodes.iter().any(|e| e.split == "test") {
@@ -536,20 +696,27 @@ pub fn run_at_horizon(
                 return Err("Nonfinite model prediction.".into());
             }
             let (guarded, fallback) = model.guarded(s, pred);
-            group.observe(s, pred, guarded, fallback);
-            metrics.observe(s, pred, guarded, fallback);
-            family.1.observe(s, pred, guarded, fallback);
+            group.observe(s, pred, guarded, fallback, coordinate);
+            metrics.observe(s, pred, guarded, fallback, coordinate);
+            family.1.observe(s, pred, guarded, fallback, coordinate);
         }
-        per_episode
-            .push(json!({"id":e.id,"family":e.family,"split":e.split,"metrics":metrics.json()}));
+        per_episode.push(
+            json!({"id":e.id,"family":e.family,"split":e.split,"metrics":metrics.json(coordinate)}),
+        );
     }
     if test.moving.n == 0 {
         return Err("Held-out episodes contain no measured encoder movement.".into());
     }
 
-    let family_reports = per_family.into_iter().map(|(family, (split, metrics))| json!({"family":family,"split":split,"metrics":metrics.json()})).collect::<Vec<_>>();
-    let report = json!({"version":1,"method":"standardized_ridge_delta_regression","sample_rate_hz":240,"joint_index":joint,"position_unit":"m","manifest_sha256":hash(&manifest_bytes),"source_sha256":m.source_sha256,"sensor_sha256":m.sensor_sha256,
-        "horizon_ticks":horizon_ticks,"horizon_seconds":horizon_ticks as f64 / 240.0,"features":FEATURES,"ridge":RIDGE,"model":model,"training":training.json(),"validation":validation.json(),"test":test.json(),"per_episode":per_episode,"per_family":family_reports,
+    let family_reports = per_family.into_iter().map(|(family, (split, metrics))| json!({"family":family,"split":split,"metrics":metrics.json(coordinate)})).collect::<Vec<_>>();
+    let mut model_json = serde_json::to_value(model).map_err(|e| e.to_string())?;
+    if coordinate == Coordinate::Rotary {
+        let map = model_json.as_object_mut().ok_or("Model is not an object")?;
+        let intercept = map.remove("intercept_m").ok_or("Missing intercept")?;
+        map.insert("intercept_rad".into(), intercept);
+    }
+    let report = json!({"version":1,"method":"standardized_ridge_delta_regression","sample_rate_hz":240,"joint_index":joint,"position_unit":coordinate.unit(),"coordinate_kind":coordinate.kind(),"target_definition":if coordinate == Coordinate::Rotary {"Shortest signed angular endpoint displacement; errors circular; not cumulative rotation."} else {"Signed linear endpoint displacement."},"manifest_sha256":hash(&manifest_bytes),"source_sha256":m.source_sha256,"sensor_sha256":m.sensor_sha256,
+        "horizon_ticks":horizon_ticks,"horizon_seconds":horizon_ticks as f64 / 240.0,"features":coordinate.features(),"ridge":RIDGE,"model":model_json,"training":training.json(coordinate),"validation":validation.json(coordinate),"test":test.json(coordinate),"per_episode":per_episode,"per_family":family_reports,
         "evaluation":"Direct endpoint displacement forecast from measured observations and applied action at the origin only. First row omitted for previous measured delta; no future sensor readings or commands as features. Different future commands can change the outcome. No recursive rollout, closed-loop or hardware qualification.",
         "moving_definition":"Measured endpoint encoder position differs from the origin. No inferred contact labels.",
         "guarded_prediction":"Use raw model only within train feature min/max expanded by 5% of train range plus 1e-8. Otherwise use previous measured per-tick delta multiplied by the horizon. Report raw and guarded scores separately."});
@@ -582,6 +749,8 @@ mod tests {
             x[1] = v;
             Sample {
                 x,
+                position: 0.,
+                next_position: 2. * v,
                 delta: 2. * v,
                 previous_delta: v,
             }
@@ -592,7 +761,7 @@ mod tests {
             let s = make(i);
             let p = model.predict(&s);
             let (g, f) = model.guarded(&s, p);
-            metrics.observe(&s, p, g, f);
+            metrics.observe(&s, p, g, f, Coordinate::Linear);
             assert!(f);
             assert_eq!(g, s.previous_delta);
         }
@@ -610,22 +779,26 @@ mod tests {
                 x[7] = i as f64;
                 Sample {
                     x,
+                    position: x[0],
+                    next_position: x[0] + 0.001,
                     delta: 0.001,
                     previous_delta: 0.001,
                 }
             })
             .collect::<Vec<_>>();
         for h in [6, 24] {
-            let a = direct_horizon(samples.clone(), h).unwrap();
+            let a = direct_horizon(samples.clone(), h, Coordinate::Linear).unwrap();
             let mut changed = samples.clone();
             for s in &mut changed[1..] {
                 s.x[0] += 0.1;
+                s.position += 0.1;
+                s.next_position += 0.1;
                 s.x[7] += 15.;
                 s.x[2] += 2.;
                 s.delta += 0.02;
                 s.previous_delta += 0.01;
             }
-            let b = direct_horizon(changed, h).unwrap();
+            let b = direct_horizon(changed, h, Coordinate::Linear).unwrap();
             assert_eq!(a.len(), 31 - h);
             assert_eq!(a[0].x, b[0].x);
             assert_eq!(a[0].previous_delta, b[0].previous_delta);
@@ -633,10 +806,43 @@ mod tests {
             assert!((a[0].previous_delta - h as f64 * 0.001).abs() < 1e-12);
             assert_ne!(a[0].delta, b[0].delta);
         }
-        assert!(direct_horizon(samples[..5].to_vec(), 6).is_err());
-        assert!(direct_horizon(samples, 2).is_err());
+        assert!(direct_horizon(samples[..5].to_vec(), 6, Coordinate::Linear).is_err());
+        assert!(direct_horizon(samples, 2, Coordinate::Linear).is_err());
     }
 
+    #[test]
+    fn rotary_crossing_zero_is_small_in_both_directions_and_errors_wrap() {
+        use std::f64::consts::TAU;
+        let c = Coordinate::Rotary;
+        assert!((c.diff(0.01, TAU - 0.01) - 0.02).abs() < 1e-12);
+        assert!((c.diff(TAU - 0.01, 0.01) + 0.02).abs() < 1e-12);
+        let samples = (0..30)
+            .map(|i| {
+                let q = (-0.03 + i as f64 * 0.01).rem_euclid(TAU);
+                let qn = (q + 0.01).rem_euclid(TAU);
+                let mut x = [0.; N];
+                x[0] = q.sin();
+                x[1] = 0.01;
+                x[3] = q.cos();
+                Sample {
+                    x,
+                    position: q,
+                    next_position: qn,
+                    delta: c.diff(qn, q),
+                    previous_delta: 0.01,
+                }
+            })
+            .collect::<Vec<_>>();
+        let h = direct_horizon(samples, 6, c).unwrap();
+        assert!((h[0].delta - 0.06).abs() < 1e-12);
+        assert!((h[0].previous_delta - 0.06).abs() < 1e-12);
+        let mut metrics = Metrics::default();
+        metrics.observe(&h[0], h[0].delta + TAU, h[0].delta, false, c);
+        assert!(metrics.moving.model_sq < 1e-20);
+        let report = metrics.json(c);
+        assert!(report["moving"]["model_rmse_rad"].is_number());
+        assert!(report["moving"].get("model_rmse_m").is_none());
+    }
     #[test]
     fn split_guard_and_numeric_validation() {
         let mut map = BTreeMap::new();

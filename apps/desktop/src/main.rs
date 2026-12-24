@@ -5706,6 +5706,46 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--training-rotary-forecast") {
+        args.next();
+        let paths = args.collect::<Vec<_>>();
+        let [directory, joint, ticks, output] = paths.as_slice() else {
+            eprintln!(
+                "usage: mechalab --training-rotary-forecast BATCH_DIRECTORY ROTARY_JOINT_INDEX HORIZON_TICKS REPORT.json"
+            );
+            return std::process::ExitCode::FAILURE;
+        };
+        let Some(joint) = joint.to_str().and_then(|s| s.parse::<usize>().ok()) else {
+            eprintln!("Joint index must be a one-based integer.");
+            return std::process::ExitCode::FAILURE;
+        };
+        let Some(ticks) = ticks.to_str().and_then(|s| s.parse::<usize>().ok()) else {
+            eprintln!("Horizon must be 1, 6 or 24 ticks.");
+            return std::process::ExitCode::FAILURE;
+        };
+        if ![1, 6, 24].contains(&ticks) {
+            eprintln!("Horizon must be 1, 6 or 24 ticks.");
+            return std::process::ExitCode::FAILURE;
+        }
+        return match training_baseline::run_rotary(
+            std::path::Path::new(directory),
+            joint,
+            ticks,
+            std::path::Path::new(output),
+        ) {
+            Ok((model, persistence, velocity, n)) => {
+                println!(
+                    "MECHALAB_ROTARY_FORECAST result=ok horizon_ticks={ticks} moving_samples={n} guarded_rmse_rad={model:.9} carry_last_rmse_rad={persistence:.9} constant_velocity_rmse_rad={velocity:.9}"
+                );
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_ROTARY_FORECAST result=error {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--training-baseline") {
         args.next();
         let paths = args.collect::<Vec<_>>();

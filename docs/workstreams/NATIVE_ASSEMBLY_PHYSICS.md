@@ -645,3 +645,62 @@ quantization is unchanged, and sub-count aggregate error does not
 establish sensor resolution. Raw extrapolation errors remain large on
 the earlier validation schedules. Do not use the guard as a safety
 guarantee or regard it as verified outside the studied conditions.
+
+### Rotary encoder endpoint forecasts
+
+For a saved homogeneous batch with an active revolute position drive and
+an absolute rotary encoder, use a separate angular report:
+
+```sh
+mechalab --training-rotary-forecast batch-directory 1 6 rotary-25ms.json
+```
+
+The supported horizons are 1, 6 and 24 ticks. The input contract checks
+rotary mode, radians, configured counts per turn, and agreement of the
+encoded counts with the reported angle. The angle is represented by sine
+and cosine rather than a discontinuous scalar; prior encoder difference
+and target error use the shortest signed angular arc. The remaining
+features are current gains, effort limit and IMU channels. The direct
+label and evaluation errors are circular angular endpoint differences,
+not cumulative rotation. A zero endpoint difference can conceal an
+entire revolution; the absolute sensor cannot distinguish it. The
+constant-velocity comparison extrapolates the previous shortest arc, also
+without claiming actual speed across ambiguous half-turns. Reports use
+radians and independent per-family errors, with the same train-only range
+fallback as the linear model. Linear and rotary reports are separate;
+neither is a trained control policy or a physical robot interface.
+
+To reproduce on a new saved, two-body benchtop hinge (no hardware),
+generate the fixture and run the fixed benchmark:
+
+```sh
+cargo run -p mecha-application --features physics-3d --example rotary_training_fixture -- /tmp/rotary-fixture
+python3 scripts/check-training-rotary.py ./mechalab /tmp/rotary-fixture /tmp/rotary-training
+```
+
+The benchmark uses four train, one validation and three new held-out
+motion schedules, and requires native held-out traces crossing the
+encoder zero in both directions. It checks repeated report bytes and
+sample counts; it reports actual performance without forcing success
+against either simple baseline. The underlying sensor remains ideal and
+single-turn. This does not implement wheel odometry or multiturn
+measurement, nor establish accuracy on physical joints.
+
+The native run produced five negative and two positive held-out zero
+crossings. Moving-window angular RMSE in degrees (converted from the
+radian reports), at 4,096 counts per turn:
+
+| Horizon | Test moving windows | Guarded model | Constant velocity | Carry last |
+| --- | ---: | ---: | ---: | ---: |
+| 1 tick (4.17 ms) | 1,251 | 0.030° | 0.063° | 0.333° |
+| 6 ticks (25 ms) | 1,252 | 0.109° | 0.325° | 1.974° |
+| 24 ticks (100 ms) | 1,216 | 1.852° | 2.677° | 7.734° |
+
+No held-out moving-window fallback was needed. Every test family beat
+constant velocity at each horizon; validation moving RMSE was 0.029°,
+0.110° and 1.899°, respectively. These are overlapping windows on one
+simulation, not independent physical trials. A 4,096-count sensor
+has approximately 0.088° quantization regardless of aggregate forecast
+error. The original linear fixture metrics and coefficients were
+identical after the rotary addition. Wrong-axis inputs and an inconsistent
+rotary count (even with a corrected CSV hash) were rejected.
