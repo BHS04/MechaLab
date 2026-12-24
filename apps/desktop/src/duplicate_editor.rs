@@ -1,7 +1,9 @@
 use eframe::egui;
 use mecha_application::{
     DocumentSession,
-    component_duplicate::{DuplicateDraft, begin_duplicate, duplicate_part},
+    component_duplicate::{
+        DuplicateDraft, MAX_PATTERN_COPIES, begin_duplicate, duplicate_linear_pattern,
+    },
 };
 use uuid::Uuid;
 
@@ -11,6 +13,7 @@ pub struct DuplicateEditor {
     draft: Option<DuplicateDraft>,
     name: String,
     offset_mm: [f64; 3],
+    count: usize,
     error: Option<String>,
 }
 
@@ -19,6 +22,7 @@ impl DuplicateEditor {
         self.open = true;
         self.error = None;
         self.offset_mm = [50.0, 0.0, 0.0];
+        self.count = 1;
         self.draft = match begin_duplicate(session, id) {
             Ok(draft) => {
                 self.name = draft.suggested_name.clone();
@@ -42,26 +46,35 @@ impl DuplicateEditor {
         }
         let mut open = self.open;
         let mut added = None;
-        egui::Window::new("Duplicate imported part").open(&mut open).default_width(340.0).show(ctx, |ui| {
+        egui::Window::new("Duplicate / linear pattern").open(&mut open).default_width(340.0).show(ctx, |ui| {
             if let Some(draft) = &self.draft {
                 ui.strong(&draft.source_name);
                 ui.label(format!("Parent: {}", draft.parent_name.as_deref().unwrap_or("Project root")));
-                ui.weak("A new occurrence shares the original geometry, rotation, scale and appearance. Bodies, joints, frames and import mappings are not copied.");
-                ui.weak("Offsets are along parent axes. Check clearance separately; an offset does not guarantee fit.");
+                ui.weak("New occurrences share the original geometry, rotation, scale and appearance. Bodies, joints, frames and import mappings are not copied.");
+                ui.weak("Step is along parent axes, not global axes. Clearance is not guaranteed. Copies are independent, not a linked parametric feature.");
                 let current = draft.is_current(session);
                 if !current { ui.colored_label(egui::Color32::YELLOW, "Document changed. Reopen to duplicate."); }
                 ui.add_enabled_ui(current && !locked, |ui| {
-                    ui.label("New part name");
+                    ui.horizontal(|ui| {
+                        ui.label("New copies (excludes original)");
+                        ui.add(egui::DragValue::new(&mut self.count).range(1..=MAX_PATTERN_COPIES));
+                    });
+                    ui.label(if self.count == 1 { "New part name" } else { "Name prefix (numbered automatically)" });
                     ui.text_edit_singleline(&mut self.name);
+                    ui.label("Step per copy");
                     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.label(axis);
                             ui.add(egui::DragValue::new(&mut self.offset_mm[i]).speed(0.5).max_decimals(6).suffix(" mm"));
                         });
                     }
-                    if ui.button("Create occurrence").clicked() {
-                        match duplicate_part(session, draft, &self.name, self.offset_mm) {
-                            Ok(id) => added = Some(id),
+                    if self.count > 1 {
+                        let last = self.offset_mm.map(|v| v * self.count as f64);
+                        ui.label(format!("Last copy offset: {:.3}, {:.3}, {:.3} mm", last[0], last[1], last[2]));
+                    }
+                    if ui.button(if self.count == 1 { "Create occurrence" } else { "Create linear pattern" }).clicked() {
+                        match duplicate_linear_pattern(session, draft, &self.name, self.offset_mm, self.count) {
+                            Ok(ids) => added = ids.last().copied(),
                             Err(error) => self.error = Some(error),
                         }
                     }
@@ -79,7 +92,7 @@ mod tests {
     use super::*;
     #[test]
     #[ignore = "requires saved CAD fixture"]
-    fn duplicate_saved_import_and_reopen_shared_asset() {
+    fn pattern_saved_import_and_reopen_shared_asset() {
         let root = std::env::var("MECHALAB_DESKTOP_TRAINING_FIXTURE").unwrap();
         let path = std::path::Path::new(&root).join("assembly.json");
         let doc = mecha_project::load_project(&path).unwrap();
@@ -95,6 +108,7 @@ mod tests {
         let mut editor = DuplicateEditor::default();
         editor.open(&session, source.id);
         assert!(editor.draft.is_some());
+        editor.count = 6;
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             assert!(editor.draw(ui.ctx(), &mut session, false).is_none());
@@ -102,21 +116,24 @@ mod tests {
         output.textures_delta.clear();
         assert_eq!(session.document(), &doc);
         let draft = begin_duplicate(&session, source.id).unwrap();
-        let new_id = duplicate_part(
+        let ids = duplicate_linear_pattern(
             &mut session,
             &draft,
             &draft.suggested_name,
-            [50.0, 0.0, 0.0],
+            [50.0, -15.0, 0.0],
+            6,
         )
         .unwrap();
-        let copy = session
-            .document()
-            .components
-            .iter()
-            .find(|c| c.id == new_id)
-            .unwrap();
         let mut expected = doc.clone();
-        expected.components.push(copy.clone());
+        for new_id in ids {
+            let copy = session
+                .document()
+                .components
+                .iter()
+                .find(|c| c.id == new_id)
+                .unwrap();
+            expected.components.push(copy.clone());
+        }
         assert_eq!(session.document(), &expected);
         let dir = std::env::temp_dir().join(format!("mecha-duplicate-{}", Uuid::new_v4()));
         let target = dir.join("copy.json");

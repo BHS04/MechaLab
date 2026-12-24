@@ -1,6 +1,9 @@
 //! Duplicate a leaf imported part as an independent occurrence of its immutable asset.
 //! No new import mapping, physical body, joint, reference frame, or feature is created.
-use crate::{DocumentCommand, DocumentSession, geometry_query::build_world_transforms};
+use crate::{
+    DocumentCommand, DocumentSession, clearance::MAX_ABS_WORLD_COORDINATE_M,
+    geometry_query::build_world_transforms,
+};
 use mecha_domain::{ComponentKind, ProjectDocument};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -66,24 +69,45 @@ pub fn begin_duplicate(
     })
 }
 
-/// Add one sibling. Offset is relative to the source origin along the immediate
-/// parent's axes (project axes for a root), in mm. Rotation, scale and appearance
-/// are copied, but the new occurrence has a distinct identity.
+/// Maximum number of new occurrences in one pattern to keep a single edit bounded.
+pub const MAX_PATTERN_COPIES: usize = 64;
+
+/// Add one sibling, keeping the original single-duplicate naming contract.
 pub fn duplicate_part(
     session: &mut DocumentSession,
     draft: &DuplicateDraft,
     name: &str,
     offset_mm: [f64; 3],
 ) -> Result<Uuid, String> {
+    let ids = duplicate_linear_pattern(session, draft, name, offset_mm, 1)?;
+    Ok(ids[0])
+}
+
+/// Add independently placed siblings in one transaction. Copy i is at the
+/// source origin plus i times the signed parent-axis step (i starts at 1).
+/// Rotation, scale, appearance and immutable imported geometry are shared
+/// as in single duplication; no history, mechanical dependencies or import
+/// ownership are cloned. For a multi-copy pattern names are "prefix 1", etc.
+/// This creates occurrences, not a persistent parametric pattern feature.
+pub fn duplicate_linear_pattern(
+    session: &mut DocumentSession,
+    draft: &DuplicateDraft,
+    name: &str,
+    step_mm: [f64; 3],
+    count: usize,
+) -> Result<Vec<Uuid>, String> {
     if !draft.is_current(session) || begin_duplicate(session, draft.component_id)? != *draft {
         return Err("Document changed. Reopen Duplicate part.".into());
+    }
+    if !(1..=MAX_PATTERN_COPIES).contains(&count) {
+        return Err(format!("Create between 1 and {MAX_PATTERN_COPIES} copies."));
     }
     let name = name.trim();
     if name.is_empty() {
         return Err("Enter a name for the new part.".into());
     }
-    if offset_mm.iter().any(|v| !v.is_finite()) || offset_mm.iter().all(|v| *v == 0.0) {
-        return Err("Enter a finite, nonzero offset.".into());
+    if step_mm.iter().any(|v| !v.is_finite()) || step_mm.iter().all(|v| *v == 0.0) {
+        return Err("Enter a finite, nonzero step.".into());
     }
     let doc = session.document();
     let source = doc
@@ -91,39 +115,64 @@ pub fn duplicate_part(
         .iter()
         .find(|c| c.id == draft.component_id)
         .unwrap();
-    if doc
+    let existing_names: HashSet<_> = doc
         .components
         .iter()
-        .any(|c| c.parent_component_id == source.parent_component_id && c.name == name)
-    {
-        return Err("A sibling already has that name.".into());
-    }
-    let mut copy = source.clone();
-    copy.id = Uuid::new_v4();
-    copy.name = name.to_owned();
-    for (i, mm) in offset_mm.into_iter().enumerate() {
-        if mm != 0.0 {
-            copy.transform.position_m[i] += mm / 1000.0;
+        .filter(|c| c.parent_component_id == source.parent_component_id)
+        .map(|c| c.name.as_str())
+        .collect();
+    let mut copies = Vec::with_capacity(count);
+    for i in 1..=count {
+        let copy_name = if count == 1 {
+            name.to_owned()
+        } else {
+            format!("{name} {i}")
+        };
+        if existing_names.contains(copy_name.as_str()) {
+            return Err(format!("A sibling named {copy_name} already exists."));
         }
+        let mut copy = source.clone();
+        copy.id = Uuid::new_v4();
+        copy.name = copy_name;
+        for (axis, mm) in step_mm.into_iter().enumerate() {
+            if mm != 0.0 {
+                // Calculate each position from the original, never accumulate
+                // the previous placement's rounding errors.
+                copy.transform.position_m[axis] += (mm / 1000.0) * i as f64;
+            }
+        }
+        copies.push(copy);
     }
-    let id = copy.id;
     let mut candidate: ProjectDocument = doc.clone();
-    candidate.components.push(copy.clone());
+    candidate.components.extend(copies.iter().cloned());
     let by_id = candidate.components.iter().map(|c| (c.id, c)).collect();
     let world = build_world_transforms(&candidate, &by_id).map_err(|e| e.to_string())?;
-    if world[&id].transform_point([0.0; 3]) == world[&source.id].transform_point([0.0; 3]) {
-        return Err("Offset is too small to separate the world-space origins.".into());
+    let mut origins = vec![world[&source.id].transform_point([0.0; 3])];
+    for copy in &copies {
+        let position = world[&copy.id].transform_point([0.0; 3]);
+        if position
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > MAX_ABS_WORLD_COORDINATE_M)
+        {
+            return Err("A pattern origin is outside the supported world-coordinate range.".into());
+        }
+        if origins.contains(&position) {
+            return Err("Step is too small to separate all pattern origins in world space.".into());
+        }
+        origins.push(position);
     }
+    let ids = copies.iter().map(|c| c.id).collect();
+    let commands = copies
+        .into_iter()
+        .map(|component| DocumentCommand::AddComponent {
+            component,
+            index: None,
+        })
+        .collect();
     session
-        .execute(
-            DocumentCommand::AddComponent {
-                component: copy,
-                index: None,
-            },
-            draft.revision,
-        )
+        .execute_batch(commands, draft.revision)
         .map_err(|e| e.to_string())?;
-    Ok(id)
+    Ok(ids)
 }
 
 #[cfg(test)]
@@ -293,5 +342,80 @@ mod tests {
         assert!(duplicate_part(&mut foreign, &draft, "New", [1., 0., 0.]).is_err());
         assert_eq!(session.document(), &doc);
         assert_eq!(session.revision(), 0);
+    }
+    #[test]
+    fn pattern_uses_signed_parent_steps_and_one_history_entry() {
+        let (doc, id) = fixture();
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_duplicate(&session, id).unwrap();
+        let ids =
+            duplicate_linear_pattern(&mut session, &draft, "Mount", [25., -10., 0.], 5).unwrap();
+        let updated = session.document().clone();
+        let by_id = updated.components.iter().map(|c| (c.id, c)).collect();
+        let world = build_world_transforms(&updated, &by_id).unwrap();
+        let base = world[&id].transform_point([0.; 3]);
+        let mut expected = doc.clone();
+        for (i, new_id) in ids.iter().enumerate() {
+            let c = by_id[new_id];
+            let n = (i + 1) as f64;
+            assert_eq!(c.name, format!("Mount {}", i + 1));
+            assert_eq!(c.geometry_asset_id, doc.components[1].geometry_asset_id);
+            assert_eq!(c.parent_component_id, doc.components[1].parent_component_id);
+            assert_eq!(c.appearance, doc.components[1].appearance);
+            assert_eq!(
+                c.transform.position_m[2],
+                doc.components[1].transform.position_m[2]
+            );
+            let p = world[new_id].transform_point([0.; 3]);
+            assert!((p[0] - base[0] - 0.03 * n).abs() < 1e-12);
+            assert!((p[1] - base[1] - 0.05 * n).abs() < 1e-12);
+            expected.components.push(c.clone());
+        }
+        assert_eq!(updated, expected);
+        assert_eq!(session.revision(), 1);
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 5);
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(), &doc);
+        assert!(!session.can_undo());
+        session.redo(session.revision()).unwrap();
+        assert_eq!(session.document(), &updated);
+    }
+
+    #[test]
+    fn pattern_rejects_partial_name_conflict_and_bad_count_or_step() {
+        let (mut doc, id) = fixture();
+        let mut existing = doc.components[1].clone();
+        existing.id = Uuid::new_v4();
+        existing.name = "Mount 3".into();
+        doc.components.push(existing);
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_duplicate(&session, id).unwrap();
+        for (name, step, count) in [
+            ("Mount", [20., 0., 0.], 5),
+            ("Free", [20., 0., 0.], 0),
+            ("Free", [20., 0., 0.], MAX_PATTERN_COPIES + 1),
+            ("Free", [f64::INFINITY, 0., 0.], 5),
+            ("Free", [f64::MIN_POSITIVE, 0., 0.], 5),
+            ("Free", [f64::MAX, 0., 0.], MAX_PATTERN_COPIES),
+        ] {
+            assert!(duplicate_linear_pattern(&mut session, &draft, name, step, count).is_err());
+            assert_eq!(session.document(), &doc);
+            assert_eq!(session.revision(), 0);
+            assert!(!session.can_undo());
+        }
+        let ids = duplicate_linear_pattern(
+            &mut session,
+            &draft,
+            "Free",
+            [-20., 0., 0.],
+            MAX_PATTERN_COPIES,
+        )
+        .unwrap();
+        assert_eq!(ids.len(), MAX_PATTERN_COPIES);
+        assert_eq!(session.document().geometry_assets, doc.geometry_assets);
+        assert_eq!(
+            session.document().components.len(),
+            doc.components.len() + MAX_PATTERN_COPIES
+        );
     }
 }

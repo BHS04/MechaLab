@@ -5498,7 +5498,7 @@ impl eframe::App for MechaLabApp {
                 if ui
                     .add_enabled(
                         !document_locked && self.selected_component.is_some(),
-                        egui::Button::new("Duplicate part"),
+                        egui::Button::new("Duplicate / pattern"),
                     )
                     .clicked()
                     && let Some(id) = self.selected_component
@@ -5539,7 +5539,7 @@ impl eframe::App for MechaLabApp {
         }
         if let Some(id) = self.duplicate_editor.draw(&ctx, &mut self.session, document_locked) {
             self.selected_component = Some(id);
-            self.status = "Created a new occurrence of shared imported geometry.".into();
+            self.status = "Created occurrence(s) of shared imported geometry.".into();
         }
         self.draw_unsaved_changes_dialog(&ctx);
         self.draw_import_settings(&ctx);
