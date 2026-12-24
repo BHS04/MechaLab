@@ -762,3 +762,66 @@ features and longer histories with separate episode families. The current
 single-load ideal simulation is neither physical validation nor proof of
 safety. The original linear and rotary fitted coefficients and prior
 metrics remained identical after this change.
+
+### Fixed-geometry link mass generalization
+
+To measure how the existing CPU forecasters handle varied simulated
+masses, without refitting any model on test data:
+
+```sh
+cargo run -p mecha-application --features physics-3d --example rotary_training_fixture -- /tmp/load-fixture --coupled
+python3 scripts/check-training-loads.py ./mechalab /tmp/load-fixture /tmp/load-training
+```
+
+This qualification uses the same three-body serial arm, sensor mount,
+drive gains, collision configuration and floor settings in all 16 cases.
+Only the distal body's configured mass changes by UUID (0.75×, 1.00×
+or 1.25× nominal). Four train and one validation motion families each
+use the light and heavy mass; two distinct held-out motion families each
+use all three masses. The midpoint mass is never in training or
+validation. All variants of each schedule remain in the same split;
+changed settings or data hashes do not make the same movement schedule
+independent. The harness verifies the measured IMU mass metadata
+against each case, and confirms a measurable mass-only effect with
+identical applied commands before scoring.
+
+Independent and coupled models use identical observed windows, the
+same originally implemented guard and no mass input feature.
+`comparison.json` pools errors by mass using sample-weighted squared
+errors, records family results and reports the return-to-origin diagnostic
+and fallback counts. Each model's complete report is also preserved.
+The midpoint is interpolation within the trained mass range, not an
+out-of-range or unknown offset payload. This changes mass and inertia
+with the same geometry and center of mass; no physical validation,
+hardware actuation or payload-placement qualification is implied.
+
+The 16 native runs completed on a regenerated fixture with nominal
+0.100 kg distal mass (0.075/0.100/0.125 kg). Identical-command held-out
+contrasts changed the proximal angle by up to 1.143° and distal angle
+by up to 0.703°, both above the 0.088° encoder count increment.
+The following held-out moving-window RMSE values are in degrees:
+
+| Joint | Horizon | Mass | Independent guarded | Coupled guarded | Constant velocity |
+| --- | --- | --- | ---: | ---: | ---: |
+| Proximal | 25 ms | 0.075 kg | 0.210 | 0.187 | 0.359 |
+| Proximal | 25 ms | 0.100 kg (unseen) | 0.159 | 0.151 | 0.358 |
+| Proximal | 25 ms | 0.125 kg | 0.166 | 0.155 | 0.369 |
+| Distal | 25 ms | 0.075 kg | 0.185 | 0.179 | 0.365 |
+| Distal | 25 ms | 0.100 kg (unseen) | 0.159 | 0.157 | 0.369 |
+| Distal | 25 ms | 0.125 kg | 0.146 | 0.139 | 0.369 |
+| Proximal | 100 ms | 0.075 kg | 2.599 | 2.611 | 3.567 |
+| Proximal | 100 ms | 0.100 kg (unseen) | 2.427 | 2.441 | 3.626 |
+| Proximal | 100 ms | 0.125 kg | 2.324 | 2.331 | 3.643 |
+| Distal | 100 ms | 0.075 kg | 2.443 | 2.455 | 3.298 |
+| Distal | 100 ms | 0.100 kg (unseen) | 2.375 | 2.392 | 3.351 |
+| Distal | 100 ms | 0.125 kg | 2.315 | 2.334 | 3.408 |
+
+All guarded forecasts beat constant velocity for these groups;
+coupling is beneficial at 25 ms for both joints across all three masses,
+but slightly worse than independent prediction at 100 ms. The coupled
+25 ms forecasts fell back to constant velocity in 30/2549 proximal
+and 32/2833 distal moving windows; these are correlated windows from
+six held-out episodes, not independent physical trials. The experiment
+does not establish superiority of one model across arbitrary motions
+and loads. It does establish a reusable, reproducible benchmark for
+qualifying future forecasting changes.
