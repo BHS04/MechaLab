@@ -290,7 +290,7 @@ impl AffineTransform {
         add(self.translation, matrix_vector_multiply(self.linear, point))
     }
 
-    fn transform_vector(self, vector: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn transform_vector(self, vector: [f64; 3]) -> [f64; 3] {
         matrix_vector_multiply(self.linear, vector)
     }
 

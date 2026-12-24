@@ -1086,6 +1086,8 @@ pub struct ViewportScratch {
     pub sketch_constraints_visible: bool,
     /// Current non-committed solid preview; independent of document history.
     pub transient_preview: Option<ViewportTransientPreview>,
+    /// Revision-bound, display-only placement snapshot.
+    pub placement_preview: Option<mecha_application::component_placement::PlacementPreview>,
     /// Monotonic token used to reject late geometry-worker preview results.
     #[cfg(test)]
     transient_preview_generation: u64,
@@ -3335,6 +3337,59 @@ fn draw_internal(
         );
     }
 
+    if let Some(preview) = &scratch.placement_preview {
+        let preview_painter = painter.with_clip_rect(rect);
+        let color = Color32::from_rgb(76, 225, 240);
+        let project_preview_point = |point: [f64; 3]| {
+            let view = project_camera_point(point, basis);
+            project_screen(egui::pos2(view[0] as f32, view[1] as f32))
+        };
+        let finite = |p: egui::Pos2| p.x.is_finite() && p.y.is_finite();
+        let mut boxes = 0usize;
+        for occurrence in &preview.occurrences {
+            if let Some(id) = occurrence.asset_id
+                && let Some(asset_index) = scratch.asset_indices.get(&id).copied()
+                && let Some(digest) = mesh_digest_at(project, asset_index)
+                && let Some(mesh) = mesh_cache.get(&id).filter(|m| m.source_sha256 == digest)
+            {
+                let corners =
+                    placement_box_corners(occurrence, mesh.local_bounds_min, mesh.local_bounds_max)
+                        .map(project_preview_point);
+                if corners.iter().copied().all(finite) {
+                    for i in 0..8 {
+                        for bit in [1, 2, 4] {
+                            if i & bit == 0 {
+                                preview_painter.line_segment(
+                                    [corners[i], corners[i | bit]],
+                                    Stroke::new(1.4, color),
+                                );
+                            }
+                        }
+                    }
+                    boxes += 1;
+                }
+            }
+            let old = project_preview_point(occurrence.original_origin_m);
+            let new = project_preview_point(occurrence.origin_m);
+            if finite(old) && finite(new) {
+                preview_painter.line_segment([old, new], Stroke::new(1.0, color));
+                preview_painter.circle_stroke(old, 3.0, Stroke::new(1.0, Color32::GRAY));
+                preview_painter.circle_filled(new, 3.0, color);
+            }
+        }
+        preview_painter.text(
+            rect.right_top() + Vec2::new(-12.0, 30.0),
+            Align2::RIGHT_TOP,
+            format!(
+                "Placement preview · {boxes} bounds · {}/{} origins",
+                preview.occurrences.len(),
+                preview.total_occurrences
+            ),
+            FontId::monospace(11.0),
+            color,
+        );
+    }
+
     painter.text(
         rect.left_top() + Vec2::new(12.0, 10.0),
         Align2::LEFT_TOP,
@@ -3838,6 +3893,22 @@ fn camera_basis(camera: &ViewportCamera) -> CameraBasis {
     let right = normalize([-view[1], view[0], 0.0]);
     let up = normalize(cross(view, right));
     CameraBasis { right, up, view }
+}
+
+fn placement_box_corners(
+    occurrence: &mecha_application::component_placement::PlacementOccurrencePreview,
+    min: [f64; 3],
+    max: [f64; 3],
+) -> [[f64; 3]; 8] {
+    std::array::from_fn(|i| {
+        occurrence.transform_point(std::array::from_fn(|axis| {
+            if i & (1 << axis) == 0 {
+                min[axis]
+            } else {
+                max[axis]
+            }
+        }))
+    })
 }
 
 fn project_camera_point(point: [f64; 3], basis: CameraBasis) -> [f64; 3] {
@@ -5023,6 +5094,96 @@ mod tests {
 
     use super::*;
     use crate::geometry_snap::SnapFeatureKind;
+
+    #[test]
+    #[ignore = "requires saved CAD fixture"]
+    fn saved_mesh_placement_bounds_draw_without_changing_document() {
+        use mecha_application::{
+            DocumentSession,
+            component_placement::{RotationAxis, begin_translation, preview_placement},
+        };
+        let root = std::env::var("MECHALAB_DESKTOP_TRAINING_FIXTURE").unwrap();
+        let path = std::path::Path::new(&root).join("assembly.json");
+        let mut doc = mecha_project::load_project(&path).unwrap();
+        // In-memory unjointed copy for placement testing. Source stays unchanged.
+        doc.joints.clear();
+        doc.reference_frames.clear();
+        doc.bodies.clear();
+        let session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let mut cache = HashMap::new();
+        for asset in &doc.geometry_assets {
+            let (metadata, object) =
+                mecha_project::load_project_geometry_mesh(&path, asset.id).unwrap();
+            cache.insert(
+                asset.id,
+                ViewportMesh::decode(&metadata, &object.bytes).unwrap(),
+            );
+        }
+        let component = doc
+            .components
+            .iter()
+            .find(|c| c.geometry_asset_id.is_some())
+            .unwrap();
+        let draft = begin_translation(&session, component.id).unwrap();
+        let mut target = draft.original_mm;
+        target[0] += 10.0;
+        let preview = preview_placement(&session, &draft, target, RotationAxis::Z, 45.0).unwrap();
+        let mesh = &cache[&component.geometry_asset_id.unwrap()];
+        let corners = placement_box_corners(
+            &preview.occurrences[0],
+            mesh.local_bounds_min,
+            mesh.local_bounds_max,
+        );
+        assert!(corners.iter().flatten().all(|v| v.is_finite()));
+        let mut scratch = ViewportScratch::default();
+        scratch.placement_preview = Some(preview);
+        let mut camera = ViewportCamera::default();
+        let mut selected = Some(component.id);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 640.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    draw_with_scratch(
+                        ui,
+                        session.document(),
+                        &cache,
+                        &mut camera,
+                        &mut selected,
+                        &mut scratch,
+                    );
+                });
+            },
+        );
+        let primitives =
+            ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
+        output.textures_delta.clear();
+        let cyan_vertices = primitives
+            .iter()
+            .filter_map(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => Some(
+                    mesh.vertices
+                        .iter()
+                        .filter(|v| v.color == Color32::from_rgb(76, 225, 240))
+                        .count(),
+                ),
+                _ => None,
+            })
+            .sum::<usize>();
+        assert!(
+            cyan_vertices > 0,
+            "preview overlay must submit cyan geometry"
+        );
+        assert_eq!(session.document(), &doc);
+        assert!(!session.is_dirty());
+        assert_eq!(selected, Some(component.id));
+    }
 
     fn reference_machine_metadata() -> [String; 5] {
         #[cfg(target_os = "linux")]

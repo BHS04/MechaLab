@@ -5040,6 +5040,9 @@ impl MechaLabApp {
             None
         };
         self.ensure_viewport_meshes();
+        self.viewport_scratch.placement_preview = self.placement_editor.viewport_preview(
+            &self.session, self.busy || self.pending_reconciliation.is_some()
+        ).cloned();
         if let Some(gpu) = &self.viewport_gpu {
             viewport::draw_gpu_with_scratch(
                 ui,

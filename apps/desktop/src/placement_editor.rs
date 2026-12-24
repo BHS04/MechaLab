@@ -1,7 +1,10 @@
 use eframe::egui;
 use mecha_application::{
     DocumentSession,
-    component_placement::{PlacementDraft, RotationAxis, apply_placement, begin_translation},
+    component_placement::{
+        PlacementDraft, PlacementPreview, RotationAxis, apply_placement, begin_translation,
+        preview_placement,
+    },
 };
 use uuid::Uuid;
 
@@ -13,12 +16,16 @@ pub struct PlacementEditor {
     rotation_axis: RotationAxis,
     rotation_deg: f64,
     message: Option<String>,
+    preview_key: Option<([u64; 3], RotationAxis, u64)>,
+    preview_result: Option<Result<PlacementPreview, String>>,
 }
 
 impl PlacementEditor {
     pub fn open(&mut self, session: &DocumentSession, id: Uuid) {
         self.open = true;
         self.message = None;
+        self.preview_key = None;
+        self.preview_result = None;
         self.rotation_axis = RotationAxis::Z;
         self.rotation_deg = 0.0;
         self.draft = match begin_translation(session, id) {
@@ -33,6 +40,52 @@ impl PlacementEditor {
         };
     }
 
+    fn refresh_preview(&mut self, session: &DocumentSession, locked: bool) {
+        let Some(draft) = self
+            .draft
+            .as_ref()
+            .filter(|d| self.open && !locked && d.is_current(session))
+        else {
+            self.preview_key = None;
+            self.preview_result = None;
+            return;
+        };
+        let key = (
+            self.target_mm.map(f64::to_bits),
+            self.rotation_axis,
+            self.rotation_deg.to_bits(),
+        );
+        if self.preview_key == Some(key) {
+            return;
+        }
+        self.preview_result = Some(preview_placement(
+            session,
+            draft,
+            self.target_mm,
+            self.rotation_axis,
+            self.rotation_deg,
+        ));
+        self.preview_key = Some(key);
+    }
+
+    /// The main viewport uses only this display snapshot and never changes selection/picking.
+    pub fn viewport_preview(
+        &mut self,
+        session: &DocumentSession,
+        locked: bool,
+    ) -> Option<&PlacementPreview> {
+        self.refresh_preview(session, locked);
+        if let Some(draft) = &self.draft
+            && self.target_mm == draft.original_mm
+            && (self.rotation_deg == 0.0 || self.rotation_deg.abs() == 360.0)
+        {
+            return None;
+        }
+        self.preview_result
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+    }
+
     pub fn draw(
         &mut self,
         ctx: &egui::Context,
@@ -42,6 +95,7 @@ impl PlacementEditor {
         if !self.open {
             return None;
         }
+        self.refresh_preview(session, locked);
         let mut open = self.open;
         let mut outcome = None;
         egui::Window::new("Edit component placement")
@@ -129,6 +183,19 @@ impl PlacementEditor {
                             }
                         }
                     });
+                    if let Some(result) = &self.preview_result {
+                        match result {
+                            Ok(preview) => if let Some(root) = preview.occurrences.first() {
+                                ui.separator();
+                                ui.label("World origin before → proposed (mm)");
+                                for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+                                    ui.monospace(format!("{axis}: {:.3} → {:.3}", root.original_origin_m[i] * 1000.0, root.origin_m[i] * 1000.0));
+                                }
+                                ui.weak(format!("Preview: {} of {} occurrences. Cyan mesh bounds, not exact surfaces.", preview.occurrences.len(), preview.total_occurrences));
+                            },
+                            Err(error) => { ui.colored_label(egui::Color32::YELLOW, error); }
+                        }
+                    }
                     ui.weak(
                         "No collision or fit calculation. Review clearance before fabrication.",
                     );
@@ -138,6 +205,11 @@ impl PlacementEditor {
                 }
             });
         self.open = open && outcome.is_none();
+        let prior_key = self.preview_key;
+        self.refresh_preview(session, locked);
+        if prior_key != self.preview_key {
+            ctx.request_repaint();
+        }
         outcome
     }
 }
@@ -159,6 +231,10 @@ mod tests {
         assert!(editor.draft.is_some());
         editor.target_mm = [1.0, 2.0, 3.0];
         editor.rotation_deg = 90.0;
+        let preview = editor.viewport_preview(&session, false).unwrap();
+        assert_eq!(preview.occurrences[0].origin_m, [0.001, 0.002, 0.003]);
+        assert!(editor.viewport_preview(&session, true).is_none());
+        assert!(editor.viewport_preview(&session, false).is_some());
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             assert!(editor.draw(ui.ctx(), &mut session, false).is_none());
@@ -168,6 +244,8 @@ mod tests {
         assert!(!session.is_dirty());
         assert_eq!(editor.target_mm, [1.0, 2.0, 3.0]);
         assert_eq!(editor.rotation_deg, 90.0);
+        editor.open = false;
+        assert!(editor.viewport_preview(&session, false).is_none());
     }
 
     #[test]

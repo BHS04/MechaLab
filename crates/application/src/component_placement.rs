@@ -1,6 +1,10 @@
 //! Explicit revision-bound pose editing of a component occurrence and its subtree.
 //! This does not solve constraints or alter stored mesh geometry.
-use crate::{DocumentCommand, DocumentSession, geometry_query::build_world_transforms};
+use crate::{
+    DocumentCommand, DocumentSession,
+    geometry_query::{AffineTransform, build_world_transforms},
+};
+use mecha_domain::ProjectDocument;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -25,21 +29,7 @@ pub fn begin_translation(
         .iter()
         .find(|c| c.id == component_id)
         .ok_or("Component no longer exists.")?;
-    let mut children: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    for c in &doc.components {
-        if let Some(parent) = c.parent_component_id {
-            children.entry(parent).or_default().push(c.id);
-        }
-    }
-    let mut moved = HashSet::new();
-    let mut pending = vec![component_id];
-    while let Some(id) = pending.pop() {
-        if moved.insert(id)
-            && let Some(ids) = children.get(&id)
-        {
-            pending.extend(ids);
-        }
-    }
+    let moved = subtree_ids(doc, component_id);
     let bodies: HashSet<_> = doc
         .bodies
         .iter()
@@ -93,6 +83,25 @@ pub fn begin_translation(
     })
 }
 
+fn subtree_ids(doc: &ProjectDocument, component_id: Uuid) -> HashSet<Uuid> {
+    let mut children: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for c in &doc.components {
+        if let Some(parent) = c.parent_component_id {
+            children.entry(parent).or_default().push(c.id);
+        }
+    }
+    let mut moved = HashSet::new();
+    let mut pending = vec![component_id];
+    while let Some(id) = pending.pop() {
+        if moved.insert(id)
+            && let Some(ids) = children.get(&id)
+        {
+            pending.extend(ids);
+        }
+    }
+    moved
+}
+
 impl PlacementDraft {
     pub fn is_current(&self, session: &DocumentSession) -> bool {
         self.session_id == session.session_id() && self.revision == session.revision()
@@ -137,6 +146,36 @@ pub fn apply_placement(
     axis: RotationAxis,
     angle_deg: f64,
 ) -> Result<bool, String> {
+    let (candidate, transform) = candidate_placement(session, draft, target_mm, axis, angle_deg)?;
+    if session
+        .document()
+        .components
+        .iter()
+        .find(|c| c.id == draft.component_id)
+        .is_some_and(|c| c.transform == transform)
+    {
+        return Ok(false);
+    }
+    candidate_world(&candidate)?;
+    session
+        .execute(
+            DocumentCommand::SetComponentTransform {
+                component_id: draft.component_id,
+                transform,
+            },
+            draft.revision,
+        )
+        .map(|receipt| receipt.changed)
+        .map_err(|e| e.to_string())
+}
+
+fn candidate_placement(
+    session: &DocumentSession,
+    draft: &PlacementDraft,
+    target_mm: [f64; 3],
+    axis: RotationAxis,
+    angle_deg: f64,
+) -> Result<(ProjectDocument, mecha_domain::Transform), String> {
     if !draft.is_current(session) {
         return Err("The document changed. Reopen the placement editor.".into());
     }
@@ -152,9 +191,6 @@ pub fn apply_placement(
     let rotates = angle_deg != 0.0 && angle_deg.abs() != 360.0;
     if rotates && let Some(reason) = &draft.rotation_block_reason {
         return Err(reason.clone());
-    }
-    if target_mm == draft.original_mm && !rotates {
-        return Ok(false);
     }
     let mut candidate = session.document().clone();
     let component = candidate
@@ -186,18 +222,84 @@ pub fn apply_placement(
         transform.rotation_xyzw = product.map(|v| v / norm);
     }
     component.transform = transform.clone();
-    let by_id = candidate.components.iter().map(|c| (c.id, c)).collect();
-    build_world_transforms(&candidate, &by_id).map_err(|e| e.to_string())?;
-    session
-        .execute(
-            DocumentCommand::SetComponentTransform {
-                component_id: draft.component_id,
-                transform,
-            },
-            draft.revision,
+    Ok((candidate, transform))
+}
+
+fn candidate_world(doc: &ProjectDocument) -> Result<HashMap<Uuid, AffineTransform>, String> {
+    let by_id = doc.components.iter().map(|c| (c.id, c)).collect();
+    build_world_transforms(doc, &by_id).map_err(|e| e.to_string())
+}
+
+/// Display-only proposed world transform. No persistent assets or command history.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacementOccurrencePreview {
+    pub component_id: Uuid,
+    pub asset_id: Option<Uuid>,
+    pub original_origin_m: [f64; 3],
+    pub origin_m: [f64; 3],
+    /// Columns of the affine linear part, allowing scaled CAD occurrences.
+    pub axes: [[f64; 3]; 3],
+}
+
+impl PlacementOccurrencePreview {
+    pub fn transform_point(&self, local: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|i| {
+            self.origin_m[i] + (0..3).map(|j| self.axes[j][i] * local[j]).sum::<f64>()
+        })
+    }
+}
+
+pub const MAX_PLACEMENT_PREVIEW_OCCURRENCES: usize = 256;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacementPreview {
+    /// Selected occurrence first; remaining entries follow document order.
+    pub occurrences: Vec<PlacementOccurrencePreview>,
+    pub total_occurrences: usize,
+}
+
+/// Use the same verified candidate and transform composition as Apply.
+/// Preview is capped for display; Apply still validates every world transform.
+pub fn preview_placement(
+    session: &DocumentSession,
+    draft: &PlacementDraft,
+    target_mm: [f64; 3],
+    axis: RotationAxis,
+    angle_deg: f64,
+) -> Result<PlacementPreview, String> {
+    let (candidate, _) = candidate_placement(session, draft, target_mm, axis, angle_deg)?;
+    let before = candidate_world(session.document())?;
+    let after = candidate_world(&candidate)?;
+    let moved = subtree_ids(&candidate, draft.component_id);
+    let root = candidate
+        .components
+        .iter()
+        .find(|c| c.id == draft.component_id)
+        .ok_or("Component no longer exists.")?;
+    let occurrences = std::iter::once(root)
+        .chain(
+            candidate
+                .components
+                .iter()
+                .filter(|c| c.id != root.id && moved.contains(&c.id)),
         )
-        .map(|receipt| receipt.changed)
-        .map_err(|e| e.to_string())
+        .take(MAX_PLACEMENT_PREVIEW_OCCURRENCES)
+        .map(|c| {
+            let transform = after[&c.id];
+            PlacementOccurrencePreview {
+                component_id: c.id,
+                asset_id: c.geometry_asset_id,
+                original_origin_m: before[&c.id].transform_point([0.0; 3]),
+                origin_m: transform.transform_point([0.0; 3]),
+                axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                    .map(|axis| transform.transform_vector(axis)),
+            }
+        })
+        .collect();
+    Ok(PlacementPreview {
+        occurrences,
+        total_occurrences: moved.len(),
+    })
 }
 
 #[cfg(test)]
@@ -347,6 +449,63 @@ mod tests {
             world
         );
         assert!(!draft.is_current(&reopened));
+    }
+
+    #[test]
+    fn preview_matches_commit_and_is_bounded_without_mutation() {
+        let mut doc = ProjectDocument::new("Preview");
+        let root = Component::assembly("Group", Transform::identity());
+        let root_id = root.id;
+        for index in 0..300 {
+            let mut child = Component::placeholder(format!("Child {index}"));
+            child.parent_component_id = Some(root_id);
+            child.transform.position_m = [0.02, 0.0, 0.0];
+            doc.components.push(child);
+        }
+        doc.components.push(root);
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_translation(&session, root_id).unwrap();
+        let preview =
+            preview_placement(&session, &draft, [10.0, 0.0, 0.0], RotationAxis::Z, 90.0).unwrap();
+        assert_eq!(preview.total_occurrences, 301);
+        assert_eq!(preview.occurrences.len(), MAX_PLACEMENT_PREVIEW_OCCURRENCES);
+        assert_eq!(preview.occurrences[0].component_id, root_id);
+        assert_eq!(session.document(), &doc);
+        assert!(!session.is_dirty());
+        assert!(
+            preview_placement(
+                &session,
+                &draft,
+                [f64::NAN, 0.0, 0.0],
+                RotationAxis::Z,
+                90.0
+            )
+            .is_err()
+        );
+        apply_placement(
+            &mut session,
+            &draft,
+            [10.0, 0.0, 0.0],
+            RotationAxis::Z,
+            90.0,
+        )
+        .unwrap();
+        let world = candidate_world(session.document()).unwrap();
+        for occurrence in &preview.occurrences {
+            let actual = world[&occurrence.component_id].transform_point([0.02, 0.01, 0.03]);
+            let predicted = occurrence.transform_point([0.02, 0.01, 0.03]);
+            assert!(
+                actual
+                    .into_iter()
+                    .zip(predicted)
+                    .all(|(a, b)| (a - b).abs() < 1e-12)
+            );
+        }
+        assert!(
+            preview_placement(&session, &draft, [10.0, 0.0, 0.0], RotationAxis::Z, 90.0).is_err()
+        );
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(), &doc);
     }
 
     #[test]
