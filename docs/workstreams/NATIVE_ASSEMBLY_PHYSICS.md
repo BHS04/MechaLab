@@ -905,3 +905,41 @@ at most 4.22e-11 rad or 3.20e-11 m after CSV rounding. The records were
 approximately 3–4 KiB each. All 129 default desktop tests passed (one
 ignored). These checks establish coefficient reuse and causal prediction
 parity, not additional model accuracy or physical validation.
+
+### Desktop movement prediction review
+
+Open **Assembly Physics → Movement prediction (saved model)**. Load the
+small model JSON from the frozen-model command. Load the exact saved CAD
+used for training, match its IMU mount and encoder definitions, replay a
+position timeline from reset, then pause and select **Evaluate recorded
+trace**.
+
+The panel shows guarded predicted displacement against measured
+endpoint displacement, with angular values in degrees and linear values
+in millimeters. Each prediction is indexed by its endpoint tick; use the
+slider to inspect the origin, raw prediction, guarded value, measured
+value, signed endpoint error and whether constant-velocity fallback was
+used. Moving-window RMSE and fallback counts describe this recording.
+Trailing predictions whose endpoint has not yet been recorded are
+displayed but not scored. A trace shorter than the forecast horizon can
+also produce unscored predictions.
+
+The desktop and CLI use the same loaded model and origin-only predictor.
+The panel strips future labels before inference and only then joins
+measured endpoints for retrospective comparison. It does not change
+the simulation state, target commands, CAD, or sensor configuration.
+A new simulation step, reset, sensor change, nudge, or stale CAD
+invalidates the preview; evaluation requires the current saved CAD and
+a paused valid recorded trace. The model remains loaded across reset so
+another compatible recording can be evaluated. No model fitting occurs
+on the UI path.
+
+The headless desktop test ran 120 ticks of a native simulated mechanism
+with a synthetic saved identity and sensors, loaded a test model, and
+displayed 118 predictions (113 scored, five unmeasured). It checked
+agreement with the CLI CSV, solver-frame and trace immutability, chart
+creation and invalidation on steps, stale document, changed sensor and
+reset. This is a retrospective preview, not live inference or a motor
+controller. The real saved coupled and linear fixtures also passed
+the frozen CLI regression. No display server was available for a native
+desktop screenshot.

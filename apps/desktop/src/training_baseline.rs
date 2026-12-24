@@ -84,6 +84,7 @@ const RIDGE: f64 = 0.001;
 const MAX_ROWS: usize = 7200;
 #[path = "training_frozen.rs"]
 mod frozen;
+pub(crate) use frozen::{ForecastReview, SavedForecast};
 pub use frozen::{freeze, origin_trace, predict_trace};
 
 #[derive(Deserialize)]

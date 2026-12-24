@@ -19,6 +19,8 @@ mod training_batch;
 #[cfg(feature = "physics-3d")]
 mod training_baseline;
 #[cfg(feature = "physics-3d")]
+mod prediction_review;
+#[cfg(feature = "physics-3d")]
 mod training_dataset;
 #[cfg(feature = "physics-3d")]
 mod native_3d_workbench;

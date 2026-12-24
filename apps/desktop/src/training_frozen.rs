@@ -299,6 +299,12 @@ pub fn origin_trace(input: &Path, output: &Path) -> Result<usize, String> {
     }
     let bytes = read_bounded(input, 64 * 1024 * 1024)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "Dataset is not UTF-8")?;
+    let (csv, n) = origin_csv(text)?;
+    save_new(output, csv.as_bytes())?;
+    Ok(n)
+}
+
+fn origin_csv(text: &str) -> Result<(String, usize), String> {
     let mut lines = text.lines();
     let columns = lines
         .next()
@@ -345,60 +351,240 @@ pub fn origin_trace(input: &Path, output: &Path) -> Result<usize, String> {
     if n < 2 {
         return Err("Need observations and one history row.".into());
     }
-    save_new(output, csv.as_bytes())?;
-    Ok(n)
+    Ok((csv, n))
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ForecastPoint {
+    pub origin_tick: usize,
+    pub endpoint_tick: usize,
+    pub origin: f64,
+    pub raw_delta: f64,
+    pub guarded_delta: f64,
+    pub actual_delta: Option<f64>,
+    pub error: Option<f64>,
+    pub fallback: bool,
+}
+
+pub(crate) struct ForecastReview {
+    pub points: Vec<ForecastPoint>,
+    pub position_unit: &'static str,
+    pub horizon_ticks: usize,
+    pub target_joint: usize,
+    pub companion_joint: Option<usize>,
+    pub scored: usize,
+    pub moving_scored: usize,
+    pub moving_rmse: Option<f64>,
+    pub fallback_count: usize,
+}
+
+struct Computed {
+    sample: Sample,
+    raw: f64,
+    guarded: f64,
+    fallback: bool,
+}
+
+/// A parsed, validated frozen model reusable across multiple recorded traces.
+pub(crate) struct SavedForecast {
+    record: Record,
+    coordinate: Coordinate,
+    model: Model,
+}
+
+impl SavedForecast {
+    pub(crate) fn load(path: &Path) -> Result<Self, String> {
+        let bytes = read_bounded(path, MAX_MODEL)?;
+        let envelope: Envelope = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let (record, coordinate) = envelope.load()?;
+        let model = record.model();
+        Ok(Self {
+            record,
+            coordinate,
+            model,
+        })
+    }
+    pub(crate) fn source(&self) -> &str {
+        &self.record.source_sha256
+    }
+    pub(crate) fn describe(&self) -> String {
+        let other = self
+            .record
+            .companion_joint_index
+            .map_or(String::new(), |j| format!(" + joint {j} context"));
+        format!(
+            "Joint {}{} • {:.1} ms • {}",
+            self.record.target_joint_index,
+            other,
+            self.record.horizon_ticks as f64 * 1000. / 240.,
+            self.record.position_unit
+        )
+    }
+    fn compute_origins(&self, bytes: &[u8]) -> Result<Vec<Computed>, String> {
+        let record = &self.record;
+        let mut header = None;
+        let mut sensors = Some(record.sensor_metadata.clone());
+        let mut samples = read_samples(
+            bytes,
+            &record.source_sha256,
+            record.target_joint_index,
+            None,
+            self.coordinate,
+            &mut header,
+            &mut sensors,
+        )?;
+        if let Some(other) = record.companion_joint_index {
+            let context = read_samples(
+                bytes,
+                &record.source_sha256,
+                other,
+                None,
+                Coordinate::Rotary,
+                &mut header,
+                &mut sensors,
+            )?;
+            join_companion(&mut samples, &context)?;
+        }
+        samples
+            .into_iter()
+            .map(|mut sample| {
+                sample.previous_delta *= record.horizon_ticks as f64;
+                let raw = self.model.predict(&sample);
+                if !raw.is_finite() {
+                    return Err("Nonfinite frozen model prediction.".into());
+                }
+                let (guarded, fallback) = self.model.guarded(&sample, raw);
+                Ok(Computed {
+                    sample,
+                    raw,
+                    guarded,
+                    fallback,
+                })
+            })
+            .collect()
+    }
+    /// Predict from stripped origin data first; join measured labels only for
+    /// retrospective review. No simulator mutation or motor-drive command.
+    pub(crate) fn review(&self, labeled: &str) -> Result<ForecastReview, String> {
+        let (origins, rows) = origin_csv(labeled)?;
+        let computed = self.compute_origins(origins.as_bytes())?;
+        let mut header = None;
+        let mut sensors = Some(self.record.sensor_metadata.clone());
+        let labels = read_episode(
+            labeled.as_bytes(),
+            &self.record.source_sha256,
+            self.record.target_joint_index,
+            rows,
+            self.coordinate,
+            &mut header,
+            &mut sensors,
+        )?;
+        // Labels need not exist for the trailing origins. Even a short trace
+        // can show pending predictions, without inventing a measured error.
+        let h = self.record.horizon_ticks;
+        let labels = if labels.len() >= h {
+            direct_horizon(labels, h, self.coordinate)?
+        } else {
+            Vec::new()
+        };
+        let c = self.coordinate;
+        let mut sq = 0.;
+        let mut moving = 0;
+        let mut fallback_count = 0;
+        let points = computed
+            .into_iter()
+            .enumerate()
+            .map(|(i, point)| {
+                let actual = labels.get(i).map(|s| s.delta);
+                let error = actual.map(|d| c.diff(point.guarded, d));
+                if actual.is_some_and(|d| d.abs() > 1e-12) {
+                    moving += 1;
+                    sq += error.unwrap().powi(2);
+                }
+                fallback_count += usize::from(point.fallback);
+                ForecastPoint {
+                    origin_tick: i + 2,
+                    endpoint_tick: i + 2 + h,
+                    origin: point.sample.position,
+                    raw_delta: c.diff(point.raw, 0.),
+                    guarded_delta: c.diff(point.guarded, 0.),
+                    actual_delta: actual,
+                    error,
+                    fallback: point.fallback,
+                }
+            })
+            .collect();
+        Ok(ForecastReview {
+            points,
+            position_unit: c.unit(),
+            horizon_ticks: h,
+            target_joint: self.record.target_joint_index,
+            companion_joint: self.record.companion_joint_index,
+            scored: labels.len(),
+            moving_scored: moving,
+            moving_rmse: (moving > 0).then(|| (sq / moving as f64).sqrt()),
+            fallback_count,
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn test_save_from_trace(
+        trace: &str,
+        source: &str,
+        joint: usize,
+        h: usize,
+        output: &Path,
+    ) -> Result<(), String> {
+        let mut header = None;
+        let mut sensors = None;
+        let rows = trace.lines().count() - 1;
+        let samples = read_episode(
+            trace.as_bytes(),
+            source,
+            joint,
+            rows,
+            Coordinate::Rotary,
+            &mut header,
+            &mut sensors,
+        )?;
+        let samples = direct_horizon(samples, h, Coordinate::Rotary)?;
+        let model = fit(samples.iter().cloned(), false)?;
+        let record = make_record(
+            &model,
+            Coordinate::Rotary,
+            joint,
+            None,
+            h,
+            source,
+            &"b".repeat(64),
+            &"c".repeat(64),
+            sensors.unwrap(),
+        )?;
+        save_new(
+            output,
+            &serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
+        )
+    }
 }
 
 pub fn predict_trace(model_path: &Path, input: &Path, output: &Path) -> Result<usize, String> {
     if output.exists() {
         return Err("Prediction output must be a new file.".into());
     }
-    let bytes = read_bounded(model_path, MAX_MODEL)?;
-    let envelope: Envelope = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let (record, c) = envelope.load()?;
+    let model = SavedForecast::load(model_path)?;
     let bytes = read_bounded(input, 64 * 1024 * 1024)?;
-    let mut header = None;
-    let mut sensors = Some(record.sensor_metadata.clone());
-    let mut samples = read_samples(
-        &bytes,
-        &record.source_sha256,
-        record.target_joint_index,
-        None,
-        c,
-        &mut header,
-        &mut sensors,
-    )?;
-    if let Some(other) = record.companion_joint_index {
-        let companion = read_samples(
-            &bytes,
-            &record.source_sha256,
-            other,
-            None,
-            Coordinate::Rotary,
-            &mut header,
-            &mut sensors,
-        )?;
-        join_companion(&mut samples, &companion)?;
-    }
-    let model = record.model();
+    let points = model.compute_origins(&bytes)?;
     let mut csv = String::from(CSV_HEADER);
-    for (i, s) in samples.iter_mut().enumerate() {
-        s.previous_delta *= record.horizon_ticks as f64;
-        let raw = model.predict(s);
-        if !raw.is_finite() {
-            return Err("Nonfinite frozen model prediction.".into());
-        }
-        let (guarded, fallback) = model.guarded(s, raw);
+    for (i, p) in points.iter().enumerate() {
         csv.push_str(&prediction_row(
             i + 2,
-            record.horizon_ticks,
-            c,
-            s,
-            raw,
-            guarded,
-            fallback,
+            model.record.horizon_ticks,
+            model.coordinate,
+            &p.sample,
+            p.raw,
+            p.guarded,
+            p.fallback,
         ));
     }
     save_new(output, csv.as_bytes())?;
-    Ok(samples.len())
+    Ok(points.len())
 }

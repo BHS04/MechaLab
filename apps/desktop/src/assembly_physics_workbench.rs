@@ -28,6 +28,7 @@ use super::{
     imu_recording::ImuRecording,
     native_3d_workbench::rotate,
     training_dataset::TrainingDataset,
+    prediction_review::{Action as PredictionAction, PredictionPanel},
 };
 
 #[derive(Default)]
@@ -348,6 +349,7 @@ pub struct AssemblyPhysicsWorkbench {
     error: Option<String>,
     export_status: Option<(bool, String)>,
     settings_status: Option<(bool, String)>,
+    prediction: PredictionPanel,
 }
 
 impl Default for AssemblyPhysicsWorkbench {
@@ -385,6 +387,7 @@ impl Default for AssemblyPhysicsWorkbench {
             error: None,
             export_status: None,
             settings_status: None,
+            prediction: PredictionPanel::default(),
         }
     }
 }
@@ -537,6 +540,7 @@ impl AssemblyPhysicsWorkbench {
         floor: bool,
         friction: f64,
     ) {
+        self.prediction.invalidate();
         let mut trace = RunTrace::new(&inputs, floor, friction);
         trace.append(&world.frame(), None);
         let scene = Scene {
@@ -858,6 +862,26 @@ impl AssemblyPhysicsWorkbench {
         });
     }
 
+    fn evaluate_prediction(&mut self, current: (Uuid, u64)) {
+        if self.last.is_some()
+            || self.pending_build.is_some()
+            || self.mass_draft_changed()
+            || !self
+                .scene
+                .as_ref()
+                .is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some())
+        {
+            let _ = self.prediction.evaluate(Err(
+                "Pause and load the current saved CAD before evaluating.".into(),
+            ));
+            return;
+        }
+        let dataset = self.training_dataset();
+        let _ = self
+            .prediction
+            .evaluate(dataset.as_ref().map(|d| d.csv()).map_err(Clone::clone));
+    }
+
     fn export_training(&mut self) {
         self.pause();
         let dataset = match self.training_dataset() {
@@ -1024,6 +1048,7 @@ impl AssemblyPhysicsWorkbench {
     }
 
     fn restore_imu(&mut self, mount: ImuMount) {
+        self.prediction.invalidate();
         let Some(scene) = &mut self.scene else { return };
         match ImuRecording::new(
             &scene.inputs,
@@ -1052,6 +1077,7 @@ impl AssemblyPhysicsWorkbench {
     }
 
     fn restore_encoders(&mut self, mounts: Vec<EncoderMount>) {
+        self.prediction.invalidate();
         let Some(scene) = &mut self.scene else { return };
         if mounts.is_empty() {
             scene.encoders = None;
@@ -1106,6 +1132,7 @@ impl AssemblyPhysicsWorkbench {
     }
 
     fn step(&mut self) {
+        self.prediction.invalidate();
         if let Some(scene) = &mut self.scene {
             if self.timeline_active {
                 let Some(timeline) = &self.timeline else {
@@ -1198,6 +1225,7 @@ impl AssemblyPhysicsWorkbench {
             .and_then(|scene| scene.source)
             .is_some_and(|source| source != (session.document().project_id, session.revision()));
         if stale {
+            self.prediction.invalidate();
             self.pause();
         }
         let now = Instant::now();
@@ -1318,6 +1346,19 @@ impl AssemblyPhysicsWorkbench {
             let current = (session.document().project_id, session.revision());
             let stale_now = self.scene.as_ref().and_then(|s| s.source).is_some_and(|source| source != current);
             let enabled = !stale_now && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
+            let can_review = enabled && self.last.is_none() && self.scene.as_ref().is_some_and(|s|
+                s.inputs.saved_sha256.is_some() && s.trace.samples >= 4 && s.imu.is_some() && s.encoders.is_some() && !s.nudged);
+            let source = self.scene.as_ref().and_then(|s| s.inputs.saved_sha256.as_deref());
+            match self.prediction.draw(ui, can_review, source) {
+                PredictionAction::Load => {
+                    self.pause();
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Saved forecast model",&["json"]).pick_file() {
+                        let _ = self.prediction.load(&path);
+                    }
+                }
+                PredictionAction::Evaluate => { self.evaluate_prediction(current); }
+                PredictionAction::None => {}
+            }
             let position_changed = self.position_draft_changed();
             let run_enabled = enabled && !position_changed;
             if position_changed {
@@ -1326,7 +1367,7 @@ impl AssemblyPhysicsWorkbench {
             ui.horizontal_wrapped(|ui| {
                 let label = if self.last.is_some() {"Pause"} else {"Run"};
                 if ui.add_enabled(run_enabled,egui::Button::new(label)).clicked() {
-                    if self.last.is_some() { self.pause(); } else { self.last = Some(now); }
+                    if self.last.is_some() { self.pause(); } else { self.prediction.invalidate(); self.last = Some(now); }
                 }
                 if ui.add_enabled(run_enabled && self.last.is_none(),egui::Button::new("Step")).clicked() { self.step(); }
                 if let Some(scene) = &mut self.scene {
@@ -1338,7 +1379,7 @@ impl AssemblyPhysicsWorkbench {
                     });
                     if ui.add_enabled(run_enabled && !self.timeline_active,egui::Button::new("Nudge +X")).clicked() {
                         match scene.world.impulse(self.selected,[0.5,0.0,0.0]){
-                            Ok(())=>scene.nudged=true,
+                            Ok(())=>{scene.nudged=true; self.prediction.invalidate();},
                             Err(err)=>self.error=Some(err.to_owned()),
                         }
                     }
@@ -1561,7 +1602,7 @@ impl AssemblyPhysicsWorkbench {
                 });
             }
             if attach_imu {self.attach_imu();}
-            if detach_imu {if let Some(scene)=&mut self.scene{scene.imu=None;}self.imu_status=Some("IMU detached.".into());}
+            if detach_imu {self.prediction.invalidate();if let Some(scene)=&mut self.scene{scene.imu=None;}self.imu_status=Some("IMU detached.".into());}
             if export_imu {
                 self.pause();
                 if let Some(rec)=self.scene.as_ref().and_then(|s|s.imu.as_ref())
@@ -2293,6 +2334,112 @@ mod tests {
         assert_eq!(panel.pending_masses[3], Some(1.2));
         assert_eq!(panel.friction, 1.5);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn frozen_prediction_review_preserves_solver_and_invalidates_recording() {
+        use crate::training_baseline::{SavedForecast, origin_trace, predict_trace};
+        let session =
+            DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Forecast preview test"))
+                .unwrap();
+        let source = (session.document().project_id, session.revision());
+        let mut inputs = demo();
+        let hash = "a".repeat(64);
+        inputs.saved_sha256 = Some(hash.clone());
+        for (i, b) in inputs.bodies.iter_mut().enumerate() {
+            b.id = Some(Uuid::from_u128(i as u128 + 1));
+        }
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel
+            .install_scene(inputs, Some(source), false, 0.4)
+            .unwrap();
+        panel.open = true;
+        panel.imu_body = 2;
+        panel.attach_imu();
+        panel.encoder_joint = 1;
+        panel.encoder_counts = 4096;
+        panel.edit_encoder(true);
+        panel.position_draft = vec![
+            None,
+            Some(PositionDrive {
+                target: 0.,
+                stiffness: 120.,
+                damping: 8.,
+                max_effort: 15.,
+            }),
+            None,
+        ];
+        panel.capture_keyframe();
+        panel.position_draft[1].as_mut().unwrap().target = 0.6;
+        panel.next_keyframe_s = 0.5;
+        panel.capture_keyframe();
+        panel.start_timeline(Instant::now());
+        for _ in 0..120 {
+            panel.step();
+        }
+        assert!(panel.last.is_none());
+        let dataset = panel.training_dataset().unwrap();
+        let csv = dataset.csv().to_owned();
+        let dir = std::env::temp_dir().join(format!("mecha-forecast-review-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let model = dir.join("model.json");
+        let episode = dir.join("episode.csv");
+        let origins = dir.join("origins.csv");
+        let predictions = dir.join("predictions.csv");
+        // The test fits on this recording just to verify desktop/CLI parity;
+        // it makes no held-out accuracy claim.
+        SavedForecast::test_save_from_trace(&csv, &hash, 2, 6, &model).unwrap();
+        dataset.save_new(&episode).unwrap();
+        origin_trace(&episode, &origins).unwrap();
+        predict_trace(&model, &origins, &predictions).unwrap();
+        let before = panel.scene.as_ref().unwrap().world.frame();
+        let trace = panel.scene.as_ref().unwrap().trace.csv.clone();
+        panel.prediction.load(&model).unwrap();
+        panel.evaluate_prediction(source);
+        let review = panel.prediction.review.as_ref().unwrap();
+        assert_eq!(review.points.len(), 118);
+        assert_eq!(review.scored, 113);
+        assert!(review.points.last().unwrap().actual_delta.is_none());
+        let output = std::fs::read_to_string(&predictions).unwrap();
+        for (row, point) in output.lines().skip(1).zip(&review.points) {
+            let fields = row.split(',').collect::<Vec<_>>();
+            assert_eq!(fields[0].parse::<usize>().unwrap(), point.origin_tick);
+            assert_eq!(fields[1].parse::<usize>().unwrap(), point.endpoint_tick);
+            assert!((fields[5].parse::<f64>().unwrap() - point.guarded_delta).abs() < 1e-9);
+            assert_eq!(fields[7] != "none", point.fallback);
+        }
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame(), before);
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, trace);
+        let ctx = egui::Context::default();
+        let mut rendered = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| panel.prediction.draw_review(ui));
+        });
+        assert!(!rendered.shapes.is_empty());
+        rendered.textures_delta.clear();
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame(), before);
+        // A step, reset, sensor change, or stale CAD must never keep a stale plot.
+        panel.step();
+        assert!(panel.prediction.review.is_none());
+        panel.evaluate_prediction(source);
+        assert!(panel.prediction.review.is_some());
+        let other =
+            DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Other CAD")).unwrap();
+        let mut stale_render = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel.draw(ui.ctx(), &other, None)
+        });
+        stale_render.textures_delta.clear();
+        assert!(panel.prediction.review.is_none());
+        panel.evaluate_prediction((other.document().project_id, other.revision()));
+        assert!(panel.prediction.review.is_none());
+        panel.evaluate_prediction(source);
+        assert!(panel.prediction.review.is_some());
+        panel.restore_imu(ImuMount::from_euler_degrees(2, [0.001, 0., 0.], [0.; 3]).unwrap());
+        assert!(panel.prediction.review.is_none());
+        panel.evaluate_prediction(source);
+        assert!(panel.prediction.review.is_none());
+        panel.restart_current(None);
+        assert!(panel.prediction.review.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

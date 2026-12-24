@@ -1,0 +1,281 @@
+//! Retrospective, read-only desktop preview of frozen movement forecasts.
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
+use std::path::Path;
+
+use crate::training_baseline::{ForecastReview, SavedForecast};
+
+#[derive(Default)]
+pub(crate) struct PredictionPanel {
+    model: Option<SavedForecast>,
+    name: String,
+    pub(crate) review: Option<ForecastReview>,
+    selected: usize,
+    status: Option<(bool, String)>,
+}
+
+pub(crate) enum Action {
+    None,
+    Load,
+    Evaluate,
+}
+impl PredictionPanel {
+    pub(crate) fn invalidate(&mut self) {
+        if self.review.take().is_some() {
+            self.status = Some((true, "Recorded trace changed. Evaluate it again.".into()));
+        }
+        self.selected = 0;
+    }
+    pub(crate) fn load(&mut self, path: &Path) -> Result<(), String> {
+        self.invalidate();
+        self.model = None;
+        self.name.clear();
+        let result = SavedForecast::load(path);
+        match result {
+            Ok(model) => {
+                self.name = path
+                    .file_name()
+                    .map_or("Saved model".into(), |s| s.to_string_lossy().into_owned());
+                self.model = Some(model);
+                self.status = Some((
+                    true,
+                    "Model loaded. Evaluate a compatible recorded trace.".into(),
+                ));
+                Ok(())
+            }
+            Err(e) => {
+                self.status = Some((false, format!("Model not loaded: {e}")));
+                Err(e)
+            }
+        }
+    }
+    pub(crate) fn evaluate(&mut self, trace: Result<&str, String>) -> Result<(), String> {
+        self.invalidate();
+        let result = trace.and_then(|s| {
+            self.model
+                .as_ref()
+                .ok_or("Load a saved forecast model first.")?
+                .review(s)
+        });
+        match result {
+            Ok(review) => {
+                self.selected = review.scored.saturating_sub(1);
+                self.review = Some(review);
+                self.status = Some((
+                    true,
+                    "Recorded movement evaluated; simulation unchanged.".into(),
+                ));
+                Ok(())
+            }
+            Err(e) => {
+                self.status = Some((false, format!("Preview unavailable: {e}")));
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        can_evaluate: bool,
+        source: Option<&str>,
+    ) -> Action {
+        let mut action = Action::None;
+        ui.collapsing("Movement prediction (saved model)", |ui| {
+            ui.weak("Read-only review of a paused simulation recording. Predictions never drive motors. Attach the model's IMU and encoders before replay.");
+            let compatible = self.model.as_ref().is_some_and(|m| Some(m.source()) == source);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Load forecast model…").clicked() { action = Action::Load; }
+                if ui.add_enabled(self.model.is_some(), egui::Button::new("Unload")).clicked() {
+                    *self = Self::default();
+                    action = Action::None;
+                }
+                if ui.add_enabled(can_evaluate && compatible, egui::Button::new("Evaluate recorded trace")).clicked() {
+                    action = Action::Evaluate;
+                }
+            });
+            if let Some(model) = &self.model {
+                ui.strong(&self.name);
+                ui.label(model.describe());
+                if !compatible { ui.colored_label(Color32::YELLOW, "Load the exact saved CAD source used to train this model."); }
+                else if !can_evaluate { ui.weak("Pause and record a complete compatible sensor trace from reset."); }
+            }
+            if let Some((ok,msg)) = &self.status {
+                ui.colored_label(if *ok { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, msg);
+            }
+            if compatible && can_evaluate { self.draw_review(ui); }
+        });
+        action
+    }
+
+    pub(crate) fn draw_review(&mut self, ui: &mut egui::Ui) {
+        let Some(review) = &self.review else { return };
+        let (factor, unit) = if review.position_unit == "rad" {
+            (180. / std::f64::consts::PI, "°")
+        } else {
+            (1000., " mm")
+        };
+        ui.label(format!(
+            "Joint {}{} • {:.1} ms ahead",
+            review.target_joint,
+            review
+                .companion_joint
+                .map_or(String::new(), |j| format!(" (context joint {j})")),
+            review.horizon_ticks as f64 / 240. * 1e3
+        ));
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("{} predictions", review.points.len()));
+            ui.label(format!(
+                "{} measured endpoints · {} not yet measured",
+                review.scored,
+                review.points.len() - review.scored
+            ));
+            ui.label(format!("{} range fallbacks", review.fallback_count));
+        });
+        if let Some(rmse) = review.moving_rmse {
+            ui.label(format!(
+                "Recorded moving-window RMSE: {:.3}{unit} ({} windows)",
+                rmse * factor,
+                review.moving_scored
+            ));
+        } else {
+            ui.weak("No measured moving endpoint yet.");
+        }
+        ui.weak(format!(
+            "Displacement from each origin ({unit}); rotary values are shortest arcs, not turns."
+        ));
+        draw_chart(ui, review, factor, self.selected);
+        if !review.points.is_empty() {
+            ui.add(
+                egui::Slider::new(&mut self.selected, 0..=review.points.len() - 1)
+                    .text("Inspect origin #"),
+            );
+            let p = &review.points[self.selected];
+            let measured = p.actual_delta.map_or("Not recorded".into(), |v| {
+                format!("{:.3}{unit}", v * factor)
+            });
+            let error = p
+                .error
+                .map_or("Not scored".into(), |v| format!("{:.3}{unit}", v * factor));
+            egui::Grid::new("prediction_selected_origin")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for (label, value) in [
+                        (
+                            "Origin → endpoint tick",
+                            format!("{} → {}", p.origin_tick, p.endpoint_tick),
+                        ),
+                        ("Origin position", format!("{:.3}{unit}", p.origin * factor)),
+                        (
+                            "Raw prediction",
+                            format!("{:.3}{unit}", p.raw_delta * factor),
+                        ),
+                        (
+                            "Guarded prediction",
+                            format!("{:.3}{unit}", p.guarded_delta * factor),
+                        ),
+                        ("Measured displacement", measured),
+                        ("Signed endpoint error", error),
+                        (
+                            "Prediction source",
+                            if p.fallback {
+                                "Constant velocity (outside training range)".into()
+                            } else {
+                                "Saved model".into()
+                            },
+                        ),
+                    ] {
+                        ui.label(label);
+                        ui.label(value);
+                        ui.end_row();
+                    }
+                });
+        }
+    }
+}
+
+fn draw_chart(ui: &mut egui::Ui, review: &ForecastReview, factor: f64, selected: usize) {
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width().max(100.), 160.),
+        egui::Sense::hover(),
+    );
+    let plot = rect.shrink(8.);
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4., ui.visuals().extreme_bg_color);
+    let Some(first) = review.points.first() else {
+        return;
+    };
+    let Some(last) = review.points.last() else {
+        return;
+    };
+    let limit = review.points.iter().fold(0.001f64, |max, p| {
+        max.max((p.guarded_delta * factor).abs())
+            .max((p.actual_delta.unwrap_or(0.) * factor).abs())
+    });
+    let project = |tick: usize, value: f64| -> Pos2 {
+        let x = (tick - first.endpoint_tick) as f32
+            / (last.endpoint_tick - first.endpoint_tick).max(1) as f32;
+        Pos2::new(
+            plot.left() + plot.width() * x,
+            plot.center().y - (value * factor / limit) as f32 * plot.height() * 0.45,
+        )
+    };
+    painter.line_segment(
+        [
+            Pos2::new(plot.left(), plot.center().y),
+            Pos2::new(plot.right(), plot.center().y),
+        ],
+        Stroke::new(1., Color32::GRAY),
+    );
+    let stride = (review.points.len() / 600).max(1);
+    let pred = review
+        .points
+        .iter()
+        .step_by(stride)
+        .map(|p| project(p.endpoint_tick, p.guarded_delta))
+        .collect::<Vec<_>>();
+    let actual = review
+        .points
+        .iter()
+        .filter(|p| p.actual_delta.is_some())
+        .step_by(stride)
+        .map(|p| project(p.endpoint_tick, p.actual_delta.unwrap()))
+        .collect::<Vec<_>>();
+    let teal = Color32::from_rgb(71, 190, 215);
+    let amber = Color32::from_rgb(240, 180, 85);
+    if pred.len() > 1 {
+        painter.add(egui::Shape::line(pred, Stroke::new(1.5, teal)));
+    }
+    if actual.len() > 1 {
+        painter.add(egui::Shape::line(actual, Stroke::new(1.5, amber)));
+    }
+    if let Some(p) = review.points.get(selected) {
+        let pos = project(p.endpoint_tick, p.guarded_delta);
+        painter.line_segment(
+            [
+                Pos2::new(pos.x, plot.top()),
+                Pos2::new(pos.x, plot.bottom()),
+            ],
+            Stroke::new(1., Color32::GRAY),
+        );
+        painter.circle_filled(pos, 3., teal);
+        if let Some(a) = p.actual_delta {
+            painter.circle_filled(project(p.endpoint_tick, a), 3., amber);
+        }
+    }
+    let label = Rect::from_min_max(plot.left_top(), plot.right_top() + Vec2::new(0., 16.));
+    painter.text(
+        label.left_top(),
+        egui::Align2::LEFT_TOP,
+        format!("±{limit:.3}"),
+        egui::FontId::monospace(11.),
+        ui.visuals().text_color(),
+    );
+    ui.horizontal(|ui| {
+        ui.colored_label(teal, "Guarded prediction");
+        ui.colored_label(amber, "Measured endpoint");
+        ui.weak(format!(
+            "Endpoint ticks {}–{}",
+            first.endpoint_tick, last.endpoint_tick
+        ));
+    });
+}
