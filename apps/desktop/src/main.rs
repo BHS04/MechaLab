@@ -25,6 +25,8 @@ mod training_workbench;
 #[cfg(feature = "physics-3d")]
 mod prediction_review;
 #[cfg(feature = "physics-3d")]
+mod motion_tracking;
+#[cfg(feature = "physics-3d")]
 mod training_dataset;
 #[cfg(feature = "physics-3d")]
 mod native_3d_workbench;

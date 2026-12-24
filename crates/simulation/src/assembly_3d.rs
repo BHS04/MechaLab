@@ -108,6 +108,9 @@ pub struct PositionDriveSample {
     /// Magnitude of Rapier's most recent motor solver impulse, in N·s
     /// or N·m·s. This is not a measured force, current or motor rating.
     pub last_solver_impulse_abs: f64,
+    /// Configured cap for the solver's final small step. Native assemblies
+    /// use one CCD interval and no extra per-body solver iterations.
+    pub solver_substep_impulse_cap: f64,
 }
 
 impl PositionDrive {
@@ -1498,6 +1501,8 @@ impl AssemblyWorld {
                     Some(PositionDriveSample {
                         command,
                         last_solver_impulse_abs: motor.impulse.abs(),
+                        solver_substep_impulse_cap: command.max_effort * self.settings.dt
+                            / self.settings.num_solver_iterations.get() as f64,
                     })
                 })
                 .collect(),

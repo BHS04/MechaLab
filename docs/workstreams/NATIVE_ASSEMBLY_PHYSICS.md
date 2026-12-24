@@ -1193,3 +1193,54 @@ Reproduce with the generated load benchmark:
 MECHALAB_DESKTOP_TRAINING_BATCH_ROOT=/tmp/load-training \
 cargo test -p mechalab-desktop --bin mechalab desktop_mass_variants_generate_saved_cad_datasets -- --ignored --nocapture
 ```
+
+### Motion tracking review
+
+The Assembly Physics workbench now includes a **Motion tracking review**
+next to the joint position controls. It accumulates one sample for each
+connected position motor after each successful solver tick, excluding
+the initial pose and disconnected ticks. For each driven joint it shows
+RMS tracking error, worst absolute error and its time, latest signed
+error and its time, and counts of samples near the configured effort
+cap or an authored joint limit. Rotary error uses the shortest signed
+target-minus-actual angle; linear error uses target minus displacement.
+Display uses degrees and millimetres, respectively.
+
+The effort indicator compares Rapier's reported last motor impulse to
+95% of the configured **final solver-substep** cap, not the full
+240 Hz tick. The native open-chain solver uses four small steps, one
+CCD interval, and no per-body extra solver iterations. The frame exposes
+the cap from its configured integration settings. A low-effort motor
+can therefore report near-cap even though its last impulse is much
+smaller than the effort limit multiplied by the entire tick. This is
+not a measured torque/force or a record of saturation throughout the
+tick. Limit proximity means within 1 degree or 1 mm of the authored
+boundary or beyond it; it does not identify which contact or constraint
+caused tracking error. Missing/invalid samples are excluded and counted
+when observable. The review identifies stale CAD and nudged runs.
+
+The review is read-only and bounded by joint count; it requires no
+virtual sensors, additional solver steps or hardware. Fresh scene
+loads, resets and timeline replays replace the statistics together
+with the recording. Exported run and training CSV formats are
+unchanged; the run CSV already includes the underlying positions,
+targets, impulse and effort parameters. A native-display screenshot
+still needs a graphical desktop check.
+
+Qualification: a low-effort demo hinge produced 24.871 degrees RMS
+tracking error and reported near-cap on all 120 driven ticks. After
+disconnecting it, the next 120 ticks did not increment its review;
+the independently driven slide reported 240 ticks and 24.099 mm RMS.
+A saved two-joint CAD timeline produced 480 samples per joint, with
+RMS errors 3.010 and 2.362 degrees and peaks 5.026 and 2.959 degrees.
+Both had zero near-cap samples. Independently recomputed errors and
+cap counts from exported run telemetry agreed; reviewing the run did
+not alter its solver state, and replay reproduced the statistics and
+CSV exactly. These are simulated tracking results, not hardware
+qualification.
+
+```sh
+MECHALAB_DESKTOP_TRAINING_FIXTURE=/tmp/coupled-cad \
+MECHALAB_DESKTOP_TRAINING_BATCH_ROOT=/tmp/load-training \
+cargo test -p mechalab-desktop --bin mechalab motion_tracking_saved_cad_timeline_replays_exact_review -- --ignored --nocapture
+```

@@ -26,9 +26,10 @@ use super::{
     encoder_recording::{EncoderRecording, MAX_ENCODERS},
     episode_sensors::EpisodeSensors,
     imu_recording::ImuRecording,
+    motion_tracking::TrackingReview,
     native_3d_workbench::rotate,
-    training_dataset::TrainingDataset,
     prediction_review::{Action as PredictionAction, PredictionPanel},
+    training_dataset::TrainingDataset,
 };
 
 #[derive(Default)]
@@ -38,6 +39,7 @@ struct RunTrace {
     assumptions_csv: String,
     collision_model: &'static str,
     position_columns: Vec<usize>,
+    tracking: TrackingReview,
 }
 
 impl RunTrace {
@@ -134,6 +136,7 @@ impl RunTrace {
             assumptions_csv,
             collision_model: input.collision_mode().csv_name(),
             position_columns,
+            tracking: TrackingReview::new(input),
         }
     }
 
@@ -197,6 +200,7 @@ impl RunTrace {
         }
         s.push('\n');
         self.samples += 1;
+        self.tracking.observe(frame);
     }
 
     fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -1561,6 +1565,9 @@ impl AssemblyPhysicsWorkbench {
                     if let Some(status) = &self.position_status { ui.label(status); }
                     ui.weak("Apply while paused. Resets and CAD reloads disconnect all motors. CSV includes applied targets, parameters and the last solver impulse, not hardware measurements.");
                 });
+            }
+            if let Some(scene)=&self.scene {
+                scene.trace.tracking.draw(ui, &scene.inputs, stale_now, scene.nudged);
             }
             if apply_targets { self.apply_position_draft(); }
             if discard_targets { self.discard_position_draft(); }
@@ -3002,6 +3009,214 @@ mod tests {
             1
         );
         assert!(reset.latest.specific_force_sensor_m_s2.is_none());
+    }
+
+    // Independently score exported decimal telemetry to verify the online
+    // review uses the actual applied target and corresponding post-step pose.
+    fn verify_tracking_csv(scene: &Scene, joint_index: usize) {
+        let stats = &scene.trace.tracking.joints[joint_index];
+        let hinge = matches!(
+            scene.inputs.joints[joint_index].1.kind,
+            JointKind::Revolute { .. }
+        );
+        let unit = if hinge { "rad" } else { "m" };
+        let effort = if hinge { "nm" } else { "n" };
+        let impulse = if hinge { "nms" } else { "ns" };
+        let j = joint_index + 1;
+        let mut lines = scene.trace.csv.lines();
+        let header = lines.next().unwrap().split(',').collect::<Vec<_>>();
+        let col = |name: &str| header.iter().position(|v| *v == name).unwrap();
+        let target = col(&format!("position_joint_{j:02}_target_{unit}"));
+        let actual = col(&format!("joint_{j:02}_{unit}"));
+        let cap = col(&format!("position_joint_{j:02}_effort_limit_{effort}"));
+        let observed = col(&format!("position_joint_{j:02}_last_impulse_abs_{impulse}"));
+        let mut errors = Vec::new();
+        let mut caps = 0;
+        for line in lines {
+            let fields = line.split(',').collect::<Vec<_>>();
+            let tick = fields[0].parse::<u32>().unwrap();
+            if tick == 0 || fields[target].is_empty() {
+                continue;
+            }
+            let mut error =
+                fields[target].parse::<f64>().unwrap() - fields[actual].parse::<f64>().unwrap();
+            if hinge {
+                error = error.sin().atan2(error.cos());
+            }
+            errors.push((tick, error));
+            if fields[observed].parse::<f64>().unwrap()
+                >= 0.95 * fields[cap].parse::<f64>().unwrap() * STEP_S / 4.0
+            {
+                caps += 1;
+            }
+        }
+        assert!(!errors.is_empty());
+        let rms = (errors.iter().map(|(_, e)| e * e).sum::<f64>() / errors.len() as f64).sqrt();
+        let peak = errors.iter().map(|(_, e)| e.abs()).fold(0.0, f64::max);
+        assert_eq!(stats.count as usize, errors.len());
+        assert_eq!(stats.omitted, 0);
+        assert!((stats.rms() - rms).abs() < 1e-10);
+        assert!((stats.peak_abs - peak).abs() < 1e-10);
+        assert!((stats.last_error - errors.last().unwrap().1).abs() < 1e-10);
+        assert_eq!(stats.last_tick, errors.last().unwrap().0);
+        assert_eq!(stats.near_effort_cap, caps);
+    }
+
+    #[test]
+    fn motion_tracking_handles_driven_and_disconnected_ticks_and_reset() {
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.set_scene(Ok(demo()), None);
+        let session =
+            DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Motion tracking test"))
+                .unwrap();
+        panel.open = true;
+        let hinge = PositionDrive {
+            target: 0.5,
+            stiffness: 120.,
+            damping: 8.,
+            max_effort: 0.001,
+        };
+        let slide = PositionDrive {
+            target: 0.1,
+            stiffness: 200.,
+            damping: 20.,
+            max_effort: 30.,
+        };
+        panel.position_draft = vec![None, Some(hinge), Some(slide)];
+        panel.apply_position_draft();
+        assert_eq!(
+            panel.scene.as_ref().unwrap().trace.tracking.joints[1].count,
+            0
+        );
+        for _ in 0..120 {
+            panel.step();
+        }
+        panel.position_draft[1] = None;
+        panel.apply_position_draft();
+        for _ in 0..120 {
+            panel.step();
+        }
+        let scene = panel.scene.as_ref().unwrap();
+        let review = scene.trace.tracking.clone();
+        assert_eq!(review.joints[0].count, 0);
+        assert_eq!(review.joints[1].count, 120);
+        assert_eq!(review.joints[2].count, 240);
+        assert!(review.joints[1].near_effort_cap > 0);
+        assert!(review.joints[1].rms() > 0.1);
+        verify_tracking_csv(scene, 1);
+        verify_tracking_csv(scene, 2);
+        println!(
+            "Low-effort hinge: RMS {:.3} deg, near cap {}/{}; slider {:.3} mm RMS",
+            review.joints[1].rms().to_degrees(),
+            review.joints[1].near_effort_cap,
+            review.joints[1].count,
+            review.joints[2].rms() * 1000.
+        );
+        let before = scene.world.frame();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel.draw(ui.ctx(), &session, None)
+        });
+        assert!(!output.shapes.is_empty());
+        output.textures_delta.clear();
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame(), before);
+        assert_eq!(panel.scene.as_ref().unwrap().trace.tracking, review);
+        panel.reset_scene(&session, None);
+        assert!(
+            panel
+                .scene
+                .as_ref()
+                .unwrap()
+                .trace
+                .tracking
+                .joints
+                .iter()
+                .all(|s| s.count == 0)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires generated coupled CAD and load benchmark"]
+    fn motion_tracking_saved_cad_timeline_replays_exact_review() {
+        let fixture = PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_TRAINING_FIXTURE").expect("Set fixture directory"),
+        );
+        let root = PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_TRAINING_BATCH_ROOT")
+                .expect("Set benchmark directory"),
+        );
+        let project = fixture.join("assembly.json");
+        let (doc, _) = mecha_project::load_project_with_fingerprint(&project).unwrap();
+        let session = DocumentSession::new_clean(doc).unwrap();
+        let source = (session.document().project_id, session.revision());
+        let settings = AssemblySettings::load(&root.join("settings-middle.json")).unwrap();
+        let snapshot = settings
+            .apply_to(&read_saved(&project, Some(session.document()), 0.1).unwrap())
+            .unwrap();
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel
+            .install_scene(snapshot, Some(source), settings.floor, settings.friction)
+            .unwrap();
+        panel.open = true;
+        panel.timeline = Some(
+            PositionTimeline::load(
+                &panel.scene.as_ref().unwrap().inputs,
+                &root.join("test-weave.json"),
+            )
+            .unwrap(),
+        );
+        panel.start_timeline(Instant::now());
+        for _ in 0..480 {
+            panel.step();
+        }
+        let scene = panel.scene.as_ref().unwrap();
+        let review = scene.trace.tracking.clone();
+        let before = scene.world.frame();
+        let csv = scene.trace.csv.clone();
+        let driven = review
+            .joints
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.count > 0)
+            .collect::<Vec<_>>();
+        assert_eq!(driven.len(), 2);
+        for (i, s) in driven {
+            assert_eq!(s.count, 480);
+            verify_tracking_csv(scene, i);
+            println!(
+                "Saved CAD joint {}: RMS {:.3} deg, peak {:.3} deg, near effort cap {}/{}",
+                i + 1,
+                s.rms().to_degrees(),
+                s.peak_abs.to_degrees(),
+                s.near_effort_cap,
+                s.count
+            );
+        }
+        assert!(panel.last.is_none());
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel.draw(ui.ctx(), &session, Some(&project))
+        });
+        assert!(!output.shapes.is_empty());
+        output.textures_delta.clear();
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame(), before);
+        panel.start_timeline(Instant::now());
+        assert!(
+            panel
+                .scene
+                .as_ref()
+                .unwrap()
+                .trace
+                .tracking
+                .joints
+                .iter()
+                .all(|s| s.count == 0)
+        );
+        for _ in 0..480 {
+            panel.step();
+        }
+        assert_eq!(panel.scene.as_ref().unwrap().trace.tracking, review);
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, csv);
     }
 
     #[test]
