@@ -96,6 +96,19 @@ pub fn duplicate_linear_pattern(
     step_mm: [f64; 3],
     count: usize,
 ) -> Result<Vec<Uuid>, String> {
+    apply_pattern(
+        session,
+        draft,
+        name,
+        PatternRequest::Linear { step_mm, count },
+    )
+}
+
+fn linear_placements(
+    name: &str,
+    step_mm: [f64; 3],
+    count: usize,
+) -> Result<Vec<PatternPlacement>, String> {
     if !(1..=MAX_PATTERN_COPIES).contains(&count) {
         return Err(format!("Create between 1 and {MAX_PATTERN_COPIES} copies."));
     }
@@ -116,7 +129,7 @@ pub fn duplicate_linear_pattern(
             (copy_name, step_mm.map(|mm| (mm / 1000.0) * i as f64), None)
         })
         .collect();
-    place_copies(session, draft, copies)
+    Ok(copies)
 }
 
 /// Grid axes are the immediate parent's coordinate axes. Columns advance along
@@ -169,6 +182,13 @@ pub fn duplicate_rectangular_pattern(
     name: &str,
     grid: RectangularPattern,
 ) -> Result<Vec<Uuid>, String> {
+    apply_pattern(session, draft, name, PatternRequest::Rectangular(grid))
+}
+
+fn rectangular_placements(
+    name: &str,
+    grid: RectangularPattern,
+) -> Result<Vec<PatternPlacement>, String> {
     let count = grid_copy_count(grid.rows, grid.columns)?;
     let name = name.trim();
     if name.is_empty() {
@@ -197,7 +217,7 @@ pub fn duplicate_rectangular_pattern(
             ));
         }
     }
-    place_copies(session, draft, copies)
+    Ok(copies)
 }
 
 /// Positive rotation follows the right-hand rule about the selected parent axis.
@@ -248,6 +268,13 @@ pub fn duplicate_circular_pattern(
     name: &str,
     pattern: CircularPattern,
 ) -> Result<Vec<Uuid>, String> {
+    apply_pattern(session, draft, name, PatternRequest::Circular(pattern))
+}
+
+fn circular_placements(
+    name: &str,
+    pattern: CircularPattern,
+) -> Result<Vec<PatternPlacement>, String> {
     if !(1..=MAX_PATTERN_COPIES).contains(&pattern.new_copies) {
         return Err(format!("Create between 1 and {MAX_PATTERN_COPIES} copies."));
     }
@@ -289,18 +316,73 @@ pub fn duplicate_circular_pattern(
         });
         copies.push((format!("{name} {i}"), offset, rotation));
     }
-    place_copies(session, draft, copies)
+    Ok(copies)
 }
 
 type PatternPlacement = (String, [f64; 3], Option<[f64; 4]>);
 
-/// Shared transaction boundary for all pattern modes. No mutation takes place
-/// before every name, transform and world origin has passed validation.
-fn place_copies(
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PatternRequest {
+    Linear { step_mm: [f64; 3], count: usize },
+    Rectangular(RectangularPattern),
+    Circular(CircularPattern),
+}
+
+impl PatternRequest {
+    fn placements(self, name: &str) -> Result<Vec<PatternPlacement>, String> {
+        match self {
+            Self::Linear { step_mm, count } => linear_placements(name, step_mm, count),
+            Self::Rectangular(grid) => rectangular_placements(name, grid),
+            Self::Circular(circle) => circular_placements(name, circle),
+        }
+    }
+}
+
+/// Preview uses the same candidate builder as Apply. The UUIDs in this
+/// display-only snapshot are temporary and are never registered or selectable.
+pub fn preview_pattern(
+    session: &DocumentSession,
+    draft: &DuplicateDraft,
+    name: &str,
+    request: PatternRequest,
+) -> Result<crate::component_placement::PlacementPreview, String> {
+    let (_, preview) = prepare_pattern(session, draft, request.placements(name)?)?;
+    Ok(preview)
+}
+
+pub fn apply_pattern(
     session: &mut DocumentSession,
     draft: &DuplicateDraft,
-    placements: Vec<PatternPlacement>,
+    name: &str,
+    request: PatternRequest,
 ) -> Result<Vec<Uuid>, String> {
+    let (copies, _) = prepare_pattern(session, draft, request.placements(name)?)?;
+    let ids = copies.iter().map(|c| c.id).collect();
+    let commands = copies
+        .into_iter()
+        .map(|component| DocumentCommand::AddComponent {
+            component,
+            index: None,
+        })
+        .collect();
+    session
+        .execute_batch(commands, draft.revision)
+        .map_err(|e| e.to_string())?;
+    Ok(ids)
+}
+
+/// Shared validation and geometry snapshot for both review and commit.
+fn prepare_pattern(
+    session: &DocumentSession,
+    draft: &DuplicateDraft,
+    placements: Vec<PatternPlacement>,
+) -> Result<
+    (
+        Vec<mecha_domain::Component>,
+        crate::component_placement::PlacementPreview,
+    ),
+    String,
+> {
     if !draft.is_current(session) || begin_duplicate(session, draft.component_id)? != *draft {
         return Err("Document changed. Reopen Duplicate part.".into());
     }
@@ -352,9 +434,12 @@ fn place_copies(
     }
     let mut candidate: ProjectDocument = doc.clone();
     candidate.components.extend(copies.iter().cloned());
+    mecha_project::validate_project(&candidate).map_err(|e| e.to_string())?;
     let by_id = candidate.components.iter().map(|c| (c.id, c)).collect();
     let world = build_world_transforms(&candidate, &by_id).map_err(|e| e.to_string())?;
-    let mut origins = vec![world[&source.id].transform_point([0.0; 3])];
+    let source_origin = world[&source.id].transform_point([0.0; 3]);
+    let mut origins = vec![source_origin];
+    let mut occurrences = Vec::with_capacity(copies.len());
     for copy in &copies {
         let position = world[&copy.id].transform_point([0.0; 3]);
         if position
@@ -367,19 +452,21 @@ fn place_copies(
             return Err("Step is too small to separate all pattern origins in world space.".into());
         }
         origins.push(position);
+        let transform = world[&copy.id];
+        occurrences.push(crate::component_placement::PlacementOccurrencePreview {
+            component_id: copy.id,
+            asset_id: copy.geometry_asset_id,
+            original_origin_m: source_origin,
+            origin_m: position,
+            axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+                .map(|axis| transform.transform_vector(axis)),
+        });
     }
-    let ids = copies.iter().map(|c| c.id).collect();
-    let commands = copies
-        .into_iter()
-        .map(|component| DocumentCommand::AddComponent {
-            component,
-            index: None,
-        })
-        .collect();
-    session
-        .execute_batch(commands, draft.revision)
-        .map_err(|e| e.to_string())?;
-    Ok(ids)
+    let preview = crate::component_placement::PlacementPreview {
+        total_occurrences: occurrences.len(),
+        occurrences,
+    };
+    Ok((copies, preview))
 }
 
 #[cfg(test)]
@@ -937,5 +1024,81 @@ mod tests {
             64
         );
         assert_eq!(session.document().geometry_assets, doc.geometry_assets);
+    }
+    #[test]
+    fn preview_and_apply_share_exact_world_geometry_for_every_pattern() {
+        let (doc, id) = fixture();
+        for request in [
+            PatternRequest::Linear {
+                step_mm: [25., -10., 0.],
+                count: 4,
+            },
+            PatternRequest::Rectangular(RectangularPattern {
+                plane: GridPlane::XZ,
+                rows: 3,
+                columns: 4,
+                column_pitch_mm: 30.,
+                row_pitch_mm: -25.,
+            }),
+            PatternRequest::Circular(CircularPattern {
+                axis: CircularAxis::Y,
+                center_offset_mm: [-30., 20.],
+                new_copies: 8,
+                sweep_deg: -360.,
+                rotate_parts: true,
+            }),
+        ] {
+            let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+            let draft = begin_duplicate(&session, id).unwrap();
+            let preview = preview_pattern(&session, &draft, "Preview", request).unwrap();
+            assert_eq!(session.document(), &doc);
+            assert_eq!(session.revision(), 0);
+            assert!(!session.can_undo());
+            assert!(
+                preview
+                    .occurrences
+                    .iter()
+                    .all(|p| !doc.components.iter().any(|c| c.id == p.component_id))
+            );
+            let ids = apply_pattern(&mut session, &draft, "Preview", request).unwrap();
+            assert_eq!(ids.len(), preview.total_occurrences);
+            let by_id = session
+                .document()
+                .components
+                .iter()
+                .map(|c| (c.id, c))
+                .collect();
+            let world = build_world_transforms(session.document(), &by_id).unwrap();
+            for (p, id) in preview.occurrences.iter().zip(ids) {
+                let t = world[&id];
+                assert_eq!(p.origin_m, t.transform_point([0.; 3]));
+                assert_eq!(
+                    p.axes,
+                    [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(|a| t.transform_vector(a))
+                );
+                assert_eq!(p.asset_id, by_id[&id].geometry_asset_id);
+            }
+            assert!(preview_pattern(&session, &draft, "Preview", request).is_err());
+        }
+    }
+
+    #[test]
+    fn invalid_preview_returns_same_failure_as_apply_without_mutation() {
+        let (doc, id) = fixture();
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_duplicate(&session, id).unwrap();
+        let request = PatternRequest::Rectangular(RectangularPattern {
+            plane: GridPlane::XY,
+            rows: 30,
+            columns: 30,
+            column_pitch_mm: 10.,
+            row_pitch_mm: 10.,
+        });
+        assert_eq!(
+            preview_pattern(&session, &draft, "Too big", request).unwrap_err(),
+            apply_pattern(&mut session, &draft, "Too big", request).unwrap_err()
+        );
+        assert_eq!(session.document(), &doc);
+        assert!(!session.can_undo());
     }
 }

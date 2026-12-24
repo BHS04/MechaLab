@@ -3,9 +3,10 @@ use mecha_application::{
     DocumentSession,
     component_duplicate::{
         CircularAxis, CircularPattern, DuplicateDraft, GridPlane, MAX_PATTERN_COPIES,
-        RectangularPattern, begin_duplicate, duplicate_circular_pattern, duplicate_linear_pattern,
-        duplicate_rectangular_pattern, grid_copy_count,
+        PatternRequest, RectangularPattern, apply_pattern, begin_duplicate, grid_copy_count,
+        preview_pattern,
     },
+    component_placement::PlacementPreview,
 };
 use uuid::Uuid;
 
@@ -35,12 +36,16 @@ pub struct DuplicateEditor {
     row_pitch_mm: f64,
     column_pitch_mm: f64,
     error: Option<String>,
+    preview_key: Option<(String, [u64; 8])>,
+    preview_result: Option<Result<PlacementPreview, String>>,
 }
 
 impl DuplicateEditor {
     pub fn open(&mut self, session: &DocumentSession, id: Uuid) {
         self.open = true;
         self.error = None;
+        self.preview_key = None;
+        self.preview_result = None;
         self.offset_mm = [50.0, 0.0, 0.0];
         self.count = 1;
         self.mode = PatternMode::Linear;
@@ -65,6 +70,102 @@ impl DuplicateEditor {
         };
     }
 
+    fn request(&self) -> PatternRequest {
+        match self.mode {
+            PatternMode::Linear => PatternRequest::Linear {
+                step_mm: self.offset_mm,
+                count: self.count,
+            },
+            PatternMode::Grid => PatternRequest::Rectangular(RectangularPattern {
+                plane: self.plane,
+                rows: self.rows,
+                columns: self.columns,
+                column_pitch_mm: self.column_pitch_mm,
+                row_pitch_mm: self.row_pitch_mm,
+            }),
+            PatternMode::Circular => PatternRequest::Circular(CircularPattern {
+                axis: self.circular_axis,
+                center_offset_mm: self.center_offset_mm,
+                new_copies: self.count,
+                sweep_deg: self.sweep_deg,
+                rotate_parts: self.rotate_parts,
+            }),
+        }
+    }
+
+    fn request_key(request: PatternRequest) -> [u64; 8] {
+        match request {
+            PatternRequest::Linear {
+                step_mm: [x, y, z],
+                count,
+            } => [
+                0,
+                count as u64,
+                x.to_bits(),
+                y.to_bits(),
+                z.to_bits(),
+                0,
+                0,
+                0,
+            ],
+            PatternRequest::Rectangular(g) => [
+                1,
+                g.plane as u64,
+                g.rows as u64,
+                g.columns as u64,
+                g.column_pitch_mm.to_bits(),
+                g.row_pitch_mm.to_bits(),
+                0,
+                0,
+            ],
+            PatternRequest::Circular(c) => [
+                2,
+                c.axis as u64,
+                c.new_copies as u64,
+                c.center_offset_mm[0].to_bits(),
+                c.center_offset_mm[1].to_bits(),
+                c.sweep_deg.to_bits(),
+                c.rotate_parts as u64,
+                0,
+            ],
+        }
+    }
+
+    fn refresh_preview(&mut self, session: &DocumentSession, locked: bool) {
+        let Some(draft) = self
+            .draft
+            .as_ref()
+            .filter(|d| self.open && !locked && d.is_current(session))
+        else {
+            self.preview_key = None;
+            self.preview_result = None;
+            return;
+        };
+        let request = self.request();
+        let bits = Self::request_key(request);
+        if self
+            .preview_key
+            .as_ref()
+            .is_some_and(|(name, key)| name == &self.name && *key == bits)
+        {
+            return;
+        }
+        self.preview_result = Some(preview_pattern(session, draft, &self.name, request));
+        self.preview_key = Some((self.name.clone(), bits));
+        self.error = None;
+    }
+
+    pub fn viewport_preview(
+        &mut self,
+        session: &DocumentSession,
+        locked: bool,
+    ) -> Option<&PlacementPreview> {
+        self.refresh_preview(session, locked);
+        self.preview_result
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+    }
+
     pub fn draw(
         &mut self,
         ctx: &egui::Context,
@@ -74,10 +175,11 @@ impl DuplicateEditor {
         if !self.open {
             return None;
         }
+        let previous_key = self.preview_key.clone();
         let mut open = self.open;
         let mut added = None;
         egui::Window::new("Duplicate / patterns").open(&mut open).default_width(340.0).show(ctx, |ui| {
-            if let Some(draft) = &self.draft {
+            if let Some(draft) = self.draft.clone() {
                 ui.strong(&draft.source_name);
                 ui.label(format!("Parent: {}", draft.parent_name.as_deref().unwrap_or("Project root")));
                 ui.weak("New occurrences share the original geometry, scale and appearance. Bodies, joints, frames and import mappings are not copied.");
@@ -121,14 +223,7 @@ impl DuplicateEditor {
                             Err(error) => { ui.colored_label(egui::Color32::YELLOW,error); }
                         }
                         ui.weak("Nonuniform ancestor scaling may skew the grid in world space.");
-                        if ui.add_enabled(count.is_ok(),egui::Button::new("Create grid")).clicked() {
-                            let grid = RectangularPattern { plane: self.plane, rows:self.rows, columns:self.columns,
-                                column_pitch_mm:self.column_pitch_mm, row_pitch_mm:self.row_pitch_mm };
-                            match duplicate_rectangular_pattern(session, draft, &self.name, grid) {
-                                Ok(ids) => added = ids.last().copied(),
-                                Err(error) => self.error = Some(error),
-                            }
-                        }
+
                     } else if self.mode == PatternMode::Circular {
                         ui.label("Name prefix (numbered automatically)");
                         ui.text_edit_singleline(&mut self.name);
@@ -158,14 +253,7 @@ impl DuplicateEditor {
                         let denominator = if self.sweep_deg.abs()==360.0 {self.count+1} else {self.count};
                         ui.label(format!("Radius {:.3} mm; step {:.3}°",self.center_offset_mm[0].hypot(self.center_offset_mm[1]),self.sweep_deg/denominator as f64));
                         ui.weak("Full circle excludes the duplicate endpoint. Partial arc includes the endpoint. Nonuniform ancestor scaling can distort the world-space circle.");
-                        if ui.button("Create circular pattern").clicked() {
-                            let pattern = CircularPattern { axis:self.circular_axis, center_offset_mm:self.center_offset_mm,
-                                new_copies:self.count,sweep_deg:self.sweep_deg,rotate_parts:self.rotate_parts };
-                            match duplicate_circular_pattern(session,draft,&self.name,pattern) {
-                                Ok(ids) => added = ids.last().copied(),
-                                Err(error) => self.error = Some(error),
-                            }
-                        }
+
                     } else {
                         ui.horizontal(|ui| {
                             ui.label("New copies (excludes original)");
@@ -184,11 +272,19 @@ impl DuplicateEditor {
                             let last = self.offset_mm.map(|v| v * self.count as f64);
                             ui.label(format!("Last copy offset: {:.3}, {:.3}, {:.3} mm", last[0], last[1], last[2]));
                         }
-                        if ui.button(if self.count == 1 { "Create occurrence" } else { "Create linear pattern" }).clicked() {
-                            match duplicate_linear_pattern(session, draft, &self.name, self.offset_mm, self.count) {
-                                Ok(ids) => added = ids.last().copied(),
-                                Err(error) => self.error = Some(error),
-                            }
+
+                    }
+                    self.refresh_preview(session,locked);
+                    match &self.preview_result {
+                        Some(Ok(preview)) => { ui.label(format!("Preview: {} proposed positions. Orange wireframes show available source mesh bounds, not clearance. Zoom out if copies are outside the view.", preview.total_occurrences)); }
+                        Some(Err(error)) => { ui.colored_label(egui::Color32::YELLOW,error); }
+                        None => {}
+                    }
+                    let valid=self.preview_result.as_ref().is_some_and(|p|p.is_ok());
+                    if ui.add_enabled(valid,egui::Button::new("Create pattern")).clicked() {
+                        match apply_pattern(session,&draft,&self.name,self.request()) {
+                            Ok(ids) => added=ids.last().copied(),
+                            Err(error) => self.error=Some(error),
                         }
                     }
                 });
@@ -196,6 +292,10 @@ impl DuplicateEditor {
             if let Some(error) = &self.error { ui.colored_label(egui::Color32::YELLOW, error); }
         });
         self.open = open && added.is_none();
+        self.refresh_preview(session, locked);
+        if previous_key != self.preview_key {
+            ctx.request_repaint();
+        }
         added
     }
 }
@@ -203,6 +303,9 @@ impl DuplicateEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mecha_application::component_duplicate::{
+        duplicate_circular_pattern, duplicate_linear_pattern, duplicate_rectangular_pattern,
+    };
     #[test]
     #[ignore = "requires saved CAD fixture"]
     fn pattern_saved_import_and_reopen_shared_asset() {
@@ -222,6 +325,15 @@ mod tests {
         editor.open(&session, source.id);
         assert!(editor.draft.is_some());
         editor.mode = PatternMode::Circular;
+        editor.count = 7;
+        let preview = editor.viewport_preview(&session, false).unwrap().clone();
+        assert_eq!(preview.total_occurrences, 7);
+        assert_eq!(editor.viewport_preview(&session, false).unwrap(), &preview);
+        editor.sweep_deg = 0.;
+        assert!(editor.viewport_preview(&session, false).is_none());
+        editor.sweep_deg = 360.;
+        assert!(editor.viewport_preview(&session, true).is_none());
+        assert!(editor.viewport_preview(&session, false).is_some());
         editor.rows = 3;
         editor.columns = 4;
         let ctx = egui::Context::default();
@@ -269,6 +381,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ring_ids.len(), 7);
+        assert!(editor.viewport_preview(&session, false).is_none());
         let mut expected = doc.clone();
         for new_id in ids.into_iter().chain(grid_ids).chain(ring_ids) {
             let copy = session

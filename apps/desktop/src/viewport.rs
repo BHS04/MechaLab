@@ -1097,6 +1097,7 @@ pub struct ViewportScratch {
     pub transient_preview: Option<ViewportTransientPreview>,
     /// Revision-bound, display-only placement snapshot.
     pub placement_preview: Option<mecha_application::component_placement::PlacementPreview>,
+    pub pattern_preview: Option<mecha_application::component_placement::PlacementPreview>,
     /// Monotonic token used to reject late geometry-worker preview results.
     #[cfg(test)]
     transient_preview_generation: u64,
@@ -3346,9 +3347,19 @@ fn draw_internal(
         );
     }
 
-    if let Some(preview) = &scratch.placement_preview {
+    for (preview, is_pattern) in [
+        (scratch.placement_preview.as_ref(), false),
+        (scratch.pattern_preview.as_ref(), true),
+    ] {
+        let Some(preview) = preview else {
+            continue;
+        };
         let preview_painter = painter.with_clip_rect(rect);
-        let color = Color32::from_rgb(76, 225, 240);
+        let color = if is_pattern {
+            Color32::from_rgb(255, 174, 82)
+        } else {
+            Color32::from_rgb(76, 225, 240)
+        };
         let project_preview_point = |point: [f64; 3]| {
             let view = project_camera_point(point, basis);
             project_screen(egui::pos2(view[0] as f32, view[1] as f32))
@@ -3381,16 +3392,19 @@ fn draw_internal(
             let old = project_preview_point(occurrence.original_origin_m);
             let new = project_preview_point(occurrence.origin_m);
             if finite(old) && finite(new) {
-                preview_painter.line_segment([old, new], Stroke::new(1.0, color));
-                preview_painter.circle_stroke(old, 3.0, Stroke::new(1.0, Color32::GRAY));
+                if !is_pattern {
+                    preview_painter.line_segment([old, new], Stroke::new(1.0, color));
+                    preview_painter.circle_stroke(old, 3.0, Stroke::new(1.0, Color32::GRAY));
+                }
                 preview_painter.circle_filled(new, 3.0, color);
             }
         }
         preview_painter.text(
-            rect.right_top() + Vec2::new(-12.0, 30.0),
+            rect.right_top() + Vec2::new(-12.0, if is_pattern { 50.0 } else { 30.0 }),
             Align2::RIGHT_TOP,
             format!(
-                "Placement preview · {boxes} bounds · {}/{} origins",
+                "{} preview · {boxes} bounds · {}/{} origins",
+                if is_pattern { "Pattern" } else { "Placement" },
                 preview.occurrences.len(),
                 preview.total_occurrences
             ),
@@ -5146,6 +5160,20 @@ mod tests {
         assert!(corners.iter().flatten().all(|v| v.is_finite()));
         let mut scratch = ViewportScratch::default();
         scratch.placement_preview = Some(preview);
+        let pattern_draft =
+            mecha_application::component_duplicate::begin_duplicate(&session, component.id).unwrap();
+        let pattern = mecha_application::component_duplicate::preview_pattern(
+            &session,
+            &pattern_draft,
+            "Pattern",
+            mecha_application::component_duplicate::PatternRequest::Linear {
+                step_mm: [15., 0., 0.],
+                count: 3,
+            },
+        )
+        .unwrap();
+        assert_eq!(pattern.total_occurrences, 3);
+        scratch.pattern_preview = Some(pattern);
         let mut camera = ViewportCamera::default();
         let mut selected = Some(component.id);
         let ctx = egui::Context::default();
@@ -5173,6 +5201,19 @@ mod tests {
         let primitives =
             ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
         output.textures_delta.clear();
+        let orange_vertices: usize = primitives
+            .iter()
+            .filter_map(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => Some(
+                    mesh.vertices
+                        .iter()
+                        .filter(|v| v.color == Color32::from_rgb(255, 174, 82))
+                        .count(),
+                ),
+                _ => None,
+            })
+            .sum();
+        assert!(orange_vertices > 30);
         let cyan_vertices = primitives
             .iter()
             .filter_map(|p| match &p.primitive {
