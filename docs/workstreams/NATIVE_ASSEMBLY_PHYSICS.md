@@ -825,3 +825,83 @@ six held-out episodes, not independent physical trials. The experiment
 does not establish superiority of one model across arbitrary motions
 and loads. It does establish a reusable, reproducible benchmark for
 qualifying future forecasting changes.
+
+### Reuse a saved forecast without training
+
+The native trainer now includes a versioned frozen-model record in each
+new report. The separate model file contains only the fitted coefficients,
+feature scales/ranges and compatibility/provenance record, not the
+training batch or its labels. Existing reports from earlier versions must
+be regenerated once to obtain this record. Example (coupled rotary model):
+
+```sh
+mechalab --training-coupled-forecast batch-directory 1 2 6 report.json
+mechalab --training-freeze report.json model.json
+mechalab --training-origin-trace batch-directory/test-weave-middle.csv observations.csv
+mechalab --training-predict model.json observations.csv predictions.csv
+```
+
+The origin-trace export is a convenience for existing simulated episodes.
+It removes every `next_*` column; an independently produced trace with
+the same origin schema and sensor metadata also works. The predictor
+refuses future-label columns, stale CAD identity, changed encoder/mount
+metadata, gaps or wrong 240 Hz timing, incompatible coordinate or units,
+and malformed model feature/scaling contracts. The first origin provides
+the previous observation, so it emits no prediction; subsequent origins
+emit predictions even when the horizon extends beyond the supplied
+trace. No training directory, optimizer or future observations are used
+by the prediction command. Re-exporting a report or a trace never
+overwrites an existing output.
+
+The model is a versioned envelope with a SHA-256 checksum over the exact
+JSON payload. The checksum catches accidental corruption, not a hostile
+signer; the payload is not authenticated. The training manifest hash is
+provenance, not a requirement that the new trace be from that batch.
+The frozen model binds feature and guard versions, time step, horizon,
+target/companion indices, coordinate and unit, source hash, and all
+recorded sensor metadata except mass. The sensor configuration hash is
+recorded as provenance; compatibility actually checks the named sensor
+metadata in the input, not a caller-supplied assertion of the hash.
+This intentionally still permits changed configured link masses.
+The model and replay remain simulation-only and are not a safety check.
+
+The output CSV includes origin/endpoint ticks, unit, measured origin,
+raw and guarded displacement, guarded endpoint and fallback reason.
+Angular displacements are shortest signed endpoint arcs and endpoints
+wrap into [0, 2π); they are not cumulative rotations. Values use nine
+decimal places for reproducible prediction annotations. The report
+includes the SHA-256 digest of exactly the in-memory, scored-origin
+prediction rows for each episode; unscored trailing origins in replay
+are emitted normally. Score predictions separately by joining withheld
+truth. Both training and inference use the same causal feature builder
+and model/guard functions. A saved model is a readout for visualization
+or offline analysis, **not a motor command or learned control policy**.
+
+Qualification for a coupled model, one independent rotary model, and
+linear models:
+
+```sh
+python3 scripts/check-training-frozen.py ./mechalab /tmp/load-training/dataset /tmp/frozen-coupled 1 6 --mode coupled --companion 2
+python3 scripts/check-training-frozen.py ./mechalab /tmp/load-training/dataset /tmp/frozen-rotary 2 24 --mode rotary
+python3 scripts/check-training-frozen.py ./mechalab /tmp/linear-training/dataset /tmp/frozen-linear 2 6 --mode linear
+```
+
+The harness creates a separate replay directory with just model and
+origin trace as predictor inputs. It checks every held-out in-memory
+prediction digest, repeated prediction bytes, identical predictions on
+truncated prefixes with no future labels, and separately recomputes
+moving-window RMSE and fallback counts from withheld truth. Negative
+cases exercise changed CAD/mount, clock or tick gaps, missing history,
+future labels, corrupt model bytes, incorrect feature order even after
+recomputing the checksum, inconsistent report coefficients and existing
+output files.
+
+Measured result: four saved records (coupled 25 ms, independent rotary
+100 ms, linear 25 ms and linear one-tick) generated 8,604 origin-only
+predictions across 18 model/episode replays. All evaluated prefixes
+matched their original in-memory row digests, repeat and truncated
+outputs were byte-identical, and withheld-label moving RMSE differed by
+at most 4.22e-11 rad or 3.20e-11 m after CSV rounding. The records were
+approximately 3–4 KiB each. All 129 default desktop tests passed (one
+ignored). These checks establish coefficient reuse and causal prediction
+parity, not additional model accuracy or physical validation.

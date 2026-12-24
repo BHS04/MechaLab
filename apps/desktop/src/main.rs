@@ -5706,6 +5706,63 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--training-freeze") {
+        args.next();
+        let paths = args.collect::<Vec<_>>();
+        let [report, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --training-freeze REPORT.json NEW_MODEL.json");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::freeze(std::path::Path::new(report), std::path::Path::new(output)) {
+            Ok(()) => {
+                println!("MECHALAB_TRAINING_FREEZE result=ok");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_TRAINING_FREEZE result=error {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--training-origin-trace") {
+        args.next();
+        let paths = args.collect::<Vec<_>>();
+        let [input, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --training-origin-trace EPISODE.csv NEW_ORIGINS.csv");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::origin_trace(std::path::Path::new(input), std::path::Path::new(output)) {
+            Ok(n) => {
+                println!("MECHALAB_TRAINING_ORIGIN_TRACE result=ok observations={n}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_TRAINING_ORIGIN_TRACE result=error {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--training-predict") {
+        args.next();
+        let paths = args.collect::<Vec<_>>();
+        let [model, input, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --training-predict MODEL.json ORIGIN_OBSERVATIONS.csv NEW_PREDICTIONS.csv");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::predict_trace(std::path::Path::new(model), std::path::Path::new(input), std::path::Path::new(output)) {
+            Ok(n) => {
+                println!("MECHALAB_TRAINING_PREDICT result=ok predictions={n}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_TRAINING_PREDICT result=error {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--training-coupled-forecast") {
         args.next();
         let paths = args.collect::<Vec<_>>();

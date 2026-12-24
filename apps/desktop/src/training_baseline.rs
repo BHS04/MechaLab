@@ -82,6 +82,9 @@ impl Coordinate {
 const N: usize = 13;
 const RIDGE: f64 = 0.001;
 const MAX_ROWS: usize = 7200;
+#[path = "training_frozen.rs"]
+mod frozen;
+pub use frozen::{freeze, origin_trace, predict_trace};
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -204,8 +207,31 @@ fn read_episode(
     expected: usize,
     coordinate: Coordinate,
     header_contract: &mut Option<String>,
-    sensor_contract: &mut Option<Vec<String>>,
+    sensor_contract: &mut Option<Vec<(String, String)>>,
 ) -> Result<Vec<Sample>, String> {
+    read_samples(
+        bytes,
+        source,
+        joint,
+        Some(expected),
+        coordinate,
+        header_contract,
+        sensor_contract,
+    )
+}
+
+// A labeled training trace has next-observation fields. An inference trace
+// must omit every next_* field; both paths build identical origin features.
+fn read_samples(
+    bytes: &[u8],
+    source: &str,
+    joint: usize,
+    expected: Option<usize>,
+    coordinate: Coordinate,
+    header_contract: &mut Option<String>,
+    sensor_contract: &mut Option<Vec<(String, String)>>,
+) -> Result<Vec<Sample>, String> {
+    let labeled = expected.is_some();
     let text = std::str::from_utf8(bytes).map_err(|_| "Dataset is not UTF-8")?;
     let mut lines = text.lines();
     let h = lines.next().ok_or("Missing CSV header")?;
@@ -214,6 +240,9 @@ fn read_episode(
     }
     *header_contract = Some(h.into());
     let header = h.split(',').collect::<Vec<_>>();
+    if !labeled && header.iter().any(|s| s.starts_with("next_")) {
+        return Err("Prediction input must omit all next_* columns.".into());
+    }
     if header.len() > 1024
         || header
             .iter()
@@ -230,11 +259,14 @@ fn read_episode(
     };
     let tag = format!("{joint:02}");
     let tick = col("tick")?;
-    let ntick = col("next_tick")?;
+    let time = col("time_s")?;
+    let ntick = labeled.then(|| col("next_tick")).transpose()?;
     let version = col("schema_version")?;
     let source_col = col("meta_source_sha256")?;
     let pos = col(&format!("obs_encoder_{tag}_position"))?;
-    let next = col(&format!("next_obs_encoder_{tag}_position"))?;
+    let next = labeled
+        .then(|| col(&format!("next_obs_encoder_{tag}_position")))
+        .transpose()?;
     let (target_name, k_name, d_name, effort_name, resolution_name) = match coordinate {
         Coordinate::Linear => (
             "target_m",
@@ -259,7 +291,9 @@ fn read_episode(
     let unit = col(&format!("meta_encoder_{tag}_position_unit"))?;
     let resolution = col(&format!("meta_encoder_{tag}_{resolution_name}"))?;
     let count = col(&format!("obs_encoder_{tag}_count"))?;
-    let next_count = col(&format!("next_obs_encoder_{tag}_count"))?;
+    let next_count = labeled
+        .then(|| col(&format!("next_obs_encoder_{tag}_count")))
+        .transpose()?;
     let imu = [
         "specific_force_sensor_x_m_s2",
         "specific_force_sensor_y_m_s2",
@@ -281,7 +315,7 @@ fn read_episode(
         })
         .collect::<Vec<_>>();
     let mut samples = Vec::new();
-    let mut prev: Option<(f64, f64, f64)> = None;
+    let mut prev: Option<(f64, Option<f64>, f64)> = None;
     let mut rows = 0;
     for line in lines {
         rows += 1;
@@ -295,13 +329,14 @@ fn read_episode(
             || r[mode] != coordinate.mode()
             || r[unit] != coordinate.unit()
             || r[tick].parse::<usize>().ok() != Some(rows)
-            || r[ntick].parse::<usize>().ok() != Some(rows + 1)
+            || (number(r[time])? - rows as f64 / 240.).abs() > 1e-10
+            || ntick.is_some_and(|i| r[i].parse::<usize>().ok() != Some(rows + 1))
         {
             return Err("Episode timing, source or encoder contract is invalid.".into());
         }
         let meta = sensor_cols
             .iter()
-            .map(|&i| r[i].to_owned())
+            .map(|&i| (header[i].to_owned(), r[i].to_owned()))
             .collect::<Vec<_>>();
         if sensor_contract
             .as_ref()
@@ -313,7 +348,7 @@ fn read_episode(
             *sensor_contract = Some(meta);
         }
         let q = number(r[pos])?;
-        let qn = number(r[next])?;
+        let qn = next.map(|i| number(r[i])).transpose()?;
         match coordinate {
             Coordinate::Linear if !(0.000001..=0.1).contains(&number(r[resolution])?) => {
                 return Err("Invalid linear encoder resolution".into());
@@ -325,7 +360,11 @@ fn read_episode(
                 if !(2..=1_048_576).contains(&n) {
                     return Err("Invalid rotary encoder resolution".into());
                 }
-                for (v, c) in [(q, r[count]), (qn, r[next_count])] {
+                let mut observations = vec![(q, r[count])];
+                if let (Some(qn), Some(i)) = (qn, next_count) {
+                    observations.push((qn, r[i]));
+                }
+                for (v, c) in observations {
                     let c = c.parse::<u32>().map_err(|_| "Invalid rotary count")?;
                     if c >= n
                         || !(0.0..std::f64::consts::TAU).contains(&v)
@@ -341,7 +380,7 @@ fn read_episode(
         // All inputs at t or the commanded action t→t+1. No next observations
         // enter features; the first row is dropped to get history within episode.
         if let Some((prior_q, prior_next, prior_target)) = prev {
-            if (prior_next - q).abs() > 1e-10 {
+            if prior_next.is_some_and(|v| (v - q).abs() > 1e-10) {
                 return Err("Discontinuous encoder observations".into());
             }
             let v = coordinate.diff(q, prior_q);
@@ -371,14 +410,14 @@ fn read_episode(
                 companion: [0.; 7],
                 intermediate_motion: false,
                 position: q,
-                next_position: qn,
-                delta: coordinate.diff(qn, q),
+                next_position: qn.unwrap_or(q),
+                delta: qn.map_or(0., |qn| coordinate.diff(qn, q)),
                 previous_delta: v,
             });
         }
         prev = Some((q, qn, command));
     }
-    if rows != expected || samples.is_empty() {
+    if expected.is_some_and(|n| n != rows) || samples.is_empty() {
         return Err("Episode length does not match manifest or has no history.".into());
     }
     Ok(samples)
@@ -772,18 +811,31 @@ fn run_coordinate(
         let family = per_family
             .entry(e.family.clone())
             .or_insert_with(|| (e.split.clone(), Metrics::default()));
-        for s in &e.samples {
+        let mut predictions = Sha256::new();
+        for (i, s) in e.samples.iter().enumerate() {
             let pred = model.predict(s);
             if !pred.is_finite() {
                 return Err("Nonfinite model prediction.".into());
             }
             let (guarded, fallback) = model.guarded(s, pred);
+            predictions.update(
+                frozen::prediction_row(
+                    i + 2,
+                    horizon_ticks,
+                    coordinate,
+                    s,
+                    pred,
+                    guarded,
+                    fallback,
+                )
+                .as_bytes(),
+            );
             group.observe(s, pred, guarded, fallback, coordinate);
             metrics.observe(s, pred, guarded, fallback, coordinate);
             family.1.observe(s, pred, guarded, fallback, coordinate);
         }
         per_episode.push(
-            json!({"id":e.id,"family":e.family,"split":e.split,"metrics":metrics.json(coordinate)}),
+            json!({"id":e.id,"family":e.family,"split":e.split,"metrics":metrics.json(coordinate),"prediction_rows_sha256":format!("{:x}",predictions.finalize())}),
         );
     }
     if test.moving.n == 0 {
@@ -791,6 +843,17 @@ fn run_coordinate(
     }
 
     let family_reports = per_family.into_iter().map(|(family, (split, metrics))| json!({"family":family,"split":split,"metrics":metrics.json(coordinate)})).collect::<Vec<_>>();
+    let record = frozen::make_record(
+        &model,
+        coordinate,
+        joint,
+        companion,
+        horizon_ticks,
+        &m.source_sha256,
+        &m.sensor_sha256,
+        &hash(&manifest_bytes),
+        sensors.ok_or("Missing sensor contract")?,
+    )?;
     let mut model_json = serde_json::to_value(model).map_err(|e| e.to_string())?;
     if coordinate == Coordinate::Rotary {
         let map = model_json.as_object_mut().ok_or("Model is not an object")?;
@@ -820,6 +883,7 @@ fn run_coordinate(
             "Compare with --training-rotary-forecast on this same target, batch and horizon. Identical target observations and IMU; seven companion origin features are added."
         );
     }
+    report["frozen_model"] = serde_json::to_value(record).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
