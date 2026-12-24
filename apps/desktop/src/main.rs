@@ -1,5 +1,6 @@
 mod clearance_workbench;
 mod component_inspector;
+mod placement_editor;
 mod motion_rehearsal_workbench;
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 #[cfg(feature = "physics-3d")]
@@ -249,6 +250,7 @@ struct MechaLabApp {
     current_file_sha256: Option<String>,
     selected_component: Option<Uuid>,
     component_inspector: component_inspector::ComponentInspector,
+    placement_editor: placement_editor::PlacementEditor,
     status: String,
     busy: bool,
     show_unsaved_dialog: bool,
@@ -412,6 +414,7 @@ impl Default for MechaLabApp {
             current_file_sha256: None,
             selected_component: None,
             component_inspector: component_inspector::ComponentInspector::default(),
+            placement_editor: placement_editor::PlacementEditor::default(),
             status: "Ready. Create a project or open an existing project.".to_owned(),
             busy: false,
             show_unsaved_dialog: false,
@@ -5472,6 +5475,16 @@ impl eframe::App for MechaLabApp {
                 ui.heading("Properties");
                 ui.separator();
 
+                if ui
+                    .add_enabled(
+                        !document_locked && self.selected_component.is_some(),
+                        egui::Button::new("Translate selected"),
+                    )
+                    .clicked()
+                    && let Some(id) = self.selected_component
+                {
+                    self.placement_editor.open(&self.session, id);
+                }
                 self.component_inspector.draw_properties(ui, &self.session, &mut self.selected_component);
             });
 
@@ -5501,6 +5514,9 @@ impl eframe::App for MechaLabApp {
             self.draw_viewport(ui);
         });
 
+        if let Some(status) = self.placement_editor.draw(&ctx, &mut self.session, document_locked) {
+            self.status = status;
+        }
         self.draw_unsaved_changes_dialog(&ctx);
         self.draw_import_settings(&ctx);
         self.package_settings.draw(&ctx);
