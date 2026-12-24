@@ -37,6 +37,14 @@ impl ImuMount {
         Ok(mount)
     }
 
+    /// Display/edit representation only; preserve the exact saved quaternion
+    /// when restoring a mount, including at Euler singularities.
+    pub fn euler_degrees(self) -> Result<[f64; 3], &'static str> {
+        self.validate()?;
+        let (x, y, z) = rotation(self.sensor_to_body_xyzw)?.euler_angles();
+        Ok([x, y, z].map(|v| v.to_degrees().clamp(-180., 180.)))
+    }
+
     fn validate(self) -> Result<(), &'static str> {
         if self
             .offset_from_com_body_m
@@ -133,6 +141,27 @@ impl IdealImu {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn euler_display_preserves_rotation_including_near_singularity() {
+        for angles in [[37., -25., 91.], [180., 90., -80.], [-30., -90., 10.]] {
+            let mut mount = ImuMount::from_euler_degrees(1, [0.01, 0., 0.], angles).unwrap();
+            mount.sensor_to_body_xyzw = mount.sensor_to_body_xyzw.map(|v| -v);
+            let restored = ImuMount::from_euler_degrees(
+                mount.body_index,
+                mount.offset_from_com_body_m,
+                mount.euler_degrees().unwrap(),
+            )
+            .unwrap();
+            let dot = mount
+                .sensor_to_body_xyzw
+                .iter()
+                .zip(restored.sensor_to_body_xyzw)
+                .map(|(a, b)| a * b)
+                .sum::<f64>();
+            assert!((dot.abs() - 1.).abs() < 1e-10);
+        }
+    }
+
     use super::*;
     use crate::{
         assembly_3d::{AssemblyWorld, Body, BodyVelocity, BoxProxy},

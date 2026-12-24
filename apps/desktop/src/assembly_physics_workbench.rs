@@ -350,6 +350,7 @@ pub struct AssemblyPhysicsWorkbench {
     export_status: Option<(bool, String)>,
     settings_status: Option<(bool, String)>,
     prediction: PredictionPanel,
+    sensor_setup_status: Option<(bool, String)>,
 }
 
 impl Default for AssemblyPhysicsWorkbench {
@@ -388,6 +389,7 @@ impl Default for AssemblyPhysicsWorkbench {
             export_status: None,
             settings_status: None,
             prediction: PredictionPanel::default(),
+            sensor_setup_status: None,
         }
     }
 }
@@ -589,6 +591,7 @@ impl AssemblyPhysicsWorkbench {
         self.friction = friction;
         self.export_status = None;
         self.settings_status = None;
+        self.sensor_setup_status = None;
         self.drive_joint = None;
         self.error = None;
     }
@@ -860,6 +863,94 @@ impl AssemblyPhysicsWorkbench {
             ),
             Err(err) => (false, format!("Sensor configuration not saved: {err}")),
         });
+    }
+
+    /// Validate the whole saved sensor configuration and prepare both sensor
+    /// recorders on a fresh authored-state world before replacing the scene.
+    /// No partially applied mount or lost trace on a rejected setup.
+    fn load_episode_sensors_from_path(
+        &mut self,
+        path: &Path,
+        current: (Uuid, u64),
+    ) -> Result<(), String> {
+        let prepared = (|| {
+            if self.last.is_some() || self.pending_build.is_some() || self.mass_draft_changed() {
+                return Err("Pause and apply or discard mass edits before loading sensors.".into());
+            }
+            let scene = self
+                .scene
+                .as_ref()
+                .ok_or("Load a saved CAD assembly first.")?;
+            if scene.source != Some(current) || scene.inputs.saved_sha256.is_none() {
+                return Err("Reload the current saved CAD before loading sensors.".into());
+            }
+            let config = EpisodeSensors::load(&scene.inputs, path)?;
+            let (mount, encoders) = config.mounts(&scene.inputs)?;
+            // Euler values are only for the UI draft. The exact quaternion
+            // stored in the configuration is passed directly to the recorder.
+            let euler = mount.euler_degrees().map_err(str::to_owned)?;
+            let input = scene.inputs.clone();
+            let masses: Vec<_> = input.bodies.iter().map(|b| b.input.mass_kg).collect();
+            let world = scene.world.restart(&masses, scene.floor, scene.friction)?;
+            let initial = world.frame();
+            let imu = ImuRecording::new(&input, mount, &initial, scene.floor, scene.friction)?;
+            let enc =
+                EncoderRecording::new(&input, encoders, &initial, scene.floor, scene.friction)?;
+            let timeline = self.timeline.clone();
+            if let Some(t) = &timeline {
+                t.validate_for(&input)?;
+            }
+            Ok((
+                input,
+                world,
+                scene.source,
+                scene.floor,
+                scene.friction,
+                imu,
+                enc,
+                mount,
+                euler,
+                timeline,
+            ))
+        })();
+        let (input, world, source, floor, friction, imu, enc, mount, euler, timeline) =
+            match prepared {
+                Ok(value) => value,
+                Err(e) => {
+                    self.sensor_setup_status = Some((
+                        false,
+                        format!("Sensor setup not loaded; prior run retained: {e}"),
+                    ));
+                    return Err(e);
+                }
+            };
+        let selected_encoder = enc.mounts()[0];
+        let count = enc.mounts().len();
+        self.commit_scene(input, source, world, floor, friction);
+        let scene = self.scene.as_mut().expect("committed scene");
+        scene.imu = Some(imu);
+        scene.encoders = Some(enc);
+        self.imu_body = mount.body_index;
+        self.imu_offset = mount.offset_from_com_body_m;
+        self.imu_euler = euler;
+        self.encoder_joint = selected_encoder.joint_index;
+        match selected_encoder.resolution {
+            Resolution::Rotary { counts_per_turn } => self.encoder_counts = counts_per_turn,
+            Resolution::Linear { metres_per_count } => self.encoder_mm = metres_per_count * 1000.,
+        }
+        self.timeline = timeline;
+        if let Some(t) = &self.timeline {
+            self.next_keyframe_s = (f64::from(t.last_tick()) * STEP_S + 1.0).min(30.);
+            self.timeline_status =
+                Some("Captured timeline retained; play explicitly to start.".into());
+        }
+        self.imu_status = Some("Exact saved IMU quaternion restored at tick 0.".into());
+        self.encoder_status = Some(format!("{count} saved encoders restored at tick 0."));
+        self.sensor_setup_status = Some((
+            true,
+            format!("Loaded IMU and {count} encoders. Recording reset; replay explicitly."),
+        ));
+        Ok(())
     }
 
     fn evaluate_prediction(&mut self, current: (Uuid, u64)) {
@@ -1341,9 +1432,22 @@ impl AssemblyPhysicsWorkbench {
                 self.export_training();
             }
             ui.weak("Training CSV: observation at tick t, command applied over the next tick, then next observation. Attach IMU/encoders before reset or replay; no nudges. Ground-truth poses and contact labels are excluded.");
-            if ui.add_enabled(self.scene.as_ref().is_some_and(|s|s.inputs.saved_sha256.is_some() && s.imu.is_some() && s.encoders.is_some()),egui::Button::new("Save episode sensor setup…")).clicked(){self.save_episode_sensors();}
-            ui.weak("Use saved CAD, timeline, applied simulation settings and sensor setup with --training-episode to replay in a terminal without opening the GUI.");
             let current = (session.document().project_id, session.revision());
+            ui.horizontal_wrapped(|ui| {
+                let saved = self.scene.as_ref().is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some());
+                if ui.add_enabled(saved && self.scene.as_ref().is_some_and(|s|s.imu.is_some() && s.encoders.is_some()),egui::Button::new("Save episode sensor setup…")).clicked(){self.save_episode_sensors();}
+                let can_load = saved && self.last.is_none() && self.pending_build.is_none() && !self.mass_draft_changed();
+                if ui.add_enabled(can_load,egui::Button::new("Load sensor setup & reset recording…")).clicked() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("MechaLab sensor setup",&["json"]).pick_file() {
+                        let _ = self.load_episode_sensors_from_path(&path,current);
+                    }
+                }
+            });
+            ui.weak("Loading a sensor setup replaces the run at tick 0 and disconnects drives, but retains the captured timeline and applied physics settings. Export the old recording first. Invalid files leave the previous run intact.");
+            if let Some((ok,message)) = &self.sensor_setup_status {
+                ui.colored_label(if *ok { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, message);
+            }
+            ui.weak("Use saved CAD, timeline, applied simulation settings and sensor setup with --training-episode to replay in a terminal without opening the GUI.");
             let stale_now = self.scene.as_ref().and_then(|s| s.source).is_some_and(|source| source != current);
             let enabled = !stale_now && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
             let can_review = enabled && self.last.is_none() && self.scene.as_ref().is_some_and(|s|
@@ -2334,6 +2438,182 @@ mod tests {
         assert_eq!(panel.pending_masses[3], Some(1.2));
         assert_eq!(panel.friction, 1.5);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn sensor_setup_load_is_atomic_and_replays_exact_saved_mounts() {
+        use crate::training_baseline::SavedForecast;
+        let session =
+            DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Sensor restore test"))
+                .unwrap();
+        let source = (session.document().project_id, session.revision());
+        let mut input = demo();
+        let hash = "d".repeat(64);
+        input.saved_sha256 = Some(hash.clone());
+        for (i, b) in input.bodies.iter_mut().enumerate() {
+            b.id = Some(Uuid::from_u128(i as u128 + 1));
+        }
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel
+            .install_scene(input, Some(source), false, 0.31)
+            .unwrap();
+        panel.open = true;
+        panel.imu_body = 2;
+        panel.attach_imu();
+        panel.encoder_joint = 1;
+        panel.edit_encoder(true);
+        panel.encoder_joint = 2;
+        panel.edit_encoder(true);
+        panel.position_draft = vec![
+            None,
+            Some(PositionDrive {
+                target: 0.,
+                stiffness: 120.,
+                damping: 8.,
+                max_effort: 15.,
+            }),
+            Some(PositionDrive {
+                target: 0.,
+                stiffness: 200.,
+                damping: 20.,
+                max_effort: 30.,
+            }),
+        ];
+        panel.capture_keyframe();
+        panel.position_draft[1].as_mut().unwrap().target = 0.5;
+        panel.position_draft[2].as_mut().unwrap().target = 0.05;
+        panel.next_keyframe_s = 0.5;
+        panel.capture_keyframe();
+        panel.start_timeline(Instant::now());
+        for _ in 0..120 {
+            panel.step();
+        }
+        assert!(panel.last.is_none());
+        let old = panel.scene.as_ref().unwrap();
+        let before = old.world.frame();
+        let trace = old.trace.csv.clone();
+        let imu_csv = old.imu.as_ref().unwrap().csv().to_owned();
+        let encoder_csv = old.encoders.as_ref().unwrap().csv().to_owned();
+        let dir = std::env::temp_dir().join(format!("mecha-load-sensors-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("sensors.json");
+        let model = dir.join("model.json");
+        let mut mount =
+            ImuMount::from_euler_degrees(2, [0.012, -0.003, 0.02], [37., -25., 91.]).unwrap();
+        // Equivalent orientation with a different quaternion sign. Do not
+        // reconstruct through Euler display values when restoring this file.
+        mount.sensor_to_body_xyzw = mount.sensor_to_body_xyzw.map(|v| -v);
+        let mounts = vec![
+            EncoderMount {
+                joint_index: 2,
+                resolution: Resolution::Linear {
+                    metres_per_count: 0.00007,
+                },
+            },
+            EncoderMount {
+                joint_index: 1,
+                resolution: Resolution::Rotary {
+                    counts_per_turn: 8192,
+                },
+            },
+        ];
+        EpisodeSensors::new(&old.inputs, mount, &mounts)
+            .unwrap()
+            .save_new(&path)
+            .unwrap();
+        let (expected_imu, mut expected_enc) = EpisodeSensors::load(&old.inputs, &path)
+            .unwrap()
+            .mounts(&old.inputs)
+            .unwrap();
+        expected_enc.sort_by_key(|e| e.joint_index);
+        let prior_dataset = panel.training_dataset().unwrap();
+        SavedForecast::test_save_from_trace(prior_dataset.csv(), &hash, 2, 6, &model).unwrap();
+        panel.prediction.load(&model).unwrap();
+        panel.evaluate_prediction(source);
+        assert!(panel.prediction.review.is_some());
+        let original: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let wrong_source = dir.join("wrong-source.json");
+        let duplicate = dir.join("duplicate.json");
+        let invalid_imu = dir.join("invalid-imu.json");
+        let mut bad = original.clone();
+        bad["source_sha256"] = serde_json::json!("a".repeat(64));
+        std::fs::write(&wrong_source, serde_json::to_vec(&bad).unwrap()).unwrap();
+        bad = original.clone();
+        bad["encoders"][1] = bad["encoders"][0].clone();
+        std::fs::write(&duplicate, serde_json::to_vec(&bad).unwrap()).unwrap();
+        bad = original.clone();
+        bad["imu"]["sensor_to_body_xyzw"] = serde_json::json!([0., 0., 0., 0.]);
+        std::fs::write(&invalid_imu, serde_json::to_vec(&bad).unwrap()).unwrap();
+        for invalid in [&wrong_source, &duplicate, &invalid_imu] {
+            assert!(
+                panel
+                    .load_episode_sensors_from_path(invalid, source)
+                    .is_err()
+            );
+            let scene = panel.scene.as_ref().unwrap();
+            assert_eq!(scene.world.frame(), before);
+            assert_eq!(scene.trace.csv, trace);
+            assert_eq!(scene.imu.as_ref().unwrap().csv(), imu_csv);
+            assert_eq!(scene.encoders.as_ref().unwrap().csv(), encoder_csv);
+            assert!(panel.prediction.review.is_some());
+        }
+        assert!(
+            panel
+                .load_episode_sensors_from_path(&path, (source.0, source.1 + 1))
+                .is_err()
+        );
+        panel.last = Some(Instant::now());
+        assert!(panel.load_episode_sensors_from_path(&path, source).is_err());
+        panel.pause();
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame(), before);
+        panel.load_episode_sensors_from_path(&path, source).unwrap();
+        let scene = panel.scene.as_ref().unwrap();
+        assert_eq!(scene.world.ticks(), 0);
+        assert_eq!(scene.trace.samples, 1);
+        assert!(!scene.floor);
+        assert_eq!(scene.friction, 0.31);
+        assert_eq!(scene.imu.as_ref().unwrap().mount(), expected_imu);
+        assert_eq!(scene.imu.as_ref().unwrap().samples, 1);
+        assert!(
+            scene
+                .imu
+                .as_ref()
+                .unwrap()
+                .latest
+                .specific_force_sensor_m_s2
+                .is_none()
+        );
+        assert_eq!(scene.encoders.as_ref().unwrap().mounts(), expected_enc);
+        assert_eq!(scene.encoders.as_ref().unwrap().samples, 1);
+        assert!(scene.world.position_drives().iter().all(Option::is_none));
+        assert!(
+            panel.last.is_none() && !panel.timeline_active && panel.prediction.review.is_none()
+        );
+        assert_eq!(panel.timeline.as_ref().unwrap().last_tick(), 120);
+        assert_eq!(panel.imu_body, expected_imu.body_index);
+        assert_eq!(panel.imu_offset, expected_imu.offset_from_com_body_m);
+        assert_eq!(panel.encoder_counts, 8192);
+        let headless = simulate_training_episode(
+            &scene.inputs,
+            scene.floor,
+            scene.friction,
+            panel.timeline.as_ref().unwrap(),
+            expected_imu,
+            expected_enc,
+        )
+        .unwrap();
+        panel.start_timeline(Instant::now());
+        for _ in 0..120 {
+            panel.step();
+        }
+        assert_eq!(panel.training_dataset().unwrap().csv(), headless.csv());
+        let ctx = egui::Context::default();
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel.draw(ui.ctx(), &session, None)
+        });
+        frame.textures_delta.clear();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
