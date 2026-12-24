@@ -15,6 +15,7 @@ pub mod component_duplicate;
 pub mod pattern_fit;
 pub mod component_placement;
 pub mod component_removal;
+pub mod component_grouping;
 pub mod live_measurement;
 pub mod engineering_validation;
 pub mod extrude_feature;
@@ -154,6 +155,11 @@ pub enum DocumentCommand {
     SetComponentTransform {
         component_id: Uuid,
         transform: Transform,
+    },
+    /// Insert or remove an unbound identity-transform parent frame; keeps local and world placement.
+    SetIdentityGroupParent {
+        component_id: Uuid,
+        parent_component_id: Option<Uuid>,
     },
     /// Register an immutable generated or imported geometry asset.
     AddGeometryAsset {
@@ -315,6 +321,7 @@ impl DocumentCommand {
             Self::RemoveComponent { .. } => "Remove component",
             Self::RenameComponent { .. } => "Rename component",
             Self::SetComponentTransform { .. } => "Set component transform",
+            Self::SetIdentityGroupParent { .. } => "Group occurrence",
             Self::AddGeometryAsset { .. } => "Register geometry asset",
             Self::RemoveGeometryAsset { .. } => "Remove geometry asset",
             Self::AddGeneratedGeometryAsset { .. } => "Register generated geometry asset",
@@ -889,6 +896,13 @@ pub fn commit_import_approval(
                         component_id: target,
                         ..
                     } => detached_tree_component_ids.contains(target),
+                    DocumentCommand::SetIdentityGroupParent {
+                        component_id,
+                        parent_component_id,
+                    } => {
+                        detached_tree_component_ids.contains(component_id)
+                            || parent_component_id.is_some_and(|id| detached_tree_component_ids.contains(&id))
+                    }
                     DocumentCommand::SetComponentGeometry { component, .. }
                     | DocumentCommand::ImportGeometry { component, .. } => {
                         detached_tree_component_ids.contains(&component.id)
@@ -1338,6 +1352,27 @@ fn apply_command(
                     transform: old_transform,
                 },
                 affected_ids,
+            })
+        }
+        DocumentCommand::SetIdentityGroupParent {
+            component_id,
+            parent_component_id,
+        } => {
+            component_grouping::validate_identity_reparent(
+                document, *component_id, *parent_component_id,
+            ).map_err(ProjectError::InvalidProject)?;
+            let component = document.components.iter_mut()
+                .find(|c| c.id == *component_id)
+                .ok_or(SessionError::ComponentNotFound(*component_id))?;
+            let old_parent = std::mem::replace(
+                &mut component.parent_component_id, *parent_component_id,
+            );
+            Ok(AppliedCommand {
+                inverse: DocumentCommand::SetIdentityGroupParent {
+                    component_id: *component_id,
+                    parent_component_id: old_parent,
+                },
+                affected_ids: vec![*component_id],
             })
         }
         DocumentCommand::AddGeometryAsset { asset, index } => {

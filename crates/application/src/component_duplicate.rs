@@ -617,6 +617,25 @@ mod tests {
         assert!(crate::component_removal::apply_removal(&mut session, &removal).is_err());
         let removal = crate::component_removal::review_removal(&session, copy_id).unwrap();
         assert!(removal.can_remove());
+        let group = crate::component_grouping::begin_group(&session, copy_id).unwrap();
+        assert!(
+            group
+                .choices
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .blocker
+                .is_some()
+        );
+        assert!(
+            crate::component_grouping::apply_group(
+                &mut session,
+                &group,
+                "Managed group",
+                &[id, copy_id]
+            )
+            .is_err()
+        );
 
         assert!(
             session

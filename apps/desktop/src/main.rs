@@ -4,6 +4,7 @@ mod component_inspector;
 mod placement_editor;
 mod duplicate_editor;
 mod removal_editor;
+mod grouping_editor;
 mod motion_rehearsal_workbench;
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 #[cfg(feature = "physics-3d")]
@@ -256,6 +257,7 @@ struct MechaLabApp {
     placement_editor: placement_editor::PlacementEditor,
     duplicate_editor: duplicate_editor::DuplicateEditor,
     removal_editor: removal_editor::RemovalEditor,
+    grouping_editor: grouping_editor::GroupingEditor,
     status: String,
     busy: bool,
     show_unsaved_dialog: bool,
@@ -423,6 +425,7 @@ impl Default for MechaLabApp {
             placement_editor: placement_editor::PlacementEditor::default(),
             duplicate_editor: duplicate_editor::DuplicateEditor::default(),
             removal_editor: removal_editor::RemovalEditor::default(),
+            grouping_editor: grouping_editor::GroupingEditor::default(),
             status: "Ready. Create a project or open an existing project.".to_owned(),
             busy: false,
             show_unsaved_dialog: false,
@@ -5522,6 +5525,12 @@ impl eframe::App for MechaLabApp {
                 {
                     self.removal_editor.open(&self.session, id);
                 }
+                if ui.add_enabled(
+                    !document_locked && self.selected_component.is_some(),
+                    egui::Button::new("Group siblings"),
+                ).clicked() && let Some(id) = self.selected_component {
+                    self.grouping_editor.open(&self.session, id);
+                }
                 self.component_inspector.draw_properties(ui, &self.session, &mut self.selected_component);
             });
 
@@ -5563,6 +5572,10 @@ impl eframe::App for MechaLabApp {
                 self.selected_component = outcome.parent_id;
             }
             self.status = "Removed occurrence; shared geometry retained. Undo restores it.".into();
+        }
+        if let Some(group) = self.grouping_editor.draw(&ctx, &mut self.session, document_locked) {
+            self.selected_component = Some(group);
+            self.status = "Created subassembly; original placements preserved.".into();
         }
         self.draw_unsaved_changes_dialog(&ctx);
         self.draw_import_settings(&ctx);
