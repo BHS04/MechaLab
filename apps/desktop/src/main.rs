@@ -1,4 +1,5 @@
 mod clearance_workbench;
+mod component_inspector;
 mod motion_rehearsal_workbench;
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 #[cfg(feature = "physics-3d")]
@@ -247,6 +248,7 @@ struct MechaLabApp {
     current_file: Option<PathBuf>,
     current_file_sha256: Option<String>,
     selected_component: Option<Uuid>,
+    component_inspector: component_inspector::ComponentInspector,
     status: String,
     busy: bool,
     show_unsaved_dialog: bool,
@@ -409,6 +411,7 @@ impl Default for MechaLabApp {
             current_file: None,
             current_file_sha256: None,
             selected_component: None,
+            component_inspector: component_inspector::ComponentInspector::default(),
             status: "Ready. Create a project or open an existing project.".to_owned(),
             busy: false,
             show_unsaved_dialog: false,
@@ -5459,20 +5462,7 @@ impl eframe::App for MechaLabApp {
                 ui.separator();
                 ui.heading("Components");
 
-                if self.session.document().components.is_empty() {
-                    ui.weak("No components yet.");
-                }
-
-                for component in &self.session.document().components {
-                    let selected = self.selected_component == Some(component.id);
-                    if ui
-                        .selectable_label(selected, component.name.as_str())
-                        .clicked()
-                    {
-                        self.selected_component = Some(component.id);
-                    }
-                    ui.small(format!("{:?}", component.kind));
-                }
+                self.component_inspector.draw_list(ui, &self.session, &mut self.selected_component);
             });
 
         egui::Panel::right("properties_panel")
@@ -5482,41 +5472,7 @@ impl eframe::App for MechaLabApp {
                 ui.heading("Properties");
                 ui.separator();
 
-                if let Some(selected_id) = self.selected_component {
-                    if let Some(component) = self
-                        .session
-                        .document()
-                        .components
-                        .iter()
-                        .find(|component| component.id == selected_id)
-                    {
-                        ui.label("Component");
-                        ui.strong(component.name.as_str());
-                        ui.separator();
-                        ui.label("Identity");
-                        ui.small(component.id.to_string());
-                        ui.separator();
-                        ui.label("Transform");
-                        ui.monospace(format!(
-                            "Position (m): [{:.3}, {:.3}, {:.3}]",
-                            component.transform.position_m[0],
-                            component.transform.position_m[1],
-                            component.transform.position_m[2]
-                        ));
-                        ui.monospace(format!(
-                            "Scale: [{:.2}, {:.2}, {:.2}]",
-                            component.transform.scale[0],
-                            component.transform.scale[1],
-                            component.transform.scale[2]
-                        ));
-                        ui.separator();
-                        ui.weak(
-                            "Geometry and joint properties will be added in later workstreams.",
-                        );
-                    }
-                } else {
-                    ui.weak("Select a component to inspect its properties.");
-                }
+                self.component_inspector.draw_properties(ui, &self.session, &mut self.selected_component);
             });
 
         egui::Panel::bottom("status_bar").show(root, |ui| {
