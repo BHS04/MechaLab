@@ -588,3 +588,60 @@ raw 2.105 mm and constant velocity 0.0816 mm; the guard is not a
 universal improvement. This is one simulated linear fixture with ideal
 sensors. New CAD layouts, blocked motion, noise, sensor faults and
 longer-horizon predictions need separate qualification.
+
+### Direct 25 ms and 100 ms position forecasts
+
+Train independent models at six or 24 native 240 Hz ticks:
+
+```sh
+mechalab --training-forecast new-dataset-directory 2 6 forecast-25ms.json
+mechalab --training-forecast new-dataset-directory 2 24 forecast-100ms.json
+```
+
+This uses the same verified manifest reader and the same 13 origin
+features as the one-tick baseline. Future encoder positions are used
+only as endpoint labels within each episode. No future IMU values,
+encoder deltas or commands enter the features; the model does not
+know later command changes. It is a direct forecast from the current
+observation, not an autoregressive rollout. The last incomplete windows
+are omitted and windows never cross episode boundaries. Each horizon
+fits its own train-only parameter set. The constant-velocity baseline
+and out-of-range fallback use the last measured per-tick delta times
+the requested horizon; carry-last uses zero displacement. Both are
+frozen at the same origin. Reports include sample counts, moving and
+stationary RMSE, fallback coverage and independent family metrics.
+The one-tick command remains supported.
+
+Reproduce on the same saved gap fixture using a new output directory:
+
+```sh
+python3 scripts/check-training-forecast.py ./mechalab /tmp/rotated-slot/gap /tmp/training-forecast
+```
+
+The four original training families remain train-only, all previous
+evaluation families are validation, and three new schedules are held
+out before fitting. The script checks deterministic report bytes and
+sample counts but does not require the model to beat a baseline.
+A unit test perturbs future observations and confirms identical origin
+features and frozen velocity with different future displacement labels.
+This is a CPU-only experiment on one simulated mechanism, not hardware
+accuracy, autonomous movement or a controller.
+
+On the fixed 11-family fixture (four train, four validation, three new
+test), moving-window RMSE in millimetres was:
+
+| Horizon | Split | Moving windows | Raw ridge | Guarded | Constant velocity | Carry last | Guard fallbacks |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 25 ms | validation | 1,832 | 4.709 | 0.355 | 0.750 | 2.532 | 204 |
+| 25 ms | test | 1,367 | 0.089 | 0.089 | 0.666 | 2.044 | 0 |
+| 100 ms | validation | 1,784 | 13.180 | 2.975 | 5.651 | 8.988 | 202 |
+| 100 ms | test | 1,324 | 1.815 | 1.815 | 4.784 | 7.034 | 0 |
+
+All three held-out schedule families beat constant velocity on moving
+windows at both horizons. These windows overlap and are not independent
+physical trials; the three families are changes to the authored command
+timeline on the **same** CAD, sensor mount and load. The 0.10 mm encoder
+quantization is unchanged, and sub-count aggregate error does not
+establish sensor resolution. Raw extrapolation errors remain large on
+the earlier validation schedules. Do not use the guard as a safety
+guarantee or regard it as verified outside the studied conditions.

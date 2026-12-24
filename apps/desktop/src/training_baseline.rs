@@ -1,4 +1,4 @@
-//! Small CPU-only, teacher-forced one-step linear encoder prediction baseline.
+//! CPU-only direct linear encoder forecasting, with measured history at forecast origin.
 //! Trains only on manifest train episodes, not on validation/test.
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -68,6 +68,7 @@ struct Sample {
 }
 struct Episode {
     id: String,
+    family: String,
     split: String,
     samples: Vec<Sample>,
 }
@@ -270,6 +271,31 @@ fn read_episode(
     Ok(samples)
 }
 
+// Build direct endpoint labels within one episode. Only the origin sample
+// contributes input features; future measured position appears exclusively in
+// the supervised label. Constant velocity is frozen at the origin.
+fn direct_horizon(samples: Vec<Sample>, ticks: usize) -> Result<Vec<Sample>, String> {
+    if ![1, 6, 24].contains(&ticks) {
+        return Err("Forecast horizon must be 1, 6 or 24 ticks.".into());
+    }
+    if samples.len() < ticks {
+        return Err("Episode is too short for forecast horizon.".into());
+    }
+    if ticks == 1 {
+        return Ok(samples);
+    }
+    Ok(samples
+        .windows(ticks)
+        .map(|window| {
+            let mut s = window[0].clone();
+            let end = &window[ticks - 1];
+            s.delta = end.x[0] + end.delta - s.x[0];
+            s.previous_delta *= ticks as f64;
+            s
+        })
+        .collect())
+}
+
 fn fit(samples: impl Iterator<Item = Sample> + Clone) -> Result<Model, String> {
     let n = samples.clone().count();
     if n < 32 {
@@ -400,6 +426,18 @@ impl Metrics {
 }
 
 pub fn run(dir: &Path, joint: usize, output: &Path) -> Result<(f64, f64, f64, usize), String> {
+    run_at_horizon(dir, joint, 1, output)
+}
+
+pub fn run_at_horizon(
+    dir: &Path,
+    joint: usize,
+    horizon_ticks: usize,
+    output: &Path,
+) -> Result<(f64, f64, f64, usize), String> {
+    if ![1, 6, 24].contains(&horizon_ticks) {
+        return Err("Forecast horizon must be 1, 6 or 24 ticks.".into());
+    }
     if output.exists() {
         return Err("Report output must be a new file.".into());
     }
@@ -464,8 +502,9 @@ pub fn run(dir: &Path, joint: usize, output: &Path) -> Result<(f64, f64, f64, us
         )?;
         episodes.push(Episode {
             id: e.id.clone(),
+            family: e.family.clone(),
             split: e.split.clone(),
-            samples,
+            samples: direct_horizon(samples, horizon_ticks)?,
         });
     }
     if episodes.len() != m.unique_dataset_count || !episodes.iter().any(|e| e.split == "test") {
@@ -477,6 +516,7 @@ pub fn run(dir: &Path, joint: usize, output: &Path) -> Result<(f64, f64, f64, us
         .flat_map(|e| e.samples.iter().cloned());
     let model = fit(train)?;
     let mut per_episode = Vec::new();
+    let mut per_family = BTreeMap::<String, (String, Metrics)>::new();
     let mut test = Metrics::default();
     let mut training = Metrics::default();
     let mut validation = Metrics::default();
@@ -487,6 +527,9 @@ pub fn run(dir: &Path, joint: usize, output: &Path) -> Result<(f64, f64, f64, us
             "validation" => &mut validation,
             _ => &mut test,
         };
+        let family = per_family
+            .entry(e.family.clone())
+            .or_insert_with(|| (e.split.clone(), Metrics::default()));
         for s in &e.samples {
             let pred = model.predict(s);
             if !pred.is_finite() {
@@ -495,18 +538,21 @@ pub fn run(dir: &Path, joint: usize, output: &Path) -> Result<(f64, f64, f64, us
             let (guarded, fallback) = model.guarded(s, pred);
             group.observe(s, pred, guarded, fallback);
             metrics.observe(s, pred, guarded, fallback);
+            family.1.observe(s, pred, guarded, fallback);
         }
-        per_episode.push(json!({"id":e.id,"split":e.split,"metrics":metrics.json()}));
+        per_episode
+            .push(json!({"id":e.id,"family":e.family,"split":e.split,"metrics":metrics.json()}));
     }
     if test.moving.n == 0 {
         return Err("Held-out episodes contain no measured encoder movement.".into());
     }
 
+    let family_reports = per_family.into_iter().map(|(family, (split, metrics))| json!({"family":family,"split":split,"metrics":metrics.json()})).collect::<Vec<_>>();
     let report = json!({"version":1,"method":"standardized_ridge_delta_regression","sample_rate_hz":240,"joint_index":joint,"position_unit":"m","manifest_sha256":hash(&manifest_bytes),"source_sha256":m.source_sha256,"sensor_sha256":m.sensor_sha256,
-        "features":FEATURES,"ridge":RIDGE,"model":model,"training":training.json(),"validation":validation.json(),"test":test.json(),"per_episode":per_episode,
-        "evaluation":"One-step teacher-forced measured encoder position; first row of each episode omitted for observed previous delta. No closed-loop or hardware qualification.",
-        "moving_definition":"Measured next encoder position differs from current. No inferred contact labels.",
-        "guarded_prediction":"Use raw model only within train feature min/max expanded by 5% of train range plus 1e-8. Otherwise use previous measured delta. Report raw and guarded scores separately."});
+        "horizon_ticks":horizon_ticks,"horizon_seconds":horizon_ticks as f64 / 240.0,"features":FEATURES,"ridge":RIDGE,"model":model,"training":training.json(),"validation":validation.json(),"test":test.json(),"per_episode":per_episode,"per_family":family_reports,
+        "evaluation":"Direct endpoint displacement forecast from measured observations and applied action at the origin only. First row omitted for previous measured delta; no future sensor readings or commands as features. Different future commands can change the outcome. No recursive rollout, closed-loop or hardware qualification.",
+        "moving_definition":"Measured endpoint encoder position differs from the origin. No inferred contact labels.",
+        "guarded_prediction":"Use raw model only within train feature min/max expanded by 5% of train range plus 1e-8. Otherwise use previous measured per-tick delta multiplied by the horizon. Report raw and guarded scores separately."});
     let bytes = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -553,6 +599,44 @@ mod tests {
         assert!(metrics.moving.model_sq < metrics.moving.velocity_sq * 0.001);
         assert!(metrics.moving.model_sq < metrics.moving.persist_sq * 0.001);
     }
+    #[test]
+    fn direct_horizon_uses_only_origin_features_and_frozen_velocity() {
+        let samples = (0..30)
+            .map(|i| {
+                let mut x = [0.; N];
+                x[0] = i as f64 * 0.001;
+                x[1] = 0.001;
+                x[2] = 0.02;
+                x[7] = i as f64;
+                Sample {
+                    x,
+                    delta: 0.001,
+                    previous_delta: 0.001,
+                }
+            })
+            .collect::<Vec<_>>();
+        for h in [6, 24] {
+            let a = direct_horizon(samples.clone(), h).unwrap();
+            let mut changed = samples.clone();
+            for s in &mut changed[1..] {
+                s.x[0] += 0.1;
+                s.x[7] += 15.;
+                s.x[2] += 2.;
+                s.delta += 0.02;
+                s.previous_delta += 0.01;
+            }
+            let b = direct_horizon(changed, h).unwrap();
+            assert_eq!(a.len(), 31 - h);
+            assert_eq!(a[0].x, b[0].x);
+            assert_eq!(a[0].previous_delta, b[0].previous_delta);
+            assert!((a[0].delta - h as f64 * 0.001).abs() < 1e-12);
+            assert!((a[0].previous_delta - h as f64 * 0.001).abs() < 1e-12);
+            assert_ne!(a[0].delta, b[0].delta);
+        }
+        assert!(direct_horizon(samples[..5].to_vec(), 6).is_err());
+        assert!(direct_horizon(samples, 2).is_err());
+    }
+
     #[test]
     fn split_guard_and_numeric_validation() {
         let mut map = BTreeMap::new();
