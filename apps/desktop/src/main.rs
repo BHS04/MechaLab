@@ -2,6 +2,7 @@ mod clearance_workbench;
 mod measurement_workbench;
 mod component_inspector;
 mod placement_editor;
+mod duplicate_editor;
 mod motion_rehearsal_workbench;
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 #[cfg(feature = "physics-3d")]
@@ -252,6 +253,7 @@ struct MechaLabApp {
     selected_component: Option<Uuid>,
     component_inspector: component_inspector::ComponentInspector,
     placement_editor: placement_editor::PlacementEditor,
+    duplicate_editor: duplicate_editor::DuplicateEditor,
     status: String,
     busy: bool,
     show_unsaved_dialog: bool,
@@ -417,6 +419,7 @@ impl Default for MechaLabApp {
             selected_component: None,
             component_inspector: component_inspector::ComponentInspector::default(),
             placement_editor: placement_editor::PlacementEditor::default(),
+            duplicate_editor: duplicate_editor::DuplicateEditor::default(),
             status: "Ready. Create a project or open an existing project.".to_owned(),
             busy: false,
             show_unsaved_dialog: false,
@@ -5492,6 +5495,16 @@ impl eframe::App for MechaLabApp {
                 {
                     self.placement_editor.open(&self.session, id);
                 }
+                if ui
+                    .add_enabled(
+                        !document_locked && self.selected_component.is_some(),
+                        egui::Button::new("Duplicate part"),
+                    )
+                    .clicked()
+                    && let Some(id) = self.selected_component
+                {
+                    self.duplicate_editor.open(&self.session, id);
+                }
                 self.component_inspector.draw_properties(ui, &self.session, &mut self.selected_component);
             });
 
@@ -5523,6 +5536,10 @@ impl eframe::App for MechaLabApp {
 
         if let Some(status) = self.placement_editor.draw(&ctx, &mut self.session, document_locked) {
             self.status = status;
+        }
+        if let Some(id) = self.duplicate_editor.draw(&ctx, &mut self.session, document_locked) {
+            self.selected_component = Some(id);
+            self.status = "Created a new occurrence of shared imported geometry.".into();
         }
         self.draw_unsaved_changes_dialog(&ctx);
         self.draw_import_settings(&ctx);

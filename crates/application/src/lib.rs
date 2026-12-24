@@ -11,6 +11,7 @@ pub use mecha_geometry_truck::TruckKernel;
 pub mod clearance;
 pub mod clearance_selection;
 pub mod component_inspection;
+pub mod component_duplicate;
 pub mod component_placement;
 pub mod live_measurement;
 pub mod engineering_validation;
