@@ -16,6 +16,7 @@ pub mod pattern_fit;
 pub mod component_placement;
 pub mod component_removal;
 pub mod component_grouping;
+pub mod urdf_export;
 pub mod live_measurement;
 pub mod engineering_validation;
 pub mod extrude_feature;

@@ -6,6 +6,7 @@ mod duplicate_editor;
 mod removal_editor;
 mod grouping_editor;
 mod organization_editor;
+mod urdf_workbench;
 mod motion_rehearsal_workbench;
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 #[cfg(feature = "physics-3d")]
@@ -260,6 +261,7 @@ struct MechaLabApp {
     removal_editor: removal_editor::RemovalEditor,
     grouping_editor: grouping_editor::GroupingEditor,
     organization_editor: organization_editor::OrganizationEditor,
+    urdf_workbench: urdf_workbench::UrdfWorkbench,
     status: String,
     busy: bool,
     show_unsaved_dialog: bool,
@@ -429,6 +431,7 @@ impl Default for MechaLabApp {
             removal_editor: removal_editor::RemovalEditor::default(),
             grouping_editor: grouping_editor::GroupingEditor::default(),
             organization_editor: organization_editor::OrganizationEditor::default(),
+            urdf_workbench: urdf_workbench::UrdfWorkbench::default(),
             status: "Ready. Create a project or open an existing project.".to_owned(),
             busy: false,
             show_unsaved_dialog: false,
@@ -5424,6 +5427,7 @@ impl eframe::App for MechaLabApp {
                     self.clearance.open = true;
                 }
                 if ui.button("Measure").clicked() { self.measurement.open = true; }
+                if ui.button("URDF export").clicked() { self.urdf_workbench.open = true; }
                 if ui.button("Motion Rehearsal").clicked() {
                     self.motion_rehearsal.open = true;
                 }
@@ -5616,6 +5620,7 @@ impl eframe::App for MechaLabApp {
         self.saved_motion
             .draw(&ctx, &self.session, &self.viewport_mesh_cache);
         self.engineering_validation.draw(&ctx, &self.session);
+        self.urdf_workbench.draw(&ctx, &self.session, document_locked);
         let clearance_saved = if document_locked {
             None
         } else {
