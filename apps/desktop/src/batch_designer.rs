@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use crate::training_batch::{self, BatchControl, Case, Plan, Split, identifier};
+use crate::training_batch::{self, BatchControl, Case, MassVariant, Plan, Split, identifier};
 
 struct Job {
     output: PathBuf,
@@ -19,6 +19,7 @@ struct Job {
 pub(crate) struct BatchDesigner {
     plan: Plan,
     parent: Option<PathBuf>,
+    moving_bodies: Vec<(uuid::Uuid, String)>,
     folder_name: String,
     job: Option<Job>,
     completed: Option<(PathBuf, usize, usize)>,
@@ -34,6 +35,7 @@ impl Default for BatchDesigner {
                 episodes: Vec::new(),
             },
             parent: None,
+            moving_bodies: Vec::new(),
             folder_name: "training-dataset".into(),
             job: None,
             completed: None,
@@ -59,6 +61,7 @@ impl BatchDesigner {
         match Plan::load_absolute(path) {
             Ok(plan) => {
                 self.plan = plan;
+                self.moving_bodies.clear();
                 self.status = Some((
                     true,
                     "Plan loaded. Review cases and select a new output folder.".into(),
@@ -121,6 +124,7 @@ impl BatchDesigner {
                 settings: PathBuf::new(),
                 timeline: PathBuf::new(),
                 tempo_percent: 100,
+                mass_variant: None,
             },
         });
     }
@@ -137,6 +141,7 @@ impl BatchDesigner {
                     && c.settings == base.settings
                     && c.family == base.family
                     && c.split == base.split
+                    && c.mass_variant == base.mass_variant
                     && c.tempo_percent == tempo
             });
             if already || self.plan.episodes.len() >= 32 {
@@ -146,6 +151,56 @@ impl BatchDesigner {
             variant.id = self.next_id();
             variant.tempo_percent = tempo;
             self.plan.episodes.push(variant);
+        }
+    }
+
+    fn read_moving_bodies(&mut self) -> Result<(), String> {
+        self.moving_bodies.clear();
+        let snapshot =
+            mecha_application::native_assembly::read_saved(&self.plan.project, None, 1.0)?;
+        self.moving_bodies = snapshot
+            .bodies
+            .into_iter()
+            .filter_map(|body| {
+                if body.input.mass_kg.is_some() {
+                    body.id.map(|id| (id, format!("{} ({})", body.name, id)))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if self.moving_bodies.is_empty() {
+            return Err("Saved assembly contains no movable bodies.".into());
+        }
+        Ok(())
+    }
+
+    /// Generate variants relative to the saved settings, not relative to
+    /// another scaled variant. Preserve the authored timeline and tempo.
+    fn add_mass_presets(&mut self, index: usize) {
+        let Some(base) = self.plan.episodes.get(index).cloned() else {
+            return;
+        };
+        let Some(mass) = base.mass_variant else {
+            return;
+        };
+        for percent in [75, 125] {
+            let variant = MassVariant { percent, ..mass };
+            let already = self.plan.episodes.iter().any(|c| {
+                c.timeline == base.timeline
+                    && c.settings == base.settings
+                    && c.family == base.family
+                    && c.split == base.split
+                    && c.tempo_percent == base.tempo_percent
+                    && c.mass_variant == Some(variant)
+            });
+            if already || self.plan.episodes.len() >= 32 {
+                continue;
+            }
+            let mut copy = base.clone();
+            copy.id = self.next_id();
+            copy.mass_variant = Some(variant);
+            self.plan.episodes.push(copy);
         }
     }
 
@@ -227,12 +282,22 @@ impl BatchDesigner {
                         self.status=Some(match self.plan.save_new(&path){Ok(())=>(true,"Saved reusable plan.".into()),Err(e)=>(false,e)});
                     }
                 });
+                let previous_project = self.plan.project.clone();
                 file_row(ui,"Saved CAD project",&mut self.plan.project);
+                if previous_project != self.plan.project { self.moving_bodies.clear(); }
                 file_row(ui,"Saved sensor setup",&mut self.plan.sensors);
+                if ui.button("Read moving bodies for mass variants").clicked() {
+                    self.status = Some(match self.read_moving_bodies() {
+                        Ok(()) => (true, format!("Loaded {} moving bodies from saved CAD.",self.moving_bodies.len())),
+                        Err(e) => (false,e),
+                    });
+                }
+                ui.weak("Mass variants scale an existing body at fixed geometry; they do not add or reposition payload geometry.");
                 ui.separator();
                 let mut remove=None;
                 let mut copy=None;
                 let mut tempo_pair=None;
+                let mut mass_pair=None;
                 for (i,c) in self.plan.episodes.iter_mut().enumerate(){
                     ui.push_id(i,|ui| {
                         ui.group(|ui|{
@@ -253,8 +318,30 @@ impl BatchDesigner {
                                 ui.weak("100% = original; targets and gains unchanged");
                             });
                             ui.horizontal_wrapped(|ui|{
+                                let mut selected = c.mass_variant.map(|v|v.body_id);
+                                let previous = selected;
+                                let label = selected.map(|id|self.moving_bodies.iter()
+                                    .find(|(uid,_)|*uid==id).map(|(_,name)|name.clone())
+                                    .unwrap_or_else(||id.to_string())).unwrap_or_else(||"Original masses".into());
+                                egui::ComboBox::from_id_salt("mass_body").selected_text(label).show_ui(ui,|ui|{
+                                    ui.selectable_value(&mut selected,None,"Original masses");
+                                    for (id,name) in &self.moving_bodies {
+                                        ui.selectable_value(&mut selected,Some(*id),name);
+                                    }
+                                });
+                                if selected != previous {
+                                    c.mass_variant=selected.map(|body_id|MassVariant{body_id,percent:100});
+                                }
+                                if let Some(v)=&mut c.mass_variant {
+                                    ui.label("Mass scale");
+                                    ui.add(egui::DragValue::new(&mut v.percent).range(50..=200).suffix("%"));
+                                    ui.weak("of saved body mass");
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui|{
                                 if ui.button("Duplicate variant").clicked(){copy=Some(i);}
                                 if ui.button("Add 75% + 125% tempos").clicked(){tempo_pair=Some(i);}
+                                if ui.add_enabled(c.mass_variant.is_some(),egui::Button::new("Add 75% + 125% masses")).clicked(){mass_pair=Some(i);}
                                 if ui.button("Remove").clicked(){remove=Some(i);}
                             });
                         });
@@ -263,6 +350,7 @@ impl BatchDesigner {
                 if let Some(i)=remove{self.plan.episodes.remove(i);}
                 else if let Some(i)=copy{self.add_case(Some(i));}
                 else if let Some(i)=tempo_pair{self.add_tempos(i);}
+                else if let Some(i)=mass_pair{self.add_mass_presets(i);}
                 if ui.add_enabled(self.plan.episodes.len()<32,egui::Button::new("Add motion case")).clicked(){self.add_case(None);}
                 let count=|s|self.plan.episodes.iter().filter(|e|e.split==s).count();
                 ui.label(format!("{} train · {} validation · {} held-out test cases",
@@ -357,6 +445,257 @@ mod tests {
         }
         d.add_tempos(3);
         assert_eq!(d.plan.episodes.len(), 32);
+    }
+
+    #[test]
+    fn mass_preset_preserves_tempo_and_split_and_does_not_duplicate() {
+        let mut d = BatchDesigner::default();
+        d.add_case(None);
+        let id = uuid::Uuid::new_v4();
+        let c = &mut d.plan.episodes[0];
+        c.split = Split::Test;
+        c.tempo_percent = 75;
+        c.mass_variant = Some(MassVariant {
+            body_id: id,
+            percent: 100,
+        });
+        d.add_mass_presets(0);
+        d.add_mass_presets(0);
+        assert_eq!(d.plan.episodes.len(), 3);
+        for (c, percent) in d.plan.episodes.iter().zip([100, 75, 125]) {
+            assert_eq!(
+                c.mass_variant,
+                Some(MassVariant {
+                    body_id: id,
+                    percent
+                })
+            );
+            assert_eq!(c.tempo_percent, 75);
+            assert_eq!(c.family, d.plan.episodes[0].family);
+            assert_eq!(c.split, Split::Test);
+        }
+        d.add_tempos(1);
+        assert_eq!(d.plan.episodes.len(), 4);
+        assert_eq!(d.plan.episodes[3].tempo_percent, 125);
+        assert_eq!(
+            d.plan.episodes[3].mass_variant,
+            d.plan.episodes[1].mass_variant
+        );
+    }
+
+    #[test]
+    #[ignore = "requires generated coupled load benchmark"]
+    fn desktop_mass_variants_generate_saved_cad_datasets() {
+        use crate::training_baseline::{Coordinate, TrainingControl, TrainingSpec, train};
+        use mecha_application::native_assembly::read_saved;
+        let root = PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_TRAINING_BATCH_ROOT")
+                .expect("Set generated benchmark directory"),
+        );
+        let tmp =
+            std::env::temp_dir().join(format!("mecha-mass-variants-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&tmp).unwrap();
+        let mut d = BatchDesigner::default();
+        d.load(&root.join("plan.json")).unwrap();
+        let mut train_case = d
+            .plan
+            .episodes
+            .iter()
+            .find(|c| c.id == "train-sweep-light")
+            .unwrap()
+            .clone();
+        let test_case = d
+            .plan
+            .episodes
+            .iter()
+            .find(|c| c.id == "test-weave-middle")
+            .unwrap()
+            .clone();
+        train_case.id = "train-sweep-middle".into();
+        train_case.settings = test_case.settings.clone();
+        d.plan.episodes = vec![train_case, test_case];
+        let input = read_saved(&d.plan.project, None, 1.0).unwrap();
+        let id = input.bodies[2].id.unwrap();
+        let fixed = input.bodies[0].id.unwrap();
+        d.read_moving_bodies().unwrap();
+        assert_eq!(d.moving_bodies.len(), 2);
+        assert!(d.moving_bodies.iter().any(|(body, _)| *body == id));
+        assert!(!d.moving_bodies.iter().any(|(body, _)| *body == fixed));
+        let base_files = [
+            d.plan.project.clone(),
+            d.plan.sensors.clone(),
+            d.plan.episodes[0].settings.clone(),
+            d.plan.episodes[0].timeline.clone(),
+            d.plan.episodes[1].timeline.clone(),
+        ];
+        let originals = base_files
+            .iter()
+            .map(std::fs::read)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for i in 0..2 {
+            d.plan.episodes[i].mass_variant = Some(MassVariant {
+                body_id: id,
+                percent: 100,
+            });
+            d.add_mass_presets(i);
+        }
+        assert_eq!(d.plan.episodes.len(), 6);
+        d.parent = Some(tmp.clone());
+        d.folder_name = "mass-batch".into();
+        let planfile = tmp.join("mass-plan.json");
+        d.plan.save_new(&planfile).unwrap();
+        let mut loaded = BatchDesigner::default();
+        loaded.load(&planfile).unwrap();
+        assert_eq!(
+            loaded
+                .plan
+                .episodes
+                .iter()
+                .map(|c| c.mass_variant.unwrap().percent)
+                .collect::<Vec<_>>(),
+            vec![100, 100, 75, 125, 75, 125]
+        );
+        d.start().unwrap();
+        let ctx = egui::Context::default();
+        finish(&mut d, &ctx);
+        assert!(d.status.as_ref().unwrap().0, "{:?}", d.status);
+        let (dataset, total, unique) = d.completed.as_ref().unwrap();
+        assert_eq!((*total, *unique), (6, 6));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dataset.join("manifest.json")).unwrap()).unwrap();
+        let entries = manifest["episodes"].as_array().unwrap();
+        let mut by_family = std::collections::BTreeMap::new();
+        for c in &d.plan.episodes {
+            let e = entries.iter().find(|e| e["id"] == c.id).unwrap();
+            let percent = c.mass_variant.unwrap().percent;
+            assert_eq!(e["mass_variant"]["percent"], percent);
+            assert_eq!(e["mass_variant"]["body_id"], id.to_string());
+            assert_eq!(e["actual_transitions"], 479);
+            assert_eq!(e["outcome"], "complete");
+            let base = entries
+                .iter()
+                .find(|b| b["family"] == c.family && b["mass_variant"]["percent"] == 100)
+                .unwrap();
+            assert_eq!(e["authored_settings_sha256"], base["settings_sha256"]);
+            assert_eq!(e["timeline_sha256"], base["timeline_sha256"]);
+            let csv = std::fs::read_to_string(dataset.join(e["output"].as_str().unwrap())).unwrap();
+            if percent != 100 || c.family == "test-weave" {
+                let suffix = match percent {
+                    75 => "light",
+                    100 => "middle",
+                    125 => "heavy",
+                    _ => unreachable!(),
+                };
+                let expected = std::fs::read_to_string(
+                    root.join("dataset")
+                        .join(format!("{}-{suffix}.csv", c.family)),
+                )
+                .unwrap();
+                assert_eq!(
+                    csv, expected,
+                    "{} mass variant differs from independently authored settings",
+                    c.id
+                );
+            }
+            let header = csv.lines().next().unwrap().split(',').collect::<Vec<_>>();
+            let q = header
+                .iter()
+                .position(|v| *v == "obs_encoder_01_position")
+                .unwrap();
+            let mass = header
+                .iter()
+                .position(|v| *v == "meta_body_03_mass_kg")
+                .unwrap();
+            let values = csv
+                .lines()
+                .skip(1)
+                .map(|row| {
+                    let cols = row.split(',').collect::<Vec<_>>();
+                    assert!(
+                        (cols[mass].parse::<f64>().unwrap() - 0.1 * f64::from(percent) / 100.0)
+                            .abs()
+                            < 1e-10
+                    );
+                    cols[q].parse::<f64>().unwrap()
+                })
+                .collect::<Vec<_>>();
+            by_family.insert((c.family.clone(), percent), values);
+        }
+        for family in ["train-sweep", "test-weave"] {
+            let light = &by_family[&(family.into(), 75)];
+            let heavy = &by_family[&(family.into(), 125)];
+            let difference = light
+                .iter()
+                .zip(heavy)
+                .map(|(a, b)| {
+                    ((a - b + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                        - std::f64::consts::PI)
+                        .abs()
+                })
+                .fold(0_f64, f64::max);
+            assert!(difference > std::f64::consts::TAU / 4096.);
+            println!(
+                "{family}: 75g vs 125g, proximal response differs {:.3} degrees",
+                difference.to_degrees()
+            );
+        }
+        let result = train(
+            dataset,
+            TrainingSpec {
+                joint: 1,
+                coordinate: Coordinate::Rotary,
+                companion: Some(2),
+                horizon_ticks: 6,
+            },
+            None,
+            &TrainingControl::default(),
+        )
+        .unwrap();
+        assert!(result.scores.3 > 0);
+        // Explicitly saved equivalent mass is deduped, even with a different label.
+        let mut duplicate = d.plan.clone();
+        let mut alias = duplicate.episodes[0].clone();
+        alias.id = "same-light".into();
+        alias.settings = root.join("settings-light.json");
+        alias.mass_variant = None;
+        duplicate.episodes.push(alias);
+        assert_eq!(
+            training_batch::run_plan(
+                &duplicate,
+                Path::new("."),
+                &tmp.join("duplicates"),
+                &BatchControl::default()
+            )
+            .unwrap(),
+            (7, 6)
+        );
+        // Same authored motion cannot cross splits after changing the mass.
+        let mut bad = d.plan.clone();
+        bad.episodes[2].family = "renamed".into();
+        bad.episodes[2].split = Split::Test;
+        let output = tmp.join("leak");
+        assert!(
+            training_batch::run_plan(&bad, Path::new("."), &output, &BatchControl::default())
+                .unwrap_err()
+                .contains("Identical authored timeline")
+        );
+        assert!(!output.exists());
+        let mut bad = d.plan.clone();
+        bad.episodes[2].mass_variant = Some(MassVariant {
+            body_id: fixed,
+            percent: 75,
+        });
+        assert!(
+            training_batch::run_plan(&bad, Path::new("."), &output, &BatchControl::default())
+                .unwrap_err()
+                .contains("grounded")
+        );
+        assert!(!output.exists());
+        for (path, original) in base_files.iter().zip(originals) {
+            assert_eq!(std::fs::read(path).unwrap(), original);
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

@@ -1148,3 +1148,48 @@ Reproduce with the generated load benchmark and:
 MECHALAB_DESKTOP_TRAINING_BATCH_ROOT=/tmp/load-training \
 cargo test -p mechalab-desktop --bin mechalab desktop_tempo_variants_generate_and_guard_real_saved_motion -- --ignored --nocapture
 ```
+
+### Fixed-geometry body mass presets
+
+In the Movement Training batch designer, load saved CAD and select
+**Read moving bodies for mass variants**. Choose a moving component by
+name and persistent UUID in a case row, set **Mass scale** to 50–200% of
+that body's saved physics settings, or use **Add 75% + 125% masses**.
+The presets retain the original family, split, settings, timeline and
+tempo; each case may combine one mass variant with one tempo variant.
+Original masses are the default, and the 32-case limit still applies.
+
+The optional plan field is
+`"mass_variant": {"body_id": "<persistent UUID>", "percent": 125}`.
+The headless runner verifies the original settings against the saved
+CAD before scaling the selected dynamic body's mass. The selected
+body's geometry and pose, all other masses, floor, friction and
+collision settings are unchanged. Grounded or missing UUIDs, stale CAD
+and resulting masses outside 0.025–250 kg fail before creating a batch.
+This is a fixed-geometry mass study, not an added payload with different
+centre of mass or geometry. Results are simulated, not calibrated
+physical robot dynamics.
+
+The manifest records the mass variant and authored settings hash; the
+effective settings hash is used for input identity and deduplication.
+A renamed mass variant of the same authored timeline is rejected across
+splits, and an explicitly saved equivalent mass settings file is
+deduplicated. Old plans without variants retain their previous behavior.
+
+The saved two-joint CAD benchmark generates 75 g, 100 g and 125 g mass
+cases across two separate motion families (one train, one held-out),
+with 479 transitions per episode. The four lighter/heavier datasets
+and held-out default dataset exactly match independently authored
+settings reference CSVs. Proximal response differs by 0.791° and 0.879°
+between the lighter and heavier cases, respectively; a coupled CPU
+model fits the generated batch, and original source inputs stay
+byte-identical. The desktop worker also verifies save/reload, split
+rejection and deduplication. This qualifies the workflow and solver
+response to a changed mass assumption, not physical accuracy.
+
+Reproduce with the generated load benchmark:
+
+```sh
+MECHALAB_DESKTOP_TRAINING_BATCH_ROOT=/tmp/load-training \
+cargo test -p mechalab-desktop --bin mechalab desktop_mass_variants_generate_saved_cad_datasets -- --ignored --nocapture
+```

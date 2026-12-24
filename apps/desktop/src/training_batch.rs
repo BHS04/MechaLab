@@ -37,6 +37,14 @@ pub(crate) struct Case {
     pub timeline: PathBuf,
     #[serde(default = "normal_tempo", skip_serializing_if = "is_normal_tempo")]
     pub tempo_percent: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_variant: Option<MassVariant>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MassVariant {
+    pub body_id: uuid::Uuid,
+    pub percent: u32,
 }
 fn normal_tempo() -> u32 {
     100
@@ -123,6 +131,14 @@ impl Plan {
         let mut ids = BTreeSet::new();
         let mut families = BTreeMap::new();
         for c in &self.episodes {
+            if c.mass_variant
+                .is_some_and(|v| !(50..=200).contains(&v.percent) || v.body_id.is_nil())
+            {
+                return Err(format!(
+                    "Case {} needs a moving body UUID and mass scale 50–200 percent.",
+                    c.id
+                ));
+            }
             if !(50..=200).contains(&c.tempo_percent) {
                 return Err(format!("Case {} needs tempo 50–200 percent.", c.id));
             }
@@ -268,7 +284,14 @@ pub(crate) fn run_plan(
     control.begin(1, plan.episodes.len());
     for c in &plan.episodes {
         control.check()?;
-        let settings = AssemblySettings::load(&relative(base, &c.settings))?;
+        let authored_settings = AssemblySettings::load(&relative(base, &c.settings))?;
+        let authored_settings_key = identity(&authored_settings)?;
+        let settings = match c.mass_variant {
+            Some(v) => authored_settings
+                .with_mass_scale(&input, v.body_id, v.percent)
+                .map_err(|e| format!("Case {}: {e}", c.id))?,
+            None => authored_settings,
+        };
         let applied = settings.apply_to(&input)?;
         let authored = PositionTimeline::load(&applied, &relative(base, &c.timeline))?;
         let authored_key = identity(&authored)?;
@@ -312,6 +335,7 @@ pub(crate) fn run_plan(
             settings,
             timeline,
             settings_key,
+            authored_settings_key,
             authored_key,
             timeline_key,
             input_key,
@@ -326,13 +350,27 @@ pub(crate) fn run_plan(
     let mut unique = 0;
     control.begin(2, plan.episodes.len());
     let result = (|| {
-        for (c, settings, timeline, settings_key, authored_key, timeline_key, input_key) in cases {
+        for (
+            c,
+            settings,
+            timeline,
+            settings_key,
+            authored_settings_key,
+            authored_key,
+            timeline_key,
+            input_key,
+        ) in cases
+        {
             control.check()?;
             let expected = (timeline.last_tick() - 1) as usize;
             let mut record = json!({"id":c.id,"family":c.family,"split":c.split,
                 "source_sha256":source,"settings":c.settings,"timeline":c.timeline,
                 "settings_sha256":settings_key,"timeline_sha256":timeline_key,"sensor_sha256":sensor_key,
                 "input_identity_sha256":input_key,"expected_transitions":expected});
+            if let Some(v) = c.mass_variant {
+                record["mass_variant"] = json!(v);
+                record["authored_settings_sha256"] = json!(authored_settings_key);
+            }
             if c.tempo_percent != 100 {
                 record["tempo_percent"] = json!(c.tempo_percent);
                 record["authored_timeline_sha256"] = json!(authored_key);
@@ -431,6 +469,7 @@ mod tests {
             settings: "s.json".into(),
             timeline: "t.json".into(),
             tempo_percent: 100,
+            mass_variant: None,
         }
     }
     #[test]

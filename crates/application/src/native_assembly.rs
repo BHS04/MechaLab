@@ -423,6 +423,33 @@ impl AssemblySettings {
             })
     }
 
+    /// Scale one moving body's existing mass, while retaining the original
+    /// saved CAD identity, pose, geometry, grounding and contact settings.
+    /// This is a fixed-geometry mass study, not an added payload geometry.
+    pub fn with_mass_scale(
+        &self,
+        snapshot: &AssemblySnapshot,
+        body_id: uuid::Uuid,
+        percent: u32,
+    ) -> Result<Self, String> {
+        self.apply_to(snapshot)?;
+        if !(50..=200).contains(&percent) {
+            return Err("Mass scale must be 50–200 percent.".into());
+        }
+        let mut result = self.clone();
+        let body = result
+            .bodies
+            .iter_mut()
+            .find(|body| body.body_id == body_id)
+            .ok_or("Mass variant body is not in the saved assembly.")?;
+        let mass = body.mass_kg.ok_or("Cannot vary a grounded body's mass.")?;
+        if percent != 100 {
+            body.mass_kg = Some(mass * (f64::from(percent) / 100.0));
+        }
+        result.apply_to(snapshot)?;
+        Ok(result)
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
@@ -1227,6 +1254,55 @@ mod tests {
         assert_eq!(snapshot.bodies[3].input.mass_kg, Some(0.4));
         applied.start(loaded.floor, loaded.friction).unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn settings_mass_scale_updates_only_selected_dynamic_uuid() {
+        let snapshot = saved_settings_fixture();
+        let base = AssemblySettings::from_snapshot(&snapshot, false, 0.31).unwrap();
+        let id = snapshot.bodies[3].id.unwrap();
+        let variant = base.with_mass_scale(&snapshot, id, 125).unwrap();
+        let applied = variant.apply_to(&snapshot).unwrap();
+        assert_eq!(applied.bodies[3].input.mass_kg, Some(0.5));
+        assert_eq!(base.with_mass_scale(&snapshot, id, 100).unwrap(), base);
+        assert!(
+            (base.with_mass_scale(&snapshot, id, 75).unwrap().bodies[3]
+                .mass_kg
+                .unwrap()
+                - 0.3)
+                .abs()
+                < 1e-12
+        );
+        for (index, (before, after)) in snapshot.bodies.iter().zip(&applied.bodies).enumerate() {
+            if index != 3 {
+                assert_eq!(before.input.mass_kg, after.input.mass_kg);
+            }
+            assert_eq!(before.id, after.id);
+            assert_eq!(before.input.pose, after.input.pose);
+        }
+        assert_eq!(variant.floor, base.floor);
+        assert_eq!(variant.friction, base.friction);
+        assert_eq!(applied.collision_mode(), snapshot.collision_mode());
+        assert_eq!(snapshot.bodies[3].input.mass_kg, Some(0.4));
+        assert!(
+            base.with_mass_scale(&snapshot, snapshot.bodies[0].id.unwrap(), 125)
+                .is_err()
+        );
+        assert!(
+            base.with_mass_scale(&snapshot, uuid::Uuid::nil(), 125)
+                .is_err()
+        );
+        for percent in [0, 49, 201, u32::MAX] {
+            assert!(base.with_mass_scale(&snapshot, id, percent).is_err());
+        }
+        let mut limit = base.clone();
+        limit.bodies[3].mass_kg = Some(0.025);
+        assert!(limit.with_mass_scale(&snapshot, id, 50).is_err());
+        limit.bodies[3].mass_kg = Some(250.0);
+        assert!(limit.with_mass_scale(&snapshot, id, 200).is_err());
+        let mut stale = snapshot.clone();
+        stale.saved_sha256 = Some("b".repeat(64));
+        assert!(base.with_mass_scale(&stale, id, 125).is_err());
     }
 
     #[test]
