@@ -1094,3 +1094,57 @@ desktop workflow and simulated data reproducibility, not new physical
 accuracy. The ordinary desktop suite passed 133 tests and this explicit
 fixture test passed separately. A native display screenshot remains
 unverified on the headless host.
+
+### Tempo variation presets
+
+For any motion case in the desktop batch designer, set **Playback
+tempo** (50–200% in whole percentages) or choose **Add 75% + 125%
+tempos** to add slower and faster variants. The preset preserves the
+original saved timeline/settings path, family and split, allocates
+distinct case IDs, and avoids adding duplicate preset rows. The
+32-case limit still applies. Tempo is a property of the plan case,
+not a mutation to the saved timeline or CAD, and works with the same
+headless batch runner. The plan's optional `tempo_percent` defaults to
+100 when absent and is omitted when saving an unchanged case.
+
+Each authored keyframe's tick is scaled by 100/tempo and rounded once
+to the nearest integer solver tick (half-up). A 480-tick rehearsal
+therefore becomes 640 ticks at 75% or 384 ticks at 125%. The first tick
+remains zero, targets and gain/effort limits remain exactly the same,
+and the physics and sensor sampling rate remains 240 Hz. Preflight
+rejects a retime that collapses keyframes, is shorter than two ticks
+or exceeds the native 30-second limit; it never silently drops a
+keyframe or changes a motor parameter to force a retime to work.
+This changes the requested command timing, not a guarantee of physical
+tracking speed or safety.
+
+The manifest retains both the original authored timeline hash and
+effective retimed timeline hash for non-default variants. Input
+identity/deduplication uses the effective timeline, not the name or
+tempo label. Both authored and effective hashes are checked across
+splits, so changing tempo, settings or a family name cannot make the
+same authored motion into an independent held-out family. A separately
+saved pre-scaled timeline that exactly matches the effective trajectory
+is also rejected across splits. Related but nonidentical manually
+authored schedules should still share a family label. The existing
+100% manifests, data and training behavior remain unchanged.
+
+The headless saved-CAD qualification creates two original schedules
+(one train family, one held-out family) and 75%/125% variations from the
+existing load benchmark. The six generated episodes have 479, 639 and
+383 transitions per family, preserve final motor targets and change
+the proximal measured response at matched command phases (max absolute
+difference of 1.055–1.494° across the four variants, above the encoder
+count increment). The original two datasets are byte-identical to the
+reference, and a coupled CPU model fits the resulting split-safe
+batch. Both renamed tempo variants and separately saved scaled aliases
+are rejected across train/test. This checks workflow and real solver
+response under changed command timing, not physical validation or
+model performance superiority.
+
+Reproduce with the generated load benchmark and:
+
+```sh
+MECHALAB_DESKTOP_TRAINING_BATCH_ROOT=/tmp/load-training \
+cargo test -p mechalab-desktop --bin mechalab desktop_tempo_variants_generate_and_guard_real_saved_motion -- --ignored --nocapture
+```

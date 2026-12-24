@@ -126,6 +126,39 @@ impl PositionTimeline {
         self.frames.len() >= 2
     }
 
+    /// Change authored playback speed without altering keyframe targets,
+    /// motor gains, effort limits, source identity or the native solver rate.
+    /// 100% is unchanged; 50% doubles duration; 200% halves it.
+    /// Round each authored time once, rejecting collapsed or out-of-range ticks.
+    pub fn retimed(&self, input: &AssemblySnapshot, tempo_percent: u32) -> Result<Self, String> {
+        self.validate_for(input)?;
+        if !(50..=200).contains(&tempo_percent) {
+            return Err("Timeline tempo must be 50–200 percent.".into());
+        }
+        if !self.can_play() {
+            return Err("Capture at least two keyframes before retiming.".into());
+        }
+        let mut result = self.clone();
+        let divisor = u64::from(tempo_percent);
+        for f in &mut result.frames {
+            let tick = (u64::from(f.tick) * 100 + divisor / 2) / divisor;
+            if tick > u64::from(EPISODE_STEPS) {
+                return Err("Retimed timeline exceeds the 30-second episode limit.".into());
+            }
+            f.tick = tick as u32;
+        }
+        if result.frames.windows(2).any(|w| w[0].tick >= w[1].tick) {
+            return Err(
+                "Tempo would collapse distinct keyframes into the same solver tick.".into(),
+            );
+        }
+        if result.last_tick() < 2 {
+            return Err("Retimed motion must cover at least two solver ticks.".into());
+        }
+        result.validate_for(input)?;
+        Ok(result)
+    }
+
     fn bound_to(&self, input: &AssemblySnapshot) -> bool {
         self.source_sha256 == input.saved_sha256
             && self.joint_names.len() == input.joints.len()
@@ -359,6 +392,43 @@ mod tests {
         let mid = t.sample_at(&input, 120).unwrap()[1].unwrap().target;
         assert!((mid.abs() - std::f64::consts::PI).abs() < 1e-12);
         assert_eq!(t.sample_at(&input, 240).unwrap()[1].unwrap().target, end);
+    }
+
+    #[test]
+    fn retime_preserves_targets_gains_and_bounds_with_integer_ticks() {
+        let input = demo();
+        let mut t = PositionTimeline::new(&input, &commands(0., 0.)).unwrap();
+        t.append(&input, 120, &commands(0.6, 0.05)).unwrap();
+        t.append(&input, 480, &commands(-0.3, -0.1)).unwrap();
+        let original = t.clone();
+        let slow = t.retimed(&input, 75).unwrap();
+        let fast = t.retimed(&input, 125).unwrap();
+        assert_eq!(slow.ticks().collect::<Vec<_>>(), vec![0, 160, 640]);
+        assert_eq!(fast.ticks().collect::<Vec<_>>(), vec![0, 96, 384]);
+        assert_eq!(t.retimed(&input, 100).unwrap(), original);
+        for i in 0..t.frames.len() {
+            assert_eq!(slow.frames[i].targets, t.frames[i].targets);
+            assert_eq!(fast.frames[i].targets, t.frames[i].targets);
+        }
+        assert_eq!(
+            slow.sample_at(&input, 80).unwrap(),
+            t.sample_at(&input, 60).unwrap()
+        );
+        assert_eq!(
+            fast.sample_at(&input, 48).unwrap(),
+            t.sample_at(&input, 60).unwrap()
+        );
+        assert_eq!(t, original);
+        assert!(t.retimed(&input, 49).is_err());
+        assert!(t.retimed(&input, 201).is_err());
+        let mut dense = PositionTimeline::new(&input, &commands(0., 0.)).unwrap();
+        dense.append(&input, 1, &commands(0.1, 0.)).unwrap();
+        dense.append(&input, 2, &commands(0.2, 0.)).unwrap();
+        assert!(dense.retimed(&input, 200).is_err());
+        let mut long = PositionTimeline::new(&input, &commands(0., 0.)).unwrap();
+        long.append(&input, 7200, &commands(0.1, 0.)).unwrap();
+        assert!(long.retimed(&input, 50).is_err());
+        assert_eq!(long.last_tick(), 7200);
     }
 
     #[test]

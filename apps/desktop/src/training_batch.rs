@@ -35,6 +35,14 @@ pub(crate) struct Case {
     pub split: Split,
     pub settings: PathBuf,
     pub timeline: PathBuf,
+    #[serde(default = "normal_tempo", skip_serializing_if = "is_normal_tempo")]
+    pub tempo_percent: u32,
+}
+fn normal_tempo() -> u32 {
+    100
+}
+fn is_normal_tempo(value: &u32) -> bool {
+    *value == 100
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -115,6 +123,9 @@ impl Plan {
         let mut ids = BTreeSet::new();
         let mut families = BTreeMap::new();
         for c in &self.episodes {
+            if !(50..=200).contains(&c.tempo_percent) {
+                return Err(format!("Case {} needs tempo 50–200 percent.", c.id));
+            }
             if c.settings.as_os_str().is_empty() || c.timeline.as_os_str().is_empty() {
                 return Err(format!("Case {} needs saved settings and timeline.", c.id));
             }
@@ -259,22 +270,33 @@ pub(crate) fn run_plan(
         control.check()?;
         let settings = AssemblySettings::load(&relative(base, &c.settings))?;
         let applied = settings.apply_to(&input)?;
-        let timeline = PositionTimeline::load(&applied, &relative(base, &c.timeline))?;
+        let authored = PositionTimeline::load(&applied, &relative(base, &c.timeline))?;
+        let authored_key = identity(&authored)?;
+        let timeline = if c.tempo_percent == 100 {
+            authored
+        } else {
+            authored
+                .retimed(&applied, c.tempo_percent)
+                .map_err(|e| format!("Case {}: {e}", c.id))?
+        };
         if !timeline.can_play() || timeline.last_tick() < 2 {
             return Err(format!("Case {} needs at least two ticks.", c.id));
         }
         let settings_key = identity(&settings)?;
         let timeline_key = identity(&timeline)?;
-        // Replaying an identical authored schedule with different mass or
-        // friction does not make it an unseen motion family.
-        if timeline_splits
-            .insert(timeline_key.clone(), c.split)
-            .is_some_and(|old| old != c.split)
-        {
-            return Err(format!(
-                "Identical authored timeline in case {} crosses splits; keep its settings variants together.",
-                c.id
-            ));
+        // Replaying an authored schedule with different settings or tempo
+        // does not make it an unseen motion family. Check both original and
+        // effective hashes to catch a pre-scaled timeline alias as well.
+        for key in [&authored_key, &timeline_key] {
+            if timeline_splits
+                .insert(key.clone(), c.split)
+                .is_some_and(|old| old != c.split)
+            {
+                return Err(format!(
+                    "Identical authored timeline in case {} crosses splits; keep its settings and tempo variants together.",
+                    c.id
+                ));
+            }
         }
         let input_key =
             digest(format!("{source}{sensor_key}{settings_key}{timeline_key}").as_bytes());
@@ -285,7 +307,15 @@ pub(crate) fn run_plan(
             file: String::new(),
             dataset_sha256: String::new(),
         });
-        cases.push((c, settings, timeline, settings_key, timeline_key, input_key));
+        cases.push((
+            c,
+            settings,
+            timeline,
+            settings_key,
+            authored_key,
+            timeline_key,
+            input_key,
+        ));
         control.advance();
     }
     control.check()?;
@@ -296,13 +326,17 @@ pub(crate) fn run_plan(
     let mut unique = 0;
     control.begin(2, plan.episodes.len());
     let result = (|| {
-        for (c, settings, timeline, settings_key, timeline_key, input_key) in cases {
+        for (c, settings, timeline, settings_key, authored_key, timeline_key, input_key) in cases {
             control.check()?;
             let expected = (timeline.last_tick() - 1) as usize;
             let mut record = json!({"id":c.id,"family":c.family,"split":c.split,
                 "source_sha256":source,"settings":c.settings,"timeline":c.timeline,
                 "settings_sha256":settings_key,"timeline_sha256":timeline_key,"sensor_sha256":sensor_key,
                 "input_identity_sha256":input_key,"expected_transitions":expected});
+            if c.tempo_percent != 100 {
+                record["tempo_percent"] = json!(c.tempo_percent);
+                record["authored_timeline_sha256"] = json!(authored_key);
+            }
             if let Some(prev) = check_seen(&seen_inputs, &input_key, c.split)? {
                 record["outcome"] = json!("duplicate_input");
                 record["duplicate_of"] = json!(prev.id);
@@ -396,6 +430,7 @@ mod tests {
             split,
             settings: "s.json".into(),
             timeline: "t.json".into(),
+            tempo_percent: 100,
         }
     }
     #[test]

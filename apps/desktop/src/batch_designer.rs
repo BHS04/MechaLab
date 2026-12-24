@@ -120,8 +120,33 @@ impl BatchDesigner {
                 split: Split::Train,
                 settings: PathBuf::new(),
                 timeline: PathBuf::new(),
+                tempo_percent: 100,
             },
         });
+    }
+
+    /// Add the standard slower/faster variants of this authored motion,
+    /// preserving its family, split, physics settings and input paths.
+    fn add_tempos(&mut self, index: usize) {
+        let Some(base) = self.plan.episodes.get(index).cloned() else {
+            return;
+        };
+        for tempo in [75, 125] {
+            let already = self.plan.episodes.iter().any(|c| {
+                c.timeline == base.timeline
+                    && c.settings == base.settings
+                    && c.family == base.family
+                    && c.split == base.split
+                    && c.tempo_percent == tempo
+            });
+            if already || self.plan.episodes.len() >= 32 {
+                continue;
+            }
+            let mut variant = base.clone();
+            variant.id = self.next_id();
+            variant.tempo_percent = tempo;
+            self.plan.episodes.push(variant);
+        }
     }
 
     fn start(&mut self) -> Result<(), String> {
@@ -207,6 +232,7 @@ impl BatchDesigner {
                 ui.separator();
                 let mut remove=None;
                 let mut copy=None;
+                let mut tempo_pair=None;
                 for (i,c) in self.plan.episodes.iter_mut().enumerate(){
                     ui.push_id(i,|ui| {
                         ui.group(|ui|{
@@ -221,8 +247,14 @@ impl BatchDesigner {
                             });
                             file_row(ui,"Physics settings",&mut c.settings);
                             file_row(ui,"Motion timeline",&mut c.timeline);
-                            ui.horizontal(|ui|{
+                            ui.horizontal_wrapped(|ui|{
+                                ui.label("Playback tempo");
+                                ui.add(egui::DragValue::new(&mut c.tempo_percent).range(50..=200).suffix("%"));
+                                ui.weak("100% = original; targets and gains unchanged");
+                            });
+                            ui.horizontal_wrapped(|ui|{
                                 if ui.button("Duplicate variant").clicked(){copy=Some(i);}
+                                if ui.button("Add 75% + 125% tempos").clicked(){tempo_pair=Some(i);}
                                 if ui.button("Remove").clicked(){remove=Some(i);}
                             });
                         });
@@ -230,6 +262,7 @@ impl BatchDesigner {
                 }
                 if let Some(i)=remove{self.plan.episodes.remove(i);}
                 else if let Some(i)=copy{self.add_case(Some(i));}
+                else if let Some(i)=tempo_pair{self.add_tempos(i);}
                 if ui.add_enabled(self.plan.episodes.len()<32,egui::Button::new("Add motion case")).clicked(){self.add_case(None);}
                 let count=|s|self.plan.episodes.iter().filter(|e|e.split==s).count();
                 ui.label(format!("{} train · {} validation · {} held-out test cases",
@@ -294,6 +327,227 @@ fn file_row(ui: &mut egui::Ui, label: &str, path: &mut PathBuf) {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn tempo_preset_copies_family_and_split_without_duplicate_rows() {
+        let mut d = BatchDesigner::default();
+        d.add_case(None);
+        d.plan.episodes[0].split = Split::Test;
+        d.plan.episodes[0].timeline = "authored.json".into();
+        d.plan.episodes[0].settings = "settings.json".into();
+        d.add_tempos(0);
+        d.add_tempos(0);
+        assert_eq!(d.plan.episodes.len(), 3);
+        assert_eq!(
+            d.plan
+                .episodes
+                .iter()
+                .map(|c| c.tempo_percent)
+                .collect::<Vec<_>>(),
+            vec![100, 75, 125]
+        );
+        for c in &d.plan.episodes {
+            assert_eq!(c.family, d.plan.episodes[0].family);
+            assert_eq!(c.split, Split::Test);
+            assert_eq!(c.timeline, d.plan.episodes[0].timeline);
+            assert_eq!(c.settings, d.plan.episodes[0].settings);
+        }
+        while d.plan.episodes.len() < 32 {
+            d.add_case(None);
+        }
+        d.add_tempos(3);
+        assert_eq!(d.plan.episodes.len(), 32);
+    }
+
+    #[test]
+    #[ignore = "requires generated coupled load benchmark"]
+    fn desktop_tempo_variants_generate_and_guard_real_saved_motion() {
+        use crate::training_baseline::{Coordinate, TrainingControl, TrainingSpec, train};
+        use mecha_application::{native_assembly::read_saved, position_timeline::PositionTimeline};
+        let root = PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_TRAINING_BATCH_ROOT")
+                .expect("Set generated benchmark directory"),
+        );
+        let tmp =
+            std::env::temp_dir().join(format!("mecha-tempo-variants-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&tmp).unwrap();
+        let mut d = BatchDesigner::default();
+        d.load(&root.join("plan.json")).unwrap();
+        let train_case = d
+            .plan
+            .episodes
+            .iter()
+            .find(|c| c.id == "train-sweep-light")
+            .unwrap()
+            .clone();
+        let test_case = d
+            .plan
+            .episodes
+            .iter()
+            .find(|c| c.id == "test-weave-middle")
+            .unwrap()
+            .clone();
+        d.plan.episodes = vec![train_case, test_case];
+        d.add_tempos(0);
+        d.add_tempos(1);
+        assert_eq!(d.plan.episodes.len(), 6);
+        d.parent = Some(tmp.clone());
+        d.folder_name = "tempo-batch".into();
+        let planfile = tmp.join("tempo-plan.json");
+        d.plan.save_new(&planfile).unwrap();
+        let mut loaded = BatchDesigner::default();
+        loaded.load(&planfile).unwrap();
+        assert_eq!(
+            loaded
+                .plan
+                .episodes
+                .iter()
+                .map(|c| c.tempo_percent)
+                .collect::<Vec<_>>(),
+            vec![100, 100, 75, 125, 75, 125]
+        );
+        d.start().unwrap();
+        let ctx = egui::Context::default();
+        finish(&mut d, &ctx);
+        assert!(d.status.as_ref().unwrap().0, "{:?}", d.status);
+        let (dataset, total, unique) = d.completed.as_ref().unwrap();
+        assert_eq!((*total, *unique), (6, 6));
+        let dataset = dataset.clone();
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dataset.join("manifest.json")).unwrap()).unwrap();
+        let entries = manifest["episodes"].as_array().unwrap();
+        for c in &d.plan.episodes {
+            let entry = entries.iter().find(|e| e["id"] == c.id).unwrap();
+            let expected = (480 * 100 / c.tempo_percent - 1) as u64;
+            assert_eq!(entry["actual_transitions"].as_u64(), Some(expected));
+            assert_eq!(entry["outcome"], "complete");
+            let csv =
+                std::fs::read_to_string(dataset.join(entry["output"].as_str().unwrap())).unwrap();
+            assert_eq!(csv.lines().count(), expected as usize + 1);
+            let base = d
+                .plan
+                .episodes
+                .iter()
+                .find(|b| b.family == c.family && b.tempo_percent == 100)
+                .unwrap();
+            let base_entry = entries.iter().find(|e| e["id"] == base.id).unwrap();
+            let base_csv =
+                std::fs::read_to_string(dataset.join(base_entry["output"].as_str().unwrap()))
+                    .unwrap();
+            if c.tempo_percent == 100 {
+                assert!(entry.get("tempo_percent").is_none());
+                assert_eq!(
+                    csv,
+                    std::fs::read_to_string(
+                        root.join("dataset").join(entry["output"].as_str().unwrap())
+                    )
+                    .unwrap()
+                );
+            } else {
+                assert_eq!(entry["tempo_percent"], c.tempo_percent);
+                assert_eq!(
+                    entry["authored_timeline_sha256"],
+                    base_entry["timeline_sha256"]
+                );
+                assert_ne!(entry["timeline_sha256"], base_entry["timeline_sha256"]);
+                let cols = csv.lines().next().unwrap().split(',').collect::<Vec<_>>();
+                let index = |n: &str| cols.iter().position(|x| *x == n).unwrap();
+                let last = csv.lines().last().unwrap().split(',').collect::<Vec<_>>();
+                let base_last = base_csv
+                    .lines()
+                    .last()
+                    .unwrap()
+                    .split(',')
+                    .collect::<Vec<_>>();
+                for j in ["01", "02"] {
+                    let k = index(&format!("action_position_joint_{j}_target_rad"));
+                    assert_eq!(last[k], base_last[k]);
+                }
+                let q = index("obs_encoder_01_position");
+                let rows = csv.lines().skip(1).collect::<Vec<_>>();
+                let base_rows = base_csv.lines().skip(1).collect::<Vec<_>>();
+                let max_difference = (15..=450)
+                    .step_by(15)
+                    .map(|t| {
+                        let p = base_rows[t - 1]
+                            .split(',')
+                            .nth(q)
+                            .unwrap()
+                            .parse::<f64>()
+                            .unwrap();
+                        let mapped = t * 100 / c.tempo_percent as usize;
+                        let v = rows[mapped - 1]
+                            .split(',')
+                            .nth(q)
+                            .unwrap()
+                            .parse::<f64>()
+                            .unwrap();
+                        ((p - v + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                            - std::f64::consts::PI)
+                            .abs()
+                    })
+                    .fold(0_f64, f64::max);
+                assert!(
+                    max_difference > std::f64::consts::TAU / 4096.,
+                    "No measurable motion change for {}",
+                    c.id
+                );
+                println!(
+                    "{} {}%: {} transitions, matched-phase response differs {:.3} deg",
+                    c.id,
+                    c.tempo_percent,
+                    expected,
+                    max_difference.to_degrees()
+                );
+            }
+        }
+        let result = train(
+            &dataset,
+            TrainingSpec {
+                joint: 1,
+                coordinate: Coordinate::Rotary,
+                companion: Some(2),
+                horizon_ticks: 6,
+            },
+            None,
+            &TrainingControl::default(),
+        )
+        .unwrap();
+        result.save_model(&tmp.join("tempo-model.json")).unwrap();
+        assert!(result.scores.3 > 0);
+        // A renamed variant of the same original timeline may not cross split.
+        let mut bad = d.plan.clone();
+        bad.episodes[2].family = "renamed".into();
+        bad.episodes[2].split = Split::Test;
+        let output = tmp.join("leak");
+        let error =
+            training_batch::run_plan(&bad, Path::new("."), &output, &BatchControl::default())
+                .unwrap_err();
+        assert!(error.contains("Identical authored timeline"), "{error}");
+        assert!(!output.exists());
+        // Even a separately saved pre-scaled copy matching an effective
+        // training trajectory cannot enter the held-out split.
+        let input = read_saved(&d.plan.project, None, 0.1).unwrap();
+        let authored = PositionTimeline::load(&input, &d.plan.episodes[0].timeline).unwrap();
+        let retimed = authored.retimed(&input, 75).unwrap();
+        let alias = tmp.join("pre-scaled.json");
+        retimed.save_new(&input, &alias).unwrap();
+        let mut bad = d.plan.clone();
+        let mut alias_case = bad.episodes[0].clone();
+        alias_case.id = "alias".into();
+        alias_case.family = "renamed-alias".into();
+        alias_case.split = Split::Test;
+        alias_case.timeline = alias;
+        alias_case.tempo_percent = 100;
+        bad.episodes.push(alias_case);
+        let output = tmp.join("alias-leak");
+        let error =
+            training_batch::run_plan(&bad, Path::new("."), &output, &BatchControl::default())
+                .unwrap_err();
+        assert!(error.contains("Identical authored timeline"), "{error}");
+        assert!(!output.exists());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
 
     #[test]
     fn draft_duplicate_keeps_family_split_and_requires_new_trainable_output() {
