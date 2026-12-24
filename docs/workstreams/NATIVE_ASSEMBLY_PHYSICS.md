@@ -704,3 +704,61 @@ has approximately 0.088° quantization regardless of aggregate forecast
 error. The original linear fixture metrics and coefficients were
 identical after the rotary addition. Wrong-axis inputs and an inconsistent
 rotary count (even with a corrected CSV hash) were rejected.
+
+### Coupled rotary movement forecasts
+
+A two-joint rotary dataset can now be used to estimate a target joint's
+endpoint with the other joint's **origin** encoder history and applied
+position-drive action. Train each direction separately:
+
+```sh
+mechalab --training-coupled-forecast batch-directory 1 2 6 proximal-25ms.json
+mechalab --training-coupled-forecast batch-directory 2 1 6 distal-25ms.json
+```
+
+Both selected joints must have active revolute drives and compatible
+rotary encoders in every complete episode; their aligned rows are checked
+against the same source, sensor metadata, hashes and tick sequence.
+The 20-feature readout adds the other joint's seven angular features
+(sine/cosine, measured previous displacement, target error, gains and
+effort limit) to the original 13 features. The shared IMU is included only
+once. It does not use a future reading or action from either joint.
+Regularization, train-only normalization, fallback and held-out metrics
+are the same as the independent model. The diagnostic
+`returned_to_origin_windows` counts endpoint-stationary windows in
+which at least one intermediate measured encoder step changed; it does
+not claim that unobserved motion or multiple turns can be recovered.
+
+Reproduce using the saved, offset, three-body serial arm (rather than
+two disconnected hinges):
+
+```sh
+cargo run -p mecha-application --features physics-3d --example rotary_training_fixture -- /tmp/coupled-fixture --coupled
+python3 scripts/check-training-coupled.py ./mechalab /tmp/coupled-fixture /tmp/coupled-training
+```
+
+Ten complete episodes, six train, one validation, three held out, use
+the same CAD and two 4,096-count absolute encoders with a distal-body IMU.
+The matched held-out contrast holds every proximal command fixed and
+changes only the distal commands. Its measured proximal response diverges
+by **2.373°**, establishing a mechanical cross-effect above the
+0.088° count increment. Comparison on identical held-out moving windows
+(degrees, guarded RMSE):
+
+| Target | Horizon | Windows | Independent | Coupled | Constant velocity |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Proximal | 25 ms | 1,416 | 0.1113° | 0.1042° | 0.3385° |
+| Proximal | 100 ms | 1,363 | 1.7266° | 1.7337° | 2.9812° |
+| Distal | 25 ms | 1,416 | 0.1007° | 0.1032° | 0.3254° |
+| Distal | 100 ms | 1,363 | 1.6667° | 1.6761° | 2.5844° |
+
+Every coupled report used 34 moving-window fallbacks and was byte-identical
+on repeat. All four coupled forecasts beat the constant-velocity
+baseline, but only the proximal 25 ms forecast beats the independent
+learned model. The data demonstrate coupling and a fair comparison, **not**
+a universal cross-joint improvement or a learned control policy. Preserve
+the independent option; future work should study changed loads, nonlinear
+features and longer histories with separate episode families. The current
+single-load ideal simulation is neither physical validation nor proof of
+safety. The original linear and rotary fitted coefficients and prior
+metrics remained identical after this change.

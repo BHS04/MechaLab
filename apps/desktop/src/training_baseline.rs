@@ -118,6 +118,8 @@ struct Entry {
 #[derive(Clone)]
 struct Sample {
     x: [f64; N],
+    companion: [f64; 7],
+    intermediate_motion: bool,
     position: f64,
     next_position: f64,
     delta: f64,
@@ -131,11 +133,11 @@ struct Episode {
 }
 #[derive(Serialize)]
 struct Model {
-    feature_mean: [f64; N],
-    feature_scale: [f64; N],
-    feature_min: [f64; N],
-    feature_max: [f64; N],
-    weights: [f64; N],
+    feature_mean: Vec<f64>,
+    feature_scale: Vec<f64>,
+    feature_min: Vec<f64>,
+    feature_max: Vec<f64>,
+    weights: Vec<f64>,
     intercept_m: f64,
 }
 #[derive(Default, Clone, Copy)]
@@ -152,6 +154,7 @@ struct Metrics {
     all: Errors,
     moving: Errors,
     stationary: Errors,
+    returned: usize,
 }
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -365,6 +368,8 @@ fn read_episode(
             }
             samples.push(Sample {
                 x,
+                companion: [0.; 7],
+                intermediate_motion: false,
                 position: q,
                 next_position: qn,
                 delta: coordinate.diff(qn, q),
@@ -406,55 +411,76 @@ fn direct_horizon(
             } else {
                 coordinate.diff(end.next_position, s.position)
             };
+            s.intermediate_motion = window.iter().any(|step| step.delta.abs() > 1e-12);
             s.previous_delta *= ticks as f64;
             s
         })
         .collect())
 }
 
-fn fit(samples: impl Iterator<Item = Sample> + Clone) -> Result<Model, String> {
+impl Sample {
+    fn features(&self, width: usize) -> impl Iterator<Item = f64> + '_ {
+        self.x
+            .iter()
+            .chain(self.companion.iter())
+            .copied()
+            .take(width)
+    }
+    fn feature(&self, i: usize) -> f64 {
+        if i < N {
+            self.x[i]
+        } else {
+            self.companion[i - N]
+        }
+    }
+}
+
+fn fit(samples: impl Iterator<Item = Sample> + Clone, coupled: bool) -> Result<Model, String> {
+    let width = if coupled { N + 7 } else { N };
     let n = samples.clone().count();
     if n < 32 {
         return Err("Need at least 32 training transitions with history.".into());
     }
     let n = n as f64;
-    let mut mean = [0.; N];
-    let mut scale = [0.; N];
+    let mut mean = vec![0.; width];
+    let mut scale = vec![0.; width];
     let mut intercept = 0.;
-    let mut min = [f64::INFINITY; N];
-    let mut max = [f64::NEG_INFINITY; N];
+    let mut min = vec![f64::INFINITY; width];
+    let mut max = vec![f64::NEG_INFINITY; width];
     for s in samples.clone() {
-        for (i, v) in s.x.iter().enumerate() {
+        for (i, v) in s.features(width).enumerate() {
             mean[i] += v / n;
-            min[i] = min[i].min(*v);
-            max[i] = max[i].max(*v);
+            min[i] = min[i].min(v);
+            max[i] = max[i].max(v);
         }
         intercept += s.delta / n;
     }
     for s in samples.clone() {
-        for (i, v) in s.x.iter().enumerate() {
+        for (i, v) in s.features(width).enumerate() {
             scale[i] += (v - mean[i]).powi(2) / n;
         }
     }
     for v in &mut scale {
         *v = v.sqrt().max(1e-9);
     }
-    let mut a = [[0.; N + 1]; N];
+    let mut a = vec![vec![0.; width + 1]; width];
     for s in samples {
-        let z = std::array::from_fn::<_, N, _>(|i| (s.x[i] - mean[i]) / scale[i]);
-        for i in 0..N {
-            for j in 0..N {
+        let z: Vec<_> = (0..width)
+            .map(|i| (s.feature(i) - mean[i]) / scale[i])
+            .collect();
+        for i in 0..width {
+            for j in 0..width {
                 a[i][j] += z[i] * z[j] / n;
             }
-            a[i][N] += z[i] * (s.delta - intercept) / n;
+            a[i][width] += z[i] * (s.delta - intercept) / n;
         }
     }
     for (i, row) in a.iter_mut().enumerate() {
         row[i] += RIDGE;
     }
     // Pivoted Gaussian elimination on a small regularized normal equation.
-    for i in 0..N {
-        let p = (i..N)
+    for i in 0..width {
+        let p = (i..width)
             .max_by(|&a_idx, &b_idx| a[a_idx][i].abs().total_cmp(&a[b_idx][i].abs()))
             .unwrap();
         a.swap(i, p);
@@ -462,19 +488,19 @@ fn fit(samples: impl Iterator<Item = Sample> + Clone) -> Result<Model, String> {
         if !pivot.is_finite() || pivot.abs() < 1e-15 {
             return Err("Regression became singular.".into());
         }
-        for j in i..=N {
+        for j in i..=width {
             a[i][j] /= pivot;
         }
-        for r in 0..N {
+        for r in 0..width {
             if r != i {
                 let f = a[r][i];
-                for j in i..=N {
+                for j in i..=width {
                     a[r][j] -= f * a[i][j];
                 }
             }
         }
     }
-    let weights = std::array::from_fn(|i| a[i][N]);
+    let weights: Vec<_> = (0..width).map(|i| a[i][width]).collect();
     if weights.iter().any(|x| !x.is_finite()) {
         return Err("Nonfinite fitted coefficients.".into());
     }
@@ -490,8 +516,10 @@ fn fit(samples: impl Iterator<Item = Sample> + Clone) -> Result<Model, String> {
 impl Model {
     fn predict(&self, s: &Sample) -> f64 {
         self.intercept_m
-            + (0..N)
-                .map(|i| self.weights[i] * (s.x[i] - self.feature_mean[i]) / self.feature_scale[i])
+            + (0..self.weights.len())
+                .map(|i| {
+                    self.weights[i] * (s.feature(i) - self.feature_mean[i]) / self.feature_scale[i]
+                })
                 .sum::<f64>()
     }
 }
@@ -499,9 +527,10 @@ impl Model {
     fn guarded(&self, s: &Sample, raw: f64) -> (f64, bool) {
         // Deliberately do not extrapolate beyond the training envelope.
         // Previous measured delta is a causal, model-free fallback.
-        let outside = (0..N).any(|i| {
+        let outside = (0..self.weights.len()).any(|i| {
             let margin = (self.feature_max[i] - self.feature_min[i]) * 0.05 + 1e-8;
-            s.x[i] < self.feature_min[i] - margin || s.x[i] > self.feature_max[i] + margin
+            s.feature(i) < self.feature_min[i] - margin
+                || s.feature(i) > self.feature_max[i] + margin
         });
         if outside {
             (s.previous_delta, true)
@@ -559,10 +588,11 @@ impl Metrics {
             self.moving.observe(s, p, guarded, fallback, coordinate);
         } else {
             self.stationary.observe(s, p, guarded, fallback, coordinate);
+            self.returned += usize::from(s.intermediate_motion);
         }
     }
     fn json(&self, coordinate: Coordinate) -> serde_json::Value {
-        json!({"all":self.all.json(coordinate),"moving":self.moving.json(coordinate),"stationary":self.stationary.json(coordinate)})
+        json!({"all":self.all.json(coordinate),"moving":self.moving.json(coordinate),"stationary":self.stationary.json(coordinate),"returned_to_origin_windows":self.returned})
     }
 }
 
@@ -576,7 +606,7 @@ pub fn run_at_horizon(
     horizon_ticks: usize,
     output: &Path,
 ) -> Result<(f64, f64, f64, usize), String> {
-    run_coordinate(dir, joint, horizon_ticks, output, Coordinate::Linear)
+    run_coordinate(dir, joint, horizon_ticks, output, Coordinate::Linear, None)
 }
 pub fn run_rotary(
     dir: &Path,
@@ -584,14 +614,47 @@ pub fn run_rotary(
     horizon_ticks: usize,
     output: &Path,
 ) -> Result<(f64, f64, f64, usize), String> {
-    run_coordinate(dir, joint, horizon_ticks, output, Coordinate::Rotary)
+    run_coordinate(dir, joint, horizon_ticks, output, Coordinate::Rotary, None)
 }
+/// Compare a rotary joint against the other active rotary joint's origin state.
+pub fn run_coupled(
+    dir: &Path,
+    joint: usize,
+    companion: usize,
+    horizon_ticks: usize,
+    output: &Path,
+) -> Result<(f64, f64, f64, usize), String> {
+    if joint == companion || joint == 0 || companion == 0 {
+        return Err("Select two distinct one-based rotary joint indices.".into());
+    }
+    run_coordinate(
+        dir,
+        joint,
+        horizon_ticks,
+        output,
+        Coordinate::Rotary,
+        Some(companion),
+    )
+}
+
+fn join_companion(samples: &mut [Sample], companion: &[Sample]) -> Result<(), String> {
+    if samples.len() != companion.len() {
+        return Err("Companion observations are not aligned.".into());
+    }
+    for (target, other) in samples.iter_mut().zip(companion) {
+        // Only t features; neither companion endpoint nor future command enters.
+        target.companion.copy_from_slice(&other.x[..7]);
+    }
+    Ok(())
+}
+
 fn run_coordinate(
     dir: &Path,
     joint: usize,
     horizon_ticks: usize,
     output: &Path,
     coordinate: Coordinate,
+    companion: Option<usize>,
 ) -> Result<(f64, f64, f64, usize), String> {
     if ![1, 6, 24].contains(&horizon_ticks) {
         return Err("Forecast horizon must be 1, 6 or 24 ticks.".into());
@@ -613,6 +676,13 @@ fn run_coordinate(
         })
     {
         return Err("Need a complete homogeneous batch and a compatible joint index.".into());
+    }
+    if companion.is_some_and(|joint| {
+        !m.joint_contract
+            .iter()
+            .any(|c| c.joint_index == joint && c.kind == "revolute" && c.coordinate_unit == "rad")
+    }) {
+        return Err("Companion must be a compatible rotary joint.".into());
     }
     let mut families = BTreeMap::new();
     let mut inputs = BTreeMap::new();
@@ -651,7 +721,7 @@ fn run_coordinate(
         if hash(&data) != e.dataset_sha256 {
             return Err(format!("Dataset hash mismatch: {}", e.id));
         }
-        let samples = read_episode(
+        let mut samples = read_episode(
             &data,
             &m.source_sha256,
             joint,
@@ -660,6 +730,18 @@ fn run_coordinate(
             &mut header,
             &mut sensors,
         )?;
+        if let Some(other) = companion {
+            let observations = read_episode(
+                &data,
+                &m.source_sha256,
+                other,
+                e.actual_transitions,
+                Coordinate::Rotary,
+                &mut header,
+                &mut sensors,
+            )?;
+            join_companion(&mut samples, &observations)?;
+        }
         episodes.push(Episode {
             id: e.id.clone(),
             family: e.family.clone(),
@@ -674,7 +756,7 @@ fn run_coordinate(
         .iter()
         .filter(|e| e.split == "train")
         .flat_map(|e| e.samples.iter().cloned());
-    let model = fit(train)?;
+    let model = fit(train, companion.is_some())?;
     let mut per_episode = Vec::new();
     let mut per_family = BTreeMap::<String, (String, Metrics)>::new();
     let mut test = Metrics::default();
@@ -715,11 +797,29 @@ fn run_coordinate(
         let intercept = map.remove("intercept_m").ok_or("Missing intercept")?;
         map.insert("intercept_rad".into(), intercept);
     }
-    let report = json!({"version":1,"method":"standardized_ridge_delta_regression","sample_rate_hz":240,"joint_index":joint,"position_unit":coordinate.unit(),"coordinate_kind":coordinate.kind(),"target_definition":if coordinate == Coordinate::Rotary {"Shortest signed angular endpoint displacement; errors circular; not cumulative rotation."} else {"Signed linear endpoint displacement."},"manifest_sha256":hash(&manifest_bytes),"source_sha256":m.source_sha256,"sensor_sha256":m.sensor_sha256,
+    let mut report = json!({"version":1,"method":"standardized_ridge_delta_regression","sample_rate_hz":240,"joint_index":joint,"position_unit":coordinate.unit(),"coordinate_kind":coordinate.kind(),"target_definition":if coordinate == Coordinate::Rotary {"Shortest signed angular endpoint displacement; errors circular; not cumulative rotation."} else {"Signed linear endpoint displacement."},"manifest_sha256":hash(&manifest_bytes),"source_sha256":m.source_sha256,"sensor_sha256":m.sensor_sha256,
         "horizon_ticks":horizon_ticks,"horizon_seconds":horizon_ticks as f64 / 240.0,"features":coordinate.features(),"ridge":RIDGE,"model":model_json,"training":training.json(coordinate),"validation":validation.json(coordinate),"test":test.json(coordinate),"per_episode":per_episode,"per_family":family_reports,
         "evaluation":"Direct endpoint displacement forecast from measured observations and applied action at the origin only. First row omitted for previous measured delta; no future sensor readings or commands as features. Different future commands can change the outcome. No recursive rollout, closed-loop or hardware qualification.",
         "moving_definition":"Measured endpoint encoder position differs from the origin. No inferred contact labels.",
         "guarded_prediction":"Use raw model only within train feature min/max expanded by 5% of train range plus 1e-8. Otherwise use previous measured per-tick delta multiplied by the horizon. Report raw and guarded scores separately."});
+    if let Some(other) = companion {
+        report["companion_joint_index"] = json!(other);
+        let features = coordinate
+            .features()
+            .iter()
+            .map(|s| s.to_string())
+            .chain(
+                ROTARY_FEATURES[..7]
+                    .iter()
+                    .map(|s| format!("companion_{s}")),
+            )
+            .collect::<Vec<_>>();
+        report["features"] = json!(features);
+        report["method"] = json!("cross_joint_standardized_ridge_delta_regression");
+        report["comparison"] = json!(
+            "Compare with --training-rotary-forecast on this same target, batch and horizon. Identical target observations and IMU; seven companion origin features are added."
+        );
+    }
     let bytes = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -749,13 +849,15 @@ mod tests {
             x[1] = v;
             Sample {
                 x,
+                companion: [0.; 7],
+                intermediate_motion: false,
                 position: 0.,
                 next_position: 2. * v,
                 delta: 2. * v,
                 previous_delta: v,
             }
         };
-        let model = fit((-50..50).map(make)).unwrap();
+        let model = fit((-50..50).map(make), false).unwrap();
         let mut metrics = Metrics::default();
         for i in 60..100 {
             let s = make(i);
@@ -779,6 +881,8 @@ mod tests {
                 x[7] = i as f64;
                 Sample {
                     x,
+                    companion: [0.; 7],
+                    intermediate_motion: false,
                     position: x[0],
                     next_position: x[0] + 0.001,
                     delta: 0.001,
@@ -826,6 +930,8 @@ mod tests {
                 x[3] = q.cos();
                 Sample {
                     x,
+                    companion: [0.; 7],
+                    intermediate_motion: false,
                     position: q,
                     next_position: qn,
                     delta: c.diff(qn, q),
@@ -843,6 +949,77 @@ mod tests {
         assert!(report["moving"]["model_rmse_rad"].is_number());
         assert!(report["moving"].get("model_rmse_m").is_none());
     }
+    #[test]
+    fn coupled_features_are_causal_and_can_explain_cross_axis_motion() {
+        let sample = |v: f64| Sample {
+            x: [0.; N],
+            companion: [0.; 7],
+            intermediate_motion: false,
+            position: 0.,
+            next_position: v,
+            delta: v,
+            previous_delta: 0.,
+        };
+        let mut target: Vec<_> = (0..50).map(|i| sample((i as f64 - 25.) * 0.002)).collect();
+        let other: Vec<_> = target
+            .iter()
+            .map(|s| {
+                let mut o = sample(0.);
+                o.x[2] = s.delta * 2.;
+                o
+            })
+            .collect();
+        join_companion(&mut target, &other).unwrap();
+        assert!(join_companion(&mut target, &other[..49]).is_err());
+        let independent = fit(target.iter().cloned(), false).unwrap();
+        let coupled = fit(target.iter().cloned(), true).unwrap();
+        assert!((coupled.predict(&target[10]) - target[10].delta).abs() < 0.0001);
+        assert!((independent.predict(&target[10]) - target[10].delta).abs() > 0.01);
+        let a = direct_horizon(target.clone(), 6, Coordinate::Rotary).unwrap();
+        let mut changed = other;
+        changed[1..].iter_mut().for_each(|s| {
+            s.x[2] += 10.;
+            s.next_position += 1.;
+        });
+        join_companion(&mut target, &changed).unwrap();
+        let b = direct_horizon(target, 6, Coordinate::Rotary).unwrap();
+        assert_eq!(a[0].companion, b[0].companion);
+        assert_ne!(a[1].companion, b[1].companion);
+    }
+    #[test]
+    fn intermediate_motion_can_return_to_origin() {
+        let samples = (0..6)
+            .map(|i| {
+                let q = if i < 3 {
+                    i as f64 * 0.1
+                } else {
+                    (6 - i) as f64 * 0.1
+                };
+                let qn = if i < 3 {
+                    (i + 1) as f64 * 0.1
+                } else {
+                    (5 - i) as f64 * 0.1
+                };
+                Sample {
+                    x: [0.; N],
+                    companion: [0.; 7],
+                    intermediate_motion: false,
+                    position: q,
+                    next_position: qn,
+                    delta: qn - q,
+                    previous_delta: 0.,
+                }
+            })
+            .collect();
+        let h = direct_horizon(samples, 6, Coordinate::Rotary).unwrap();
+        assert!(h[0].intermediate_motion);
+        assert!(h[0].delta.abs() < 1e-12);
+        let mut m = Metrics::default();
+        m.observe(&h[0], 0., 0., false, Coordinate::Rotary);
+        assert_eq!(m.returned, 1);
+        assert_eq!(m.moving.n, 0);
+    }
+
     #[test]
     fn split_guard_and_numeric_validation() {
         let mut map = BTreeMap::new();

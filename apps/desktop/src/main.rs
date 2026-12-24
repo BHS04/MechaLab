@@ -5706,6 +5706,32 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--training-coupled-forecast") {
+        args.next();
+        let paths = args.collect::<Vec<_>>();
+        let [directory, joint, companion, ticks, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --training-coupled-forecast BATCH_DIRECTORY TARGET_ROTARY_JOINT COMPANION_ROTARY_JOINT HORIZON_TICKS REPORT.json");
+            return std::process::ExitCode::FAILURE;
+        };
+        let parse = |s: &std::ffi::OsString| s.to_str().and_then(|v| v.parse::<usize>().ok());
+        let (Some(joint), Some(companion), Some(ticks)) = (parse(joint), parse(companion), parse(ticks)) else {
+            eprintln!("Joint indices and horizon must be integers.");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::run_coupled(
+            std::path::Path::new(directory), joint, companion, ticks, std::path::Path::new(output),
+        ) {
+            Ok((model, persistence, velocity, n)) => {
+                println!("MECHALAB_COUPLED_FORECAST result=ok target={joint} companion={companion} horizon_ticks={ticks} moving_samples={n} guarded_rmse_rad={model:.9} carry_last_rmse_rad={persistence:.9} constant_velocity_rmse_rad={velocity:.9}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_COUPLED_FORECAST result=error {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--training-rotary-forecast") {
         args.next();
         let paths = args.collect::<Vec<_>>();

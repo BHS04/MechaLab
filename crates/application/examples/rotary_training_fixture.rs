@@ -1,4 +1,4 @@
-//! Generate a new saved two-body benchtop hinge for rotary encoder training.
+//! Generate a saved benchtop hinge or coupled serial arm for rotary training.
 use std::{error::Error, fmt::Write as _, fs, path::PathBuf};
 
 use mecha_application::native_assembly::{AssemblySettings, read_saved};
@@ -123,13 +123,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1);
     let dir = PathBuf::from(
         args.next()
-            .ok_or("usage: rotary_training_fixture NEW_DIRECTORY")?,
+            .ok_or("usage: rotary_training_fixture NEW_DIRECTORY [--coupled]")?,
     );
+    let coupled = match args.next() {
+        None => false,
+        Some(v) if v == "--coupled" => true,
+        _ => return Err("Expected optional --coupled".into()),
+    };
     if args.next().is_some() {
-        return Err("Expected one new directory".into());
+        return Err("Unexpected arguments".into());
     }
     fs::create_dir(&dir)?;
-    let mut project = ProjectDocument::new("Benchtop rotary training hinge");
+    let mut project = ProjectDocument::new(if coupled {
+        "Benchtop coupled rotary training arm"
+    } else {
+        "Benchtop rotary training hinge"
+    });
     let mut objects = Vec::new();
     add_part(
         &mut project,
@@ -176,6 +185,45 @@ fn main() -> Result<(), Box<dyn Error>> {
         b.id,
     ));
     project.reference_frames.extend([a, b]);
+    if coupled {
+        add_part(
+            &mut project,
+            &mut objects,
+            &dir,
+            2,
+            "Second arm",
+            block([-0.012, 0.018, -0.008], [0.012, 0.16, 0.008]),
+            Placement {
+                pose: Transform {
+                    position_m: [0.12, 0., 0.105],
+                    ..Transform::identity()
+                },
+                grounded: false,
+            },
+        )?;
+        let a = ReferenceFrame::new(
+            "Distal pivot",
+            project.bodies[1].id,
+            Transform {
+                position_m: [0.12, 0., 0.025],
+                ..Transform::identity()
+            },
+        );
+        let b = ReferenceFrame::new(
+            "Second arm pivot",
+            project.bodies[2].id,
+            Transform::identity(),
+        );
+        project.joints.push(AssemblyJoint::new(
+            "Distal hinge",
+            JointType::Revolute,
+            a.body_id,
+            b.body_id,
+            a.id,
+            b.id,
+        ));
+        project.reference_frames.extend([a, b]);
+    }
     let path = dir.join("assembly.json");
     save_project_with_assets_from_checked(
         &path,
