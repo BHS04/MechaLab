@@ -5478,7 +5478,7 @@ impl eframe::App for MechaLabApp {
                 if ui
                     .add_enabled(
                         !document_locked && self.selected_component.is_some(),
-                        egui::Button::new("Translate selected"),
+                        egui::Button::new("Edit placement"),
                     )
                     .clicked()
                     && let Some(id) = self.selected_component

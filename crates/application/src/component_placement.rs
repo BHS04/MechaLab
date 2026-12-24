@@ -1,4 +1,4 @@
-//! Explicit revision-bound translation of a component occurrence and its subtree.
+//! Explicit revision-bound pose editing of a component occurrence and its subtree.
 //! This does not solve constraints or alter stored mesh geometry.
 use crate::{DocumentCommand, DocumentSession, geometry_query::build_world_transforms};
 use std::collections::{HashMap, HashSet};
@@ -11,6 +11,7 @@ pub struct PlacementDraft {
     pub component_id: Uuid,
     pub name: String,
     pub original_mm: [f64; 3],
+    pub rotation_block_reason: Option<String>,
     pub moved_occurrences: usize,
 }
 
@@ -63,12 +64,31 @@ pub fn begin_translation(
     if original_mm.iter().any(|v| !v.is_finite()) {
         return Err("Local coordinates cannot be represented in millimeters.".into());
     }
+    // A rotation about the parent axes is a rigid world-space movement only
+    // when the ancestor chain is conformal. Nonuniform scaling can shear the
+    // rotated subtree and change its internal joint geometry. Reject that
+    // case conservatively; translation remains available.
+    let by_id: HashMap<_, _> = doc.components.iter().map(|c| (c.id, c)).collect();
+    let mut ancestor = component.parent_component_id;
+    let mut rotation_block_reason = None;
+    while let Some(id) = ancestor {
+        let parent = by_id[&id];
+        let [x, y, z] = parent.transform.scale;
+        if x != y || y != z {
+            rotation_block_reason = Some(
+                "Rotation needs uniformly scaled ancestors; translation is still available.".into(),
+            );
+            break;
+        }
+        ancestor = parent.parent_component_id;
+    }
     Ok(PlacementDraft {
         session_id: session.session_id(),
         revision: session.revision(),
         component_id,
         name: component.name.clone(),
         original_mm,
+        rotation_block_reason,
         moved_occurrences: moved.len(),
     })
 }
@@ -79,12 +99,43 @@ impl PlacementDraft {
     }
 }
 
-/// Apply a single validated command. Unedited coordinates retain their exact
-/// persisted SI values; local rotation and scale are unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RotationAxis {
+    X,
+    Y,
+    #[default]
+    Z,
+}
+
+impl RotationAxis {
+    fn vector(self) -> [f64; 3] {
+        match self {
+            Self::X => [1.0, 0.0, 0.0],
+            Self::Y => [0.0, 1.0, 0.0],
+            Self::Z => [0.0, 0.0, 1.0],
+        }
+    }
+}
+
+/// Compatibility wrapper for translation-only callers.
 pub fn apply_translation(
     session: &mut DocumentSession,
     draft: &PlacementDraft,
     target_mm: [f64; 3],
+) -> Result<bool, String> {
+    apply_placement(session, draft, target_mm, RotationAxis::Z, 0.0)
+}
+
+/// Commit translation and incremental right-handed rotation in one undo step.
+/// The angle is about an immediate-parent axis through the component origin,
+/// not an Euler angle or a rotation around the global origin. Scale stays
+/// unchanged; unedited position axes preserve the exact persisted SI values.
+pub fn apply_placement(
+    session: &mut DocumentSession,
+    draft: &PlacementDraft,
+    target_mm: [f64; 3],
+    axis: RotationAxis,
+    angle_deg: f64,
 ) -> Result<bool, String> {
     if !draft.is_current(session) {
         return Err("The document changed. Reopen the placement editor.".into());
@@ -95,7 +146,14 @@ pub fn apply_translation(
     if target_mm.iter().any(|v| !v.is_finite()) {
         return Err("Enter finite coordinates.".into());
     }
-    if target_mm == draft.original_mm {
+    if !angle_deg.is_finite() || !(-360.0..=360.0).contains(&angle_deg) {
+        return Err("Enter a finite rotation between -360 and 360 degrees.".into());
+    }
+    let rotates = angle_deg != 0.0 && angle_deg.abs() != 360.0;
+    if rotates && let Some(reason) = &draft.rotation_block_reason {
+        return Err(reason.clone());
+    }
+    if target_mm == draft.original_mm && !rotates {
         return Ok(false);
     }
     let mut candidate = session.document().clone();
@@ -109,6 +167,23 @@ pub fn apply_translation(
         if mm != draft.original_mm[axis] {
             transform.position_m[axis] = mm / 1000.0;
         }
+    }
+    if rotates {
+        // Left-multiply by an axis quaternion in parent coordinates.
+        let [x, y, z, w] = transform.rotation_xyzw;
+        let (sin, cos) = (angle_deg.to_radians() * 0.5).sin_cos();
+        let [a, b, c] = axis.vector().map(|v| v * sin);
+        let product = [
+            cos * x + a * w + b * z - c * y,
+            cos * y - a * z + b * w + c * x,
+            cos * z + a * y - b * x + c * w,
+            cos * w - a * x - b * y - c * z,
+        ];
+        let norm = product.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if !norm.is_finite() || norm <= f64::MIN_POSITIVE {
+            return Err("Rotation quaternion is invalid.".into());
+        }
+        transform.rotation_xyzw = product.map(|v| v / norm);
     }
     component.transform = transform.clone();
     let by_id = candidate.components.iter().map(|c| (c.id, c)).collect();
@@ -189,6 +264,121 @@ mod tests {
     }
 
     #[test]
+    fn rotates_about_parent_axis_and_translates_atomically() {
+        let mut doc = ProjectDocument::new("Rotated nested assembly");
+        let mut parent = Component::assembly("Parent", Transform::identity());
+        parent.transform.position_m = [0.3, 0.1, 0.0];
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        parent.transform.rotation_xyzw = [0.0, 0.0, q, q];
+        parent.transform.scale = [2.0; 3];
+        let mut group = Component::assembly("Group", Transform::identity());
+        group.parent_component_id = Some(parent.id);
+        group.transform.position_m = [0.1, 0.0, 0.0];
+        group.transform.rotation_xyzw = [q, 0.0, 0.0, q];
+        let mut child = Component::placeholder("Child");
+        child.parent_component_id = Some(group.id);
+        child.transform.position_m = [0.0, 0.02, 0.0];
+        let (g, c) = (group.id, child.id);
+        doc.components = vec![parent, group, child];
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_translation(&session, g).unwrap();
+        assert!(
+            !apply_placement(
+                &mut session,
+                &draft,
+                draft.original_mm,
+                RotationAxis::Y,
+                360.0
+            )
+            .unwrap()
+        );
+        assert!(
+            apply_placement(
+                &mut session,
+                &draft,
+                [110.0, 0.0, 0.0],
+                RotationAxis::Y,
+                90.0
+            )
+            .unwrap()
+        );
+        // Child +Y becomes +Z under original X rotation, then +X under
+        // parent-axis Y rotation, then +Y in world under parent's Z rotation.
+        let world = inspect_component(&session, c)
+            .unwrap()
+            .unwrap()
+            .world_origin_m;
+        for (actual, expected) in world.into_iter().zip([0.3, 0.36, 0.0]) {
+            assert!((actual - expected).abs() < 1e-12, "{world:?}");
+        }
+        assert_eq!(session.document().components[2], doc.components[2]);
+        assert_eq!(session.document().components[1].transform.scale, [1.0; 3]);
+        assert!(
+            apply_placement(
+                &mut session,
+                &draft,
+                draft.original_mm,
+                RotationAxis::Z,
+                20.0
+            )
+            .is_err()
+        );
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(), &doc);
+        session.redo(session.revision()).unwrap();
+        let replay = inspect_component(&session, c)
+            .unwrap()
+            .unwrap()
+            .world_origin_m;
+        assert_eq!(replay, world);
+        let root = std::env::temp_dir().join(format!("mechalab-placement-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("project.json");
+        mecha_project::save_project(&path, session.document()).unwrap();
+        let reopened =
+            DocumentSession::new_clean(mecha_project::load_project(&path).unwrap()).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(reopened.document(), session.document());
+        assert_eq!(
+            inspect_component(&reopened, c)
+                .unwrap()
+                .unwrap()
+                .world_origin_m,
+            world
+        );
+        assert!(!draft.is_current(&reopened));
+    }
+
+    #[test]
+    fn nonuniform_ancestor_and_invalid_angle_reject_entire_edit() {
+        let mut doc = ProjectDocument::new("Scale guard");
+        let mut parent = Component::assembly("Parent", Transform::identity());
+        parent.transform.scale = [1.0, 2.0, 1.0];
+        let mut child = Component::placeholder("Child");
+        child.parent_component_id = Some(parent.id);
+        let id = child.id;
+        doc.components = vec![parent, child];
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_translation(&session, id).unwrap();
+        assert!(draft.rotation_block_reason.is_some());
+        for angle in [45.0, f64::NAN, 361.0] {
+            assert!(
+                apply_placement(
+                    &mut session,
+                    &draft,
+                    [1.0, 2.0, 3.0],
+                    RotationAxis::X,
+                    angle
+                )
+                .is_err()
+            );
+            assert_eq!(session.document(), &doc);
+            assert!(!session.is_dirty());
+        }
+        assert!(apply_translation(&mut session, &draft, [1.0, 2.0, 3.0]).unwrap());
+    }
+
+    #[test]
     fn boundary_joints_grounding_and_invalid_values_block_mutation() {
         let mut doc = ProjectDocument::new("Assembly");
         let group = Component::assembly("Group", Transform::identity());
@@ -196,7 +386,8 @@ mod tests {
         let mut b = Component::placeholder("B");
         a.parent_component_id = Some(group.id);
         b.parent_component_id = Some(group.id);
-        let (g, a_id) = (group.id, a.id);
+        b.transform.position_m = [0.02, 0.0, 0.0];
+        let (g, a_id, b_id) = (group.id, a.id, b.id);
         let ba = AssemblyBody::new("A", a.id, false);
         let bb = AssemblyBody::new("B", b.id, false);
         let fa = ReferenceFrame::new("A", ba.id, Transform::identity());
@@ -221,6 +412,29 @@ mod tests {
         assert_eq!(session.document(), &doc);
         assert!(apply_translation(&mut session, &draft, [1.0, 2.0, 3.0]).unwrap());
         assert_eq!(session.document().joints, doc.joints);
+        let draft = begin_translation(&session, g).unwrap();
+        assert!(
+            apply_placement(
+                &mut session,
+                &draft,
+                draft.original_mm,
+                RotationAxis::Z,
+                90.0
+            )
+            .unwrap()
+        );
+        let a_world = inspect_component(&session, a_id)
+            .unwrap()
+            .unwrap()
+            .world_origin_m;
+        let b_world = inspect_component(&session, b_id)
+            .unwrap()
+            .unwrap()
+            .world_origin_m;
+        assert!((b_world[0] - a_world[0]).abs() < 1e-12);
+        assert!((b_world[1] - a_world[1] - 0.02).abs() < 1e-12);
+        assert_eq!(session.document().joints, doc.joints);
+        assert_eq!(session.document().reference_frames, doc.reference_frames);
         doc.bodies[0].grounded = true;
         doc.bodies[2].grounded = false;
         let session = DocumentSession::new_clean(doc).unwrap();

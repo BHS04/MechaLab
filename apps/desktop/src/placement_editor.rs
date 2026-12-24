@@ -1,7 +1,7 @@
 use eframe::egui;
 use mecha_application::{
     DocumentSession,
-    component_placement::{PlacementDraft, apply_translation, begin_translation},
+    component_placement::{PlacementDraft, RotationAxis, apply_placement, begin_translation},
 };
 use uuid::Uuid;
 
@@ -10,6 +10,8 @@ pub struct PlacementEditor {
     open: bool,
     draft: Option<PlacementDraft>,
     target_mm: [f64; 3],
+    rotation_axis: RotationAxis,
+    rotation_deg: f64,
     message: Option<String>,
 }
 
@@ -17,6 +19,8 @@ impl PlacementEditor {
     pub fn open(&mut self, session: &DocumentSession, id: Uuid) {
         self.open = true;
         self.message = None;
+        self.rotation_axis = RotationAxis::Z;
+        self.rotation_deg = 0.0;
         self.draft = match begin_translation(session, id) {
             Ok(draft) => {
                 self.target_mm = draft.original_mm;
@@ -40,36 +44,98 @@ impl PlacementEditor {
         }
         let mut open = self.open;
         let mut outcome = None;
-        egui::Window::new("Translate component")
+        egui::Window::new("Edit component placement")
             .open(&mut open)
             .default_width(330.0)
             .show(ctx, |ui| {
                 if let Some(draft) = &self.draft {
                     ui.strong(&draft.name);
-                    ui.label(format!("{} occurrence(s) move together.", draft.moved_occurrences));
-                    ui.weak("Absolute parent-relative coordinates, in mm. Rotation and scale stay unchanged.");
+                    ui.label(format!(
+                        "{} occurrence(s) move together.",
+                        draft.moved_occurrences
+                    ));
+                    ui.weak("Absolute parent-relative coordinates, in mm. Scale stays unchanged.");
                     let current = draft.is_current(session);
-                    if !current { ui.colored_label(egui::Color32::YELLOW, "Document changed. Close and reopen to edit."); }
+                    if !current {
+                        ui.colored_label(
+                            egui::Color32::YELLOW,
+                            "Document changed. Close and reopen to edit.",
+                        );
+                    }
                     ui.add_enabled_ui(current && !locked, |ui| {
                         for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
                             ui.horizontal(|ui| {
                                 ui.label(axis);
-                                ui.add(egui::DragValue::new(&mut self.target_mm[i]).speed(0.1).max_decimals(9).suffix(" mm"));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.target_mm[i])
+                                        .speed(0.1)
+                                        .max_decimals(9)
+                                        .suffix(" mm"),
+                                );
                             });
                         }
-                        if ui.button("Reset draft").clicked() { self.target_mm = draft.original_mm; }
-                        if ui.add_enabled(self.target_mm != draft.original_mm, egui::Button::new("Apply translation")).clicked() {
-                            match apply_translation(session, draft, self.target_mm) {
+                        ui.separator();
+                        ui.label("Rotate around component origin");
+                        if let Some(reason) = &draft.rotation_block_reason {
+                            ui.weak(reason);
+                        }
+                        ui.add_enabled_ui(draft.rotation_block_reason.is_none(), |ui| {
+                            ui.horizontal(|ui| {
+                                for (axis, label) in [
+                                    (RotationAxis::X, "Parent X"),
+                                    (RotationAxis::Y, "Parent Y"),
+                                    (RotationAxis::Z, "Parent Z"),
+                                ] {
+                                    ui.selectable_value(&mut self.rotation_axis, axis, label);
+                                }
+                            });
+                            ui.add(
+                                egui::DragValue::new(&mut self.rotation_deg)
+                                    .range(-360.0..=360.0)
+                                    .speed(0.5)
+                                    .suffix("°"),
+                            );
+                            ui.weak("Signed incremental angle, right-hand rule.");
+                        });
+                        if ui.button("Reset draft").clicked() {
+                            self.target_mm = draft.original_mm;
+                            self.rotation_axis = RotationAxis::Z;
+                            self.rotation_deg = 0.0;
+                        }
+                        if ui
+                            .add_enabled(
+                                self.target_mm != draft.original_mm
+                                    || (self.rotation_deg != 0.0
+                                        && self.rotation_deg.abs() != 360.0),
+                                egui::Button::new("Apply placement"),
+                            )
+                            .clicked()
+                        {
+                            match apply_placement(
+                                session,
+                                draft,
+                                self.target_mm,
+                                self.rotation_axis,
+                                self.rotation_deg,
+                            ) {
                                 Ok(changed) => {
-                                    outcome = Some(if changed { "Component translated. Undo is available.".into() } else { "No placement change.".into() });
+                                    outcome = Some(if changed {
+                                        "Component placement updated. Undo is available.".into()
+                                    } else {
+                                        "No placement change.".into()
+                                    });
                                 }
                                 Err(error) => self.message = Some(error),
                             }
                         }
                     });
-                    ui.weak("No collision or fit calculation. Review clearance before fabrication.");
+                    ui.weak(
+                        "No collision or fit calculation. Review clearance before fabrication.",
+                    );
                 }
-                if let Some(message) = &self.message { ui.label(message); }
+                if let Some(message) = &self.message {
+                    ui.label(message);
+                }
             });
         self.open = open && outcome.is_none();
         outcome
@@ -92,6 +158,7 @@ mod tests {
         editor.open(&session, id);
         assert!(editor.draft.is_some());
         editor.target_mm = [1.0, 2.0, 3.0];
+        editor.rotation_deg = 90.0;
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             assert!(editor.draw(ui.ctx(), &mut session, false).is_none());
@@ -100,6 +167,7 @@ mod tests {
         assert_eq!(session.document(), &doc);
         assert!(!session.is_dirty());
         assert_eq!(editor.target_mm, [1.0, 2.0, 3.0]);
+        assert_eq!(editor.rotation_deg, 90.0);
     }
 
     #[test]
