@@ -1244,3 +1244,46 @@ MECHALAB_DESKTOP_TRAINING_FIXTURE=/tmp/coupled-cad \
 MECHALAB_DESKTOP_TRAINING_BATCH_ROOT=/tmp/load-training \
 cargo test -p mechalab-desktop --bin mechalab motion_tracking_saved_cad_timeline_replays_exact_review -- --ignored --nocapture
 ```
+
+### Compare tracking runs
+
+The Assembly Physics **Compare tracking runs** panel keeps one
+in-memory reference from a paused, clean run of saved CAD. Pin the
+current recording, change applied mass/contact assumptions or motor
+parameters, and replay the same position targets from reset. The
+reference survives scene reset/rebuild and is replaced or cleared only
+on request. It is not saved into the CAD file or a package.
+
+Comparisons require the exact saved CAD fingerprint, joint kinds,
+duration in ticks, driven sample counts, and the same commanded
+position sequence (including disconnected ticks). A rolling SHA-256
+digest of tick numbers, enabled motor masks and actual applied targets
+checks the sequence without retaining additional per-tick arrays. A
+separate digest of motor stiffness, damping and effort limits identifies
+whether tuning changed. Same-duration but different motions, incomplete
+recordings, mixed DC drive recordings, omitted samples, stale geometry,
+nudges, active runs and solver errors cannot produce a comparison.
+No automatic tuning or hardware actions are performed.
+
+For each driven joint, show reference → current RMS and peak errors,
+signed RMS difference, near-effort-cap counts and near-limit counts
+where applicable. Show changed applied body masses, floor, friction,
+collision model and whether motor parameters match. Lower RMS alone
+does not establish that a design is better or isolate the reason for
+the change. Run/training CSV formats and physics stepping are unchanged.
+
+Qualification on the existing saved two-revolute-joint CAD fixture:
+the same 480-tick held-out timeline with distal mass changed from
+75 g to 125 g gave proximal RMS 2.956° → 3.069° (peak 4.663° → 5.388°),
+and distal RMS 2.368° → 2.357° (peak 2.883° → 3.037°). Independent
+run-CSV scores agree, the view does not advance the simulation, and an
+identical-mass replay gives exactly zero delta. A shorter replay and
+a different same-duration timeline are refused; changed CAD and
+missing ticks are separately rejected. These results qualify
+repeatable comparison, not physical model accuracy.
+
+```sh
+MECHALAB_DESKTOP_TRAINING_FIXTURE=/tmp/coupled-cad \
+MECHALAB_DESKTOP_TRAINING_BATCH_ROOT=/tmp/load-training \
+cargo test -p mechalab-desktop --bin mechalab motion_comparison_same_cad_mass_change_and_mismatch_guards -- --ignored --nocapture
+```

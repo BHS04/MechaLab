@@ -26,7 +26,7 @@ use super::{
     encoder_recording::{EncoderRecording, MAX_ENCODERS},
     episode_sensors::EpisodeSensors,
     imu_recording::ImuRecording,
-    motion_tracking::TrackingReview,
+    motion_tracking::{TrackingBaseline, TrackingReview, draw_comparison},
     native_3d_workbench::rotate,
     prediction_review::{Action as PredictionAction, PredictionPanel},
     training_dataset::TrainingDataset,
@@ -354,6 +354,7 @@ pub struct AssemblyPhysicsWorkbench {
     export_status: Option<(bool, String)>,
     settings_status: Option<(bool, String)>,
     prediction: PredictionPanel,
+    tracking_baseline: Option<TrackingBaseline>,
     sensor_setup_status: Option<(bool, String)>,
 }
 
@@ -393,6 +394,7 @@ impl Default for AssemblyPhysicsWorkbench {
             export_status: None,
             settings_status: None,
             prediction: PredictionPanel::default(),
+            tracking_baseline: None,
             sensor_setup_status: None,
         }
     }
@@ -1568,6 +1570,8 @@ impl AssemblyPhysicsWorkbench {
             }
             if let Some(scene)=&self.scene {
                 scene.trace.tracking.draw(ui, &scene.inputs, stale_now, scene.nudged);
+                let eligible = !stale_now && !scene.nudged && self.last.is_none() && self.error.is_none();
+                draw_comparison(ui,&mut self.tracking_baseline,&scene.trace.tracking,&scene.inputs,scene.floor,scene.friction,eligible);
             }
             if apply_targets { self.apply_position_draft(); }
             if discard_targets { self.discard_position_draft(); }
@@ -3217,6 +3221,123 @@ mod tests {
         }
         assert_eq!(panel.scene.as_ref().unwrap().trace.tracking, review);
         assert_eq!(panel.scene.as_ref().unwrap().trace.csv, csv);
+    }
+
+    #[test]
+    #[ignore = "requires generated coupled CAD and load benchmark"]
+    fn motion_comparison_same_cad_mass_change_and_mismatch_guards() {
+        let fixture = PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_TRAINING_FIXTURE").expect("Set fixture directory"),
+        );
+        let root = PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_TRAINING_BATCH_ROOT")
+                .expect("Set benchmark directory"),
+        );
+        let project = fixture.join("assembly.json");
+        let (doc, _) = mecha_project::load_project_with_fingerprint(&project).unwrap();
+        let session = DocumentSession::new_clean(doc).unwrap();
+        let source = (session.document().project_id, session.revision());
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.open = true;
+        let snapshot = read_saved(&project, Some(session.document()), 0.1).unwrap();
+        let run = |p: &mut AssemblyPhysicsWorkbench, settings: &str, timeline: &str, steps: u32| {
+            let settings = AssemblySettings::load(&root.join(settings)).unwrap();
+            p.install_scene(
+                settings.apply_to(&snapshot).unwrap(),
+                Some(source),
+                settings.floor,
+                settings.friction,
+            )
+            .unwrap();
+            p.timeline = Some(
+                PositionTimeline::load(&p.scene.as_ref().unwrap().inputs, &root.join(timeline))
+                    .unwrap(),
+            );
+            p.start_timeline(Instant::now());
+            for _ in 0..steps {
+                p.step();
+            }
+            p.pause();
+        };
+        run(&mut panel, "settings-light.json", "test-weave.json", 480);
+        let scene = panel.scene.as_ref().unwrap();
+        verify_tracking_csv(scene, 0);
+        verify_tracking_csv(scene, 1);
+        let baseline = TrackingBaseline::capture(
+            &scene.trace.tracking,
+            &scene.inputs,
+            scene.floor,
+            scene.friction,
+        )
+        .unwrap();
+        panel.tracking_baseline = Some(baseline);
+        run(&mut panel, "settings-heavy.json", "test-weave.json", 480);
+        let scene = panel.scene.as_ref().unwrap();
+        verify_tracking_csv(scene, 0);
+        verify_tracking_csv(scene, 1);
+        let comparison = panel
+            .tracking_baseline
+            .as_ref()
+            .unwrap()
+            .compare(&scene.trace.tracking, &scene.inputs)
+            .unwrap();
+        assert_eq!(comparison.len(), 2);
+        assert!(
+            comparison
+                .iter()
+                .any(|d| (d.rms_after - d.rms_before).abs() > 1e-4)
+        );
+        for d in &comparison {
+            println!(
+                "Saved CAD joint {} mass change: RMS {:.3} → {:.3} deg, peak {:.3} → {:.3} deg",
+                d.index + 1,
+                d.rms_before.to_degrees(),
+                d.rms_after.to_degrees(),
+                d.peak_before.to_degrees(),
+                d.peak_after.to_degrees()
+            );
+        }
+        let before = scene.world.frame();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel.draw(ui.ctx(), &session, Some(&project))
+        });
+        assert!(!output.shapes.is_empty());
+        output.textures_delta.clear();
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame(), before);
+        run(&mut panel, "settings-heavy.json", "test-weave.json", 240);
+        let scene = panel.scene.as_ref().unwrap();
+        assert!(
+            panel
+                .tracking_baseline
+                .as_ref()
+                .unwrap()
+                .compare(&scene.trace.tracking, &scene.inputs)
+                .is_err()
+        );
+        run(&mut panel, "settings-heavy.json", "test-dwell.json", 480);
+        let scene = panel.scene.as_ref().unwrap();
+        assert!(
+            panel
+                .tracking_baseline
+                .as_ref()
+                .unwrap()
+                .compare(&scene.trace.tracking, &scene.inputs)
+                .unwrap_err()
+                .contains("target sequence")
+        );
+        run(&mut panel, "settings-light.json", "test-weave.json", 480);
+        let scene = panel.scene.as_ref().unwrap();
+        let identical = panel
+            .tracking_baseline
+            .as_ref()
+            .unwrap()
+            .compare(&scene.trace.tracking, &scene.inputs)
+            .unwrap();
+        for d in identical {
+            assert_eq!(d.rms_before, d.rms_after);
+            assert_eq!(d.peak_before, d.peak_after);
+        }
     }
 
     #[test]
