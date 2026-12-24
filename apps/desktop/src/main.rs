@@ -3,6 +3,7 @@ mod measurement_workbench;
 mod component_inspector;
 mod placement_editor;
 mod duplicate_editor;
+mod removal_editor;
 mod motion_rehearsal_workbench;
 use eframe::egui::{self, Align2, Color32, FontId, Stroke, Vec2};
 #[cfg(feature = "physics-3d")]
@@ -254,6 +255,7 @@ struct MechaLabApp {
     component_inspector: component_inspector::ComponentInspector,
     placement_editor: placement_editor::PlacementEditor,
     duplicate_editor: duplicate_editor::DuplicateEditor,
+    removal_editor: removal_editor::RemovalEditor,
     status: String,
     busy: bool,
     show_unsaved_dialog: bool,
@@ -420,6 +422,7 @@ impl Default for MechaLabApp {
             component_inspector: component_inspector::ComponentInspector::default(),
             placement_editor: placement_editor::PlacementEditor::default(),
             duplicate_editor: duplicate_editor::DuplicateEditor::default(),
+            removal_editor: removal_editor::RemovalEditor::default(),
             status: "Ready. Create a project or open an existing project.".to_owned(),
             busy: false,
             show_unsaved_dialog: false,
@@ -5509,6 +5512,16 @@ impl eframe::App for MechaLabApp {
                 {
                     self.duplicate_editor.open(&self.session, id);
                 }
+                if ui
+                    .add_enabled(
+                        !document_locked && self.selected_component.is_some(),
+                        egui::Button::new("Remove occurrence"),
+                    )
+                    .clicked()
+                    && let Some(id) = self.selected_component
+                {
+                    self.removal_editor.open(&self.session, id);
+                }
                 self.component_inspector.draw_properties(ui, &self.session, &mut self.selected_component);
             });
 
@@ -5544,6 +5557,12 @@ impl eframe::App for MechaLabApp {
         if let Some(id) = self.duplicate_editor.draw(&ctx, &mut self.session, document_locked, &self.viewport_mesh_cache) {
             self.selected_component = Some(id);
             self.status = "Created occurrence(s) of shared imported geometry.".into();
+        }
+        if let Some(outcome) = self.removal_editor.draw(&ctx, &mut self.session, document_locked) {
+            if self.selected_component == Some(outcome.removed_id) {
+                self.selected_component = outcome.parent_id;
+            }
+            self.status = "Removed occurrence; shared geometry retained. Undo restores it.".into();
         }
         self.draw_unsaved_changes_dialog(&ctx);
         self.draw_import_settings(&ctx);

@@ -606,6 +606,18 @@ mod tests {
         let draft = begin_duplicate(&session, id).unwrap();
         let copy_id = duplicate_part(&mut session, &draft, "Copy", [50., 0., 0.]).unwrap();
         assert_eq!(session.document().import_lineages, doc.import_lineages);
+        let removal = crate::component_removal::review_removal(&session, id).unwrap();
+        assert!(!removal.can_remove());
+        assert!(
+            removal
+                .blockers
+                .iter()
+                .any(|s| s.contains("import lineage"))
+        );
+        assert!(crate::component_removal::apply_removal(&mut session, &removal).is_err());
+        let removal = crate::component_removal::review_removal(&session, copy_id).unwrap();
+        assert!(removal.can_remove());
+
         assert!(
             session
                 .document()
@@ -1223,5 +1235,32 @@ mod tests {
                 .warning_ids
                 .contains(&preview.occurrences[0].component_id)
         );
+    }
+    #[test]
+    fn removal_of_pattern_copy_keeps_source_and_protects_last_asset() {
+        use crate::component_removal::{apply_removal, review_removal};
+        let (doc, id) = fixture();
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_duplicate(&session, id).unwrap();
+        let copy = duplicate_part(&mut session, &draft, "Copy", [50., 0., 0.]).unwrap();
+        let removal = review_removal(&session, copy).unwrap();
+        assert!(removal.can_remove());
+        assert_eq!(removal.other_asset_occurrences, 1);
+        apply_removal(&mut session, &removal).unwrap();
+        assert_eq!(session.document(), &doc);
+        let original = review_removal(&session, id).unwrap();
+        assert_eq!(original.other_asset_occurrences, 0);
+        assert!(!original.can_remove());
+        assert!(
+            original
+                .blockers
+                .iter()
+                .any(|s| s.contains("Last occurrence"))
+        );
+        assert!(apply_removal(&mut session, &original).is_err());
+        assert_eq!(session.document(), &doc);
+        session.undo(session.revision()).unwrap();
+        assert!(session.document().components.iter().any(|c| c.id == copy));
+        assert_eq!(session.document().geometry_assets, doc.geometry_assets);
     }
 }
