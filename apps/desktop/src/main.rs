@@ -17,6 +17,8 @@ mod episode_sensors;
 #[cfg(feature = "physics-3d")]
 mod training_batch;
 #[cfg(feature = "physics-3d")]
+mod batch_designer;
+#[cfg(feature = "physics-3d")]
 mod training_baseline;
 #[cfg(feature = "physics-3d")]
 mod training_workbench;

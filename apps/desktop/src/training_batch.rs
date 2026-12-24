@@ -14,6 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 const MAX_PLAN_BYTES: u64 = 64 * 1024;
@@ -21,27 +22,27 @@ const MAX_EPISODES: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Split {
+pub(crate) enum Split {
     Train,
     Validation,
     Test,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Case {
-    id: String,
-    family: String,
-    split: Split,
-    settings: PathBuf,
-    timeline: PathBuf,
+pub(crate) struct Case {
+    pub id: String,
+    pub family: String,
+    pub split: Split,
+    pub settings: PathBuf,
+    pub timeline: PathBuf,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Plan {
-    version: u32,
-    project: PathBuf,
-    sensors: PathBuf,
-    episodes: Vec<Case>,
+pub(crate) struct Plan {
+    pub version: u32,
+    pub project: PathBuf,
+    pub sensors: PathBuf,
+    pub episodes: Vec<Case>,
 }
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -51,7 +52,7 @@ fn identity<T: Serialize>(value: &T) -> Result<String, String> {
         &serde_json::to_vec(value).map_err(|e| e.to_string())?,
     ))
 }
-fn identifier(s: &str) -> bool {
+pub(crate) fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()
@@ -81,13 +82,42 @@ impl Plan {
         plan.validate()?;
         Ok(plan)
     }
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn load_absolute(path: &Path) -> Result<Self, String> {
+        let mut plan = Self::load(path)?;
+        let base = path.parent().unwrap_or_else(|| Path::new("."));
+        plan.project = relative(base, &plan.project);
+        plan.sensors = relative(base, &plan.sensors);
+        for c in &mut plan.episodes {
+            c.settings = relative(base, &c.settings);
+            c.timeline = relative(base, &c.timeline);
+        }
+        Ok(plan)
+    }
+    pub(crate) fn save_new(&self, path: &Path) -> Result<(), String> {
+        self.validate()?;
+        let value = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        if serde_json::to_vec_pretty(&value)
+            .map_err(|e| e.to_string())?
+            .len() as u64
+            > MAX_PLAN_BYTES
+        {
+            return Err("Batch plan exceeds 64 KiB.".into());
+        }
+        write_json(path, &value)
+    }
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if self.version != 1 || !(1..=MAX_EPISODES).contains(&self.episodes.len()) {
             return Err("Batch version 1 supports one to 32 cases.".into());
+        }
+        if self.project.as_os_str().is_empty() || self.sensors.as_os_str().is_empty() {
+            return Err("Select a saved CAD project and sensor setup.".into());
         }
         let mut ids = BTreeSet::new();
         let mut families = BTreeMap::new();
         for c in &self.episodes {
+            if c.settings.as_os_str().is_empty() || c.timeline.as_os_str().is_empty() {
+                return Err(format!("Case {} needs saved settings and timeline.", c.id));
+            }
             if !identifier(&c.id) || !identifier(&c.family) || !ids.insert(c.id.as_str()) {
                 return Err(
                     "Use distinct case IDs and valid family labels (1–64 letters, digits, _ or -)."
@@ -151,12 +181,66 @@ fn write_json(path: &Path, value: &Value) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+#[derive(Default)]
+pub(crate) struct BatchControl {
+    cancel: AtomicBool,
+    stage: AtomicUsize,
+    done: AtomicUsize,
+    total: AtomicUsize,
+}
+impl BatchControl {
+    pub(crate) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+    fn check(&self) -> Result<(), String> {
+        if self.is_cancelled() {
+            Err("Batch cancelled; no completed manifest published.".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn begin(&self, stage: usize, total: usize) {
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+        self.stage.store(stage, Ordering::Relaxed);
+    }
+    fn advance(&self) {
+        self.done.fetch_add(1, Ordering::Relaxed);
+    }
+    pub(crate) fn progress(&self) -> (&'static str, usize, usize) {
+        let label = match self.stage.load(Ordering::Relaxed) {
+            1 => "Preflighting settings, timelines and splits",
+            2 => "Generating simulation episodes",
+            3 => "Writing manifest",
+            _ => "Loading saved CAD and sensors",
+        };
+        (
+            label,
+            self.done.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+}
 pub fn run(plan_path: &Path, output: &Path) -> Result<(usize, usize), String> {
+    let plan = Plan::load(plan_path)?;
+    let base = plan_path.parent().unwrap_or_else(|| Path::new("."));
+    run_plan(&plan, base, output, &BatchControl::default())
+}
+
+pub(crate) fn run_plan(
+    plan: &Plan,
+    base: &Path,
+    output: &Path,
+    control: &BatchControl,
+) -> Result<(usize, usize), String> {
     if output.exists() {
         return Err("Batch output must be a new directory.".into());
     }
-    let plan = Plan::load(plan_path)?;
-    let base = plan_path.parent().unwrap_or_else(|| Path::new("."));
+    plan.validate()?;
+    control.check()?;
     // One source snapshot and one sensor layout for the entire batch.
     // Per-case project/sensor overrides are intentionally not offered.
     let input = read_saved(&relative(base, &plan.project), None, 1.0)?;
@@ -169,7 +253,10 @@ pub fn run(plan_path: &Path, output: &Path) -> Result<(usize, usize), String> {
     let (imu, mounts) = sensors.mounts(&input)?;
     let mut cases = Vec::new();
     let mut preflight = BTreeMap::new();
+    let mut timeline_splits = BTreeMap::new();
+    control.begin(1, plan.episodes.len());
     for c in &plan.episodes {
+        control.check()?;
         let settings = AssemblySettings::load(&relative(base, &c.settings))?;
         let applied = settings.apply_to(&input)?;
         let timeline = PositionTimeline::load(&applied, &relative(base, &c.timeline))?;
@@ -178,6 +265,17 @@ pub fn run(plan_path: &Path, output: &Path) -> Result<(usize, usize), String> {
         }
         let settings_key = identity(&settings)?;
         let timeline_key = identity(&timeline)?;
+        // Replaying an identical authored schedule with different mass or
+        // friction does not make it an unseen motion family.
+        if timeline_splits
+            .insert(timeline_key.clone(), c.split)
+            .is_some_and(|old| old != c.split)
+        {
+            return Err(format!(
+                "Identical authored timeline in case {} crosses splits; keep its settings variants together.",
+                c.id
+            ));
+        }
         let input_key =
             digest(format!("{source}{sensor_key}{settings_key}{timeline_key}").as_bytes());
         check_seen(&preflight, &input_key, c.split)?;
@@ -188,14 +286,18 @@ pub fn run(plan_path: &Path, output: &Path) -> Result<(usize, usize), String> {
             dataset_sha256: String::new(),
         });
         cases.push((c, settings, timeline, settings_key, timeline_key, input_key));
+        control.advance();
     }
+    control.check()?;
     std::fs::create_dir(output).map_err(|e| format!("Cannot create batch directory: {e}"))?;
     let mut seen_inputs = BTreeMap::new();
     let mut seen_outputs = BTreeMap::new();
     let mut records = Vec::new();
     let mut unique = 0;
+    control.begin(2, plan.episodes.len());
     let result = (|| {
         for (c, settings, timeline, settings_key, timeline_key, input_key) in cases {
+            control.check()?;
             let expected = (timeline.last_tick() - 1) as usize;
             let mut record = json!({"id":c.id,"family":c.family,"split":c.split,
                 "source_sha256":source,"settings":c.settings,"timeline":c.timeline,
@@ -218,6 +320,7 @@ pub fn run(plan_path: &Path, output: &Path) -> Result<(usize, usize), String> {
                     mounts.clone(),
                 )
                 .map_err(|err| format!("Case {}: {err}", c.id))?;
+                control.check()?;
                 if dataset.transitions != expected {
                     return Err(format!("Case {} has unexpected transition count.", c.id));
                 }
@@ -259,9 +362,12 @@ pub fn run(plan_path: &Path, output: &Path) -> Result<(usize, usize), String> {
                 );
             }
             records.push(record);
+            control.advance();
         }
+        control.check()?;
         Ok::<(), String>(())
     })();
+    control.begin(3, 1);
     let manifest = json!({"version":1,"schema_version":1,"sample_rate_hz":240,
         "status":if result.is_ok(){"complete"}else{"failed"},
         "error":result.as_ref().err(),"project":plan.project,"source_sha256":source,
@@ -275,6 +381,7 @@ pub fn run(plan_path: &Path, output: &Path) -> Result<(usize, usize), String> {
         "failed-manifest.json"
     };
     write_json(&output.join(filename), &manifest)?;
+    control.advance();
     result?;
     Ok((plan.episodes.len(), unique))
 }

@@ -28,6 +28,7 @@ pub(crate) struct TrainingWorkbench {
     job: Option<Job>,
     result: Option<TrainingResult>,
     status: Option<(bool, String)>,
+    designer: crate::batch_designer::BatchDesigner,
 }
 impl Drop for TrainingWorkbench {
     fn drop(&mut self) {
@@ -91,8 +92,8 @@ impl TrainingWorkbench {
         })
     }
     fn start(&mut self) -> Result<(), String> {
-        if self.job.is_some() {
-            return Err("A training worker is already active.".into());
+        if self.job.is_some() || self.designer.busy() {
+            return Err("A training or dataset worker is already active.".into());
         }
         let spec = self.spec()?;
         let (dir, info) = self.batch.as_ref().unwrap();
@@ -184,7 +185,8 @@ impl TrainingWorkbench {
     }
     pub fn draw(&mut self, ctx: &egui::Context) {
         self.poll();
-        if self.job.is_some() {
+        self.designer.poll();
+        if self.job.is_some() || self.designer.busy() {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
         if !self.open {
@@ -203,7 +205,12 @@ impl TrainingWorkbench {
     fn draw_content(&mut self, ui: &mut egui::Ui) {
         ui.heading("Train movement forecasts");
         ui.weak("CPU-only simulated sensor readouts. Use a completed MechaLab episode batch with separate training and held-out families. Predictions are not motor commands.");
-        let busy = self.job.is_some();
+        if let Some(path) = self.designer.draw(ui, self.job.is_none()) {
+            let _ = self.select(path);
+        }
+        ui.separator();
+        ui.heading("2. Select batch & train");
+        let busy = self.job.is_some() || self.designer.busy();
         ui.add_enabled_ui(!busy, |ui| {
             if ui.button("Choose completed batch folder…").clicked()
                 && let Some(path) = rfd::FileDialog::new().pick_folder()

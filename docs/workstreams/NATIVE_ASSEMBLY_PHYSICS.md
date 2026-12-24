@@ -1034,3 +1034,63 @@ The ordinary desktop suite passed 132 tests, and the explicit generated
 fixture test passed separately. The independent linear/rotary and
 coupled report regression outputs remain byte-identical. No native
 display server was available for a GUI screenshot.
+
+### Design and generate a dataset from the desktop
+
+In **Movement Training → 1. Design & generate training dataset**,
+choose one saved CAD project and one saved sensor setup. Add up to
+32 motion cases; each uses its own saved physics settings and position
+timeline, case ID, motion family and train/validation/held-out test split.
+**Duplicate variant** copies the settings, timeline, family and split
+while allocating a new case ID. Change its settings to study a different
+nominal mass or friction, retaining the family and split. Plans can be
+saved to a new JSON file or loaded from an existing headless plan, with
+relative input paths resolved against the plan's directory.
+
+Choose an output parent and a **new** folder name, then **Generate dataset
+on CPU**. The native batch worker preflights the CAD, sensor identities,
+settings, timelines, IDs, families and split isolation before creating an
+output directory. An identical normalized authored timeline cannot be
+reused across splits even if different settings or a renamed family
+would make the input hash different. This protects the interpretation
+of held-out motion; it cannot infer that two merely similar schedules
+are semantically the same family, so label related variants together.
+
+Cases run sequentially on one background worker. The training worker
+and generation worker cannot be started concurrently from the desktop.
+Cancel cooperatively after the current episode; any partial output
+remains visible in the selected folder, but without a completed
+`manifest.json` it is not eligible for training. Existing output
+directories and saved plan files are never overwritten. Prior completed
+datasets remain available if the next job fails or is cancelled.
+Select **Use completed batch for training** to populate the second
+section, then explicitly train and save a model. The entire
+dataset-generation/training workflow uses the same native CLI
+implementations, without running shell commands, using external
+services or connecting physical motors. The source CAD, settings,
+timeline and sensor files are not modified.
+
+Headless qualification uses the existing fixed-geometry, two-joint
+16-case load benchmark:
+
+```sh
+cargo run -p mecha-application --features physics-3d --example rotary_training_fixture -- /tmp/batch-ui-fixture --coupled
+python3 scripts/check-training-loads.py ./mechalab /tmp/batch-ui-fixture /tmp/batch-ui-reference
+MECHALAB_DESKTOP_TRAINING_BATCH_ROOT=/tmp/batch-ui-reference \
+cargo test -p mechalab-desktop --bin mechalab desktop_designer_generates_real_training_batch -- --ignored --nocapture
+```
+
+The test loads and re-saves a plan using the designer, renders the
+headless UI, generates all 16 native episodes, checks that every CSV is
+byte-identical to the reference and all source, sensor, normalized
+settings/timeline, input and dataset hashes match. It rejects overwrite
+and repackaged same-timeline cross-split leakage, checks cancellation
+has no completed manifest, and then trains a frozen coupled model from
+the generated dataset using the desktop training workflow. Fitted
+coefficients, held-out metrics and per-family metrics are identical to
+the prior benchmark. The manifest's absolute path provenance differs
+from the original relative plan, as expected. These checks qualify
+desktop workflow and simulated data reproducibility, not new physical
+accuracy. The ordinary desktop suite passed 133 tests and this explicit
+fixture test passed separately. A native display screenshot remains
+unverified on the headless host.
