@@ -2,11 +2,20 @@ use eframe::egui;
 use mecha_application::{
     DocumentSession,
     component_duplicate::{
-        DuplicateDraft, GridPlane, MAX_PATTERN_COPIES, RectangularPattern, begin_duplicate,
-        duplicate_linear_pattern, duplicate_rectangular_pattern, grid_copy_count,
+        CircularAxis, CircularPattern, DuplicateDraft, GridPlane, MAX_PATTERN_COPIES,
+        RectangularPattern, begin_duplicate, duplicate_circular_pattern, duplicate_linear_pattern,
+        duplicate_rectangular_pattern, grid_copy_count,
     },
 };
 use uuid::Uuid;
+
+#[derive(Default, PartialEq, Eq)]
+enum PatternMode {
+    #[default]
+    Linear,
+    Grid,
+    Circular,
+}
 
 #[derive(Default)]
 pub struct DuplicateEditor {
@@ -15,7 +24,11 @@ pub struct DuplicateEditor {
     name: String,
     offset_mm: [f64; 3],
     count: usize,
-    grid_mode: bool,
+    mode: PatternMode,
+    circular_axis: CircularAxis,
+    center_offset_mm: [f64; 2],
+    sweep_deg: f64,
+    rotate_parts: bool,
     plane: GridPlane,
     rows: usize,
     columns: usize,
@@ -30,7 +43,11 @@ impl DuplicateEditor {
         self.error = None;
         self.offset_mm = [50.0, 0.0, 0.0];
         self.count = 1;
-        self.grid_mode = false;
+        self.mode = PatternMode::Linear;
+        self.circular_axis = CircularAxis::Z;
+        self.center_offset_mm = [-50.0, 0.0];
+        self.sweep_deg = 360.0;
+        self.rotate_parts = true;
         self.plane = GridPlane::XY;
         self.rows = 2;
         self.columns = 2;
@@ -63,16 +80,17 @@ impl DuplicateEditor {
             if let Some(draft) = &self.draft {
                 ui.strong(&draft.source_name);
                 ui.label(format!("Parent: {}", draft.parent_name.as_deref().unwrap_or("Project root")));
-                ui.weak("New occurrences share the original geometry, rotation, scale and appearance. Bodies, joints, frames and import mappings are not copied.");
+                ui.weak("New occurrences share the original geometry, scale and appearance. Bodies, joints, frames and import mappings are not copied.");
                 ui.weak("Placement follows parent axes, not global axes. Clearance is not guaranteed. Copies are independent, not a linked parametric feature.");
                 let current = draft.is_current(session);
                 if !current { ui.colored_label(egui::Color32::YELLOW, "Document changed. Reopen to duplicate."); }
                 ui.add_enabled_ui(current && !locked, |ui| {
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.grid_mode, false, "Linear / duplicate");
-                        ui.selectable_value(&mut self.grid_mode, true, "Rectangular grid");
+                        ui.selectable_value(&mut self.mode, PatternMode::Linear, "Linear");
+                        ui.selectable_value(&mut self.mode, PatternMode::Grid, "Grid");
+                        ui.selectable_value(&mut self.mode, PatternMode::Circular, "Circular");
                     });
-                    if self.grid_mode {
+                    if self.mode == PatternMode::Grid {
                         ui.label("Name prefix (row and column labels)");
                         ui.text_edit_singleline(&mut self.name);
                         ui.horizontal(|ui| {
@@ -107,6 +125,43 @@ impl DuplicateEditor {
                             let grid = RectangularPattern { plane: self.plane, rows:self.rows, columns:self.columns,
                                 column_pitch_mm:self.column_pitch_mm, row_pitch_mm:self.row_pitch_mm };
                             match duplicate_rectangular_pattern(session, draft, &self.name, grid) {
+                                Ok(ids) => added = ids.last().copied(),
+                                Err(error) => self.error = Some(error),
+                            }
+                        }
+                    } else if self.mode == PatternMode::Circular {
+                        ui.label("Name prefix (numbered automatically)");
+                        ui.text_edit_singleline(&mut self.name);
+                        ui.horizontal(|ui| {
+                            ui.label("Parent axis");
+                            for (axis,label) in [(CircularAxis::X,"X"),(CircularAxis::Y,"Y"),(CircularAxis::Z,"Z")] {
+                                ui.selectable_value(&mut self.circular_axis,axis,label);
+                            }
+                        });
+                        ui.weak("Axis center offset from the original part, in the perpendicular plane.");
+                        let axes=["X","Y","Z"];
+                        for (i,axis) in self.circular_axis.plane_axes().into_iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(axes[axis]);
+                                ui.add(egui::DragValue::new(&mut self.center_offset_mm[i]).speed(0.5).max_decimals(6).suffix(" mm"));
+                            });
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("New copies (excludes original)");
+                            ui.add(egui::DragValue::new(&mut self.count).range(1..=MAX_PATTERN_COPIES));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Signed sweep");
+                            ui.add(egui::DragValue::new(&mut self.sweep_deg).range(-360.0..=360.0).speed(1.0).suffix("°"));
+                        });
+                        ui.checkbox(&mut self.rotate_parts, "Rotate each part with the pattern");
+                        let denominator = if self.sweep_deg.abs()==360.0 {self.count+1} else {self.count};
+                        ui.label(format!("Radius {:.3} mm; step {:.3}°",self.center_offset_mm[0].hypot(self.center_offset_mm[1]),self.sweep_deg/denominator as f64));
+                        ui.weak("Full circle excludes the duplicate endpoint. Partial arc includes the endpoint. Nonuniform ancestor scaling can distort the world-space circle.");
+                        if ui.button("Create circular pattern").clicked() {
+                            let pattern = CircularPattern { axis:self.circular_axis, center_offset_mm:self.center_offset_mm,
+                                new_copies:self.count,sweep_deg:self.sweep_deg,rotate_parts:self.rotate_parts };
+                            match duplicate_circular_pattern(session,draft,&self.name,pattern) {
                                 Ok(ids) => added = ids.last().copied(),
                                 Err(error) => self.error = Some(error),
                             }
@@ -166,7 +221,7 @@ mod tests {
         let mut editor = DuplicateEditor::default();
         editor.open(&session, source.id);
         assert!(editor.draft.is_some());
-        editor.grid_mode = true;
+        editor.mode = PatternMode::Circular;
         editor.rows = 3;
         editor.columns = 4;
         let ctx = egui::Context::default();
@@ -199,8 +254,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(grid_ids.len(), 11);
+        let draft = begin_duplicate(&session, source.id).unwrap();
+        let ring_ids = duplicate_circular_pattern(
+            &mut session,
+            &draft,
+            "Ring",
+            CircularPattern {
+                axis: CircularAxis::Y,
+                center_offset_mm: [-35., 10.],
+                new_copies: 7,
+                sweep_deg: 360.,
+                rotate_parts: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(ring_ids.len(), 7);
         let mut expected = doc.clone();
-        for new_id in ids.into_iter().chain(grid_ids) {
+        for new_id in ids.into_iter().chain(grid_ids).chain(ring_ids) {
             let copy = session
                 .document()
                 .components

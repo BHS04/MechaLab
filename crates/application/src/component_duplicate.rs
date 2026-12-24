@@ -113,7 +113,7 @@ pub fn duplicate_linear_pattern(
             } else {
                 format!("{name} {i}")
             };
-            (copy_name, step_mm.map(|mm| (mm / 1000.0) * i as f64))
+            (copy_name, step_mm.map(|mm| (mm / 1000.0) * i as f64), None)
         })
         .collect();
     place_copies(session, draft, copies)
@@ -190,18 +190,116 @@ pub fn duplicate_rectangular_pattern(
             let mut offset_m = [0.0; 3];
             offset_m[column_axis] = (grid.column_pitch_mm / 1000.0) * column as f64;
             offset_m[row_axis] = (grid.row_pitch_mm / 1000.0) * row as f64;
-            copies.push((format!("{name} r{} c{}", row + 1, column + 1), offset_m));
+            copies.push((
+                format!("{name} r{} c{}", row + 1, column + 1),
+                offset_m,
+                None,
+            ));
         }
     }
     place_copies(session, draft, copies)
 }
+
+/// Positive rotation follows the right-hand rule about the selected parent axis.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CircularAxis {
+    X,
+    Y,
+    #[default]
+    Z,
+}
+
+impl CircularAxis {
+    /// Ordered perpendicular axes, such that u cross v is the positive axis.
+    pub fn plane_axes(self) -> [usize; 2] {
+        match self {
+            Self::X => [1, 2],
+            Self::Y => [2, 0],
+            Self::Z => [0, 1],
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::X => 0,
+            Self::Y => 1,
+            Self::Z => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CircularPattern {
+    pub axis: CircularAxis,
+    /// Axis center relative to the source origin on the ordered plane axes.
+    pub center_offset_mm: [f64; 2],
+    pub new_copies: usize,
+    /// Signed span, in degrees. A full revolution excludes the source endpoint.
+    pub sweep_deg: f64,
+    pub rotate_parts: bool,
+}
+
+/// Circular or arc pattern in immediate-parent coordinates. The existing part
+/// is at angle zero. A full revolution spaces the original and copies evenly;
+/// a partial arc includes its final endpoint. The source is not modified.
+pub fn duplicate_circular_pattern(
+    session: &mut DocumentSession,
+    draft: &DuplicateDraft,
+    name: &str,
+    pattern: CircularPattern,
+) -> Result<Vec<Uuid>, String> {
+    if !(1..=MAX_PATTERN_COPIES).contains(&pattern.new_copies) {
+        return Err(format!("Create between 1 and {MAX_PATTERN_COPIES} copies."));
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name prefix.".into());
+    }
+    if !pattern.sweep_deg.is_finite() || pattern.sweep_deg == 0.0 || pattern.sweep_deg.abs() > 360.0
+    {
+        return Err("Enter a finite nonzero sweep between -360 and 360 degrees.".into());
+    }
+    if pattern.center_offset_mm.iter().any(|v| !v.is_finite())
+        || pattern.center_offset_mm.iter().all(|v| *v == 0.0)
+    {
+        return Err("Enter a finite axis center away from the part origin.".into());
+    }
+    let [u, v] = pattern.axis.plane_axes();
+    let [cu, cv] = pattern.center_offset_mm.map(|mm| mm / 1000.0);
+    let denominator = if pattern.sweep_deg.abs() == 360.0 {
+        pattern.new_copies + 1
+    } else {
+        pattern.new_copies
+    };
+    let mut copies = Vec::with_capacity(pattern.new_copies);
+    for i in 1..=pattern.new_copies {
+        let theta = (pattern.sweep_deg * i as f64 / denominator as f64).to_radians();
+        let (half_sin, half_cos) = (theta * 0.5).sin_cos();
+        let sin = 2.0 * half_sin * half_cos;
+        let one_minus_cos = 2.0 * half_sin * half_sin;
+        // C + R(-C), expressed as (I-R)C to avoid cancelling a large
+        // center against a nearly equal rotated radius at a small angle.
+        let mut offset = [0.0; 3];
+        offset[u] = one_minus_cos * cu + sin * cv;
+        offset[v] = one_minus_cos * cv - sin * cu;
+        let rotation = pattern.rotate_parts.then(|| {
+            let mut q = [0.0, 0.0, 0.0, half_cos];
+            q[pattern.axis.index()] = half_sin;
+            q
+        });
+        copies.push((format!("{name} {i}"), offset, rotation));
+    }
+    place_copies(session, draft, copies)
+}
+
+type PatternPlacement = (String, [f64; 3], Option<[f64; 4]>);
 
 /// Shared transaction boundary for all pattern modes. No mutation takes place
 /// before every name, transform and world origin has passed validation.
 fn place_copies(
     session: &mut DocumentSession,
     draft: &DuplicateDraft,
-    placements: Vec<(String, [f64; 3])>,
+    placements: Vec<PatternPlacement>,
 ) -> Result<Vec<Uuid>, String> {
     if !draft.is_current(session) || begin_duplicate(session, draft.component_id)? != *draft {
         return Err("Document changed. Reopen Duplicate part.".into());
@@ -222,7 +320,7 @@ fn place_copies(
         .map(|c| c.name.clone())
         .collect();
     let mut copies = Vec::with_capacity(placements.len());
-    for (copy_name, offset_m) in placements {
+    for (copy_name, offset_m, rotation) in placements {
         if !names.insert(copy_name.clone()) {
             return Err(format!("A sibling named {copy_name} already exists."));
         }
@@ -235,6 +333,20 @@ fn place_copies(
                 // the previous placement's rounding errors.
                 copy.transform.position_m[axis] += offset;
             }
+        }
+        if let Some([a, b, c, d]) = rotation {
+            let [x, y, z, w] = copy.transform.rotation_xyzw;
+            let product = [
+                d * x + a * w + b * z - c * y,
+                d * y - a * z + b * w + c * x,
+                d * z + a * y - b * x + c * w,
+                d * w - a * x - b * y - c * z,
+            ];
+            let norm = product.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if !norm.is_finite() || norm <= f64::MIN_POSITIVE {
+                return Err("Pattern rotation is invalid.".into());
+            }
+            copy.transform.rotation_xyzw = product.map(|v| v / norm);
         }
         copies.push(copy);
     }
@@ -631,6 +743,199 @@ mod tests {
         .unwrap();
         assert_eq!(ids.len(), 64);
         assert!(duplicate_rectangular_pattern(&mut session, &draft, "Again", grid).is_err());
+        assert_eq!(session.document().geometry_assets, doc.geometry_assets);
+    }
+    #[test]
+    fn circle_preserves_radius_and_has_no_duplicate_endpoint_in_all_planes() {
+        let (doc, id) = fixture();
+        for axis in [CircularAxis::X, CircularAxis::Y, CircularAxis::Z] {
+            let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+            let draft = begin_duplicate(&session, id).unwrap();
+            let pattern = CircularPattern {
+                axis,
+                center_offset_mm: [-50., 0.],
+                new_copies: 3,
+                sweep_deg: 360.,
+                rotate_parts: true,
+            };
+            let ids = duplicate_circular_pattern(&mut session, &draft, "Ring", pattern).unwrap();
+            let result = session.document().clone();
+            let source = &doc.components[1];
+            let [u, v] = axis.plane_axes();
+            let mut expected = doc.clone();
+            for (i, new_id) in ids.iter().enumerate() {
+                let c = result.components.iter().find(|c| c.id == *new_id).unwrap();
+                let theta = ((i + 1) as f64 * 90.).to_radians();
+                let mut target = source.transform.position_m;
+                target[u] += 0.05 * (theta.cos() - 1.);
+                target[v] += 0.05 * theta.sin();
+                for j in 0..3 {
+                    assert!((target[j] - c.transform.position_m[j]).abs() < 1e-12);
+                }
+                let (sin, cos) = (theta * 0.5).sin_cos();
+                let mut q = [0., 0., 0., cos];
+                q[axis.index()] = sin;
+                assert!(
+                    q.iter()
+                        .zip(c.transform.rotation_xyzw)
+                        .all(|(a, b)| (a - b).abs() < 1e-12)
+                );
+                assert_eq!(c.geometry_asset_id, source.geometry_asset_id);
+                assert_eq!(c.transform.scale, source.transform.scale);
+                expected.components.push(c.clone());
+            }
+            assert_eq!(result, expected);
+            session.undo(session.revision()).unwrap();
+            assert_eq!(session.document(), &doc);
+            session.redo(session.revision()).unwrap();
+            assert_eq!(session.document(), &result);
+        }
+    }
+
+    #[test]
+    fn signed_arc_reaches_endpoint_and_orientation_is_optional() {
+        let (mut doc, id) = fixture();
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        doc.components[1].transform.rotation_xyzw = [q, 0., 0., q];
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_duplicate(&session, id).unwrap();
+        let pattern = CircularPattern {
+            axis: CircularAxis::Z,
+            center_offset_mm: [-50., 0.],
+            new_copies: 2,
+            sweep_deg: -180.,
+            rotate_parts: false,
+        };
+        let ids = duplicate_circular_pattern(&mut session, &draft, "Arc", pattern).unwrap();
+        let first = session
+            .document()
+            .components
+            .iter()
+            .find(|c| c.id == ids[0])
+            .unwrap();
+        let last = session
+            .document()
+            .components
+            .iter()
+            .find(|c| c.id == ids[1])
+            .unwrap();
+        let base = doc.components[1].transform.position_m;
+        assert!((first.transform.position_m[0] - base[0] + 0.05).abs() < 1e-12);
+        assert!((first.transform.position_m[1] - base[1] + 0.05).abs() < 1e-12);
+        assert!((last.transform.position_m[0] - base[0] + 0.1).abs() < 1e-12);
+        assert_eq!(
+            last.transform.rotation_xyzw,
+            doc.components[1].transform.rotation_xyzw
+        );
+        session.undo(session.revision()).unwrap();
+        let draft = begin_duplicate(&session, id).unwrap();
+        let ids = duplicate_circular_pattern(
+            &mut session,
+            &draft,
+            "Arc",
+            CircularPattern {
+                rotate_parts: true,
+                ..pattern
+            },
+        )
+        .unwrap();
+        let first = session
+            .document()
+            .components
+            .iter()
+            .find(|c| c.id == ids[0])
+            .unwrap();
+        // Rz(-90) times source Rx(90), not the reverse multiplication.
+        let target = [0.5, -0.5, -0.5, 0.5];
+        assert!(
+            target
+                .iter()
+                .zip(first.transform.rotation_xyzw)
+                .all(|(a, b)| (a - b).abs() < 1e-12)
+        );
+    }
+
+    #[test]
+    fn circle_rejects_invalid_parameters_and_name_conflicts_atomically() {
+        let (mut doc, id) = fixture();
+        let mut sibling = doc.components[1].clone();
+        sibling.id = Uuid::new_v4();
+        sibling.name = "Ring 2".into();
+        doc.components.push(sibling);
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_duplicate(&session, id).unwrap();
+        let p = CircularPattern {
+            axis: CircularAxis::Z,
+            center_offset_mm: [-50., 0.],
+            new_copies: 3,
+            sweep_deg: 360.,
+            rotate_parts: true,
+        };
+        for (name, pattern) in [
+            ("Ring", p),
+            ("New", CircularPattern { new_copies: 0, ..p }),
+            (
+                "New",
+                CircularPattern {
+                    new_copies: 65,
+                    ..p
+                },
+            ),
+            (
+                "New",
+                CircularPattern {
+                    sweep_deg: 361.,
+                    ..p
+                },
+            ),
+            ("New", CircularPattern { sweep_deg: 0., ..p }),
+            (
+                "New",
+                CircularPattern {
+                    sweep_deg: f64::NAN,
+                    ..p
+                },
+            ),
+            (
+                "New",
+                CircularPattern {
+                    center_offset_mm: [0.; 2],
+                    ..p
+                },
+            ),
+            (
+                "New",
+                CircularPattern {
+                    center_offset_mm: [f64::INFINITY, 0.],
+                    ..p
+                },
+            ),
+            (
+                "New",
+                CircularPattern {
+                    center_offset_mm: [f64::MIN_POSITIVE, 0.],
+                    ..p
+                },
+            ),
+        ] {
+            assert!(duplicate_circular_pattern(&mut session, &draft, name, pattern).is_err());
+            assert_eq!(session.document(), &doc);
+            assert!(!session.can_undo());
+        }
+        assert_eq!(
+            duplicate_circular_pattern(
+                &mut session,
+                &draft,
+                "New",
+                CircularPattern {
+                    new_copies: 64,
+                    ..p
+                }
+            )
+            .unwrap()
+            .len(),
+            64
+        );
         assert_eq!(session.document().geometry_assets, doc.geometry_assets);
     }
 }
