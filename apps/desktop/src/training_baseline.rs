@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
     path::Path,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 const FEATURES: [&str; N] = [
@@ -40,12 +41,12 @@ const ROTARY_FEATURES: [&str; N] = [
     "imu_wz",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Coordinate {
+pub(crate) enum Coordinate {
     Linear,
     Rotary,
 }
 impl Coordinate {
-    fn unit(self) -> &'static str {
+    pub(crate) fn unit(self) -> &'static str {
         match self {
             Self::Linear => "m",
             Self::Rotary => "rad",
@@ -97,6 +98,8 @@ struct Manifest {
     sensor_sha256: String,
     unique_dataset_count: usize,
     joint_contract: Vec<Contract>,
+    #[serde(default)]
+    sensor_config: Option<serde_json::Value>,
     episodes: Vec<Entry>,
 }
 #[derive(Deserialize)]
@@ -104,6 +107,8 @@ struct Contract {
     joint_index: usize,
     kind: String,
     coordinate_unit: String,
+    #[serde(default)]
+    name: String,
 }
 #[derive(Deserialize)]
 struct Entry {
@@ -696,13 +701,201 @@ fn run_coordinate(
     coordinate: Coordinate,
     companion: Option<usize>,
 ) -> Result<(f64, f64, f64, usize), String> {
-    if ![1, 6, 24].contains(&horizon_ticks) {
-        return Err("Forecast horizon must be 1, 6 or 24 ticks.".into());
-    }
     if output.exists() {
         return Err("Report output must be a new file.".into());
     }
+    let result = train(
+        dir,
+        TrainingSpec {
+            joint,
+            coordinate,
+            companion,
+            horizon_ticks,
+        },
+        None,
+        &TrainingControl::default(),
+    )?;
+    result.save_report(output)?;
+    Ok(result.scores)
+}
+
+/// Desktop-visible read-only inspection. Full dataset hashes and split
+/// isolation are still checked by the worker when fitting is requested.
+#[derive(Clone)]
+pub(crate) struct JointChoice {
+    pub index: usize,
+    pub name: String,
+    pub coordinate: Coordinate,
+}
+#[derive(Clone)]
+pub(crate) struct BatchInfo {
+    pub source: String,
+    pub manifest_sha256: String,
+    pub choices: Vec<JointChoice>,
+    pub split_counts: [usize; 3],
+}
+pub(crate) fn inspect_batch(dir: &Path) -> Result<BatchInfo, String> {
+    let bytes = read_bounded(&dir.join("manifest.json"), 512 * 1024)?;
+    let m: Manifest = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if m.version != 1
+        || m.schema_version != 1
+        || m.sample_rate_hz != 240
+        || m.status != "complete"
+        || !(1..=32).contains(&m.episodes.len())
+    {
+        return Err("Select a completed 240 Hz training batch.".into());
+    }
+    let mut counts = [0; 3];
+    for e in &m.episodes {
+        if e.outcome != "complete" {
+            if !["duplicate_input", "duplicate_output"].contains(&e.outcome.as_str()) {
+                return Err("Dataset contains an incomplete episode.".into());
+            }
+            continue;
+        }
+        let i = match e.split.as_str() {
+            "train" => 0,
+            "validation" => 1,
+            "test" => 2,
+            _ => return Err("Invalid split in batch.".into()),
+        };
+        counts[i] += 1;
+    }
+    if counts[0] == 0 || counts[2] == 0 || counts.iter().sum::<usize>() != m.unique_dataset_count {
+        return Err("Batch needs distinct training and held-out test episodes.".into());
+    }
+    let sensors = m
+        .sensor_config
+        .as_ref()
+        .and_then(|s| s["encoders"].as_array())
+        .ok_or("Batch has no declared encoder setup.")?;
+    let mut choices = Vec::new();
+    for c in &m.joint_contract {
+        let coordinate = match (c.kind.as_str(), c.coordinate_unit.as_str()) {
+            ("prismatic", "m") => Coordinate::Linear,
+            ("revolute", "rad") => Coordinate::Rotary,
+            _ => continue,
+        };
+        if sensors.iter().any(|s| {
+            s["joint_index"].as_u64() == Some(c.joint_index as u64)
+                && s["kind"].as_str() == Some(coordinate.mode())
+        }) && (1..=mecha_simulation::assembly_3d::MAX_JOINTS).contains(&c.joint_index)
+        {
+            choices.push(JointChoice {
+                index: c.joint_index,
+                name: c.name.clone(),
+                coordinate,
+            });
+        }
+    }
+    choices.sort_by_key(|c| c.index);
+    if choices.is_empty() || choices.windows(2).any(|w| w[0].index == w[1].index) {
+        return Err("No distinct compatible encoder joint choices.".into());
+    }
+    Ok(BatchInfo {
+        source: m.source_sha256,
+        manifest_sha256: hash(&bytes),
+        choices,
+        split_counts: counts,
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct TrainingControl {
+    cancelled: AtomicBool,
+    stage: AtomicUsize,
+    completed: AtomicUsize,
+    total: AtomicUsize,
+}
+impl TrainingControl {
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+    fn check(&self) -> Result<(), String> {
+        if self.is_cancelled() {
+            Err("Training cancelled; no result saved.".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn begin(&self, stage: usize, total: usize) {
+        self.completed.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+        self.stage.store(stage, Ordering::Relaxed);
+    }
+    fn advance(&self) {
+        self.completed.fetch_add(1, Ordering::Relaxed);
+    }
+    pub(crate) fn progress(&self) -> (&'static str, usize, usize) {
+        let label = match self.stage.load(Ordering::Relaxed) {
+            1 => "Validating and reading episodes",
+            2 => "Fitting CPU model",
+            3 => "Scoring held-out and training windows",
+            4 => "Preparing report",
+            _ => "Starting",
+        };
+        (
+            label,
+            self.completed.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TrainingSpec {
+    pub joint: usize,
+    pub coordinate: Coordinate,
+    pub companion: Option<usize>,
+    pub horizon_ticks: usize,
+}
+
+pub(crate) struct TrainingResult {
+    pub report: serde_json::Value,
+    pub scores: (f64, f64, f64, usize),
+}
+impl TrainingResult {
+    pub(crate) fn save_report(&self, output: &Path) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(&self.report).map_err(|e| e.to_string())?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(output)
+            .map_err(|e| e.to_string())?;
+        file.write_all(&bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| e.to_string())
+    }
+    pub(crate) fn save_model(&self, output: &Path) -> Result<(), String> {
+        frozen::freeze_report(&self.report, output)
+    }
+}
+pub(crate) fn train(
+    dir: &Path,
+    spec: TrainingSpec,
+    expected_manifest: Option<&str>,
+    control: &TrainingControl,
+) -> Result<TrainingResult, String> {
+    let TrainingSpec {
+        joint,
+        coordinate,
+        companion,
+        horizon_ticks,
+    } = spec;
+    if ![1, 6, 24].contains(&horizon_ticks) {
+        return Err("Forecast horizon must be 1, 6 or 24 ticks.".into());
+    }
+    if companion.is_some_and(|j| coordinate != Coordinate::Rotary || j == joint || j == 0) {
+        return Err("Select two distinct rotary joints.".into());
+    }
+    control.check()?;
     let manifest_bytes = read_bounded(&dir.join("manifest.json"), 512 * 1024)?;
+    if expected_manifest.is_some_and(|sha| sha != hash(&manifest_bytes)) {
+        return Err("Batch manifest changed after selection; select it again.".into());
+    }
     let m: Manifest = serde_json::from_slice(&manifest_bytes).map_err(|e| e.to_string())?;
     if m.version != 1
         || m.schema_version != 1
@@ -733,7 +926,9 @@ fn run_coordinate(
     let mut header = None;
     let mut sensors = None;
     let mut episodes = Vec::new();
+    control.begin(1, m.episodes.len());
     for e in &m.episodes {
+        control.check()?;
         if !["train", "validation", "test"].contains(&e.split.as_str())
             || e.source_sha256 != m.source_sha256
             || e.sensor_sha256 != m.sensor_sha256
@@ -749,6 +944,7 @@ fn run_coordinate(
             if !["duplicate_input", "duplicate_output"].contains(&e.outcome.as_str()) {
                 return Err("Incomplete batch entry".into());
             }
+            control.advance();
             continue;
         }
         if !files.insert(e.output.clone())
@@ -788,6 +984,7 @@ fn run_coordinate(
             split: e.split.clone(),
             samples: direct_horizon(samples, horizon_ticks, coordinate)?,
         });
+        control.advance();
     }
     if episodes.len() != m.unique_dataset_count || !episodes.iter().any(|e| e.split == "test") {
         return Err("Need distinct held-out test episodes.".into());
@@ -796,13 +993,19 @@ fn run_coordinate(
         .iter()
         .filter(|e| e.split == "train")
         .flat_map(|e| e.samples.iter().cloned());
+    control.check()?;
+    control.begin(2, 1);
     let model = fit(train, companion.is_some())?;
+    control.check()?;
+    control.advance();
+    control.begin(3, episodes.len());
     let mut per_episode = Vec::new();
     let mut per_family = BTreeMap::<String, (String, Metrics)>::new();
     let mut test = Metrics::default();
     let mut training = Metrics::default();
     let mut validation = Metrics::default();
     for e in &episodes {
+        control.check()?;
         let mut metrics = Metrics::default();
         let group = match e.split.as_str() {
             "train" => &mut training,
@@ -835,6 +1038,7 @@ fn run_coordinate(
             metrics.observe(s, pred, guarded, fallback, coordinate);
             family.1.observe(s, pred, guarded, fallback, coordinate);
         }
+        control.advance();
         per_episode.push(
             json!({"id":e.id,"family":e.family,"split":e.split,"metrics":metrics.json(coordinate),"prediction_rows_sha256":format!("{:x}",predictions.finalize())}),
         );
@@ -843,6 +1047,8 @@ fn run_coordinate(
         return Err("Held-out episodes contain no measured encoder movement.".into());
     }
 
+    control.check()?;
+    control.begin(4, 1);
     let family_reports = per_family.into_iter().map(|(family, (split, metrics))| json!({"family":family,"split":split,"metrics":metrics.json(coordinate)})).collect::<Vec<_>>();
     let record = frozen::make_record(
         &model,
@@ -885,22 +1091,18 @@ fn run_coordinate(
         );
     }
     report["frozen_model"] = serde_json::to_value(record).map_err(|e| e.to_string())?;
-    let bytes = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .map_err(|e| e.to_string())?;
-    file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|e| e.to_string())?;
+    control.check()?;
+    control.advance();
     let rmse = |v: f64| (v / test.moving.n as f64).sqrt();
-    Ok((
-        rmse(test.moving.guarded_sq),
-        rmse(test.moving.persist_sq),
-        rmse(test.moving.velocity_sq),
-        test.moving.n,
-    ))
+    Ok(TrainingResult {
+        report,
+        scores: (
+            rmse(test.moving.guarded_sq),
+            rmse(test.moving.persist_sq),
+            rmse(test.moving.velocity_sq),
+            test.moving.n,
+        ),
+    })
 }
 
 #[cfg(test)]

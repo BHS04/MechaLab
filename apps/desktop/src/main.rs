@@ -19,6 +19,8 @@ mod training_batch;
 #[cfg(feature = "physics-3d")]
 mod training_baseline;
 #[cfg(feature = "physics-3d")]
+mod training_workbench;
+#[cfg(feature = "physics-3d")]
 mod prediction_review;
 #[cfg(feature = "physics-3d")]
 mod training_dataset;
@@ -262,6 +264,8 @@ struct MechaLabApp {
     native_3d: native_3d_workbench::PhysicsWorkbench,
     #[cfg(feature = "physics-3d")]
     assembly_physics: assembly_physics_workbench::AssemblyPhysicsWorkbench,
+    #[cfg(feature = "physics-3d")]
+    movement_training: training_workbench::TrainingWorkbench,
     staged_asset_objects: Vec<Arc<AssetObject>>,
     #[cfg(feature = "truck-kernel")]
     feature_recompute_service: Option<feature_worker::FeatureRecomputeService>,
@@ -423,6 +427,8 @@ impl Default for MechaLabApp {
             native_3d: native_3d_workbench::PhysicsWorkbench::default(),
             #[cfg(feature = "physics-3d")]
             assembly_physics: assembly_physics_workbench::AssemblyPhysicsWorkbench::default(),
+            #[cfg(feature = "physics-3d")]
+            movement_training: training_workbench::TrainingWorkbench::default(),
             staged_asset_objects: Vec::new(),
             #[cfg(feature = "truck-kernel")]
             feature_recompute_service: None,
@@ -5394,6 +5400,10 @@ impl eframe::App for MechaLabApp {
                     self.assembly_physics.open();
                 }
                 #[cfg(feature = "physics-3d")]
+                if ui.button("Movement Training").clicked() {
+                    self.movement_training.open = true;
+                }
+                #[cfg(feature = "physics-3d")]
                 if ui.button("3D Physics").clicked() {
                     self.native_3d.open();
                 }
@@ -5560,6 +5570,8 @@ impl eframe::App for MechaLabApp {
         #[cfg(feature = "physics-3d")]
         self.assembly_physics
             .draw(&ctx, &self.session, self.current_file.as_deref());
+        #[cfg(feature = "physics-3d")]
+        self.movement_training.draw(&ctx);
         #[cfg(feature = "truck-kernel")]
         self.schedule_feature_recompute(&ctx);
     }

@@ -2441,6 +2441,101 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires generated coupled CAD and 16-case load benchmark; see qualification docs"]
+    fn desktop_train_save_reload_and_review_held_out_saved_cad() {
+        let fixture = PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_TRAINING_FIXTURE").expect("Set fixture directory"),
+        );
+        let batch_root = PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_TRAINING_BATCH_ROOT")
+                .expect("Set benchmark directory"),
+        );
+        let output =
+            std::env::temp_dir().join(format!("mecha-desktop-train-e2e-{}", Uuid::new_v4()));
+        std::fs::create_dir(&output).unwrap();
+        let report =
+            crate::training_workbench::check_fixture_training(&batch_root.join("dataset"), &output);
+        let project = fixture.join("assembly.json");
+        let (doc, _) = mecha_project::load_project_with_fingerprint(&project).unwrap();
+        let session = DocumentSession::new_clean(doc).unwrap();
+        let source = (session.document().project_id, session.revision());
+        let settings = AssemblySettings::load(&batch_root.join("settings-middle.json")).unwrap();
+        let snapshot = settings
+            .apply_to(&read_saved(&project, Some(session.document()), 0.1).unwrap())
+            .unwrap();
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel
+            .install_scene(snapshot, Some(source), settings.floor, settings.friction)
+            .unwrap();
+        panel.open = true;
+        panel
+            .load_episode_sensors_from_path(&batch_root.join("sensors.json"), source)
+            .unwrap();
+        let timeline = PositionTimeline::load(
+            &panel.scene.as_ref().unwrap().inputs,
+            &batch_root.join("test-weave.json"),
+        )
+        .unwrap();
+        panel.timeline = Some(timeline);
+        panel
+            .prediction
+            .load(&output.join("desktop-model.json"))
+            .unwrap();
+        panel.start_timeline(Instant::now());
+        for _ in 0..480 {
+            panel.step();
+        }
+        assert!(panel.last.is_none());
+        let csv = panel.training_dataset().unwrap();
+        let heldout = batch_root.join("dataset/test-weave-middle.csv");
+        assert_eq!(csv.csv().as_bytes(), std::fs::read(heldout).unwrap());
+        let before = panel.scene.as_ref().unwrap().world.frame();
+        panel.evaluate_prediction(source);
+        let review = panel.prediction.review.as_ref().unwrap();
+        let metrics = report["per_episode"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "test-weave-middle")
+            .unwrap();
+        assert_eq!(metrics["split"], "test");
+        let moving = &metrics["metrics"]["moving"];
+        assert_eq!(review.scored, 473);
+        assert_eq!(
+            review.moving_scored,
+            moving["samples"].as_u64().unwrap() as usize
+        );
+        assert!(
+            (review.moving_rmse.unwrap() - moving["guarded_rmse_rad"].as_f64().unwrap()).abs()
+                < 1e-10
+        );
+        let fallbacks = review
+            .points
+            .iter()
+            .filter(|p| p.fallback && p.actual_delta.is_some_and(|d| d.abs() > 1e-12))
+            .count();
+        assert_eq!(
+            fallbacks,
+            moving["fallback_samples"].as_u64().unwrap() as usize
+        );
+        println!(
+            "Held-out desktop replay: {} scored windows, {} moving, {} moving fallbacks, RMSE {:.6} deg",
+            review.scored,
+            review.moving_scored,
+            fallbacks,
+            review.moving_rmse.unwrap().to_degrees()
+        );
+        let ctx = egui::Context::default();
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| panel.prediction.draw_review(ui));
+        });
+        assert!(!frame.shapes.is_empty());
+        frame.textures_delta.clear();
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame(), before);
+        std::fs::remove_dir_all(output).unwrap();
+    }
+
+    #[test]
     fn sensor_setup_load_is_atomic_and_replays_exact_saved_mounts() {
         use crate::training_baseline::SavedForecast;
         let session =

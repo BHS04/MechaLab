@@ -210,6 +210,10 @@ fn save_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub fn freeze(report: &Path, output: &Path) -> Result<(), String> {
     let bytes = read_bounded(report, MAX_REPORT)?;
     let report: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    freeze_report(&report, output)
+}
+
+pub(super) fn freeze_report(report: &serde_json::Value, output: &Path) -> Result<(), String> {
     let envelope: Envelope = serde_json::from_value(
         report
             .get("frozen_model")
