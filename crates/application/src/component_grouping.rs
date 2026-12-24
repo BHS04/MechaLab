@@ -214,6 +214,204 @@ pub fn apply_group(
     Ok(group_id)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UngroupDraft {
+    session_id: Uuid,
+    revision: u64,
+    pub group_id: Uuid,
+    pub group_name: String,
+    pub parent_id: Option<Uuid>,
+    pub parent_name: Option<String>,
+    pub members: Vec<GroupChoice>,
+    pub blockers: Vec<String>,
+    /// Existing siblings with the same names are allowed in the schema, so
+    /// report conflicts but retain names and stable IDs rather than rename.
+    pub destination_name_conflicts: usize,
+}
+impl UngroupDraft {
+    pub fn is_current(&self, session: &DocumentSession) -> bool {
+        self.session_id == session.session_id() && self.revision == session.revision()
+    }
+    pub fn can_ungroup(&self) -> bool {
+        self.blockers.is_empty() && self.members.iter().all(|m| m.blocker.is_none())
+    }
+}
+
+pub fn review_ungroup(session: &DocumentSession, id: Uuid) -> Result<UngroupDraft, String> {
+    let doc = session.document();
+    let guards = Guards::new(doc);
+    let group = guards
+        .components
+        .get(&id)
+        .ok_or("Selected occurrence missing.")?;
+    let mut blockers = Vec::new();
+    if group.kind != ComponentKind::Assembly || group.geometry_asset_id.is_some() {
+        blockers.push("Select a geometry-free subassembly.".into());
+    }
+    if group.transform != Transform::identity() {
+        blockers.push(
+            "Only identity-transform groups can be dissolved without changing child placement."
+                .into(),
+        );
+    }
+    if let Some(reason) = guards.blocked_chain(Some(id)) {
+        blockers.push(reason);
+    }
+    let member_count = doc
+        .components
+        .iter()
+        .filter(|c| c.parent_component_id == Some(id))
+        .count();
+    if !(1..=MAX_GROUP_MEMBERS).contains(&member_count) {
+        blockers.push(format!(
+            "Dissolve a group with 1–{MAX_GROUP_MEMBERS} loose leaf members; found {member_count}."
+        ));
+    }
+    let members: Vec<_> = doc
+        .components
+        .iter()
+        .filter(|c| c.parent_component_id == Some(id))
+        .take(MAX_GROUP_MEMBERS)
+        .map(|c| GroupChoice {
+            id: c.id,
+            name: c.name.clone(),
+            blocker: guards.loose_leaf(c.id),
+        })
+        .collect();
+    let sibling_names: HashSet<_> = doc
+        .components
+        .iter()
+        .filter(|c| c.id != id && c.parent_component_id == group.parent_component_id)
+        .map(|c| c.name.as_str())
+        .collect();
+    let destination_name_conflicts = members
+        .iter()
+        .filter(|m| sibling_names.contains(m.name.as_str()))
+        .count();
+    Ok(UngroupDraft {
+        session_id: session.session_id(),
+        revision: session.revision(),
+        group_id: id,
+        group_name: group.name.clone(),
+        parent_id: group.parent_component_id,
+        parent_name: group
+            .parent_component_id
+            .map(|p| guards.components[&p].name.clone()),
+        members,
+        blockers,
+        destination_name_conflicts,
+    })
+}
+
+/// Reparent all reviewed leaf members to the former group's parent, then
+/// remove only the empty identity group. One transaction, inverse restores
+/// the original group at its ordered position before moving children back.
+pub fn apply_ungroup(
+    session: &mut DocumentSession,
+    draft: &UngroupDraft,
+) -> Result<Vec<Uuid>, String> {
+    if !draft.is_current(session) || review_ungroup(session, draft.group_id)? != *draft {
+        return Err("Document changed. Reopen ungroup review.".into());
+    }
+    if !draft.can_ungroup() {
+        return Err("Group has protected members or is not an unbound identity frame.".into());
+    }
+    let members: Vec<_> = draft.members.iter().map(|m| m.id).collect();
+    let mut commands: Vec<_> = members
+        .iter()
+        .map(|id| DocumentCommand::SetIdentityGroupParent {
+            component_id: *id,
+            parent_component_id: draft.parent_id,
+        })
+        .collect();
+    commands.push(DocumentCommand::RemoveComponent {
+        component_id: draft.group_id,
+    });
+    session
+        .execute_batch(commands, draft.revision)
+        .map_err(|e| e.to_string())?;
+    Ok(members)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenameDraft {
+    session_id: Uuid,
+    revision: u64,
+    pub id: Uuid,
+    pub name: String,
+    pub blocker: Option<String>,
+}
+impl RenameDraft {
+    pub fn is_current(&self, session: &DocumentSession) -> bool {
+        self.session_id == session.session_id() && self.revision == session.revision()
+    }
+}
+pub fn review_rename(session: &DocumentSession, id: Uuid) -> Result<RenameDraft, String> {
+    let doc = session.document();
+    let c = doc
+        .components
+        .iter()
+        .find(|c| c.id == id)
+        .ok_or("Occurrence missing.")?;
+    let guards = Guards::new(doc);
+    let blocker = if guards.managed.contains(&id) {
+        Some("Managed import names should be edited through reconciliation.".into())
+    } else if c
+        .geometry_asset_id
+        .is_some_and(|a| guards.generated.contains(&a))
+    {
+        Some("Native feature output labels should be edited through feature history.".into())
+    } else {
+        None
+    };
+    Ok(RenameDraft {
+        session_id: session.session_id(),
+        revision: session.revision(),
+        id,
+        name: c.name.clone(),
+        blocker,
+    })
+}
+
+/// Rename an occurrence label only. Body names, UUIDs, geometry and
+/// transforms remain intact; require a distinct sibling label for new edits.
+pub fn apply_rename(
+    session: &mut DocumentSession,
+    draft: &RenameDraft,
+    name: &str,
+) -> Result<bool, String> {
+    if !draft.is_current(session) || review_rename(session, draft.id)? != *draft {
+        return Err("Document changed. Reopen rename.".into());
+    }
+    if let Some(reason) = &draft.blocker {
+        return Err(reason.clone());
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a nonempty name.".into());
+    }
+    if name == draft.name {
+        return Ok(false);
+    }
+    let doc = session.document();
+    let source = doc.components.iter().find(|c| c.id == draft.id).unwrap();
+    if doc.components.iter().any(|c| {
+        c.id != draft.id && c.parent_component_id == source.parent_component_id && c.name == name
+    }) {
+        return Err("A sibling already has this name.".into());
+    }
+    session
+        .execute(
+            DocumentCommand::RenameComponent {
+                component_id: draft.id,
+                name: name.to_owned(),
+            },
+            draft.revision,
+        )
+        .map(|r| r.changed)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +501,104 @@ mod tests {
                 .is_err()
         );
         assert_eq!(session.revision(), 0);
+        assert_eq!(session.document(), &doc);
+    }
+    #[test]
+    fn group_rename_and_ungroup_roundtrip_with_stable_member_ids() {
+        let mut doc = ProjectDocument::new("Parts");
+        let a = Component::placeholder("A");
+        let b = Component::placeholder("B");
+        let (a_id, b_id) = (a.id, b.id);
+        doc.components = vec![a, b];
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_group(&session, a_id).unwrap();
+        let group = apply_group(&mut session, &draft, "Mounts", &[a_id, b_id]).unwrap();
+        let grouped = session.document().clone();
+        let rename = review_rename(&session, group).unwrap();
+        assert!(!apply_rename(&mut session, &rename, "Mounts").unwrap());
+        assert!(apply_rename(&mut session, &rename, "  Bracket set  ").unwrap());
+        let renamed = session.document().clone();
+        assert_eq!(renamed.components.last().unwrap().name, "Bracket set");
+        assert_eq!(renamed.components[..2], grouped.components[..2]);
+        assert!(apply_rename(&mut session, &rename, "Stale").is_err());
+        let draft = review_ungroup(&session, group).unwrap();
+        assert!(draft.can_ungroup());
+        assert_eq!(
+            apply_ungroup(&mut session, &draft).unwrap(),
+            vec![a_id, b_id]
+        );
+        assert_eq!(session.document(), &doc);
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(), &renamed);
+        assert!(apply_ungroup(&mut session, &draft).is_err());
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(), &grouped);
+        session.redo(session.revision()).unwrap();
+        session.redo(session.revision()).unwrap();
+        assert_eq!(session.document(), &doc);
+    }
+
+    #[test]
+    fn transformed_or_mechanically_bound_group_cannot_be_dissolved() {
+        let mut doc = ProjectDocument::new("Parts");
+        let mut group = Component::assembly("Moved", Transform::identity());
+        group.transform.position_m[0] = 0.1;
+        let group_id = group.id;
+        let mut child = Component::placeholder("Child");
+        child.parent_component_id = Some(group_id);
+        let child_id = child.id;
+        doc.components = vec![group, child];
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = review_ungroup(&session, group_id).unwrap();
+        assert!(!draft.can_ungroup());
+        assert!(apply_ungroup(&mut session, &draft).is_err());
+        assert_eq!(session.document(), &doc);
+        doc.components[0].transform = Transform::identity();
+        doc.bodies.push(AssemblyBody::new("Ground", child_id, true));
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = review_ungroup(&session, group_id).unwrap();
+        assert!(!draft.can_ungroup());
+        assert!(apply_ungroup(&mut session, &draft).is_err());
+        let rename = review_rename(&session, child_id).unwrap();
+        assert!(apply_rename(&mut session, &rename, "Renamed child").unwrap());
+        assert_eq!(session.document().bodies, doc.bodies);
+        assert_eq!(session.document().components[1].id, child_id);
+        assert_eq!(
+            session.document().components[1].transform,
+            doc.components[1].transform
+        );
+    }
+
+    #[test]
+    fn ungroup_preserves_duplicate_names_and_rename_rejects_new_conflicts() {
+        let mut doc = ProjectDocument::new("Parts");
+        let group = Component::assembly("Group", Transform::identity());
+        let mut child = Component::placeholder("Same");
+        child.parent_component_id = Some(group.id);
+        let other = Component::placeholder("Same");
+        let (g, c, o) = (group.id, child.id, other.id);
+        doc.components = vec![child, group, other];
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = review_ungroup(&session, g).unwrap();
+        assert_eq!(draft.destination_name_conflicts, 1);
+        apply_ungroup(&mut session, &draft).unwrap();
+        assert_eq!(
+            session
+                .document()
+                .components
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            vec![c, o]
+        );
+        let rename = review_rename(&session, c).unwrap();
+        assert!(apply_rename(&mut session, &rename, "").is_err());
+        assert!(!apply_rename(&mut session, &rename, "Same").unwrap());
+        assert!(apply_rename(&mut session, &rename, "New").unwrap());
+        let rename = review_rename(&session, o).unwrap();
+        assert!(apply_rename(&mut session, &rename, "New").is_err());
+        session.undo(session.revision()).unwrap();
+        session.undo(session.revision()).unwrap();
         assert_eq!(session.document(), &doc);
     }
 }
