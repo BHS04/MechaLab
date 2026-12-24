@@ -1,4 +1,5 @@
 mod clearance_workbench;
+mod measurement_workbench;
 mod component_inspector;
 mod placement_editor;
 mod motion_rehearsal_workbench;
@@ -265,6 +266,7 @@ struct MechaLabApp {
     saved_motion: saved_motion_workbench::SavedMotionWorkbench,
     engineering_validation: engineering_validation_workbench::EngineeringValidationWorkbench,
     clearance: clearance_workbench::ClearanceWorkbench,
+    measurement: measurement_workbench::MeasurementWorkbench,
     motion_rehearsal: motion_rehearsal_workbench::MotionRehearsalWorkbench,
     #[cfg(feature = "rover-bench")]
     rover_bench: rover_bench_workbench::RoverBenchWorkbench,
@@ -430,6 +432,7 @@ impl Default for MechaLabApp {
             engineering_validation:
                 engineering_validation_workbench::EngineeringValidationWorkbench::default(),
             clearance: clearance_workbench::ClearanceWorkbench::default(),
+            measurement: measurement_workbench::MeasurementWorkbench::default(),
             motion_rehearsal: motion_rehearsal_workbench::MotionRehearsalWorkbench::default(),
             #[cfg(feature = "rover-bench")]
             rover_bench: rover_bench_workbench::RoverBenchWorkbench::default(),
@@ -5404,6 +5407,7 @@ impl eframe::App for MechaLabApp {
                 {
                     self.clearance.open = true;
                 }
+                if ui.button("Measure").clicked() { self.measurement.open = true; }
                 if ui.button("Motion Rehearsal").clicked() {
                     self.motion_rehearsal.open = true;
                 }
@@ -5540,6 +5544,7 @@ impl eframe::App for MechaLabApp {
                 .zip(self.current_file_sha256.as_deref())
         };
         self.clearance.draw(&ctx, &self.session, clearance_saved);
+        self.measurement.draw(&ctx, &self.session, self.selected_component, &self.viewport_mesh_cache);
         self.motion_rehearsal.draw(&ctx);
         #[cfg(feature = "rover-bench")]
         self.rover_bench.draw(&ctx);

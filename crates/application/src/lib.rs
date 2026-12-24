@@ -12,6 +12,7 @@ pub mod clearance;
 pub mod clearance_selection;
 pub mod component_inspection;
 pub mod component_placement;
+pub mod live_measurement;
 pub mod engineering_validation;
 pub mod extrude_feature;
 pub mod feature_graph;

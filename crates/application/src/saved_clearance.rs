@@ -155,7 +155,7 @@ fn point_bounds(points: impl IntoIterator<Item = [f64; 3]>) -> ([f64; 3], [f64; 
     (min, max)
 }
 
-fn world_bounds(local: WorldAabb, world: AffineTransform) -> Result<WorldAabb, ClearanceError> {
+pub(crate) fn world_bounds(local: WorldAabb, world: AffineTransform) -> Result<WorldAabb, ClearanceError> {
     let min = local.min_m();
     let max = local.max_m();
     let corners = (0..8).map(|mask| {

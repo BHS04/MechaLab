@@ -494,6 +494,15 @@ pub struct ViewportMesh {
 }
 
 impl ViewportMesh {
+    /// Complete source vertex envelope, independent of display triangle LOD.
+    pub fn measurement_bounds(&self) -> mecha_application::live_measurement::CachedMeshBounds<'_> {
+        mecha_application::live_measurement::CachedMeshBounds {
+            mesh_sha256: &self.source_sha256,
+            min_m: self.local_bounds_min,
+            max_m: self.local_bounds_max,
+        }
+    }
+
     /// Returns the allocated heap payload owned by the mesh and its BVH.
     /// This excludes HashMap buckets, allocator metadata, and GPU resources.
     fn estimated_heap_payload_bytes(&self) -> usize {
