@@ -2,7 +2,8 @@ use eframe::egui;
 use mecha_application::{
     DocumentSession,
     component_duplicate::{
-        DuplicateDraft, MAX_PATTERN_COPIES, begin_duplicate, duplicate_linear_pattern,
+        DuplicateDraft, GridPlane, MAX_PATTERN_COPIES, RectangularPattern, begin_duplicate,
+        duplicate_linear_pattern, duplicate_rectangular_pattern, grid_copy_count,
     },
 };
 use uuid::Uuid;
@@ -14,6 +15,12 @@ pub struct DuplicateEditor {
     name: String,
     offset_mm: [f64; 3],
     count: usize,
+    grid_mode: bool,
+    plane: GridPlane,
+    rows: usize,
+    columns: usize,
+    row_pitch_mm: f64,
+    column_pitch_mm: f64,
     error: Option<String>,
 }
 
@@ -23,6 +30,12 @@ impl DuplicateEditor {
         self.error = None;
         self.offset_mm = [50.0, 0.0, 0.0];
         self.count = 1;
+        self.grid_mode = false;
+        self.plane = GridPlane::XY;
+        self.rows = 2;
+        self.columns = 2;
+        self.row_pitch_mm = 50.0;
+        self.column_pitch_mm = 50.0;
         self.draft = match begin_duplicate(session, id) {
             Ok(draft) => {
                 self.name = draft.suggested_name.clone();
@@ -46,36 +59,81 @@ impl DuplicateEditor {
         }
         let mut open = self.open;
         let mut added = None;
-        egui::Window::new("Duplicate / linear pattern").open(&mut open).default_width(340.0).show(ctx, |ui| {
+        egui::Window::new("Duplicate / patterns").open(&mut open).default_width(340.0).show(ctx, |ui| {
             if let Some(draft) = &self.draft {
                 ui.strong(&draft.source_name);
                 ui.label(format!("Parent: {}", draft.parent_name.as_deref().unwrap_or("Project root")));
                 ui.weak("New occurrences share the original geometry, rotation, scale and appearance. Bodies, joints, frames and import mappings are not copied.");
-                ui.weak("Step is along parent axes, not global axes. Clearance is not guaranteed. Copies are independent, not a linked parametric feature.");
+                ui.weak("Placement follows parent axes, not global axes. Clearance is not guaranteed. Copies are independent, not a linked parametric feature.");
                 let current = draft.is_current(session);
                 if !current { ui.colored_label(egui::Color32::YELLOW, "Document changed. Reopen to duplicate."); }
                 ui.add_enabled_ui(current && !locked, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("New copies (excludes original)");
-                        ui.add(egui::DragValue::new(&mut self.count).range(1..=MAX_PATTERN_COPIES));
+                        ui.selectable_value(&mut self.grid_mode, false, "Linear / duplicate");
+                        ui.selectable_value(&mut self.grid_mode, true, "Rectangular grid");
                     });
-                    ui.label(if self.count == 1 { "New part name" } else { "Name prefix (numbered automatically)" });
-                    ui.text_edit_singleline(&mut self.name);
-                    ui.label("Step per copy");
-                    for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+                    if self.grid_mode {
+                        ui.label("Name prefix (row and column labels)");
+                        ui.text_edit_singleline(&mut self.name);
                         ui.horizontal(|ui| {
-                            ui.label(axis);
-                            ui.add(egui::DragValue::new(&mut self.offset_mm[i]).speed(0.5).max_decimals(6).suffix(" mm"));
+                            for (plane, label) in [(GridPlane::XY, "XY"),(GridPlane::XZ, "XZ"),(GridPlane::YZ, "YZ")] {
+                                ui.selectable_value(&mut self.plane, plane, label);
+                            }
                         });
-                    }
-                    if self.count > 1 {
-                        let last = self.offset_mm.map(|v| v * self.count as f64);
-                        ui.label(format!("Last copy offset: {:.3}, {:.3}, {:.3} mm", last[0], last[1], last[2]));
-                    }
-                    if ui.button(if self.count == 1 { "Create occurrence" } else { "Create linear pattern" }).clicked() {
-                        match duplicate_linear_pattern(session, draft, &self.name, self.offset_mm, self.count) {
-                            Ok(ids) => added = ids.last().copied(),
-                            Err(error) => self.error = Some(error),
+                        ui.weak("Rows and columns include the original at r1 c1.");
+                        ui.horizontal(|ui| {
+                            ui.label("Rows");
+                            ui.add(egui::DragValue::new(&mut self.rows).range(2..=32));
+                            ui.label("Columns");
+                            ui.add(egui::DragValue::new(&mut self.columns).range(2..=32));
+                        });
+                        let [c,r] = self.plane.axes();
+                        let axes = ["X","Y","Z"];
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Column pitch ({})", axes[c]));
+                            ui.add(egui::DragValue::new(&mut self.column_pitch_mm).speed(0.5).max_decimals(6).suffix(" mm"));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Row pitch ({})", axes[r]));
+                            ui.add(egui::DragValue::new(&mut self.row_pitch_mm).speed(0.5).max_decimals(6).suffix(" mm"));
+                        });
+                        let count = grid_copy_count(self.rows,self.columns);
+                        match &count {
+                            Ok(n) => { ui.label(format!("{n} new occurrences; total {} including original.", n+1)); }
+                            Err(error) => { ui.colored_label(egui::Color32::YELLOW,error); }
+                        }
+                        ui.weak("Nonuniform ancestor scaling may skew the grid in world space.");
+                        if ui.add_enabled(count.is_ok(),egui::Button::new("Create grid")).clicked() {
+                            let grid = RectangularPattern { plane: self.plane, rows:self.rows, columns:self.columns,
+                                column_pitch_mm:self.column_pitch_mm, row_pitch_mm:self.row_pitch_mm };
+                            match duplicate_rectangular_pattern(session, draft, &self.name, grid) {
+                                Ok(ids) => added = ids.last().copied(),
+                                Err(error) => self.error = Some(error),
+                            }
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.label("New copies (excludes original)");
+                            ui.add(egui::DragValue::new(&mut self.count).range(1..=MAX_PATTERN_COPIES));
+                        });
+                        ui.label(if self.count == 1 { "New part name" } else { "Name prefix (numbered automatically)" });
+                        ui.text_edit_singleline(&mut self.name);
+                        ui.label("Step per copy");
+                        for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(axis);
+                                ui.add(egui::DragValue::new(&mut self.offset_mm[i]).speed(0.5).max_decimals(6).suffix(" mm"));
+                            });
+                        }
+                        if self.count > 1 {
+                            let last = self.offset_mm.map(|v| v * self.count as f64);
+                            ui.label(format!("Last copy offset: {:.3}, {:.3}, {:.3} mm", last[0], last[1], last[2]));
+                        }
+                        if ui.button(if self.count == 1 { "Create occurrence" } else { "Create linear pattern" }).clicked() {
+                            match duplicate_linear_pattern(session, draft, &self.name, self.offset_mm, self.count) {
+                                Ok(ids) => added = ids.last().copied(),
+                                Err(error) => self.error = Some(error),
+                            }
                         }
                     }
                 });
@@ -108,7 +166,9 @@ mod tests {
         let mut editor = DuplicateEditor::default();
         editor.open(&session, source.id);
         assert!(editor.draft.is_some());
-        editor.count = 6;
+        editor.grid_mode = true;
+        editor.rows = 3;
+        editor.columns = 4;
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             assert!(editor.draw(ui.ctx(), &mut session, false).is_none());
@@ -124,8 +184,23 @@ mod tests {
             6,
         )
         .unwrap();
+        let draft = begin_duplicate(&session, source.id).unwrap();
+        let grid_ids = duplicate_rectangular_pattern(
+            &mut session,
+            &draft,
+            "Grid",
+            RectangularPattern {
+                plane: GridPlane::XZ,
+                rows: 3,
+                columns: 4,
+                column_pitch_mm: 30.,
+                row_pitch_mm: -40.,
+            },
+        )
+        .unwrap();
+        assert_eq!(grid_ids.len(), 11);
         let mut expected = doc.clone();
-        for new_id in ids {
+        for new_id in ids.into_iter().chain(grid_ids) {
             let copy = session
                 .document()
                 .components

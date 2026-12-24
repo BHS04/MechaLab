@@ -96,9 +96,6 @@ pub fn duplicate_linear_pattern(
     step_mm: [f64; 3],
     count: usize,
 ) -> Result<Vec<Uuid>, String> {
-    if !draft.is_current(session) || begin_duplicate(session, draft.component_id)? != *draft {
-        return Err("Document changed. Reopen Duplicate part.".into());
-    }
     if !(1..=MAX_PATTERN_COPIES).contains(&count) {
         return Err(format!("Create between 1 and {MAX_PATTERN_COPIES} copies."));
     }
@@ -109,36 +106,134 @@ pub fn duplicate_linear_pattern(
     if step_mm.iter().any(|v| !v.is_finite()) || step_mm.iter().all(|v| *v == 0.0) {
         return Err("Enter a finite, nonzero step.".into());
     }
+    let copies = (1..=count)
+        .map(|i| {
+            let copy_name = if count == 1 {
+                name.to_owned()
+            } else {
+                format!("{name} {i}")
+            };
+            (copy_name, step_mm.map(|mm| (mm / 1000.0) * i as f64))
+        })
+        .collect();
+    place_copies(session, draft, copies)
+}
+
+/// Grid axes are the immediate parent's coordinate axes. Columns advance along
+/// the first axis, rows along the second; the original is row 1, column 1.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GridPlane {
+    #[default]
+    XY,
+    XZ,
+    YZ,
+}
+
+impl GridPlane {
+    pub fn axes(self) -> [usize; 2] {
+        match self {
+            Self::XY => [0, 1],
+            Self::XZ => [0, 2],
+            Self::YZ => [1, 2],
+        }
+    }
+}
+
+/// Counts include the source occurrence, which is not added or modified.
+pub fn grid_copy_count(rows: usize, columns: usize) -> Result<usize, String> {
+    if rows < 2 || columns < 2 {
+        return Err("A grid needs at least two rows and two columns.".into());
+    }
+    rows.checked_mul(columns)
+        .and_then(|total| total.checked_sub(1))
+        .filter(|count| *count <= MAX_PATTERN_COPIES)
+        .ok_or_else(|| format!("A grid can contain at most {MAX_PATTERN_COPIES} new copies."))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RectangularPattern {
+    pub plane: GridPlane,
+    pub rows: usize,
+    pub columns: usize,
+    pub column_pitch_mm: f64,
+    pub row_pitch_mm: f64,
+}
+
+/// Add a bounded rectangular grid, in row-major order, with explicit signed
+/// pitch along two distinct parent axes. Parent-space rectangular spacing can
+/// become skewed in world space under nonuniformly scaled ancestors. Every
+/// cell gets a separate occurrence ID; this is not a parametric feature.
+pub fn duplicate_rectangular_pattern(
+    session: &mut DocumentSession,
+    draft: &DuplicateDraft,
+    name: &str,
+    grid: RectangularPattern,
+) -> Result<Vec<Uuid>, String> {
+    let count = grid_copy_count(grid.rows, grid.columns)?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name prefix.".into());
+    }
+    if [grid.column_pitch_mm, grid.row_pitch_mm]
+        .iter()
+        .any(|v| !v.is_finite() || *v == 0.0)
+    {
+        return Err("Enter finite, nonzero row and column pitch.".into());
+    }
+    let [column_axis, row_axis] = grid.plane.axes();
+    let mut copies = Vec::with_capacity(count);
+    for row in 0..grid.rows {
+        for column in 0..grid.columns {
+            if row == 0 && column == 0 {
+                continue;
+            }
+            let mut offset_m = [0.0; 3];
+            offset_m[column_axis] = (grid.column_pitch_mm / 1000.0) * column as f64;
+            offset_m[row_axis] = (grid.row_pitch_mm / 1000.0) * row as f64;
+            copies.push((format!("{name} r{} c{}", row + 1, column + 1), offset_m));
+        }
+    }
+    place_copies(session, draft, copies)
+}
+
+/// Shared transaction boundary for all pattern modes. No mutation takes place
+/// before every name, transform and world origin has passed validation.
+fn place_copies(
+    session: &mut DocumentSession,
+    draft: &DuplicateDraft,
+    placements: Vec<(String, [f64; 3])>,
+) -> Result<Vec<Uuid>, String> {
+    if !draft.is_current(session) || begin_duplicate(session, draft.component_id)? != *draft {
+        return Err("Document changed. Reopen Duplicate part.".into());
+    }
+    if !(1..=MAX_PATTERN_COPIES).contains(&placements.len()) {
+        return Err(format!("Create between 1 and {MAX_PATTERN_COPIES} copies."));
+    }
     let doc = session.document();
     let source = doc
         .components
         .iter()
         .find(|c| c.id == draft.component_id)
         .unwrap();
-    let existing_names: HashSet<_> = doc
+    let mut names: HashSet<String> = doc
         .components
         .iter()
         .filter(|c| c.parent_component_id == source.parent_component_id)
-        .map(|c| c.name.as_str())
+        .map(|c| c.name.clone())
         .collect();
-    let mut copies = Vec::with_capacity(count);
-    for i in 1..=count {
-        let copy_name = if count == 1 {
-            name.to_owned()
-        } else {
-            format!("{name} {i}")
-        };
-        if existing_names.contains(copy_name.as_str()) {
+    let mut copies = Vec::with_capacity(placements.len());
+    for (copy_name, offset_m) in placements {
+        if !names.insert(copy_name.clone()) {
             return Err(format!("A sibling named {copy_name} already exists."));
         }
         let mut copy = source.clone();
         copy.id = Uuid::new_v4();
         copy.name = copy_name;
-        for (axis, mm) in step_mm.into_iter().enumerate() {
-            if mm != 0.0 {
+        for (axis, offset) in offset_m.into_iter().enumerate() {
+            if offset != 0.0 {
                 // Calculate each position from the original, never accumulate
                 // the previous placement's rounding errors.
-                copy.transform.position_m[axis] += (mm / 1000.0) * i as f64;
+                copy.transform.position_m[axis] += offset;
             }
         }
         copies.push(copy);
@@ -417,5 +512,125 @@ mod tests {
             session.document().components.len(),
             doc.components.len() + MAX_PATTERN_COPIES
         );
+    }
+    #[test]
+    fn rectangular_grid_places_rows_and_columns_in_each_parent_plane() {
+        let (doc, id) = fixture();
+        for plane in [GridPlane::XY, GridPlane::XZ, GridPlane::YZ] {
+            let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+            let draft = begin_duplicate(&session, id).unwrap();
+            let grid = RectangularPattern {
+                plane,
+                rows: 3,
+                columns: 4,
+                column_pitch_mm: -25.0,
+                row_pitch_mm: 12.5,
+            };
+            let ids = duplicate_rectangular_pattern(&mut session, &draft, "Mount", grid).unwrap();
+            assert_eq!(ids.len(), 11);
+            let result = session.document().clone();
+            let mut expected = doc.clone();
+            let [c_axis, r_axis] = plane.axes();
+            for (idx, new_id) in ids.iter().enumerate() {
+                let row = (idx + 1) / 4;
+                let column = (idx + 1) % 4;
+                let copy = result.components.iter().find(|c| c.id == *new_id).unwrap();
+                assert_eq!(copy.name, format!("Mount r{} c{}", row + 1, column + 1));
+                let mut position = doc.components[1].transform.position_m;
+                position[c_axis] += -0.025 * column as f64;
+                position[r_axis] += 0.0125 * row as f64;
+                assert_eq!(copy.transform.position_m, position);
+                assert_eq!(copy.geometry_asset_id, doc.components[1].geometry_asset_id);
+                assert_eq!(copy.appearance, doc.components[1].appearance);
+                expected.components.push(copy.clone());
+            }
+            assert_eq!(result, expected);
+            assert_eq!(session.revision(), 1);
+            session.undo(session.revision()).unwrap();
+            assert_eq!(session.document(), &doc);
+            assert!(!session.can_undo());
+            session.redo(session.revision()).unwrap();
+            assert_eq!(session.document(), &result);
+        }
+    }
+
+    #[test]
+    fn grid_rejects_degenerate_or_oversized_patterns_atomically() {
+        let (mut doc, id) = fixture();
+        let mut collision = doc.components[1].clone();
+        collision.id = Uuid::new_v4();
+        collision.name = "Mount r2 c2".into();
+        doc.components.push(collision);
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft = begin_duplicate(&session, id).unwrap();
+        let grid = RectangularPattern {
+            plane: GridPlane::XY,
+            rows: 2,
+            columns: 2,
+            column_pitch_mm: 50.,
+            row_pitch_mm: 25.,
+        };
+        assert_eq!(grid_copy_count(5, 13).unwrap(), 64);
+        for (rows, columns) in [(1, 3), (3, 1), (0, 0), (9, 8), (usize::MAX, usize::MAX)] {
+            assert!(grid_copy_count(rows, columns).is_err());
+        }
+        for (name, g) in [
+            ("Mount", grid),
+            (
+                "Free",
+                RectangularPattern {
+                    row_pitch_mm: 0.,
+                    ..grid
+                },
+            ),
+            (
+                "Free",
+                RectangularPattern {
+                    column_pitch_mm: f64::NAN,
+                    ..grid
+                },
+            ),
+            (
+                "Free",
+                RectangularPattern {
+                    row_pitch_mm: f64::MIN_POSITIVE,
+                    ..grid
+                },
+            ),
+            (
+                "Free",
+                RectangularPattern {
+                    column_pitch_mm: f64::MAX,
+                    ..grid
+                },
+            ),
+            (
+                "Free",
+                RectangularPattern {
+                    rows: 9,
+                    columns: 8,
+                    ..grid
+                },
+            ),
+        ] {
+            assert!(duplicate_rectangular_pattern(&mut session, &draft, name, g).is_err());
+            assert_eq!(session.document(), &doc);
+            assert_eq!(session.revision(), 0);
+            assert!(!session.can_undo());
+        }
+        let ids = duplicate_rectangular_pattern(
+            &mut session,
+            &draft,
+            "Free",
+            RectangularPattern {
+                rows: 5,
+                columns: 13,
+                ..grid
+            },
+        )
+        .unwrap();
+        assert_eq!(ids.len(), 64);
+        assert!(duplicate_rectangular_pattern(&mut session, &draft, "Again", grid).is_err());
+        assert_eq!(session.document().geometry_assets, doc.geometry_assets);
     }
 }
