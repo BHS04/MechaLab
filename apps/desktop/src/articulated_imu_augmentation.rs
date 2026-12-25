@@ -554,6 +554,7 @@ mod tests {
         std::fs::write(&invalid, serde_json::to_vec(&broken).unwrap()).unwrap();
         assert!(SavedImuForecast::load(&invalid).is_err());
         let mut scored = 0;
+        let mut measured_scored = 0;
         let mut total_clean_fallback = 0;
         let mut total_aug_fallback = 0;
         for cell in r["results"]["contexts"].as_array().unwrap() {
@@ -703,6 +704,123 @@ mod tests {
                             .is_err()
                     );
                     assert!(!refused.exists());
+                    if trial["copy"] == 0 {
+                        let stem = format!("{}-{case}", cell["id"].as_str().unwrap());
+                        let effective_path = temp.join(format!("{stem}-settings.json"));
+                        effective.save_new(&effective_path).unwrap();
+                        let directory = temp.join(format!("{stem}-measured"));
+                        assert_eq!(
+                            crate::assembly_physics_workbench::export_articulated_imu_measurements(
+                                &project,
+                                &effective_path,
+                                &temp.join(format!("{case}.json")),
+                                &sensors,
+                                &profile_path,
+                                &directory
+                            )
+                            .unwrap(),
+                            241
+                        );
+                        let measured_path = directory.join("imu-measured.csv");
+                        let measured = std::fs::read_to_string(&measured_path).unwrap();
+                        let (direct, label) = model.review_measured(data, &measured).unwrap();
+                        assert!(label.contains("Recorded measured IMU"));
+                        assert_eq!(direct.scored, 238);
+                        assert_eq!(direct.fallback_count, review.fallback_count);
+                        for (m, s) in direct.points.iter().zip(&review.points) {
+                            assert_eq!(m.origin_tick, s.origin_tick);
+                            assert!((m.raw_delta - s.raw_delta).abs() < 1e-8);
+                            assert!((m.guarded_delta - s.guarded_delta).abs() < 1e-8);
+                        }
+                        // A selected synthetic preview profile must not be
+                        // applied a second time to this separate mode.
+                        desktop.evaluate_measured(Ok((data, &measured))).unwrap();
+                        assert_eq!(
+                            desktop.review.as_ref().unwrap().moving_rmse,
+                            direct.moving_rmse
+                        );
+                        let pred = temp.join(format!("{stem}-measured-pred.csv"));
+                        assert_eq!(
+                            predict_measured_imu(&model_path, &origin_path, &measured_path, &pred)
+                                .unwrap(),
+                            238
+                        );
+                        let csv = std::fs::read_to_string(&pred).unwrap();
+                        for (line, point) in csv.lines().skip(1).zip(&direct.points) {
+                            let fields = line.split(',').collect::<Vec<_>>();
+                            assert_eq!(fields[0], "recorded_measured_imu");
+                            assert_eq!(fields[4].parse::<usize>().unwrap(), point.origin_tick);
+                            assert!(
+                                (fields[8].parse::<f64>().unwrap() - point.raw_delta).abs()
+                                    <= 5.1e-10
+                            );
+                            assert!(
+                                (fields[9].parse::<f64>().unwrap() - point.guarded_delta).abs()
+                                    <= 5.1e-10
+                            );
+                            assert_eq!(fields[11] != "none", point.fallback);
+                        }
+                        assert!(
+                            predict_measured_imu(
+                                &model_path,
+                                &data_path,
+                                &measured_path,
+                                &temp.join("refused-labels.csv")
+                            )
+                            .is_err()
+                        );
+                        assert!(!temp.join("refused-labels.csv").exists());
+                        let mutate = |name: &str, value: &str, row: usize| {
+                            let mut lines = measured.lines();
+                            let header = lines.next().unwrap();
+                            let col = header.split(',').position(|x| x == name).unwrap();
+                            let mut out = format!("{header}\n");
+                            for (i, line) in lines.enumerate() {
+                                let mut fields = line.split(',').collect::<Vec<_>>();
+                                if i == row {
+                                    fields[col] = value;
+                                }
+                                out.push_str(&fields.join(","));
+                                out.push('\n');
+                            }
+                            out
+                        };
+                        for (key, value) in [
+                            ("measured_gyro_sensor_x_rad_s", "999"),
+                            (
+                                "simulation_sample_sha256",
+                                "0000000000000000000000000000000000000000000000000000000000000000",
+                            ),
+                            ("imu_profile_sha256", "bad"),
+                            ("body_uuid", "bad"),
+                            ("tick", "77"),
+                        ] {
+                            let corrupted = mutate(key, value, 2);
+                            assert!(model.review_measured(data, &corrupted).is_err());
+                            let badfile = temp.join("corrupted-measured.csv");
+                            std::fs::write(&badfile, &corrupted).unwrap();
+                            let refused = temp.join("refused-measured.csv");
+                            assert!(
+                                predict_measured_imu(&model_path, &origin_path, &badfile, &refused)
+                                    .is_err()
+                            );
+                            assert!(!refused.exists());
+                        }
+                        let truncated = measured.lines().take(200).collect::<Vec<_>>().join("\n");
+                        assert!(model.review_measured(data, &truncated).is_err());
+                        // Terminal hash is only checked against the label
+                        // after the causal predictions are complete.
+                        assert!(
+                            model
+                                .review_measured(
+                                    data,
+                                    &mutate("simulation_sample_sha256", &"0".repeat(64), 240)
+                                )
+                                .is_err()
+                        );
+                        assert_eq!(std::fs::read_to_string(&measured_path).unwrap(), measured);
+                        measured_scored += direct.scored;
+                    }
                     scored += review.scored;
                 }
                 let bad = temp.join("bad-profile.json");
@@ -722,6 +840,8 @@ mod tests {
             );
         }
         assert_eq!(scored, 5712);
+        assert_eq!(measured_scored, 1904);
+        println!("RECORDED_MEASURED_IMU_FORECAST {measured_scored} matched predictions");
         assert_eq!(std::fs::read(&model_path).unwrap(), model_bytes);
         assert!(desktop.shared_context(3).is_some());
         let ctx = eframe::egui::Context::default();
@@ -731,6 +851,7 @@ mod tests {
                 true,
                 Some(model.source()),
                 Some(model.engine()),
+                true,
                 true,
                 true,
             );

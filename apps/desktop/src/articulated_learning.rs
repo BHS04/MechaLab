@@ -952,7 +952,7 @@ fn prepared_plan_hash(prepared: &[PreparedCase]) -> String {
 
 #[path = "articulated_imu_model.rs"]
 mod imu_model;
-pub use imu_model::{export_imu_model, predict_imu_model};
+pub use imu_model::{export_imu_model, predict_imu_model, predict_measured_imu};
 pub(crate) use imu_model::{SavedImuForecast, ImuReviewProfile};
 
 #[path = "articulated_imu_robustness.rs"]

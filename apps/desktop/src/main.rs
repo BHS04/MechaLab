@@ -5973,6 +5973,19 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--predict-measured-imu") {
+        args.next();
+        let paths=args.map(PathBuf::from).collect::<Vec<_>>();
+        let [model,origins,measured,output]=paths.as_slice() else {
+            eprintln!("usage: mechalab --predict-measured-imu MODEL.json ORIGINS.csv IMU-MEASURED.csv NEW_OUTPUT.csv");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::predict_measured_imu(model,origins,measured,output) {
+            Ok(n)=>{println!("MECHALAB_MEASURED_IMU_PREDICT result=ok rows={n}");std::process::ExitCode::SUCCESS}
+            Err(e)=>{eprintln!("MECHALAB_MEASURED_IMU_PREDICT result=error {e}");std::process::ExitCode::FAILURE}
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--predict-imu-model") {
         args.next();
         let paths = args.map(PathBuf::from).collect::<Vec<_>>();

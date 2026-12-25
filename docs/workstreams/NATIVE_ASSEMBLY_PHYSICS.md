@@ -2086,3 +2086,60 @@ after accounting for ideal CSV rounding. Tick-zero accelerometer
 fields stayed blank. Invalid profiles and existing output directories
 were refused, and the ideal V2 dataset builder rejected the measured
 stream. This test exercised the desktop simulation code headlessly.
+
+#### Predict from the recorded measured IMU stream
+
+Use a complete articulated replay with the noise-trained model and a
+configured measured stream. In **Movement prediction (saved model)**,
+press **Evaluate measured recording** when playback is finished and
+paused. This is distinct from **Evaluate recorded trace**, which uses
+ideal IMU or its separately selected synthetic preview profile. The
+measured review reads the actual six recorded synthetic measurements
+directly. Any preview profile selected for the other button is ignored;
+noise is never injected a second time. The model and simulation are
+read-only, and the encoder endpoints are still the ideal reference.
+
+Headless usage (the origins are derived from the corresponding validated
+ideal V2 dataset, not from the measured CSV alone):
+
+```sh
+mechalab --predict-measured-imu MODEL.json ORIGINS.csv IMU-MEASURED.csv NEW_PREDICTIONS.csv
+```
+
+The original strict shared-model parser verifies the label-free origin
+trace, exact CAD revision, trained settings, action channels, and
+sensor metadata first. The measured join requires the exact measurement
+schema 1 header and complete 0-through-terminal sequence, matching tick,
+time, source, settings, mounted body, quaternion, offset, and rolling
+simulation-sample identity on each origin. Canonical profile digest and
+parameters must agree and remain fixed; the actual profile must fit the
+training augmentation ranges. The six measurements are checked against
+the known deterministic synthetic error applied to the corresponding
+ideal origin (within serialization precision); the recorded values,
+not the recomputed check values, replace only the six IMU features.
+Encoder and motor features remain the original causal values. Reset
+acceleration must be unknown; terminal sensor values are not used to
+predict any origin. On labeled retrospective review the terminal hash
+is matched to the ideal reference after prediction. This validates
+consistency of simulation outputs, not authenticity against adversarial
+editing of both source files or physical-sensor calibration.
+
+The separate prediction CSV identifies recorded-measured mode, frozen
+model digest, canonical measurement-profile digest and measured-trace
+digest on every row. The existing ideal prediction and experimental
+preview paths remain unchanged. Missing or duplicated ticks,
+incompatible settings, altered profile or measurements, and mislabeled
+input are rejected before output. No training corpus is silently
+rewritten and no hardware commands are generated.
+
+Saved-CAD qualification independently recorded a full measured replay
+for each of two held-out motion families in all four trained physical
+contexts (one independent profile per replay). The 1,904 measured
+forecasts matched the earlier single-application preview predictions
+within 1e-8 m, including the same fallback decisions; desktop and CLI
+agreed at the prediction CSV's nine-decimal precision. Modified measured
+values, tick numbers, body identity, profile digest and sample hashes,
+truncation, labeled CLI input and a mismatched retrospective terminal
+hash were refused. Original measured files were not modified. The
+actual desktop workbench was tested headlessly; no physical sensor
+or hardware-control validation is claimed.

@@ -81,6 +81,7 @@ pub(crate) enum Action {
     ApplyShared(SharedReplayContext, bool),
     SaveContext(SharedReplayContext),
     Evaluate,
+    EvaluateMeasured,
 }
 impl PredictionPanel {
     pub(crate) fn invalidate(&mut self) {
@@ -194,6 +195,30 @@ impl PredictionPanel {
         }
     }
 
+    pub(crate) fn evaluate_measured(&mut self, input: Result<(&str,&str),String>) -> Result<(),String> {
+        self.invalidate();
+        let result=input.and_then(|(labeled,measured)|{
+            let Some(LoadedForecast::ImuAugmented(m))=self.model.as_ref() else {
+                return Err("Load a noise-trained forecast first.".into());
+            };
+            let context=m.context_description(labeled)?;
+            let (review,label)=m.review_measured(labeled,measured)?;
+            Ok((review,format!("{context}; {label}; no second error injection.")))
+        });
+        match result {
+            Ok((review,description))=>{
+                self.selected=review.scored.saturating_sub(1);
+                self.review=Some(review);
+                self.status=Some((true,description));
+                Ok(())
+            }
+            Err(e)=>{
+                self.status=Some((false,format!("Measured review unavailable: {e}")));
+                Err(e)
+            }
+        }
+    }
+
     pub(crate) fn shared_context(&self, index: usize) -> Option<SharedReplayContext> {
         match self.model.as_ref() {
             Some(LoadedForecast::Shared(m)) => m.replay_context(index),
@@ -210,6 +235,7 @@ impl PredictionPanel {
         engine: Option<&str>,
         can_apply_context: bool,
         has_sensors: bool,
+        has_measurements: bool,
     ) -> Action {
         let mut action = Action::None;
         ui.collapsing("Movement prediction (saved model)", |ui| {
@@ -243,6 +269,8 @@ impl PredictionPanel {
                     }
                 });
                 ui.label(self.imu_profile.as_ref().map_or("Ideal recorded IMU (no synthetic error)".into(),|p|p.label()));
+                if ui.add_enabled(can_evaluate&&compatible&&has_measurements,egui::Button::new("Evaluate measured recording")).clicked(){action=Action::EvaluateMeasured;}
+                ui.weak("Measured review uses the recorded IMU values; any selected synthetic preview profile is ignored. No errors are applied twice.");
             }
             if matches!(self.model,Some(LoadedForecast::Shared(_)|LoadedForecast::ImuAugmented(_))) {
                 let context=self.shared_context(self.context_selected);

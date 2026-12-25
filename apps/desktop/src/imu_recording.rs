@@ -213,6 +213,19 @@ impl ImuRecording {
     }
 }
 
+pub(crate) const MEASURED_IMU_HEADER: &str = concat!(
+    "measurement_schema,imu_profile_sha256,seed,",
+    "accel_bias_x_m_s2,accel_bias_y_m_s2,accel_bias_z_m_s2,",
+    "accel_noise_half_width_x_m_s2,accel_noise_half_width_y_m_s2,accel_noise_half_width_z_m_s2,",
+    "gyro_bias_x_rad_s,gyro_bias_y_rad_s,gyro_bias_z_rad_s,",
+    "gyro_noise_half_width_x_rad_s,gyro_noise_half_width_y_rad_s,gyro_noise_half_width_z_rad_s,",
+    "tick,time_s,source_sha256,body_index,body_uuid,collision_model,floor_enabled,friction,body_mass_kg,",
+    "com_offset_body_x_m,com_offset_body_y_m,com_offset_body_z_m,sensor_to_body_qx,sensor_to_body_qy,sensor_to_body_qz,sensor_to_body_qw,",
+    "measured_specific_force_sensor_x_m_s2,measured_specific_force_sensor_y_m_s2,measured_specific_force_sensor_z_m_s2,",
+    "measured_gyro_sensor_x_rad_s,measured_gyro_sensor_y_rad_s,measured_gyro_sensor_z_rad_s,",
+    "articulated_solver_profile,effective_solver_settings_sha256,simulation_sample_sha256\n"
+);
+
 /// Measured-only CSV, explicitly separate from the ideal V2 IMU schema.
 pub(crate) struct MeasuredImu {
     profile: NoiseProfile,
@@ -240,20 +253,13 @@ impl MeasuredImu {
         {
             let _ = write!(metadata, ",{v}");
         }
-        let mut m=Self {
-            profile,metadata,
-            csv:concat!(
-                "measurement_schema,imu_profile_sha256,seed,",
-                "accel_bias_x_m_s2,accel_bias_y_m_s2,accel_bias_z_m_s2,",
-                "accel_noise_half_width_x_m_s2,accel_noise_half_width_y_m_s2,accel_noise_half_width_z_m_s2,",
-                "gyro_bias_x_rad_s,gyro_bias_y_rad_s,gyro_bias_z_rad_s,",
-                "gyro_noise_half_width_x_rad_s,gyro_noise_half_width_y_rad_s,gyro_noise_half_width_z_rad_s,",
-                "tick,time_s,source_sha256,body_index,body_uuid,collision_model,floor_enabled,friction,body_mass_kg,",
-                "com_offset_body_x_m,com_offset_body_y_m,com_offset_body_z_m,sensor_to_body_qx,sensor_to_body_qy,sensor_to_body_qz,sensor_to_body_qw,",
-                "measured_specific_force_sensor_x_m_s2,measured_specific_force_sensor_y_m_s2,measured_specific_force_sensor_z_m_s2,",
-                "measured_gyro_sensor_x_rad_s,measured_gyro_sensor_y_rad_s,measured_gyro_sensor_z_rad_s,",
-                "articulated_solver_profile,effective_solver_settings_sha256,simulation_sample_sha256\n").into(),
-            latest:initial,samples:0,error:None,
+        let mut m = Self {
+            profile,
+            metadata,
+            csv: MEASURED_IMU_HEADER.into(),
+            latest: initial,
+            samples: 0,
+            error: None,
         };
         m.append(initial, identity, binding);
         if let Some(err) = &m.error {

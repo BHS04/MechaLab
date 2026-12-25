@@ -1727,6 +1727,10 @@ impl AssemblyPhysicsWorkbench {
     }
 
     fn evaluate_prediction(&mut self, current: (Uuid, u64)) {
+        self.evaluate_prediction_mode(current,false);
+    }
+
+    fn evaluate_prediction_mode(&mut self,current:(Uuid,u64), measured:bool) {
         if self.last.is_some()
             || self.pending_build.is_some()
             || self.mass_draft_changed()
@@ -1735,15 +1739,25 @@ impl AssemblyPhysicsWorkbench {
                 .as_ref()
                 .is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some())
         {
-            let _ = self.prediction.evaluate(Err(
-                "Pause and load the current saved CAD before evaluating.".into(),
-            ));
+            let error="Pause and load the current saved CAD before evaluating.".to_owned();
+            if measured {let _=self.prediction.evaluate_measured(Err(error));}
+            else {let _=self.prediction.evaluate(Err(error));}
             return;
         }
         let dataset = self.training_dataset();
-        let _ = self
-            .prediction
-            .evaluate(dataset.as_ref().map(|d| d.csv()).map_err(Clone::clone));
+        if measured {
+            let data=dataset.as_ref().map_err(Clone::clone).and_then(|d| {
+                let imu=self.scene.as_ref().and_then(|s|s.imu.as_ref()).ok_or("No IMU recording")?;
+                let m=imu.measured.as_ref().ok_or("Attach a measurement profile and replay from reset")?;
+                if imu.error.is_some()||m.error.is_some()||m.samples!=imu.samples {
+                    return Err("Measured IMU recording incomplete; reset and replay.".into());
+                }
+                Ok((d.csv(),m.csv.as_str()))
+            });
+            let _=self.prediction.evaluate_measured(data);
+        }else{
+            let _=self.prediction.evaluate(dataset.as_ref().map(|d|d.csv()).map_err(Clone::clone));
+        }
     }
 
     fn export_training(&mut self) {
@@ -2316,7 +2330,8 @@ impl AssemblyPhysicsWorkbench {
             let engine = self.scene.as_ref().and_then(|s| (!s.profile.is_legacy()).then_some(s.profile.engine()));
             let can_apply_context=self.can_apply_shared_context(current,path);
             let has_sensors=self.scene.as_ref().is_some_and(|s|s.imu.is_some()&&s.encoders.is_some());
-            match self.prediction.draw(ui, can_review, source, engine,can_apply_context,has_sensors) {
+            let has_measurements=self.scene.as_ref().and_then(|s|s.imu.as_ref()).is_some_and(|i|i.measured.as_ref().is_some_and(|m|i.error.is_none()&&m.error.is_none()&&m.samples==i.samples));
+            match self.prediction.draw(ui, can_review, source, engine,can_apply_context,has_sensors,has_measurements) {
                 PredictionAction::Load => {
                     self.pause();
                     if let Some(path) = rfd::FileDialog::new().add_filter("Saved forecast model",&["json"]).pick_file() {
@@ -2362,6 +2377,7 @@ impl AssemblyPhysicsWorkbench {
                     }
                 }
                 PredictionAction::Evaluate => { self.evaluate_prediction(current); }
+                PredictionAction::EvaluateMeasured => { self.evaluate_prediction_mode(current,true); }
                 PredictionAction::None => {}
             }
             if self.draw_pending(ui){return;}
