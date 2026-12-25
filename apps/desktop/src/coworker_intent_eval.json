@@ -1,0 +1,158 @@
+{
+  "dev": {
+    "measure": [
+      "what is the overall envelope in XYZ",
+      "measure the height of this bracket"
+    ],
+    "clearance": [
+      "will the housing collide with the connector",
+      "does my board physically fit under the lid"
+    ],
+    "validation": [
+      "find broken joint references in my assembly",
+      "audit assembly connectivity"
+    ],
+    "assembly": [
+      "attach a hinge to the two bodies",
+      "assign a rigid body and joint axis"
+    ],
+    "sketch": [
+      "draw a closed cross section on XY",
+      "make a planar rectangle with constraints"
+    ],
+    "extrude": [
+      "make a blind hole from a profile",
+      "turn this outline into a volume"
+    ],
+    "urdf": [
+      "prepare an XML model to visualize in RViz",
+      "export a ROS2 robot description"
+    ],
+    "motion_rehearsal": [
+      "capture keyframes for a robot gesture",
+      "set up a sequence of joint poses"
+    ],
+    "assembly_physics": [
+      "simulate contacts and actuator forces",
+      "step the robot under gravity"
+    ],
+    "movement_training": [
+      "fit a predictor using recorded sensor data",
+      "learn movements from encoder history"
+    ],
+    "kinematics": [
+      "solve a crank rocker linkage",
+      "calculate four bar loop angles"
+    ],
+    "saved_motion": [
+      "replay an old joint motion file",
+      "load a stored simulation trajectory"
+    ]
+  },
+  "unknown_dev": [
+    "play a song for me",
+    "send a calendar invite",
+    "buy servo online",
+    "evaluate PCB circuit voltage",
+    "find stress in the bracket",
+    "export CNC toolpaths",
+    "write a manga story",
+    "email robot supplier",
+    "what is the weather",
+    "explain cooking",
+    "delete all my source files",
+    "train a language model to chat"
+  ],
+  "evaluation": {
+    "measure": [
+      "what is the bounding envelope of this assembly",
+      "tell me the width of the imported motor bracket",
+      "find how far apart these origins are",
+      "what are the overall dimensions of that housing"
+    ],
+    "clearance": [
+      "can the USB cable and camera fit beneath the shell",
+      "check whether the two solid parts touch",
+      "find the smallest physical separation of these meshes",
+      "is there enough room for the electronic board"
+    ],
+    "validation": [
+      "check my project for dangling references",
+      "verify the joint definitions are internally consistent",
+      "does this assembly have disconnected bodies",
+      "review missing geometry assets and constraints"
+    ],
+    "assembly": [
+      "define the mechanical joint connecting these components",
+      "assign a body to this occurrence",
+      "edit the pivot and attachment reference",
+      "connect the arm to the base with a hinge"
+    ],
+    "sketch": [
+      "draw a 2D outline before extruding it",
+      "create a planar contour using lines and arcs",
+      "edit a circle and rectangle on the sketch plane",
+      "start a new cross section on the XY plane"
+    ],
+    "extrude": [
+      "remove volume from a solid using this outline",
+      "push a closed section into a 3D shape",
+      "make a recessed cut with the sketch",
+      "preview a solid feature with depth"
+    ],
+    "urdf": [
+      "get an XML robot file for ROS visualization",
+      "generate link and joint descriptions for RViz",
+      "create a URDF of my robot assembly",
+      "write an articulated robot description to disk"
+    ],
+    "motion_rehearsal": [
+      "edit a waving arm pose sequence",
+      "rehearse the servo movement using keyframes",
+      "preview a sequence of joint target angles",
+      "capture poses then play the gesture"
+    ],
+    "assembly_physics": [
+      "simulate the mass falling under gravity",
+      "check actual contact dynamics in the virtual assembly",
+      "run rigid body collision simulation",
+      "see how the actuator responds to load in physics"
+    ],
+    "movement_training": [
+      "fit a movement prediction model from sensor samples",
+      "create a training dataset for joint motion prediction",
+      "learn the next encoder position from recorded motion",
+      "train a CPU model on simulated IMU observations"
+    ],
+    "kinematics": [
+      "calculate crank and rocker positions in a four link loop",
+      "solve planar linkage geometry without dynamics",
+      "analyze four-bar mechanism angles",
+      "find the loop closure solution for my linkage"
+    ],
+    "saved_motion": [
+      "review joint states from a previously saved run",
+      "load an old trajectory and replay it",
+      "inspect a recorded mechanical motion file",
+      "open the saved motion from yesterday"
+    ]
+  },
+  "unknown_eval": [
+    "book a table for dinner",
+    "listen to my favorite track",
+    "purchase a new servo motor",
+    "send my professor a progress email",
+    "perform electrical simulation of the PCB",
+    "find the temperature distribution of this part",
+    "calculate von Mises stress on the bracket",
+    "generate a CNC machining program",
+    "export an Excel bill of materials",
+    "train an AI to chat with people",
+    "find restaurants near campus",
+    "write a YouTube video description",
+    "tell me a joke about a robot",
+    "post a message to social media",
+    "play a game on the computer",
+    "check the exchange rate"
+  ]
+}

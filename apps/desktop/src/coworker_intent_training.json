@@ -1,0 +1,120 @@
+{
+  "extra": {
+    "measure": [
+      "overall footprint and envelope dimensions",
+      "how tall is the bracket in millimeters",
+      "compute XYZ offsets and part spacing",
+      "compare width of imported components"
+    ],
+    "clearance": [
+      "will the circuit board fit inside the housing",
+      "inspect physical packaging and connector spacing",
+      "detect potential contact between imported meshes",
+      "minimum separation between shell and electronics"
+    ],
+    "validation": [
+      "audit whether the mechanism is properly constrained",
+      "verify assembly references and connectivity errors",
+      "inspect missing assets and invalid joint anchors",
+      "run engineering checks on the current project"
+    ],
+    "assembly": [
+      "edit rigid body definitions and mating joints",
+      "set up a hinge connection between links",
+      "add a mechanical body to the CAD model",
+      "define joint axes and attachment frames"
+    ],
+    "sketch": [
+      "draw a flat outline on a selected plane",
+      "create a 2D cross section with arcs",
+      "edit planar sketch constraints",
+      "draw a profile before making a solid"
+    ],
+    "extrude": [
+      "turn planar profile into a three dimensional feature",
+      "remove material with an extruded cutout",
+      "make a solid from closed contour",
+      "preview a blind pocket depth"
+    ],
+    "urdf": [
+      "generate a robot description for RViz",
+      "write URDF link transforms and joint limits",
+      "export robot model to ROS2",
+      "produce XML description of the articulated robot"
+    ],
+    "motion_rehearsal": [
+      "capture and edit movement keyframes",
+      "preview a robot gesture before simulation",
+      "make a pose sequence for the servo arm",
+      "rehearse a joint angle timeline"
+    ],
+    "assembly_physics": [
+      "step rigid body dynamics with contact forces",
+      "test gravity and collisions on the simulated robot",
+      "inspect actuator response under physics",
+      "run a real physics simulation of the assembly"
+    ],
+    "movement_training": [
+      "learn joint position predictions from simulation datasets",
+      "train a small ML model from IMU and encoder recordings",
+      "fit a sensor movement forecast model",
+      "generate supervised learning samples from motions"
+    ],
+    "kinematics": [
+      "calculate planar four link loop closure",
+      "solve a four bar linkage configuration",
+      "inspect rocker and crank angles",
+      "analyze mechanism mobility and four-bar sweep"
+    ],
+    "saved_motion": [
+      "open a previously recorded simulation trajectory",
+      "replay motion results from a saved trace",
+      "load an earlier mechanism motion file",
+      "review stored joint movement from a previous run"
+    ]
+  },
+  "negative_train": [
+    [
+      "play music on spotify",
+      "watch a movie",
+      "read manga chapter",
+      "write a song",
+      "play a video game",
+      "show television schedule"
+    ],
+    [
+      "send a message to my friend",
+      "reply to an email",
+      "book an appointment",
+      "check social media messages",
+      "write a letter",
+      "make a phone call"
+    ],
+    [
+      "buy parts from an online store",
+      "order a new motor",
+      "price of a laptop",
+      "pay the invoice",
+      "make a donation",
+      "transfer bank funds"
+    ],
+    [
+      "route PCB copper traces",
+      "electrical circuit schematic simulation",
+      "check electrical continuity",
+      "generate a bill of materials",
+      "run finite element stress analysis",
+      "compute thermal distribution",
+      "design a circuit board layout",
+      "export G code for machining"
+    ],
+    [
+      "weather forecast tomorrow",
+      "tell me a joke",
+      "translate this sentence",
+      "cook a dinner recipe",
+      "explain world history",
+      "find a restaurant"
+    ]
+  ]
+}

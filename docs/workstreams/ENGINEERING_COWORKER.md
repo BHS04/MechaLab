@@ -395,3 +395,35 @@ large-model fine-tuning. The underlying base classifier remains
 unchanged. The synthetic ambiguity regression uses one taught
 punctuation variant of the known misranked phrase; that tests local
 correction, not independent real-user generalization.
+
+## Implemented: V2 intent recognition and abstention
+
+The original 60-positive-phrase sparse classifier is retained as the
+benchmark baseline. V2 adds 48 authored engineering phrases and 32
+unsupported-intent phrases in five negative prototype groups. Positive
+and negative prototypes share the same sparse TF/IDF feature space.
+A non-prefix query must reach similarity 0.20 and exceed its strongest
+negative prototype by 0.05. Explicit workbench name prefixes instead
+return only matching available workbenches, so unavailable commands
+do not silently switch to an unrelated command. The explicit local
+feedback layer still works with this typed command interface.
+
+Training and evaluation corpora are separate, reviewable JSON files.
+The threshold and negative margin were selected on 24 development
+engineering prompts, 12 development unsupported prompts, and the
+older regression prompts, before evaluating the new authored set of
+48 engineering and 16 unsupported prompts. The CLI model/report export
+includes baseline/V2 results and misses, with top-1, top-3, abstention,
+and serialized model bytes. This is a synthetic engineering-language
+benchmark, not independently collected real user accuracy.
+
+Measured in the Rust implementation: V2 is 172,565 serialized bytes.
+On the original 36 supported + 8 unrelated regression prompts, V2
+ranked 36/36 first and rejected all eight. On the separate 48 supported
++ 16 unsupported evaluation, V1 → V2 was 39 → 40 correct top-first,
+44 → 40 correct top-three, and 6 → 15 unsupported abstentions.
+The stricter guard trades some recall for fewer misleading suggestions:
+six supported evaluation phrases abstained versus three for V1.
+The remaining unsupported false positive was a request for a YouTube
+video description (URDF suggestion). These observed misses are kept
+in the report and not retuned on this evaluation split.

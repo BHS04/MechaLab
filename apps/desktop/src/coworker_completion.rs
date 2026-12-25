@@ -303,6 +303,33 @@ pub(crate) fn normalize(v: &mut BTreeMap<String, f64>) {
     }
 }
 
+// V2 uses a distinct authored training split including unsupported intents.
+// Threshold and negative margin chosen using development prompts plus the old
+// regression set, before inspecting the new evaluation result.
+const V2_THRESHOLD: f64 = 0.20;
+const V2_NEGATIVE_MARGIN: f64 = 0.05;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntentTraining {
+    extra: BTreeMap<Command, Vec<String>>,
+    negative_train: Vec<Vec<String>>,
+}
+fn intent_training() -> IntentTraining {
+    serde_json::from_str(include_str!("coworker_intent_training.json"))
+        .expect("embedded intent training")
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntentEvaluation {
+    dev: BTreeMap<Command, Vec<String>>,
+    unknown_dev: Vec<String>,
+    evaluation: BTreeMap<Command, Vec<String>>,
+    unknown_eval: Vec<String>,
+}
+fn intent_evaluation() -> IntentEvaluation {
+    serde_json::from_str(include_str!("coworker_intent_eval.json"))
+        .expect("embedded intent evaluation")
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Class {
@@ -315,6 +342,8 @@ pub(crate) struct CompletionModel {
     format: String,
     idf: BTreeMap<String, f64>,
     classes: Vec<Class>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    negatives: Vec<BTreeMap<String, f64>>,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Suggestion {
@@ -323,38 +352,74 @@ pub(crate) struct Suggestion {
 }
 impl CompletionModel {
     pub(crate) fn train() -> Self {
+        Self::train_impl(true)
+    }
+    fn train_v1() -> Self {
+        Self::train_impl(false)
+    }
+    fn train_impl(v2: bool) -> Self {
+        let expanded = v2.then(intent_training);
         let mut counts = Vec::new();
         let mut df = BTreeMap::<String, usize>::new();
-        for c in COMMANDS {
+        let accum = |phrases: Vec<&str>| {
             let mut v = BTreeMap::new();
-            for phrase in training(c) {
+            for phrase in phrases {
                 for (f, w) in feats(phrase) {
                     *v.entry(f).or_insert(0.) += w;
                 }
             }
+            v
+        };
+        for c in COMMANDS {
+            let mut phrases = training(c).to_vec();
+            if let Some(extra) = expanded.as_ref().and_then(|x| x.extra.get(&c)) {
+                phrases.extend(extra.iter().map(String::as_str));
+            }
+            counts.push((c, accum(phrases)));
+        }
+        let negative_counts = expanded
+            .as_ref()
+            .map(|x| {
+                x.negative_train
+                    .iter()
+                    .map(|p| accum(p.iter().map(String::as_str).collect()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for v in counts.iter().map(|(_, v)| v).chain(negative_counts.iter()) {
             for f in v.keys() {
                 *df.entry(f.clone()).or_default() += 1;
             }
-            counts.push((c, v));
         }
+        let group_count = COMMANDS.len() + negative_counts.len();
         let idf = df
             .into_iter()
-            .map(|(f, d)| (f, 1. + ((COMMANDS.len() + 1) as f64 / (d + 1) as f64).ln()))
+            .map(|(f, d)| (f, 1. + ((group_count + 1) as f64 / (d + 1) as f64).ln()))
             .collect::<BTreeMap<_, _>>();
+        let weight = |mut weights: BTreeMap<String, f64>| {
+            for (key, w) in &mut weights {
+                *w = (*w).sqrt() * idf[key];
+            }
+            normalize(&mut weights);
+            weights
+        };
         let classes = counts
             .into_iter()
-            .map(|(command, mut weights)| {
-                for (key, w) in &mut weights {
-                    *w = (*w).sqrt() * idf[key];
-                }
-                normalize(&mut weights);
-                Class { command, weights }
+            .map(|(command, w)| Class {
+                command,
+                weights: weight(w),
             })
             .collect();
+        let negatives = negative_counts.into_iter().map(weight).collect();
         Self {
-            format: "mechalab_coworker_completion_v1".into(),
+            format: if v2 {
+                "mechalab_coworker_completion_v2".into()
+            } else {
+                "mechalab_coworker_completion_v1".into()
+            },
             idf,
             classes,
+            negatives,
         }
     }
     pub(crate) fn suggest(&self, text: &str, context: Context) -> Vec<Suggestion> {
@@ -369,29 +434,86 @@ impl CompletionModel {
             *w = (*w).sqrt() * self.idf.get(key).copied().unwrap_or(2.);
         }
         normalize(&mut v);
+        let v2 = !self.negatives.is_empty();
+        let has_prefix = v2
+            && COMMANDS
+                .iter()
+                .any(|c| c.label().to_ascii_lowercase().starts_with(&q));
+        let cosine = |weights: &BTreeMap<String, f64>| {
+            v.iter()
+                .map(|(k, w)| w * weights.get(k).copied().unwrap_or(0.))
+                .sum::<f64>()
+        };
         let mut scored = self
             .classes
             .iter()
-            .filter(|c| c.command.eligible(context))
+            .filter(|c| {
+                c.command.eligible(context)
+                    && (!has_prefix || c.command.label().to_ascii_lowercase().starts_with(&q))
+            })
             .map(|c| {
-                let cosine = v
-                    .iter()
-                    .map(|(k, w)| w * c.weights.get(k).copied().unwrap_or(0.))
-                    .sum::<f64>();
+                let cosine = cosine(&c.weights);
                 let prefix = c.command.label().to_ascii_lowercase().starts_with(&q);
                 Suggestion {
                     command: c.command,
                     score: cosine + if prefix { 0.4 } else { 0. },
                 }
             })
-            .filter(|s| s.score >= 0.15)
+            .filter(|s| {
+                s.score
+                    >= if v2 && !has_prefix {
+                        V2_THRESHOLD
+                    } else {
+                        0.15
+                    }
+            })
             .collect::<Vec<_>>();
         scored.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.command.cmp(&b.command)));
+        if v2 && !has_prefix {
+            let negative = self
+                .negatives
+                .iter()
+                .map(cosine)
+                .reduce(f64::max)
+                .unwrap_or(0.);
+            if scored
+                .first()
+                .is_none_or(|s| s.score < negative + V2_NEGATIVE_MARGIN)
+            {
+                return vec![];
+            }
+        }
         scored.truncate(3);
         scored
     }
     fn bytes(&self) -> Result<Vec<u8>, String> {
         serde_json::to_vec(self).map_err(|e| e.to_string())
+    }
+    fn evaluate_split(
+        &self,
+        positive: &BTreeMap<Command, Vec<String>>,
+        negative: &[String],
+    ) -> serde_json::Value {
+        let context = Context::full();
+        let mut top1 = 0;
+        let mut top3 = 0;
+        let mut abstained = 0;
+        let mut examples = Vec::new();
+        for (&command, phrases) in positive {
+            for phrase in phrases {
+                let guesses = self.suggest(phrase, context);
+                top1 += usize::from(guesses.first().is_some_and(|s| s.command == command));
+                top3 += usize::from(guesses.iter().any(|s| s.command == command));
+                abstained += usize::from(guesses.is_empty());
+                examples.push(serde_json::json!({"phrase":phrase,"expected":command,"suggestions":guesses.iter().map(|s|s.command).collect::<Vec<_>>()}));
+            }
+        }
+        let unknown=negative.iter().map(|phrase|serde_json::json!({"phrase":phrase,"suggestions":self.suggest(phrase,context).iter().map(|s|s.command).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        let rejected = unknown
+            .iter()
+            .filter(|v| v["suggestions"].as_array().unwrap().is_empty())
+            .count();
+        serde_json::json!({"positive":examples.len(),"top1":top1,"top3":top3,"abstained":abstained,"negative":unknown.len(),"negative_abstained":rejected,"examples":examples,"unknown":unknown})
     }
     fn benchmark(&self) -> serde_json::Value {
         let mut top1 = 0;
@@ -421,10 +543,30 @@ impl CompletionModel {
             .iter()
             .filter(|x| x["suggestions"].as_array().unwrap().is_empty())
             .count();
-        serde_json::json!({"format":"mechalab_coworker_completion_benchmark_v1","training_examples":COMMANDS.iter().map(|&c|training(c).len()).sum::<usize>(),
+        let mut report = serde_json::json!({"format":"mechalab_coworker_completion_benchmark_v1","training_examples":COMMANDS.iter().map(|&c|training(c).len()).sum::<usize>(),
             "heldout_examples":results.len(),"top1":top1,"top3":top3,"abstained":abstained,"prefix_top1":prefix1,"prefix_top3":prefix3,
             "unknown_abstained":unknown_abstained,"unknown_examples":UNKNOWN.len(),"model_bytes":self.bytes().map_or(0,|x|x.len()),"results":results,"unknown":unknown,
-            "scope":"Hand-authored English command phrases only, offline synthetic benchmark. Scores are similarity ranks, not calibrated probabilities. Opens workbenches only."})
+            "scope":"Hand-authored English command phrases only, offline synthetic benchmark. Scores are similarity ranks, not calibrated probabilities. Opens workbenches only."});
+        if !self.negatives.is_empty() {
+            let data = intent_training();
+            let eval = intent_evaluation();
+            let baseline = Self::train_v1();
+            report["format"] = serde_json::json!("mechalab_coworker_completion_benchmark_v2");
+            report["training_examples"] = serde_json::json!(
+                COMMANDS.iter().map(|&c| training(c).len()).sum::<usize>()
+                    + data.extra.values().map(Vec::len).sum::<usize>()
+            );
+            report["negative_training_examples"] =
+                serde_json::json!(data.negative_train.iter().map(Vec::len).sum::<usize>());
+            report["development"] = serde_json::json!({"v1":baseline.evaluate_split(&eval.dev,&eval.unknown_dev),"v2":self.evaluate_split(&eval.dev,&eval.unknown_dev)});
+            report["new_evaluation"] = serde_json::json!({"v1":baseline.evaluate_split(&eval.evaluation,&eval.unknown_eval),"v2":self.evaluate_split(&eval.evaluation,&eval.unknown_eval)});
+            report["threshold"] = serde_json::json!(V2_THRESHOLD);
+            report["negative_margin"] = serde_json::json!(V2_NEGATIVE_MARGIN);
+            report["scope"] = serde_json::json!(
+                "Offline hand-authored engineering prompts and unsupported intents, not real-user data. Threshold chosen on development and older regression prompts. Similarities are not probabilities. Opens workbenches only."
+            );
+        }
+        report
     }
 }
 
@@ -478,7 +620,7 @@ impl CompletionPanel {
     ) -> Option<CompletionAction> {
         let mut chosen = None;
         let response=ui.collapsing("Engineering coworker • command autocomplete",|ui|{
-            ui.weak("Small local classifier. Suggestions open existing workbenches; no document edits or automatic tool execution.");
+            ui.weak("Small local intent classifier (with unsupported-intent abstention). Suggestions open existing workbenches; no document edits or automatic tool execution.");
             if self.model.is_none(){self.model=Some(CompletionModel::train());}
             ui.add(eframe::egui::TextEdit::singleline(&mut self.query).hint_text("Type a command or describe a task…").char_limit(256));
             let suggestions=self.feedback.rank(&self.query,context,self.model.as_ref().unwrap().suggest(&self.query,context));
@@ -572,6 +714,49 @@ mod tests {
         }));
     }
     #[test]
+    fn v2_evaluates_new_intents_and_abstains_on_unsupported_requests() {
+        let model = CompletionModel::train();
+        let baseline = CompletionModel::train_v1();
+        let data = intent_training();
+        let eval = intent_evaluation();
+        let mut training_phrases = std::collections::BTreeSet::new();
+        for c in COMMANDS {
+            training_phrases.extend(training(c).iter().map(|x| x.to_string()));
+        }
+        training_phrases.extend(data.extra.values().flatten().cloned());
+        training_phrases.extend(data.negative_train.iter().flatten().cloned());
+        assert!(
+            eval.evaluation
+                .values()
+                .flatten()
+                .chain(eval.unknown_eval.iter())
+                .all(|p| !training_phrases.contains(p))
+        );
+        let a = baseline.evaluate_split(&eval.evaluation, &eval.unknown_eval);
+        let b = model.evaluate_split(&eval.evaluation, &eval.unknown_eval);
+        println!(
+            "INTENT_V2 model_bytes={} base_top1={} v2_top1={} base_top3={} v2_top3={} base_negative_rejected={} v2_negative_rejected={}",
+            model.bytes().unwrap().len(),
+            a["top1"],
+            b["top1"],
+            a["top3"],
+            b["top3"],
+            a["negative_abstained"],
+            b["negative_abstained"]
+        );
+        assert!(b["top1"].as_u64().unwrap() >= a["top1"].as_u64().unwrap());
+        assert!(b["negative_abstained"].as_u64().unwrap() >= 14);
+        let mut unavailable = Context::full();
+        unavailable.saved = false;
+        assert!(model.suggest("urdf", unavailable).is_empty());
+        assert!(
+            model
+                .suggest("perform electrical simulation of the PCB", Context::full())
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn model_export_is_repeatable_and_refuses_overwrite() {
         let dir = std::env::temp_dir().join(format!("mecha-completion-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
@@ -587,7 +772,7 @@ mod tests {
     }
     #[test]
     fn taught_preference_improves_known_ambiguous_completion_without_other_changes() {
-        let base = CompletionModel::train();
+        let base = CompletionModel::train_v1();
         let context = Context::full();
         let phrase = "is the assembly structurally connected";
         assert_eq!(base.suggest(phrase, context)[0].command, Command::Assembly);
