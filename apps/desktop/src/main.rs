@@ -21,6 +21,8 @@ mod recording_binding;
 #[cfg(feature = "physics-3d")]
 mod imu_recording;
 #[cfg(feature = "physics-3d")]
+mod imu_noise;
+#[cfg(feature = "physics-3d")]
 mod encoder_recording;
 #[cfg(feature = "physics-3d")]
 mod episode_sensors;
@@ -6164,6 +6166,19 @@ fn main() -> std::process::ExitCode {
                 eprintln!("MECHALAB_SOLVER_TRAINING_EPISODE result=error {err}");
                 std::process::ExitCode::FAILURE
             }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--solver-imu-measurement-replay") {
+        args.next();
+        let paths = args.map(PathBuf::from).collect::<Vec<_>>();
+        let [project, settings, timeline, sensors, noise, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --solver-imu-measurement-replay PROJECT.json SETTINGS.json TIMELINE.json SENSORS.json PROFILE.json NEW_DIRECTORY");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match assembly_physics_workbench::export_articulated_imu_measurements(project,settings,timeline,sensors,noise,output) {
+            Ok(n)=>{println!("MECHALAB_IMU_MEASUREMENT_REPLAY result=ok samples={n}");std::process::ExitCode::SUCCESS}
+            Err(e)=>{eprintln!("MECHALAB_IMU_MEASUREMENT_REPLAY result=error {e}");std::process::ExitCode::FAILURE}
         };
     }
     #[cfg(feature = "physics-3d")]

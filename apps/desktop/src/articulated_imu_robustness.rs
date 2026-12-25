@@ -3,74 +3,13 @@
 //! origin features in memory. Labels and encoder baselines remain ideal.
 use super::*;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct NoiseProfile {
-    pub(super) version: u32,
-    pub(super) seed: u64,
-    pub(super) accel_bias_m_s2: [f64; 3],
-    pub(super) accel_uniform_half_width_m_s2: [f64; 3],
-    pub(super) gyro_bias_rad_s: [f64; 3],
-    pub(super) gyro_uniform_half_width_rad_s: [f64; 3],
-}
+pub(super) use crate::imu_noise::NoiseProfile;
 
 impl NoiseProfile {
-    pub(super) fn validate(&self) -> Result<(), String> {
-        if self.version != 1 {
-            return Err("Unsupported IMU robustness profile version".into());
-        }
-        for (bias, width, bound) in [
-            (
-                &self.accel_bias_m_s2,
-                &self.accel_uniform_half_width_m_s2,
-                100.,
-            ),
-            (
-                &self.gyro_bias_rad_s,
-                &self.gyro_uniform_half_width_rad_s,
-                20.,
-            ),
-        ] {
-            for (&b, &w) in bias.iter().zip(width) {
-                if !b.is_finite() || !w.is_finite() || w < 0. || b.abs() + w > bound {
-                    return Err(
-                        "Invalid IMU bias/noise; combined bounds are 100 m/s² and 20 rad/s".into(),
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-    // Stateless SplitMix64 finalizer; fixed unique channel/tick counter for a
-    // given seed. Top 53 bits map to [0,1), then to [-1,1). No global RNG.
-    pub(super) fn unit(&self, tick: usize, channel: usize) -> f64 {
-        let counter = (tick as u64) * 6 + channel as u64 + 1;
-        let mut z = self
-            .seed
-            .wrapping_add(counter.wrapping_mul(0x9e3779b97f4a7c15));
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-        z ^= z >> 31;
-        2. * ((z >> 11) as f64 / 9007199254740992.) - 1.
-    }
     pub(super) fn perturb(&self, s: &Sample, tick: usize) -> Sample {
-        let mut noisy = s.clone();
+        let mut noisy=s.clone();
         for i in 0..6 {
-            let (b, w) = if i < 3 {
-                (
-                    self.accel_bias_m_s2[i],
-                    self.accel_uniform_half_width_m_s2[i],
-                )
-            } else {
-                (
-                    self.gyro_bias_rad_s[i - 3],
-                    self.gyro_uniform_half_width_rad_s[i - 3],
-                )
-            };
-            // Preserve exact values (including signed zero) for zero-error axes.
-            if b != 0. || w != 0. {
-                noisy.x[7 + i] += b + w * self.unit(tick, i);
-            }
+            noisy.x[7+i]=self.perturb_axis(s.x[7+i],tick,i);
         }
         noisy
     }

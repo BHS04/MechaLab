@@ -1,11 +1,15 @@
 //! A separate, bounded sensor trace. Ground-truth pose is deliberately absent.
-use super::recording_binding::{SENSOR_HEADER, SampleBinding};
+use super::{
+    imu_noise::NoiseProfile,
+    recording_binding::{SENSOR_HEADER, SampleBinding},
+};
 use mecha_application::native_assembly::AssemblySnapshot;
 use mecha_simulation::{
     assembly_3d::Frame,
     native_3d::STEP_S,
     virtual_imu::{IdealImu, ImuMount, ImuSample},
 };
+use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, io::Write as _, path::Path};
 
 pub struct ImuRecording {
@@ -16,6 +20,7 @@ pub struct ImuRecording {
     pub latest: ImuSample,
     pub samples: usize,
     pub error: Option<String>,
+    pub(crate) measured: Option<MeasuredImu>,
 }
 
 impl ImuRecording {
@@ -75,7 +80,7 @@ impl ImuRecording {
             csv:"tick,time_s,source_sha256,body_index,body_uuid,collision_model,floor_enabled,friction,body_mass_kg,com_offset_body_x_m,com_offset_body_y_m,com_offset_body_z_m,sensor_to_body_qx,sensor_to_body_qy,sensor_to_body_qz,sensor_to_body_qw,specific_force_sensor_x_m_s2,specific_force_sensor_y_m_s2,specific_force_sensor_z_m_s2,gyro_sensor_x_rad_s,gyro_sensor_y_rad_s,gyro_sensor_z_rad_s\n".into(),
             identity_csv,
             binding: binding.cloned(),
-            latest,samples:0,error:None,
+            latest,samples:0,error:None,measured:None,
         };
         if binding.is_some() {
             rec.csv.pop();
@@ -84,6 +89,51 @@ impl ImuRecording {
         }
         rec.append(latest, binding);
         Ok(rec)
+    }
+
+    /// Enable a distinct measurement stream before any post-reset tick.
+    /// Never edit or relabel the authoritative ideal recording.
+    pub(crate) fn configure_noise(&mut self, profile: Option<NoiseProfile>) -> Result<(), String> {
+        if self.latest.tick != 0
+            || self.samples != 1
+            || self.error.is_some()
+            || self.binding.is_none()
+        {
+            return Err(
+                "Configure IMU measurement errors on a reset, bound articulated recording.".into(),
+            );
+        }
+        let prepared = profile
+            .map(|p| {
+                MeasuredImu::new(
+                    p,
+                    self.latest,
+                    &self.identity_csv,
+                    self.binding.as_ref().unwrap(),
+                )
+            })
+            .transpose()?;
+        self.measured = prepared;
+        Ok(())
+    }
+    pub(crate) fn noise_profile(&self) -> Option<NoiseProfile> {
+        self.measured.as_ref().map(|m| m.profile.clone())
+    }
+    pub(crate) fn save_measured_new(&self, path: &Path) -> std::io::Result<()> {
+        let m = self
+            .measured
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("No configured measurement stream"))?;
+        if self.error.is_some() || m.error.is_some() || m.samples != self.samples {
+            return Err(std::io::Error::other(
+                "Measured recording incomplete; reset and replay.",
+            ));
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?
+            .write_all(m.csv.as_bytes())
     }
 
     pub fn mount(&self) -> ImuMount {
@@ -133,6 +183,13 @@ impl ImuRecording {
             self.csv.push_str(&b.sensor_suffix());
         }
         self.csv.push('\n');
+        if let Some(m) = &mut self.measured {
+            if let Some(b) = binding {
+                m.append(sample, &self.identity_csv, b);
+            } else {
+                m.error = Some("No bound measurement tick".into());
+            }
+        }
         self.binding = binding.cloned();
         self.latest = sample;
         self.samples += 1;
@@ -153,6 +210,100 @@ impl ImuRecording {
 
     pub fn csv(&self) -> &str {
         &self.csv
+    }
+}
+
+/// Measured-only CSV, explicitly separate from the ideal V2 IMU schema.
+pub(crate) struct MeasuredImu {
+    profile: NoiseProfile,
+    metadata: String,
+    pub(crate) csv: String,
+    pub(crate) latest: ImuSample,
+    pub(crate) samples: usize,
+    pub(crate) error: Option<String>,
+}
+impl MeasuredImu {
+    fn new(
+        profile: NoiseProfile,
+        initial: ImuSample,
+        identity: &str,
+        binding: &SampleBinding,
+    ) -> Result<Self, String> {
+        let hash = format!("{:x}", Sha256::digest(profile.canonical_bytes()?));
+        let mut metadata = format!("1,{hash},{}", profile.seed);
+        for v in profile
+            .accel_bias_m_s2
+            .into_iter()
+            .chain(profile.accel_uniform_half_width_m_s2)
+            .chain(profile.gyro_bias_rad_s)
+            .chain(profile.gyro_uniform_half_width_rad_s)
+        {
+            let _ = write!(metadata, ",{v}");
+        }
+        let mut m=Self {
+            profile,metadata,
+            csv:concat!(
+                "measurement_schema,imu_profile_sha256,seed,",
+                "accel_bias_x_m_s2,accel_bias_y_m_s2,accel_bias_z_m_s2,",
+                "accel_noise_half_width_x_m_s2,accel_noise_half_width_y_m_s2,accel_noise_half_width_z_m_s2,",
+                "gyro_bias_x_rad_s,gyro_bias_y_rad_s,gyro_bias_z_rad_s,",
+                "gyro_noise_half_width_x_rad_s,gyro_noise_half_width_y_rad_s,gyro_noise_half_width_z_rad_s,",
+                "tick,time_s,source_sha256,body_index,body_uuid,collision_model,floor_enabled,friction,body_mass_kg,",
+                "com_offset_body_x_m,com_offset_body_y_m,com_offset_body_z_m,sensor_to_body_qx,sensor_to_body_qy,sensor_to_body_qz,sensor_to_body_qw,",
+                "measured_specific_force_sensor_x_m_s2,measured_specific_force_sensor_y_m_s2,measured_specific_force_sensor_z_m_s2,",
+                "measured_gyro_sensor_x_rad_s,measured_gyro_sensor_y_rad_s,measured_gyro_sensor_z_rad_s,",
+                "articulated_solver_profile,effective_solver_settings_sha256,simulation_sample_sha256\n").into(),
+            latest:initial,samples:0,error:None,
+        };
+        m.append(initial, identity, binding);
+        if let Some(err) = &m.error {
+            return Err(err.clone());
+        }
+        Ok(m)
+    }
+    fn append(&mut self, ideal: ImuSample, identity: &str, binding: &SampleBinding) {
+        if self.error.is_some() {
+            return;
+        }
+        if self.samples >= 7201 {
+            self.error = Some(
+                "Measured IMU reached the 30-second recording limit; reset and replay.".into(),
+            );
+            return;
+        }
+        let result = self.profile.measure(ideal);
+        match result {
+            Ok(sample) => {
+                let _ = write!(
+                    self.csv,
+                    "{},{},{:.12}{}",
+                    self.metadata,
+                    sample.tick,
+                    f64::from(sample.tick) * STEP_S,
+                    identity
+                );
+                if let Some(a) = sample.specific_force_sensor_m_s2 {
+                    for v in a {
+                        let _ = write!(self.csv, ",{v:.12}");
+                    }
+                } else {
+                    self.csv.push_str(",,,");
+                }
+                for v in sample.gyro_sensor_rad_s {
+                    let _ = write!(self.csv, ",{v:.12}");
+                }
+                let _ = writeln!(
+                    self.csv,
+                    ",{},{},{}",
+                    binding.engine.engine(),
+                    binding.settings_sha256,
+                    binding.sample_sha256
+                );
+                self.latest = sample;
+                self.samples += 1;
+            }
+            Err(e) => self.error = Some(e),
+        }
     }
 }
 

@@ -2025,3 +2025,64 @@ out-of-range noise, labeled CLI inputs and overwrites were refused.
 The original model bytes and CAD were unchanged. Desktop view
 qualification was headless; physical display and actual sensor
 measurements are still unverified.
+
+#### Measured virtual IMU during simulation
+
+Assembly Physics → **Virtual IMU** now distinguishes the original ideal
+sensor and an optional measured stream. With an articulated solver,
+attach the IMU at reset (tick zero), choose **Load IMU error profile…**
+and select the version-1 fixed-bias and bounded-uniform JSON used by
+the offline robustness test. The actual simulator calls the same
+deterministic sensor-frame error function on each new ideal sample.
+It does not modify the solver, drives, mount, encoders or ideal CSV.
+Unknown first/gapped acceleration stays unknown; no invented initial
+force. Gyroscope errors can be measured at tick zero. The displayed
+measured force and gyro are explicitly synthetic, not hardware values.
+
+The profile is fixed for the entire measured recording. Use
+**Disable measurement errors** or replace it only at reset; export
+before resetting or replacing. Replaying the current authored timeline
+or restarting the current scene retains the profile and starts fresh
+tick-zero recordings. A new solver, CAD, sensor setup or trained
+context requires explicitly loading an error profile again. The
+measured stream is bounded to 7,201 samples (30 seconds at 240 Hz,
+including tick zero); incomplete measured streams are not exported.
+The ideal recording continues independently. Choose **Export ideal
+IMU CSV…** for the original schema and **Export measured IMU CSV…**
+for the new distinct measurement schema. The measured axes, fixed
+profile parameters, seed, canonical profile digest, body/mount,
+effective settings and simulation-sample hashes accompany each row.
+The existing ideal dataset builder rejects the measured CSV.
+
+For reproducibility without a GUI:
+
+```sh
+mechalab --solver-imu-measurement-replay PROJECT.json SETTINGS.json TIMELINE.json SENSORS.json PROFILE.json NEW_DIRECTORY
+```
+
+This generates `run.csv`, `imu.csv` (ideal), `encoders.csv`,
+`imu-measured.csv` (synthetic measured values), and
+`imu-profile.json` (canonical profile bytes). All five are created
+only after successful complete replay; a failed export removes the
+partial new directory. Existing directories are refused. The ideal
+stream retains its nine-decimal precision and exact previous format.
+Measured values are generated from the unrounded ideal sensor result
+and serialized to twelve decimals; comparing with the offline
+perturbation of the nine-decimal CSV allows for serialization error.
+No measured data are substituted into existing training recordings
+or forecast inputs yet. This is controlled synthetic measurement
+simulation, not calibrated sensor hardware, latency, dropout, drift
+or noise applied to actuators.
+
+Saved-CAD qualification ran the same 360-tick changing-target timeline
+under both articulated motor profiles. Desktop recorded 361 samples
+per solver (722 synchronized measured samples overall); independent
+headless measured replays repeated every byte of all five outputs.
+Ideal run, IMU and encoder files matched the original no-noise replay
+byte for byte. Each measured tick retained the exact body, source,
+effective settings and rolling solver-sample hash; the six channels
+agreed with the existing offline error transform to within 1e-9 SI
+after accounting for ideal CSV rounding. Tick-zero accelerometer
+fields stayed blank. Invalid profiles and existing output directories
+were refused, and the ideal V2 dataset builder rejected the measured
+stream. This test exercised the desktop simulation code headlessly.

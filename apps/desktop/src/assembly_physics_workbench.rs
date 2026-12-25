@@ -27,6 +27,7 @@ use super::{
     encoder_recording::{EncoderRecording, MAX_ENCODERS},
     episode_sensors::EpisodeSensors,
     imu_recording::ImuRecording,
+    imu_noise::NoiseProfile,
     motion_tracking::{TrackingBaseline, TrackingReview, draw_comparison},
     native_3d_workbench::rotate,
     prediction_review::{Action as PredictionAction, PredictionPanel},
@@ -482,6 +483,34 @@ pub fn export_articulated_sensor_replay(
     Ok(trace.samples)
 }
 
+/// Versioned measured overlay saved alongside untouched ideal recordings.
+pub fn export_articulated_imu_measurements(
+    project:&Path,settings_path:&Path,timeline_path:&Path,sensors_path:&Path,noise_path:&Path,output:&Path,
+) -> Result<usize,String> {
+    if output.exists() {return Err("Choose a new measurement directory.".into());}
+    let noise=NoiseProfile::load(noise_path)?;
+    let profile_bytes=noise.canonical_bytes()?;
+    let settings=SolverSettings::load(settings_path)?;
+    let input=settings.apply_to(&read_saved(project,None,1.)?)?;
+    let timeline=PositionTimeline::load(&input,timeline_path)?;
+    let sensors=EpisodeSensors::load(&input,sensors_path)?;
+    let (mount,mounts)=sensors.mounts(&input)?;
+    let (trace,imu,enc)=simulate_articulated_recording_with_noise(&input,
+        settings.assumptions().floor,settings.assumptions().friction,settings.profile(),
+        &timeline,mount,mounts,&||false,Some(noise))?;
+    std::fs::create_dir(output).map_err(|e|e.to_string())?;
+    let paths=[output.join("run.csv"),output.join("imu.csv"),output.join("encoders.csv"),output.join("imu-measured.csv"),output.join("imu-profile.json")];
+    let result=trace.save(&paths[0]).and_then(|_|imu.save_new(&paths[1]))
+        .and_then(|_|enc.save_new(&paths[2])).and_then(|_|imu.save_measured_new(&paths[3]))
+        .and_then(|_|{ use std::io::Write as _; std::fs::OpenOptions::new().write(true).create_new(true).open(&paths[4])?.write_all(&profile_bytes) });
+    if let Err(e)=result {
+        for path in &paths {let _=std::fs::remove_file(path);}
+        let _=std::fs::remove_dir(output);
+        return Err(format!("Measurement recording not exported: {e}"));
+    }
+    Ok(trace.samples)
+}
+
 fn simulate_articulated_recording(
     input: &AssemblySnapshot,
     floor: bool,
@@ -491,6 +520,20 @@ fn simulate_articulated_recording(
     mount: ImuMount,
     mounts: Vec<EncoderMount>,
     cancelled: &dyn Fn() -> bool,
+) -> Result<(RunTrace, ImuRecording, EncoderRecording), String> {
+    simulate_articulated_recording_with_noise(input,floor,friction,profile,timeline,mount,mounts,cancelled,None)
+}
+
+fn simulate_articulated_recording_with_noise(
+    input: &AssemblySnapshot,
+    floor: bool,
+    friction: f64,
+    profile: SolverProfile,
+    timeline: &PositionTimeline,
+    mount: ImuMount,
+    mounts: Vec<EncoderMount>,
+    cancelled: &dyn Fn() -> bool,
+    noise: Option<NoiseProfile>,
 ) -> Result<(RunTrace, ImuRecording, EncoderRecording), String> {
     if cancelled() {
         return Err("Training cancelled before simulation.".into());
@@ -506,6 +549,7 @@ fn simulate_articulated_recording(
         friction,
         trace.sample_binding.as_ref(),
     )?;
+    if noise.is_some() {imu.configure_noise(noise)?;}
     let mut enc = EncoderRecording::new_bound(
         input,
         mounts,
@@ -526,7 +570,7 @@ fn simulate_articulated_recording(
         trace.append_world(&world, &frame, None, true);
         imu.observe_bound(&frame, trace.sample_binding.as_ref());
         enc.observe_bound(&frame, trace.sample_binding.as_ref());
-        if let Some(error) = imu.error.as_ref().or(enc.error.as_ref()) {
+        if let Some(error) = imu.error.as_ref().or(enc.error.as_ref()).or(imu.measured.as_ref().and_then(|m|m.error.as_ref())) {
             return Err(format!("Sensor failed at tick {tick}: {error}"));
         }
     }
@@ -1106,6 +1150,7 @@ impl AssemblyPhysicsWorkbench {
         let source = scene.source;
         let profile = scene.profile;
         let imu_mount = scene.imu.as_ref().map(ImuRecording::mount);
+        let noise = scene.imu.as_ref().and_then(ImuRecording::noise_profile);
         let imu_draft = (self.imu_body, self.imu_offset, self.imu_euler);
         let mounts = scene.encoders.as_ref().map(|e| e.mounts().to_vec());
         let encoder_draft = (self.encoder_joint, self.encoder_counts, self.encoder_mm);
@@ -1137,6 +1182,11 @@ impl AssemblyPhysicsWorkbench {
                 }
                 if let Some(mount) = imu_mount {
                     self.restore_imu(mount);
+                    if noise.is_some() {
+                        if let Some(rec)=self.scene.as_mut().and_then(|s|s.imu.as_mut()) {
+                            if let Err(e)=rec.configure_noise(noise) {self.imu_status=Some(format!("IMU errors not restored: {e}"));}
+                        }
+                    }
                     (self.imu_body, self.imu_offset, self.imu_euler) = imu_draft;
                 }
                 if let Some(mounts) = mounts {
@@ -1832,6 +1882,7 @@ impl AssemblyPhysicsWorkbench {
             return;
         }
         let imu_mount = scene.imu.as_ref().map(ImuRecording::mount);
+        let noise = scene.imu.as_ref().and_then(ImuRecording::noise_profile);
         let imu_draft = (self.imu_body, self.imu_offset, self.imu_euler);
         let mounts = scene.encoders.as_ref().map(|e| e.mounts().to_vec());
         let encoder_draft = (self.encoder_joint, self.encoder_counts, self.encoder_mm);
@@ -1882,6 +1933,11 @@ impl AssemblyPhysicsWorkbench {
                 }
                 if let Some(mount) = imu_mount {
                     self.restore_imu(mount);
+                    if noise.is_some() {
+                        if let Some(rec)=self.scene.as_mut().and_then(|s|s.imu.as_mut()) {
+                            if let Err(e)=rec.configure_noise(noise) {self.imu_status=Some(format!("IMU errors not restored: {e}"));}
+                        }
+                    }
                     (self.imu_body, self.imu_offset, self.imu_euler) = imu_draft;
                 }
                 if let Some(mounts) = mounts {
@@ -1925,6 +1981,18 @@ impl AssemblyPhysicsWorkbench {
             }
             Err(err) => self.imu_status = Some(format!("IMU not attached: {err}")),
         }
+    }
+
+    fn configure_imu_noise(&mut self, profile:Option<NoiseProfile>)->Result<(),String>{
+        if self.last.is_some()||self.timeline_active||self.pending_build.is_some()||self.mass_draft_changed() {
+            return Err("Pause and reset the articulated simulation before changing IMU measurement errors.".into());
+        }
+        let scene=self.scene.as_mut().ok_or("Load an articulated assembly first.")?;
+        if scene.profile.is_legacy() {return Err("Measured IMU currently requires an articulated solver profile.".into());}
+        let imu=scene.imu.as_mut().ok_or("Attach an IMU at tick zero.")?;
+        imu.configure_noise(profile)?;
+        self.imu_status=Some(if imu.measured.is_some() {"Measured IMU enabled; ideal trace retained.".into()}else{"Measured overlay disabled.".into()});
+        Ok(())
     }
 
     fn attach_imu(&mut self) {
@@ -2503,9 +2571,12 @@ impl AssemblyPhysicsWorkbench {
             let mut attach_imu=false;
             let mut detach_imu=false;
             let mut export_imu=false;
+            let mut load_noise=false;
+            let mut clear_noise=false;
+            let mut export_measured=false;
             if let Some(scene)=&self.scene{
                 ui.collapsing("Virtual IMU (accelerometer + gyro)",|ui|{
-                    ui.weak("Ideal sensor axes, specific force and angular velocity at native solver ticks. No noise, bias, fusion or hardware. A level supported sensor reads +9.81 m/s² on Z; free fall reads near zero.");
+                    ui.weak("Ideal sensor axes, specific force and angular velocity at native solver ticks. Optional separate measurement errors for articulated solvers; no fusion or hardware. A level supported sensor reads +9.81 m/s² on Z; free fall reads near zero.");
                     ui.add_enabled_ui(enabled && self.last.is_none(),|ui|{
                         let label=scene.inputs.bodies.get(self.imu_body).map_or("Select body",|b|b.name.as_str());
                         egui::ComboBox::from_id_salt("imu_body").selected_text(label).show_ui(ui,|ui|{
@@ -2541,7 +2612,20 @@ impl AssemblyPhysicsWorkbench {
                         let g=rec.latest.gyro_sensor_rad_s;
                         ui.monospace(format!("Gyro {:+.3}, {:+.3}, {:+.3} rad/s",g[0],g[1],g[2]));
                         if let Some(err)=&rec.error{ui.colored_label(Color32::LIGHT_RED,format!("Sensor stopped: {err}"));}
-                        if ui.button("Export IMU CSV…").clicked(){export_imu=true;}
+                        if ui.button("Export ideal IMU CSV…").clicked(){export_imu=true;}
+                        let can_noise=enabled && self.last.is_none() && !self.timeline_active && self.pending_build.is_none() && !scene.profile.is_legacy() && rec.latest.tick==0;
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.add_enabled(can_noise,egui::Button::new("Load IMU error profile…")).clicked(){load_noise=true;}
+                            if ui.add_enabled(can_noise && rec.measured.is_some(),egui::Button::new("Disable measurement errors")).clicked(){clear_noise=true;}
+                        });
+                        if let Some(m)=&rec.measured {
+                            ui.strong(format!("Measured IMU (synthetic) • {} samples",m.samples));
+                            if let Some(a)=m.latest.specific_force_sensor_m_s2 {ui.monospace(format!("Measured force {a:+.3?} m/s²"));}
+                            ui.monospace(format!("Measured gyro {:+.3?} rad/s",m.latest.gyro_sensor_rad_s));
+                            if let Some(e)=&m.error {ui.colored_label(Color32::LIGHT_RED,e);}
+                            if ui.add_enabled(m.error.is_none()&&rec.error.is_none(),egui::Button::new("Export measured IMU CSV…")).clicked(){export_measured=true;}
+                        }
+                        ui.weak("Configure at tick zero. Timeline playback retains the profile; new sensor setup or context requires reloading it. Measured CSV is not the ideal training dataset.");
                     }
                     if let Some(status)=&self.imu_status{ui.label(status);}
                     ui.weak("Export before replacing/detaching. Reset or replay of this scene retains the mount but starts fresh sensor history; new CAD and collision-mode builds disconnect it.");
@@ -2549,6 +2633,23 @@ impl AssemblyPhysicsWorkbench {
             }
             if attach_imu {self.attach_imu();}
             if detach_imu {self.prediction.invalidate();if let Some(scene)=&mut self.scene{scene.imu=None;}self.imu_status=Some("IMU detached.".into());}
+            if load_noise {
+                if let Some(path)=rfd::FileDialog::new().add_filter("IMU error profile",&["json"]).pick_file(){
+                    if let Err(e)=NoiseProfile::load(&path).and_then(|p|self.configure_imu_noise(Some(p))){self.imu_status=Some(format!("Profile unchanged: {e}"));}
+                }
+            }
+            if clear_noise {if let Err(e)=self.configure_imu_noise(None){self.imu_status=Some(e);}}
+            if export_measured {
+                self.pause();
+                if let Some(rec)=self.scene.as_ref().and_then(|s|s.imu.as_ref())
+                    && let Some(path)=rfd::FileDialog::new().add_filter("CSV",&["csv"]).set_file_name("mechalab-imu-measured.csv").save_file()
+                {
+                    self.imu_status=Some(match rec.save_measured_new(&path){
+                        Ok(())=>"Saved synthetic measurement stream separately.".into(),
+                        Err(e)=>format!("Measured IMU not exported: {e}"),
+                    });
+                }
+            }
             if export_imu {
                 self.pause();
                 if let Some(rec)=self.scene.as_ref().and_then(|s|s.imu.as_ref())
@@ -3217,6 +3318,16 @@ mod tests {
                 .unwrap();
             assert_eq!(panel.scene.as_ref().unwrap().profile, profile);
             assert_eq!(panel.timeline.as_ref().unwrap(), &timeline);
+            let noise:NoiseProfile=serde_json::from_value(serde_json::json!({
+                "version":1,"seed":42,
+                "accel_bias_m_s2":[0.1,-0.05,0.02],"accel_uniform_half_width_m_s2":[0.03,0.03,0.03],
+                "gyro_bias_rad_s":[0.002,-0.003,0.001],"gyro_uniform_half_width_rad_s":[0.01,0.01,0.01]
+            })).unwrap();
+            let noise_path=temp.join(format!("{stem}-imu-profile.json"));
+            std::fs::write(&noise_path,noise.canonical_bytes().unwrap()).unwrap();
+            let ideal_tick_zero=panel.scene.as_ref().unwrap().imu.as_ref().unwrap().csv().to_owned();
+            panel.configure_imu_noise(Some(noise.clone())).unwrap();
+            assert_eq!(panel.scene.as_ref().unwrap().imu.as_ref().unwrap().csv(),ideal_tick_zero);
             panel.start_timeline(Instant::now());
             assert!(panel.timeline_active);
             assert_eq!(panel.scene.as_ref().unwrap().profile, profile);
@@ -3242,6 +3353,56 @@ mod tests {
             assert!(imu.error.is_none() && enc.error.is_none());
             let imu_csv = imu.csv().to_owned();
             let enc_csv = enc.csv().to_owned();
+            let measured=imu.measured.as_ref().unwrap();
+            assert_eq!(measured.samples,361);
+            assert!(measured.error.is_none());
+            let measured_csv=measured.csv.clone();
+            let read_rows=|data:&str|->Vec<Vec<String>> {data.lines().map(|r|r.split(',').map(str::to_owned).collect()).collect()};
+            let ideal_rows=read_rows(&imu_csv);
+            let measured_rows=read_rows(&measured_csv);
+            assert_eq!(ideal_rows.len(),measured_rows.len());
+            let ic=|key:&str|ideal_rows[0].iter().position(|x|x==key).unwrap();
+            let mc=|key:&str|measured_rows[0].iter().position(|x|x==key).unwrap();
+            let hash=format!("{:x}",Sha256::digest(noise.canonical_bytes().unwrap()));
+            for (tick,(a,b)) in ideal_rows.iter().skip(1).zip(measured_rows.iter().skip(1)).enumerate() {
+                assert_eq!(b.len(),measured_rows[0].len());
+                assert_eq!(b[mc("imu_profile_sha256")],hash);
+                for key in ["tick","time_s","source_sha256","body_uuid","effective_solver_settings_sha256","simulation_sample_sha256"] {
+                    assert_eq!(a[ic(key)],b[mc(key)]);
+                }
+                for (axis,key) in ["specific_force_sensor_x_m_s2","specific_force_sensor_y_m_s2","specific_force_sensor_z_m_s2","gyro_sensor_x_rad_s","gyro_sensor_y_rad_s","gyro_sensor_z_rad_s"].iter().enumerate() {
+                    let v=&a[ic(key)];
+                    let actual=&b[mc(&format!("measured_{key}"))];
+                    if v.is_empty(){assert!(actual.is_empty());}
+                    else {
+                        // Ideal CSV has 9 decimals, live measurement uses the
+                        // unrounded solver sample; allow only serialization error.
+                        let expected=noise.perturb_axis(v.parse().unwrap(),tick,axis);
+                        assert!((actual.parse::<f64>().unwrap()-expected).abs()<1e-9);
+                    }
+                }
+            }
+            assert!(TrainingDataset::build_articulated(&csv,&measured_csv,&enc_csv,enc.mounts().len(),
+                ArticulatedContract{input:&scene.inputs,floor:scene.floor,friction:scene.friction,profile,timeline:&timeline}).is_err());
+            let measured_out=temp.join(format!("{stem}-measured"));
+            let measured_repeat=temp.join(format!("{stem}-measured-repeat"));
+            for out in [&measured_out,&measured_repeat] {
+                assert_eq!(export_articulated_imu_measurements(&project,&settings_path,&timeline_path,&sensor_path,&noise_path,out).unwrap(),361);
+                assert_eq!(std::fs::read_to_string(out.join("run.csv")).unwrap(),csv);
+                assert_eq!(std::fs::read_to_string(out.join("imu.csv")).unwrap(),imu_csv);
+                assert_eq!(std::fs::read_to_string(out.join("encoders.csv")).unwrap(),enc_csv);
+                assert_eq!(std::fs::read_to_string(out.join("imu-measured.csv")).unwrap(),measured_csv);
+                assert_eq!(std::fs::read(out.join("imu-profile.json")).unwrap(),noise.canonical_bytes().unwrap());
+            }
+            assert!(export_articulated_imu_measurements(&project,&settings_path,&timeline_path,&sensor_path,&noise_path,&measured_out).is_err());
+            let bad=temp.join("invalid-measurement-profile.json");
+            let mut invalid=noise.clone();
+            invalid.accel_uniform_half_width_m_s2[0]=-1.;
+            std::fs::write(&bad,serde_json::to_vec(&invalid).unwrap()).unwrap();
+            let refused=temp.join("refused-measured");
+            assert!(export_articulated_imu_measurements(&project,&settings_path,&timeline_path,&sensor_path,&bad,&refused).is_err());
+            assert!(!refused.exists());
+            println!("LIVE_IMU_MEASUREMENT {} {} synchronized samples",stem,measured.samples);
             let sensor_output = temp.join(format!("{stem}-recording"));
             let sensor_repeat = temp.join(format!("{stem}-recording-repeat"));
             for output in [&sensor_output, &sensor_repeat] {
