@@ -385,3 +385,56 @@ This demonstrates actual MuJoCo import, collision/inertia representation
 and measured-coordinate FK, not external controller, trajectory, contact,
 visual rendering, live DDS or RViz equivalence. ROS and MuJoCo remain
 optional; neither is required for the native CAD/physics application.
+
+### Extended MuJoCo qualification (visuals and real dynamics)
+
+The earlier pose replay checks supplied measured joint positions to MuJoCo.
+The extended audit separates that test from independently integrated motion:
+
+```sh
+# Requires the pinned optional MuJoCo 3.3.7 environment.
+bash scripts/check_mujoco_qualification.sh target/debug/examples
+```
+
+The audit checks the actual imported joint axis, continuous/limited mode,
+travel range, box center/size, mass and full inertia tensor. The imported
+body poses must agree with independent rigid URDF forward kinematics to
+1e-9 m and 1e-9 in rotation-matrix entries before comparing with the
+native solver's compliant body poses.
+
+It also imports the **visuals** from the checksum-verified relocated
+physics bundle, passing only the verified OBJ bytes in memory. It checks
+the reconstructed body-local triangle surfaces (at 0.1 micrometer
+quantization), per-instance colors, reused mesh assets, collision masks
+and unchanged moving-body inertia. A corrupted OBJ is rejected before
+external import. This tests geometry, not rendered pixels or ROS package
+resolution.
+
+Finally two engines independently integrate a passive, gravity-driven
+benchtop pendulum at 240 Hz, with no motors, floor or contact pairs. The
+analytic reference uses the verified mass/COM and pivot inertia, with RK4
+step refinement from 2400 to 4800 Hz; angular errors are wrapped to the
+shortest difference. Unlike the FK replay, qpos is not supplied to MuJoCo.
+
+**Current qualification result: FAIL for five-second native trajectory
+accuracy at the deliberately explicit 0.05 rad limit.** The measured
+results for this synthetic scene were:
+
+| Comparison | First 0.5 s max error | Full 5 s max error |
+| --- | ---: | ---: |
+| Native Rapier vs refined analytic | 0.03490 rad | 1.76062 rad |
+| MuJoCo vs refined analytic | 0.03254 rad | 0.03255 rad |
+| Native vs MuJoCo | 0.02960 rad | 1.73579 rad |
+
+Reference refinement differed by less than 1.2e-10 rad. The rigid body
+pose reconstruction of the native samples still agrees with imported FK;
+this failure is a time-integration/constraint-accuracy problem, not a
+URDF position mapping problem. An isolated trial raising native solver
+iterations from 4 to 16 reduced the native five-second error to
+0.60130 rad, but still failed the same limit. That experimental change
+was reverted rather than silently changing existing simulation/replay
+behavior. The qualification command exits nonzero when the long-horizon
+test fails; do not lower the bar or claim dynamics equivalence based on
+successful imports alone. The fixture limits are benchmark-specific,
+not general certification tolerances. Contact/control equivalence and
+live ROS/RViz remain separate checks.

@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples/ros2-native"))
 from bridge import load_urdf_binding, telemetry
+from verify_urdf_motion import read_tree, forward
 
 
 def require(condition, message):
@@ -45,10 +46,20 @@ def compare(urdf, trace, position_limit, angle_limit):
     require(model.nq == model.nv == model.njnt == len(binding.units),
             "Unexpected external joint count or coordinate dimensions")
     addresses = {}
+    joint_xml = {joint.attrib["name"]: joint for joint in robot.findall("joint")}
     for name, unit in binding.units.items():
         joint = model.joint(name).id
         kind = mujoco.mjtJoint.mjJNT_SLIDE if unit == "m" else mujoco.mjtJoint.mjJNT_HINGE
         require(model.jnt_type[joint] == kind, "External joint type mismatch")
+        authored = joint_xml[name]
+        require(np.allclose(model.jnt_axis[joint], values(authored.find("axis"), "xyz"), atol=1e-12, rtol=0),
+                "Imported joint axis mismatch")
+        limited = authored.attrib["type"] != "continuous"
+        require(bool(model.jnt_limited[joint]) == limited, "Imported joint limit mode mismatch")
+        if limited:
+            limit = authored.find("limit").attrib
+            require(np.allclose(model.jnt_range[joint], [float(limit["lower"]), float(limit["upper"])],
+                                atol=1e-12, rtol=0), "Imported joint travel range mismatch")
         addresses[name] = model.jnt_qposadr[joint]
     require(set(addresses.values()) == set(range(model.nq)), "Non-unique external joint coordinates")
 
@@ -93,6 +104,8 @@ def compare(urdf, trace, position_limit, angle_limit):
             "Not all moving-body inertias were checked")
     # Fixed root may get inferred static mass from the importer; it has no DOF.
     position_error = angle_error = 0.
+    imported_position_error = imported_rotation_error = 0.
+    links, edges = read_tree(urdf)
     count = 0
     with open(trace, "rb") as source:
         for count, (names, stamp, positions, frames, poses) in enumerate(
@@ -100,6 +113,14 @@ def compare(urdf, trace, position_limit, angle_limit):
             for name, position in zip(names, positions):
                 data.qpos[addresses[name]] = position
             mujoco.mj_forward(model, data)
+            # Distinguish actual importer error from native solver compliance:
+            # use an independent pure-Python rigid FK with the same measured qpos.
+            expected = forward(links, edges, dict(zip(names, positions)))
+            for name, body in bodies.items():
+                mat, point = expected[name]
+                imported_position_error = max(imported_position_error, math.dist(data.xpos[body], point))
+                imported_rotation_error = max(imported_rotation_error,
+                    float(np.max(np.abs(data.xmat[body].reshape(3,3) - np.asarray(mat)))))
             for frame, (point, quat) in zip(frames, poses):
                 name = "body_" + frame["body_id"].replace("-", "")
                 body = bodies[name]
@@ -110,6 +131,10 @@ def compare(urdf, trace, position_limit, angle_limit):
     require(count == 100, "Incomplete measured replay")
     print(f"MuJoCo {mujoco.__version__}: {checked_boxes} collision boxes, "
           f"{checked_inertias} moving-body inertias, {count} measured FK samples.")
+    print(f"Imported vs independent URDF FK: {imported_position_error:.3g} m, "
+          f"{imported_rotation_error:.3g} rotation-matrix residual.")
+    require(imported_position_error <= 1e-9 and imported_rotation_error <= 1e-9,
+            "External importer disagrees with independent rigid URDF FK")
     print(f"Max pose residual: {position_error:.6g} m, {angle_error:.6g} rad.")
     require(position_error <= position_limit and angle_error <= angle_limit,
             "MuJoCo measured poses exceed comparison tolerances")
