@@ -2,6 +2,7 @@ mod coworker_completion;
 mod coworker_parameters;
 mod coworker_workflow;
 mod coworker_review;
+mod coworker_fit;
 mod clearance_workbench;
 mod measurement_workbench;
 mod component_inspector;
@@ -266,6 +267,7 @@ enum SketchViewportTool {
 struct MechaLabApp {
     completion: coworker_completion::CompletionPanel,
     workflow_completion: coworker_workflow::WorkflowPanel,
+    fit_review: coworker_fit::FitReviewPanel,
     session: DocumentSession,
     project_name_input: String,
     current_file: Option<PathBuf>,
@@ -438,6 +440,7 @@ impl Default for MechaLabApp {
         Self {
             completion:coworker_completion::CompletionPanel::default(),
             workflow_completion:coworker_workflow::WorkflowPanel::default(),
+            fit_review:coworker_fit::FitReviewPanel::default(),
             project_name_input: project.name.clone(),
             session,
             current_file: None,
@@ -612,6 +615,22 @@ impl MechaLabApp {
             return false;
         }
         self.open_coworker_command(command)
+    }
+
+    fn current_fit_request(&self) -> Option<clearance_workbench::Request> {
+        if self.completion_context().locked { return None; }
+        self.clearance.fit_request(&self.session,self.current_file.as_deref().zip(self.current_file_sha256.as_deref()))
+    }
+
+    fn run_fit_review(&mut self, request: &clearance_workbench::Request, ctx: &egui::Context) -> bool {
+        if self.current_fit_request().as_ref()!=Some(request) { return false; }
+        let saved=self.current_file.as_deref().zip(self.current_file_sha256.as_deref());
+        if !self.clearance.start_confirmed(request,&self.session,saved,ctx) { return false; }
+        self.measurement.prefill(&self.session,request.selected.map(Some));
+        self.measurement.measure(&self.session,&self.viewport_mesh_cache);
+        self.engineering_validation.run(&self.session);
+        self.engineering_validation.open=true;
+        true
     }
 
     fn apply_coworker_pair(&mut self, draft:coworker_parameters::PairDraft)->bool{
@@ -5574,6 +5593,19 @@ impl eframe::App for MechaLabApp {
             if let Some(command)=self.workflow_completion.draw(ui,workflow_context,&self.session,&workflow_evidence){
                 if !self.open_workflow_step(command){self.status="Workflow step no longer available.".into();}
             }
+            let fit_request=self.current_fit_request();
+            if let Some(action)=self.fit_review.draw(ui,&self.session,fit_request,context.locked) {
+                match action {
+                    coworker_fit::FitAction::Setup=>{self.clearance.open=true;},
+                    coworker_fit::FitAction::Run(request)=>{
+                        self.status=if self.run_fit_review(&request,ui.ctx()){
+                            "Measurement and validation computed; saved clearance worker running. Review all three results.".into()
+                        }else{
+                            "Fit review no longer available; refresh its preview.".into()
+                        };
+                    }
+                }
+            }
             ui.horizontal(|ui| {
                 ui.label("Project file");
                 if let Some(path) = &self.current_file {
@@ -6591,6 +6623,58 @@ mod feature_worker_desktop_tests {
 mod coworker_desktop_tests{
     use super::*;
     use coworker_completion::Command;
+    #[test]
+    #[ignore = "requires saved CAD fixture"]
+    fn fit_review_runs_three_existing_checks_on_saved_fixture_without_mutating() {
+        use mecha_application::clearance_selection::{saved_mesh_members,saved_mesh_pairs};
+        use mecha_application::clearance::ClearanceTolerance;
+        let path=PathBuf::from(std::env::var("MECHALAB_DESKTOP_ARTICULATED_FIXTURE").unwrap()).join("assembly.json");
+        let (doc,sha)=mecha_project::load_project_with_fingerprint(&path).unwrap();
+        let before_file=std::fs::read(&path).unwrap();
+        let mut app=MechaLabApp::default();
+        app.session=DocumentSession::new_clean(doc.clone()).unwrap();
+        app.current_file=Some(path.clone());
+        app.current_file_sha256=Some(sha.clone());
+        let revision=app.session.revision();
+        let ids=doc.components.iter().filter(|c|c.geometry_asset_id.is_some()).map(|c|c.id).take(2).collect::<Vec<_>>();
+        assert_eq!(ids.len(),2);
+        let [a,b]=[ids[0],ids[1]];
+        for asset in &doc.geometry_assets {
+            let (metadata,object)=mecha_project::load_project_geometry_mesh(&path,asset.id).unwrap();
+            app.viewport_mesh_cache.insert(asset.id,viewport::ViewportMesh::decode_with_budget(&metadata,&object.bytes,1).unwrap());
+        }
+        assert!(app.clearance.prefill(&app.session,[Some(a),Some(b)]));
+        let request=app.current_fit_request().unwrap();
+        assert!(!app.measurement.open);
+        app.current_file_sha256=Some("stale".into());
+        assert!(!app.run_fit_review(&request,&egui::Context::default()));
+        assert!(!app.measurement.open);
+        app.current_file_sha256=Some(sha.clone());
+        let ctx=egui::Context::default();
+        assert!(app.run_fit_review(&request,&ctx));
+        assert!(app.measurement.open&&app.clearance.open&&app.engineering_validation.open);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+        while app.clearance.completed_report().is_none() && std::time::Instant::now()<deadline {
+            app.clearance.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let expected_measure=mecha_application::live_measurement::measure_live(&app.session,a,Some(b),|id|app.viewport_mesh_cache.get(&id).map(viewport::ViewportMesh::measurement_bounds)).unwrap();
+        assert_eq!(app.measurement.completed_report(),Some(&expected_measure));
+        assert!(expected_measure.a.world_envelope.is_ok()&&expected_measure.b.as_ref().unwrap().world_envelope.is_ok());
+        let groups=saved_mesh_pairs(&saved_mesh_members(&doc.components,a).unwrap(),&saved_mesh_members(&doc.components,b).unwrap()).unwrap();
+        let expected_clearance=mecha_application::saved_clearance::assess_saved_mesh_clearance_at(&path,&groups,ClearanceTolerance::new(request.gap_mm/1000.).unwrap(),Some(&sha)).unwrap();
+        assert_eq!(app.clearance.completed_report(),Some(&expected_clearance));
+        let expected_validation=mecha_application::engineering_validation::build_engineering_validation_report(&doc,Default::default());
+        assert_eq!(app.engineering_validation.completed_report(),Some(&expected_validation));
+        println!("FIT_REVIEW measurement_envelopes=2 clearance_pairs={} validation_findings={}",expected_clearance.findings.len(),expected_validation.findings.len());
+        assert_eq!(app.session.document(),&doc);
+        assert_eq!(app.session.revision(),revision);
+        assert!(!app.session.is_dirty());
+        assert_eq!(std::fs::read(&path).unwrap(),before_file);
+        app.session=DocumentSession::new_clean(doc).unwrap();
+        assert!(!app.run_fit_review(&request,&ctx));
+    }
+
     #[test]
     fn workflow_step_opens_only_available_workbench_without_edits() {
         let mut app = MechaLabApp::default();

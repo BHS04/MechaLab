@@ -41,7 +41,12 @@ impl EngineeringValidationWorkbench {
         })
     }
 
-    fn run(&mut self, session: &DocumentSession) {
+    #[cfg(test)]
+    pub(crate) fn completed_report(&self) -> Option<&EngineeringValidationReport> {
+        self.report.as_ref().map(|(_, _, report)| report)
+    }
+
+    pub(crate) fn run(&mut self, session: &DocumentSession) {
         let report = build_engineering_validation_report(
             session.document(),
             EngineeringValidationOptions::default(),

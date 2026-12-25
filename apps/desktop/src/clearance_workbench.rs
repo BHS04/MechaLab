@@ -19,13 +19,13 @@ use uuid::Uuid;
 type Outcome = Result<BroadPhaseClearanceReport, String>;
 
 #[derive(Clone, Debug, PartialEq)]
-struct Request {
+pub(crate) struct Request {
     session_id: Uuid,
-    revision: u64,
+    pub(crate) revision: u64,
     file: PathBuf,
     fingerprint: String,
-    selected: [Uuid; 2],
-    gap_mm: f64,
+    pub(crate) selected: [Uuid; 2],
+    pub(crate) gap_mm: f64,
 }
 
 pub struct ClearanceWorkbench {
@@ -53,6 +53,58 @@ impl Default for ClearanceWorkbench {
 }
 
 impl ClearanceWorkbench {
+    fn request(&self, session: &DocumentSession, saved: Option<(&Path, &str)>) -> Option<Request> {
+        let (path, fingerprint) = saved?;
+        let [Some(a), Some(b)] = self.selected else {
+            return None;
+        };
+        if self.session_id != Some(session.session_id())
+            || session.is_dirty()
+            || a == b
+            || !(0.0..=10_000.0).contains(&self.gap_mm)
+            || ![a, b]
+                .iter()
+                .all(|id| session.document().components.iter().any(|c| c.id == *id))
+        {
+            return None;
+        }
+        Some(Request {
+            session_id: session.session_id(),
+            revision: session.revision(),
+            file: path.to_owned(),
+            fingerprint: fingerprint.into(),
+            selected: [a, b],
+            gap_mm: self.gap_mm,
+        })
+    }
+
+    pub(crate) fn fit_request(
+        &self,
+        session: &DocumentSession,
+        saved: Option<(&Path, &str)>,
+    ) -> Option<Request> {
+        if self.pending.is_some() {
+            return None;
+        }
+        self.request(session, saved)
+    }
+
+    pub(crate) fn start_confirmed(
+        &mut self,
+        request: &Request,
+        session: &DocumentSession,
+        saved: Option<(&Path, &str)>,
+        ctx: &egui::Context,
+    ) -> bool {
+        self.poll();
+        if self.fit_request(session, saved).as_ref() != Some(request) {
+            return false;
+        }
+        self.open = true;
+        self.start(request.clone(), &session.document().components, ctx);
+        self.pending.is_some()
+    }
+
     pub(crate) fn review_evidence(
         &self,
         session: &DocumentSession,
@@ -109,11 +161,16 @@ impl ClearanceWorkbench {
     }
 
     #[cfg(test)]
+    pub(crate) fn completed_report(&self) -> Option<&BroadPhaseClearanceReport> {
+        self.result.as_ref().and_then(|(_, r)| r.as_ref().ok())
+    }
+
+    #[cfg(test)]
     pub(crate) fn draft_parts(&self) -> [Option<Uuid>; 2] {
         self.selected
     }
 
-    fn poll(&mut self) {
+    pub(crate) fn poll(&mut self) {
         if let Some((_, channel)) = &self.pending {
             let result = match channel.try_recv() {
                 Ok(result) => result,
@@ -163,20 +220,7 @@ impl ClearanceWorkbench {
                 if saved.is_none() || session.is_dirty() {
                     ui.label("Save this project before checking clearance.");
                 }
-                let request = match (saved, self.selected) {
-                    (Some((path, fingerprint)), [Some(a), Some(b)]) if !session.is_dirty() && a != b
-                        && components.iter().any(|c| c.id == a) && components.iter().any(|c| c.id == b) => {
-                        Some(Request {
-                            session_id: session.session_id(),
-                            revision: session.revision(),
-                            file: path.to_path_buf(),
-                            fingerprint: fingerprint.into(),
-                            selected: [a, b],
-                            gap_mm: self.gap_mm,
-                        })
-                    }
-                    _ => None,
-                };
+                let request = self.request(session,saved);
                 if ui.add_enabled(self.pending.is_none() && request.is_some(), egui::Button::new("Check clearance")).clicked()
                     && let Some(request) = &request
                 {
@@ -334,6 +378,43 @@ mod coworker_tests {
         ClearancePair, ComponentBounds, WorldAabb, assess_broad_phase_clearance,
     };
     use mecha_domain::ProjectDocument;
+    #[test]
+    fn fit_request_requires_current_saved_distinct_selection_and_exact_gap() {
+        let mut doc = ProjectDocument::new("Fit");
+        doc.components = vec![Component::placeholder("A"), Component::placeholder("B")];
+        let a = doc.components[0].id;
+        let b = doc.components[1].id;
+        let mut session = DocumentSession::new_clean(doc).unwrap();
+        let mut workbench = ClearanceWorkbench::default();
+        let saved = Some((Path::new("fixture.json"), "fixture-sha"));
+        assert!(workbench.fit_request(&session, saved).is_none());
+        assert!(workbench.prefill(&session, [Some(a), Some(a)]));
+        assert!(workbench.fit_request(&session, saved).is_none());
+        assert!(workbench.prefill(&session, [Some(a), Some(b)]));
+        assert!(workbench.fit_request(&session, None).is_none());
+        let plan = workbench.fit_request(&session, saved).unwrap();
+        workbench.gap_mm = 2.;
+        assert_ne!(workbench.fit_request(&session, saved), Some(plan.clone()));
+        assert!(!workbench.start_confirmed(&plan, &session, saved, &egui::Context::default()));
+        workbench.gap_mm = f64::NAN;
+        assert!(workbench.fit_request(&session, saved).is_none());
+        workbench.gap_mm = 1.;
+        assert_eq!(workbench.fit_request(&session, saved), Some(plan.clone()));
+        let mut transform = mecha_domain::Transform::identity();
+        transform.position_m[0] = 0.1;
+        session
+            .execute(
+                mecha_application::DocumentCommand::SetComponentTransform {
+                    component_id: a,
+                    transform,
+                },
+                session.revision(),
+            )
+            .unwrap();
+        assert!(workbench.fit_request(&session, saved).is_none());
+        assert!(!workbench.start_confirmed(&plan, &session, saved, &egui::Context::default()));
+    }
+
     #[test]
     fn coworker_clearance_report_keeps_warnings_and_rejects_changed_request() {
         let mut doc = ProjectDocument::new("Review");

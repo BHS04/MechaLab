@@ -60,6 +60,11 @@ impl MeasurementWorkbench {
     }
 
     #[cfg(test)]
+    pub(crate) fn completed_report(&self) -> Option<&LiveMeasurement> {
+        self.result.as_ref().and_then(|(_, _, r)| r.as_ref().ok())
+    }
+
+    #[cfg(test)]
     pub(crate) fn draft_parts(&self) -> [Option<Uuid>; 2] {
         self.selections
     }
@@ -86,7 +91,11 @@ impl MeasurementWorkbench {
         }
     }
 
-    fn measure(&mut self, session: &DocumentSession, meshes: &HashMap<Uuid, ViewportMesh>) {
+    pub(crate) fn measure(
+        &mut self,
+        session: &DocumentSession,
+        meshes: &HashMap<Uuid, ViewportMesh>,
+    ) {
         self.synchronize(session);
         if let Some(a) = self.selections[0] {
             self.review_token = Some(Uuid::new_v4());

@@ -210,3 +210,41 @@ revision; edits, undo/redo or opening a different document clear all
 marks, and changing workflow resets it. It stays in memory only,
 does not modify CAD/undo, and does not run any workbench automatically.
 This is the review-state foundation for later bounded automation.
+
+## Implemented: one-click reviewed fit audit
+
+In **Engineering coworker • automatic fit review**, open Clearance
+setup, select the two occurrences (or use the command coworker's
+part suggestions), enter the required gap in mm, and save the
+project. Choose **Preview fit review** to see exact names, UUIDs,
+gap and saved revision; then **Run all three checks**.
+
+The plan is a typed saved-clearance request, bound to the session,
+revision, file, manifest fingerprint, selected pair and exact gap.
+If any input changes, the preview is invalidated. Dirty or locked
+projects, missing or identical parts, invalid gaps and an already
+running clearance worker cannot start a plan. The app rechecks the
+request before execution.
+
+One explicit run starts the existing saved clearance worker, populates
+and runs the existing live measurement workbench for the same pair,
+and runs existing engineering validation. All three windows open
+with their own detailed reports. Clearance runs in the background;
+measurement and validation use their existing synchronous read-only
+implementations. The worker independently verifies the saved manifest
+and meshes. Missing mesh bounds, overlap warnings, failed rules and
+unevaluated checks are not converted into a pass. A returned error
+in one check doesn't erase the other reports.
+
+No geometry, project file, undo entry, training job, hardware command
+or external service is changed by the automation. A later edit or
+selection change invalidates old evidence. Review confirmations
+remain explicit; this is not an automatic fabrication decision.
+
+The saved articulated CAD fixture produced two complete measured
+envelopes, one clearance finding and ten validation findings. The
+automated results exactly matched direct calls to the existing three
+analysis APIs; the document revision, dirty state and project file
+bytes were unchanged. The fixture test also rejected a stale saved
+fingerprint and a new session. The ordinary desktop suite passed
+173 tests; the separately enabled fixture test passed as well.
