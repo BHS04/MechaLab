@@ -173,6 +173,35 @@ class BridgeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same saved simulation settings"):
             next(telemetry(stream(dict(header, **fields)), urdf_binding=wrong_mass_binding))
 
+    def test_articulated_engine_requires_bound_box_settings_and_contact_free_poses(self):
+        revision = "a" * 64
+        hinge, slide = "joint_" + "1"*32, "joint_" + "2"*32
+        ids = ["00000000-0000-0000-0000-000000000000",
+               "12345678-1234-1234-1234-123456789abc",
+               "33333333-3333-3333-3333-333333333333"]
+        settings = {"version": 1, "source_sha256": revision, "floor": False, "friction": .4,
+                    "bodies": [{"body_id": key, "mass_kg": mass} for key,mass in zip(ids,[None,.125,.125])]}
+        encoded = json.dumps(settings, separators=(",",":"))
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "test.urdf"
+            path.write_text(urdf_fixture(revision, hinge, slide, digest))
+            binding = load_urdf_binding(path)
+        header = json.loads(stream().readline())
+        frames = [{"body_id": key, "frame": "mechalab_body_" + key.replace("-",""), "name": key} for key in ids]
+        header.update(engine="rapier3d-f64-articulated-passive-v1", joint_identity="urdf_uuid_v1",
+                      manifest_sha256=revision, physics_settings_json=encoded, physics_settings_sha256=digest,
+                      body_frames=frames, joints=[{"name": hinge,"unit":"rad"},{"name":slide,"unit":"m"}])
+        pose = {"translation_m":[0.,0.,0.],"rotation_xyzw":[0.,0.,0.,1.]}
+        mutate = lambda row: dict(row,active_contact_pairs=0,body_poses=[pose]*3)
+        self.assertEqual(len(list(telemetry(stream(header, mutate), urdf_binding=binding))), SAMPLES)
+        with self.assertRaisesRegex(ValueError, "matching box"):
+            list(telemetry(stream(header, mutate)))
+        with self.assertRaisesRegex(ValueError, "invalid simulation sample"):
+            list(telemetry(stream(header, lambda row: dict(mutate(row),active_contact_pairs=1)), urdf_binding=binding))
+        with self.assertRaisesRegex(ValueError, "no valid body frame"):
+            list(telemetry(stream(dict(header,body_frames=[]), mutate), urdf_binding=binding))
+
     def test_preflight_rejects_flipped_axis_and_wrong_body_frames(self):
         sha = "a" * 64
         hinge, slide = "joint_" + "1"*32, "joint_" + "2"*32

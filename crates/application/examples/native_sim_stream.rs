@@ -14,7 +14,7 @@ use std::{
 
 const STEPS_PER_SAMPLE: u32 = 12;
 const SAMPLE_COUNT: u32 = 100;
-const USAGE: &str = "usage: native_sim_stream [--fast] [--body-poses] [--urdf-joints] [--exercise] [--settings SETTINGS.json] [SAVED_PROJECT.json]";
+const USAGE: &str = "usage: native_sim_stream [--fast] [--body-poses] [--urdf-joints] [--exercise] [--passive-articulated] [--settings SETTINGS.json] [SAVED_PROJECT.json]";
 
 fn write_record(out: &mut impl Write, record: &serde_json::Value) -> io::Result<()> {
     serde_json::to_writer(&mut *out, record)?;
@@ -28,6 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut path = None;
     let mut urdf_joints = false;
     let mut exercise = false;
+    let mut passive_articulated = false;
     let mut settings_path = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -39,6 +40,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             urdf_joints = true;
         } else if arg == "--exercise" && !exercise {
             exercise = true;
+        } else if arg == "--passive-articulated" && !passive_articulated {
+            passive_articulated = true;
         } else if arg == "--settings" && settings_path.is_none() {
             settings_path = Some(PathBuf::from(args.next().ok_or(USAGE)?));
         } else if arg == "--help" && path.is_none() {
@@ -55,6 +58,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--urdf-joints and --settings need a saved project; --exercise is only for its simulation test."
                 .into(),
         );
+    }
+    if passive_articulated && (!urdf_joints || !body_poses || exercise || settings_path.is_none()) {
+        return Err("--passive-articulated requires saved settings, --urdf-joints and --body-poses, without --exercise".into());
     }
     let mut ids = Vec::new();
     let original = match path {
@@ -112,7 +118,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Use 1 or more movable joints with unique, nonempty names (maximum 160 bytes).".into(),
         );
     }
+    if passive_articulated
+        && (floor
+            || input.collision_mode() != mecha_application::native_assembly::CollisionMode::Boxes)
+    {
+        return Err(
+            "passive articulated mode supports saved box settings without a floor only".into(),
+        );
+    }
     let mut world = input.start(floor, friction)?;
+    if passive_articulated {
+        world.enable_passive_articulated_tree()?;
+    }
     if input.saved_sha256.is_none() {
         world.impulse(3, [0.7, 0.0, 0.0])?;
     }
@@ -140,7 +157,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut header = json!({
             "type": "header",
             "schema": "mechalab.native-sim-stream.v1",
-            "engine": "rapier3d-f64",
+            "engine": if passive_articulated { "rapier3d-f64-articulated-passive-v1" } else { "rapier3d-f64" },
             "manifest_sha256": input.saved_sha256,
             "step_ns": (STEP_S * 1_000_000_000.0).round() as u64,
             "sample_period_ns": (f64::from(STEPS_PER_SAMPLE) * STEP_S * 1_000_000_000.0).round() as u64,

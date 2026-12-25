@@ -265,6 +265,11 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
         raise ValueError("CAD visual export does not match the simulated saved revision")
     settings_digest, actual_settings = stream_settings(header)
     identity = header.get("joint_identity")
+    articulated = header.get("engine") == "rapier3d-f64-articulated-passive-v1"
+    if articulated and (urdf_binding is None or urdf_binding.settings_sha256 is None
+                        or actual_settings is None or actual_settings[0] != 1
+                        or json.loads(header["physics_settings_json"])["floor"]):
+        raise ValueError("passive articulated stream needs matching box physics settings without a floor")
     if urdf_binding is not None:
         revision, expected_units, required_settings, expected_masses, expected_bodies, _ = urdf_binding
         if identity != "urdf_uuid_v1" or header.get("manifest_sha256") != revision:
@@ -282,7 +287,7 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
         raise ValueError("UUID joint stream requires --urdf with a matching CLI export")
     joints = header.get("joints")
     if (header.get("type") != "header" or header.get("schema") != SCHEMA
-            or header.get("engine") != "rapier3d-f64"
+            or header.get("engine") not in ("rapier3d-f64", "rapier3d-f64-articulated-passive-v1")
             or header.get("step_ns") != 4_166_667
             or header.get("sample_period_ns") != PERIOD_NS
             or header.get("sample_count") != SAMPLES
@@ -300,7 +305,7 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
         names.append(name)
     if urdf_binding is not None and {j["name"]: j["unit"] for j in joints} != expected_units:
         raise ValueError("URDF joint IDs or SI units do not match the measured stream")
-    frames = body_frames(header, require_body_poses)
+    frames = body_frames(header, require_body_poses or articulated)
     if urdf_binding is not None and frames and {f["body_id"] for f in frames} != expected_bodies:
         raise ValueError("URDF and measured stream body IDs do not match")
     if actual_settings is not None and frames and {f["body_id"] for f in frames} != set(actual_settings[1]):
@@ -315,7 +320,8 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
                 or not isinstance(position, list) or len(position) != len(names)
                 or any(type(p) not in (int, float) or not math.isfinite(p) for p in position)
                 or type(item.get("active_contact_pairs")) is not int
-                or not 0 <= item["active_contact_pairs"] <= 300):
+                or not 0 <= item["active_contact_pairs"] <= 300
+                or (articulated and item["active_contact_pairs"] != 0)):
             raise ValueError(f"invalid simulation sample at index {number}")
         yield names, item["sim_time_ns"], [float(p) for p in position], frames, validated_poses(item, frames)
     if stream.read(1):

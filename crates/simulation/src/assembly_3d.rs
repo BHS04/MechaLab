@@ -210,6 +210,7 @@ pub struct AssemblyWorld {
     colliders: ColliderSet,
     joints: ImpulseJointSet,
     multibody: MultibodyJointSet,
+    passive_articulated: bool,
     ccd: CCDSolver,
     handles: Vec<RigidBodyHandle>,
     relations: Vec<JointRelation>,
@@ -936,6 +937,9 @@ impl AssemblyWorld {
         floor: bool,
         friction: f64,
     ) -> Result<Self, String> {
+        if self.passive_articulated {
+            return Err("restart passive articulated mode from the original saved snapshot".into());
+        }
         if masses.len() != self.original_parts.len() {
             return Err("restart mass table does not match the assembly".into());
         }
@@ -1251,6 +1255,7 @@ impl AssemblyWorld {
             colliders,
             joints,
             multibody: MultibodyJointSet::new(),
+            passive_articulated: false,
             ccd: CCDSolver::new(),
             handles,
             relations,
@@ -1263,9 +1268,96 @@ impl AssemblyWorld {
         })
     }
 
+    /// Switch a fresh, exactly aligned, singly grounded open tree to reduced
+    /// coordinates. Initial poses are preserved, authored endpoint ordering
+    /// is retained for telemetry. This first profile is passive only; contacts,
+    /// motors and floating/closed-loop assemblies are not qualified.
+    pub fn enable_passive_articulated_tree(&mut self) -> Result<(), String> {
+        let n = self.handles.len();
+        if self.passive_articulated
+            || self.ticks != 0
+            || self.faulted
+            || self.drive.is_some()
+            || self.position_drives.iter().any(Option::is_some)
+            || self.four_bar.is_some()
+            || n < 2
+            || self.relations.len() != n - 1
+            || self
+                .colliders
+                .iter()
+                .any(|(_, c)| c.parent().is_none() || c.shape().as_cuboid().is_none())
+            || self.handles.iter().any(|&h| {
+                let body = &self.bodies[h];
+                body.linvel().norm_squared() != 0.0 || body.angvel().norm_squared() != 0.0
+            })
+        {
+            return Err("passive articulated mode requires a fresh box-proxy open tree without floor or commands".into());
+        }
+        let roots: Vec<_> = self
+            .original_parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| b.mass_kg.is_none().then_some(i))
+            .collect();
+        if roots.len() != 1 {
+            return Err("passive articulated mode needs exactly one grounded root".into());
+        }
+        for i in 0..self.relations.len() {
+            let [a, b] = self.world_frames(i);
+            let relative = a.inverse() * b;
+            if relative.translation.vector.norm() > 1e-9 || relative.rotation.angle() > 1e-9 {
+                return Err(
+                    "passive articulated mode needs exactly coincident authored frames".into(),
+                );
+            }
+        }
+        let mut tree = MultibodyJointSet::new();
+        let mut seen = vec![false; n];
+        let mut used = vec![false; self.relations.len()];
+        let mut queue = std::collections::VecDeque::from([roots[0]]);
+        seen[roots[0]] = true;
+        while let Some(parent) = queue.pop_front() {
+            for (i, ([a, b], _, _)) in self.relations.iter().enumerate() {
+                if used[i] {
+                    continue;
+                }
+                let (child, reverse) = if *a == parent {
+                    (*b, false)
+                } else if *b == parent {
+                    (*a, true)
+                } else {
+                    continue;
+                };
+                if seen[child] {
+                    return Err("passive articulated mode does not support closed loops".into());
+                }
+                let mut joint = self
+                    .joints
+                    .get(self.joint_handles[i])
+                    .ok_or("missing authored joint")?
+                    .data;
+                if reverse {
+                    joint.flip();
+                }
+                tree.insert(self.handles[parent], self.handles[child], joint, true)
+                    .ok_or("reduced-coordinate joint insertion failed")?;
+                used[i] = true;
+                seen[child] = true;
+                queue.push_back(child);
+            }
+        }
+        if seen.iter().any(|s| !s) || used.iter().any(|u| !u) {
+            return Err("passive articulated mode requires a connected tree".into());
+        }
+        self.joints = ImpulseJointSet::new();
+        self.multibody = tree;
+        self.passive_articulated = true;
+        Ok(())
+    }
+
     /// A bounded educational test impulse applied to a selected simulated body.
     pub fn impulse(&mut self, index: usize, ns: [f64; 3]) -> Result<(), &'static str> {
-        if self.faulted || self.ticks >= EPISODE_STEPS || ns.iter().any(|v| !bounded(*v, -4.0, 4.0))
+        if self.passive_articulated || self.faulted || self.ticks >= EPISODE_STEPS || ns.iter().any(|v| !bounded(*v, -4.0, 4.0))
         {
             return Err("invalid impulse or the scene is stopped");
         }
@@ -1284,6 +1376,9 @@ impl AssemblyWorld {
         joint: Option<usize>,
         volts: f64,
     ) -> Result<(), &'static str> {
+        if self.passive_articulated && joint.is_some() {
+            return Err("passive articulated mode does not support motors");
+        }
         if !(-MAX_VOLTS..=MAX_VOLTS).contains(&volts) {
             return Err("test motor voltage is outside the simulation rails");
         }
@@ -1325,6 +1420,9 @@ impl AssemblyWorld {
             return Err("position targets do not match the assembly joints");
         }
         let active = commands.iter().filter(|d| d.is_some()).count();
+        if self.passive_articulated {
+            return if active == 0 { Ok(()) } else { Err("passive articulated mode does not support motors") };
+        }
         if active > MAX_POSITION_DRIVES {
             return Err("at most eight position motors are supported");
         }
@@ -1429,6 +1527,10 @@ impl AssemblyWorld {
             &(),
         );
         self.ticks += 1;
+        if self.passive_articulated && self.narrow.contact_pairs().any(|pair| pair.has_any_active_contact) {
+            self.faulted = true;
+            return Err("passive articulated mode stopped at an unqualified contact");
+        }
         if self.handles.iter().any(|h| {
             let b = &self.bodies[*h];
             b.translation().iter().any(|x| !bounded(*x, -45.0, 45.0))
@@ -1607,6 +1709,106 @@ mod tests {
             std::array::from_fn(|axis| if i & (1 << axis) == 0 { -0.025 } else { 0.025 })
         });
         (parts, prism, cube)
+    }
+
+    fn passive_fixture() -> ([Body; 2], Joint) {
+        let pose = |position_m| Pose {
+            position_m,
+            rotation_xyzw: [0., 0., 0., 1.],
+        };
+        let bodies = [
+            Body {
+                pose: pose([0.; 3]),
+                mass_kg: None,
+                collider: Some(BoxProxy {
+                    center_m: [0.; 3],
+                    half_m: [0.04, 0.04, 0.02],
+                }),
+            },
+            Body {
+                pose: pose([0., 0., 0.08]),
+                mass_kg: Some(0.1),
+                collider: Some(BoxProxy {
+                    center_m: [0.06, 0., 0.],
+                    half_m: [0.06, 0.012, 0.008],
+                }),
+            },
+        ];
+        let joint = Joint {
+            endpoints: [1, 0],
+            frames: [pose([0.; 3]), pose([0., 0., 0.08])],
+            kind: JointKind::Prismatic {
+                metres: Some([-0.025, 0.05]),
+            },
+        };
+        (bodies, joint)
+    }
+
+    #[test]
+    fn passive_articulated_preserves_reversed_limits_and_rejects_commands() {
+        let (parts, joint) = passive_fixture();
+        let mut world = AssemblyWorld::new(&parts, &[joint], false, 0.4).unwrap();
+        world.enable_passive_articulated_tree().unwrap();
+        assert!(world.impulse(1, [0.1, 0., 0.]).is_err());
+        assert!(world.configure_drive(Some(0), 1.).is_err());
+        assert!(
+            world
+                .configure_position_drives(&[PositionDrive::defaults(joint.kind, 0.02)])
+                .is_err()
+        );
+        assert!(world.restart(&[None, Some(0.1)], false, 0.4).is_err());
+        assert!(world.enable_passive_articulated_tree().is_err());
+        for _ in 0..1200 {
+            world.step().unwrap();
+            let frame = world.frame();
+            let q = frame.joint_coordinate[0];
+            assert!((-0.0251..=0.0501).contains(&q));
+            assert!((frame.bodies[1].position_m[2] - (0.08 - q)).abs() < 1e-10);
+            assert_eq!(frame.active_contacts, 0);
+        }
+        assert!((world.frame().joint_coordinate[0] - 0.05).abs() < 1e-7);
+    }
+
+    #[test]
+    fn passive_articulated_rejects_floor_disconnection_and_misalignment() {
+        let (parts, joint) = passive_fixture();
+        assert!(
+            AssemblyWorld::new(&parts, &[joint], true, 0.4)
+                .unwrap()
+                .enable_passive_articulated_tree()
+                .is_err()
+        );
+        assert!(
+            AssemblyWorld::new(&parts, &[], false, 0.4)
+                .unwrap()
+                .enable_passive_articulated_tree()
+                .is_err()
+        );
+        let mut approximate = joint;
+        approximate.frames[0].position_m[0] = 0.00001;
+        let mut world = AssemblyWorld::new(&parts, &[approximate], false, 0.4).unwrap();
+        let initial = world.frame();
+        assert!(world.enable_passive_articulated_tree().is_err());
+        assert_eq!(initial, world.frame());
+        world.step().unwrap();
+        let mut stepped = AssemblyWorld::new(&parts, &[joint], false, 0.4).unwrap();
+        stepped.step().unwrap();
+        assert!(stepped.enable_passive_articulated_tree().is_err());
+    }
+
+    #[test]
+    fn passive_articulated_stops_on_unqualified_sibling_contact() {
+        let (parts, joint) = passive_fixture();
+        let mut other = joint;
+        other.endpoints = [2, 0];
+        // Both moving siblings occupy the same authored geometry. They are
+        // not directly joined to each other, so their contact is not ignored.
+        let mut world = AssemblyWorld::new(
+            &[parts[0], parts[1], parts[1]], &[joint, other], false, 0.4,
+        ).unwrap();
+        world.enable_passive_articulated_tree().unwrap();
+        assert_eq!(world.step().unwrap_err(), "passive articulated mode stopped at an unqualified contact");
+        assert!(world.step().is_err());
     }
 
     #[test]

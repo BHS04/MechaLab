@@ -82,6 +82,7 @@ def run(project, settings, bundle, trace, max_error):
         raw = source.read(3_310_000)
         require(not source.read(1), "Oversized passive trace")
     rows = raw.splitlines()
+    engine = json.loads(rows[0]).get("engine") if rows else None
     require(len(rows) == 101 and all(json.loads(row).get("active_contact_pairs") == 0
                                     for row in rows[1:]), "Passive trace contains contacts or missing samples")
     with io.BytesIO(raw) as source:
@@ -100,7 +101,7 @@ def run(project, settings, bundle, trace, max_error):
             between.append(difference(positions[0],float(data.qpos[0])))
             ref_drift.append(difference(q,q2))
     require(len(native_err) == 100 and max(ref_drift) < 1e-6, "Incomplete or unconverged reference")
-    print(f"Passive independently integrated 100 samples; RK4 refinement <= {max(ref_drift):.6g} rad.")
+    print(f"Passive independently integrated 100 samples ({engine}); RK4 refinement <= {max(ref_drift):.6g} rad.")
     print(f"0.5 s maximum error vs analytic: native {max(native_err[:10]):.6g}, "
           f"MuJoCo {max(external_err[:10]):.6g} rad.")
     print(f"5 s maximum error vs analytic: native {max(native_err):.6g}, "

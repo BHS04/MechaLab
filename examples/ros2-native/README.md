@@ -438,3 +438,58 @@ test fails; do not lower the bar or claim dynamics equivalence based on
 successful imports alone. The fixture limits are benchmark-specific,
 not general certification tolerances. Contact/control equivalence and
 live ROS/RViz remain separate checks.
+
+### Opt-in passive articulated native solver
+
+The default native impulse-joint solver remains unchanged (including
+motor, contact, four-bar, training and existing replay workflows). For
+the passive, exactly aligned, grounded **open-tree** case, an opt-in
+reduced-coordinate profile uses Rapier's actual dynamic multibody joints
+instead of independent rigid bodies with impulse joint constraints. It
+does not set measured positions, add artificial mass, or invoke MuJoCo,
+Python or ROS to advance the native world.
+
+```sh
+target/debug/examples/native_sim_stream --fast --urdf-joints --body-poses \
+  --passive-articulated --settings SETTINGS.json PROJECT.json > /tmp/articulated.ndjson
+python3 examples/ros2-native/bridge.py --check --pose-tolerances .001 .03 \
+  --urdf /path/to/model.urdf < /tmp/articulated.ndjson
+# Optional actual external-engine comparison:
+bash scripts/check_native_articulated.sh target/debug/examples
+```
+
+The profile requires original saved box-proxy settings without a floor,
+exactly one grounded root, connected acyclic links, coincident authored
+zero-pose frames, zero initial velocity, and no motor/impulse commands.
+The tree is traversed from the grounded root; reversed authored edges
+flip their joint limits and frames for the internal solver, while the
+measured body poses and A-to-B joint coordinate retain the original
+saved identities and sign. A contact invalidates the passive run rather
+than silently certifying it. Rebuild from the original saved snapshot
+for another run. Closed loops, floating bases, contact-driven mechanisms,
+motors and non-box collision modes remain on the original solver until
+separately qualified. There is no desktop mode switch yet.
+
+This stream is distinctly identified as
+`rapier3d-f64-articulated-passive-v1`. It carries the exact same normalized
+mass/geometry settings binding; the engine identity distinguishes the
+solver profiles rather than silently reproducing an old trace under a
+different engine. The bridge only accepts the new engine with a matching
+physics URDF, required body UUID poses, saved box settings with no floor,
+and zero reported contacts. Use complete `--check` or prevalidated
+`--replay` instead of trusting an incomplete live run.
+
+**Qualified passive pendulum:** identical 240 Hz sampling and 0.05 rad
+gate as the earlier failed legacy test. Maximum five-second error versus
+the refined analytic reference fell from 1.76062 rad to 0.008135 rad
+(about 0.47 degrees); inter-engine error against independently integrated
+MuJoCo was 0.02441 rad. Measured FK residual to the exported URDF was at
+floating-point precision. A reversed gravity-driven slider reached the
+authored +50 mm upper limit, with a sampled peak of 50.011 mm; a tilted
+reversed hinge/slider tree exercised both coordinates and retained its
+body frames. Both also passed actual MuJoCo import and measured FK replay;
+their independent external dynamics/contact equivalence is not claimed.
+Each fixture is replayed twice and checked byte-for-byte. The old
+`check_mujoco_qualification.sh` command still reports the legacy five-second
+failure rather than masking it. This is a scoped native dynamics improvement,
+not a complete new general solver or a live ROS validation.
