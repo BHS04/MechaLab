@@ -3499,13 +3499,14 @@ fn draw_internal(
             result = scene.pick(pointer, |point| {
                 let view = project_camera_point(world.transform_point(point)?, basis);
                 let pos = project_screen(egui::pos2(view[0] as f32, view[1] as f32));
-                (pos.x.is_finite() && pos.y.is_finite()).then_some(pos)
+                (pos.x.is_finite() && pos.y.is_finite() && view[2].is_finite()).then_some((pos,view[2]))
             });
         }
         let info = match result.outcome {
             PickOutcome::Hit(a) => format!("Click native {:?} {}:{}",a.kind,a.shell,a.index),
             PickOutcome::Ambiguous => "Overlapping candidates · rotate or zoom".into(),
             PickOutcome::Miss if !native_pick_target_visible => "Native pick: occurrence not visible".into(),
+            PickOutcome::Miss if scene.kind == mecha_application::geometry::topology::TopologyKind::Face => "Face pick · selected occurrence only".into(),
             PickOutcome::Miss => format!("X-ray {:?} pick · move near an element",scene.kind),
         };
         if let Some(point)=result.nearest {
@@ -4046,7 +4047,10 @@ fn camera_basis(camera: &ViewportCamera) -> CameraBasis {
         cp * camera.yaw.cos(),
         camera.pitch.sin(),
     ];
-    let right = normalize([-view[1], view[0], 0.0]);
+    // Derive the horizontal axis from yaw, not a projection of the view.
+    // At an exact top view cos(pitch) is nearly zero: normalizing the old
+    // projected vector produced a bogus Z axis and collapsed the whole view.
+    let right = [-camera.yaw.cos(), camera.yaw.sin(), 0.0];
     let up = normalize(cross(view, right));
     CameraBasis { right, up, view }
 }
@@ -5261,6 +5265,22 @@ mod tests {
 
     use super::*;
     use crate::geometry_snap::SnapFeatureKind;
+
+    #[test]
+    fn exact_top_camera_basis_is_orthonormal_and_preserves_xy() {
+        let mut camera=ViewportCamera::default();
+        camera.set_preset(CameraPreset::Top);
+        let basis=camera_basis(&camera);
+        for vector in [basis.right,basis.up,basis.view] { assert!((dot(vector,vector)-1.).abs()<1e-12); }
+        assert!(dot(basis.right,basis.up).abs()<1e-12);
+        assert!(dot(basis.right,basis.view).abs()<1e-12);
+        assert!(dot(basis.up,basis.view).abs()<1e-12);
+        let x=project_camera_point([1.,0.,0.],basis);
+        let y=project_camera_point([0.,1.,0.],basis);
+        assert!((x[0].abs()-1.).abs()<1e-12);
+        assert!((y[1].abs()-1.).abs()<1e-12);
+        assert!(x[2].abs()<1e-12 && y[2].abs()<1e-12);
+    }
 
     #[test]
     #[ignore = "requires saved CAD fixture"]

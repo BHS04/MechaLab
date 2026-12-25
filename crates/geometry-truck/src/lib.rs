@@ -352,18 +352,47 @@ impl GeometryKernel for TruckKernel {
         shape: &BackendShape,
     ) -> Result<mecha_geometry::topology::TopologyCatalog, KernelError> {
         use mecha_geometry::topology::{
-            CurveKind, SurfaceKind, TopologyCatalog, TopologyEdge, TopologyEdgeUse, TopologyFace,
-            TopologyShell,
+            CurveKind, MAX_FACE_PICK_TRIANGLES, SurfaceKind, TopologyCatalog, TopologyEdge,
+            TopologyEdgeUse, TopologyFace, TopologyShell,
         };
         use truck_modeling::{Curve, ParametricCurve, Surface};
         let solid = self.truck_shape(shape)?;
         let compressed = solid.compress();
+        // Preserve the exact compressed shell/face ordering. Truck's
+        // compressed tessellator copies each face's oriented wire indices,
+        // then triangulates its trimmed surface (including interior wires).
+        // A failed/budget-exceeded optional mesh never invalidates topology.
+        let bounded = compressed
+            .boundaries
+            .iter()
+            .map(|s| s.faces.len())
+            .sum::<usize>()
+            <= 4096
+            && compressed
+                .boundaries
+                .iter()
+                .map(|s| s.edges.len())
+                .sum::<usize>()
+                <= 8192;
+        let meshed = if bounded {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                compressed.triangulation(5.0e-4)
+            }))
+            .ok()
+        } else {
+            None
+        };
+        let mut triangle_budget = MAX_FACE_PICK_TRIANGLES;
         let index = |i: usize| u32::try_from(i).map_err(|_| KernelError::InvalidKernelResult);
         let mut shells = Vec::with_capacity(compressed.boundaries.len());
         // Fixed display sampling is independent of topology identities and
         // never a substitute for a kernel distance or curve-length query.
         let mut sample_budget = 250_000usize;
-        for shell in compressed.boundaries {
+        for (shell_index, shell) in compressed.boundaries.into_iter().enumerate() {
+            let meshed_shell = meshed
+                .as_ref()
+                .and_then(|m| m.boundaries.get(shell_index))
+                .filter(|m| m.faces.len() == shell.faces.len());
             let vertices_m: Vec<[f64; 3]> = shell
                 .vertices
                 .into_iter()
@@ -423,7 +452,38 @@ impl GeometryKernel for TruckKernel {
             let faces = shell
                 .faces
                 .into_iter()
-                .map(|face| {
+                .enumerate()
+                .map(|(face_index, face)| {
+                    let display_triangles_m = meshed_shell
+                        .and_then(|s| s.faces.get(face_index))
+                        .filter(|m| {
+                            m.boundaries == face.boundaries && m.orientation == face.orientation
+                        })
+                        .and_then(|m| m.surface.as_ref())
+                        .and_then(|poly| {
+                            let tri_faces = poly.tri_faces();
+                            if tri_faces.is_empty()
+                                || tri_faces.len() > triangle_budget
+                                || !poly.quad_faces().is_empty()
+                                || !poly.other_faces().is_empty()
+                            {
+                                return None;
+                            }
+                            let mut triangles = Vec::with_capacity(tri_faces.len());
+                            for tri in tri_faces {
+                                let mut points = [[0.; 3]; 3];
+                                for (i, vertex) in tri.iter().enumerate() {
+                                    let p = poly.positions().get(vertex.pos)?;
+                                    points[i] = [p.x, p.y, p.z];
+                                }
+                                if points.iter().flatten().any(|v| !v.is_finite()) {
+                                    return None;
+                                }
+                                triangles.push(points);
+                            }
+                            triangle_budget -= triangles.len();
+                            Some(triangles)
+                        });
                     let wires = face
                         .boundaries
                         .into_iter()
@@ -448,6 +508,7 @@ impl GeometryKernel for TruckKernel {
                         },
                         forward: face.orientation,
                         wires,
+                        display_triangles_m,
                     })
                 })
                 .collect::<Result<Vec<_>, KernelError>>()?;

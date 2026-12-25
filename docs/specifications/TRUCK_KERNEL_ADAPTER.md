@@ -104,8 +104,8 @@ cargo run -p mecha-application --features truck-kernel --example inspect_native_
 ```
 Use `truck-boolean` instead of `truck-kernel` when inspecting a project whose
 payload was produced by the Boolean-enabled kernel. This command lists
-native face references and shell counts. Direct face picking and persistent feature references across recompute
-are not yet implemented.
+native face references and shell counts. Persistent feature references
+across recompute are not yet implemented.
 
 ### Desktop native topology workbench
 
@@ -129,4 +129,22 @@ pixel of the nearest candidate are deliberately refused; rotate/zoom or use the
 catalog. Multiple segments of one curve count as one edge. Unavailable curved
 edges are excluded and counted. Native picking supersedes ordinary component
 picking, and stale session/result/category/occurrence events are rejected.
-Face picking and depth-occlusion-aware selection remain separate work.
+For faces, select **Face → Pick front face of selected occurrence**. The
+kernel tessellates individual trimmed B-rep faces in compressed topology
+order at the same 0.5 mm chord tolerance used by the desktop feature worker;
+each tessellated face's oriented wire indices are checked against the native
+face. A global 32,768-triangle retained-data budget and a topology complexity
+preflight withhold picking for large or incomplete results. If any face lacks
+valid trimmed triangles, face picking is disabled for the whole occurrence
+rather than selecting a rear face behind a missing front face. Screen-space
+triangle containment and interpolated camera depth select the frontmost
+native face of the inspected occurrence. Coincident depth candidates are
+refused. Through holes have no cap triangles across the opening; no
+pixel-radius dilation is applied to face picks. Other components are not
+occlusion-tested, and tessellated boundaries remain approximate. Full
+scene-depth-aware selection remains separate work.
+
+The exact Top camera now derives its horizontal basis directly from yaw;
+it no longer normalizes a nearly-zero horizontal view vector at a vertical
+pitch. Regression tests check an orthonormal basis and actual face clicks
+through the desktop viewport.

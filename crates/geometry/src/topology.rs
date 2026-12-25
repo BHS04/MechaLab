@@ -58,7 +58,14 @@ pub struct TopologyFace {
     pub surface: SurfaceKind,
     pub forward: bool,
     pub wires: Vec<Vec<TopologyEdgeUse>>,
+    /// Trimmed kernel tessellation for display picking, indexed by this
+    /// actual face, not an inferred range in the whole-solid display mesh.
+    /// None withholds picking when tessellation is unavailable or too large.
+    pub display_triangles_m: Option<Vec<[[f64; 3]; 3]>>,
 }
+
+/// Shared cap for optional face-picking data, separate from shape validity.
+pub const MAX_FACE_PICK_TRIANGLES: usize = 32_768;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopologyShell {
@@ -87,6 +94,7 @@ impl TopologyCatalog {
         if self.shells.is_empty() {
             return Err(invalid());
         }
+        let mut triangle_count = 0usize;
         for shell in &self.shells {
             if shell.vertices_m.is_empty()
                 || shell.edges.is_empty()
@@ -119,6 +127,17 @@ impl TopologyCatalog {
             }
             let mut incidence = vec![(0u32, 0u32); shell.edges.len()];
             for face in &shell.faces {
+                if let Some(triangles) = &face.display_triangles_m {
+                    triangle_count = triangle_count
+                        .checked_add(triangles.len())
+                        .ok_or_else(invalid)?;
+                    if triangles.is_empty()
+                        || triangle_count > MAX_FACE_PICK_TRIANGLES
+                        || triangles.iter().flatten().flatten().any(|v| !v.is_finite())
+                    {
+                        return Err(invalid());
+                    }
+                }
                 if face.wires.is_empty() {
                     return Err(invalid());
                 }

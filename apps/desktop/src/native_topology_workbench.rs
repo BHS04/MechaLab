@@ -4,7 +4,9 @@
 use eframe::egui;
 use mecha_application::{
     DocumentSession, TruckKernel,
-    geometry::topology::{CurveKind, TopologyAddress, TopologyElement, TopologyKind},
+    geometry::topology::{
+        CurveKind, TopologyAddress, TopologyCatalog, TopologyElement, TopologyKind,
+    },
     native_topology::NativeTopologyReview,
 };
 use mecha_domain::{ExtrudeFeatureState, ProjectDocument};
@@ -64,7 +66,13 @@ struct PickPrimitive {
 #[derive(Clone, Debug)]
 struct PickGeometry {
     primitives: Arc<[PickPrimitive]>,
+    triangles: Arc<[PickTriangle]>,
     omitted: usize,
+}
+#[derive(Clone, Copy, Debug)]
+struct PickTriangle {
+    address: TopologyAddress,
+    points_m: [[f64; 3]; 3],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -104,9 +112,15 @@ impl PickScene {
     pub fn pick(
         &self,
         pointer: egui::Pos2,
-        project: impl Fn([f64; 3]) -> Option<egui::Pos2>,
+        project: impl Fn([f64; 3]) -> Option<(egui::Pos2, f64)>,
     ) -> PickResult {
-        pick_primitives(&self.geometry.primitives, pointer, project)
+        if self.kind == TopologyKind::Face {
+            pick_face_triangles(&self.geometry.triangles, pointer, project)
+        } else {
+            pick_primitives(&self.geometry.primitives, pointer, |p| {
+                project(p).map(|(screen, _)| screen)
+            })
+        }
     }
     pub fn event(&self, result: PickResult) -> PickEvent {
         PickEvent {
@@ -173,13 +187,77 @@ fn pick_primitives(
     }
 }
 
+/// Orthographic face picking against individually trimmed native face
+/// triangles. Greater camera-space depth is closest to the eye.
+/// Compare distinct face addresses, not triangles on one face.
+fn pick_face_triangles(
+    triangles: &[PickTriangle],
+    pointer: egui::Pos2,
+    project: impl Fn([f64; 3]) -> Option<(egui::Pos2, f64)>,
+) -> PickResult {
+    let mut hits = std::collections::HashMap::<TopologyAddress, f64>::new();
+    for triangle in triangles {
+        let [Some((a, da)), Some((b, db)), Some((c, dc))] = triangle.points_m.map(&project) else {
+            continue;
+        };
+        let sub = |a: egui::Pos2, b: egui::Pos2| {
+            [
+                f64::from(a.x) - f64::from(b.x),
+                f64::from(a.y) - f64::from(b.y),
+            ]
+        };
+        let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+        let ab = sub(b, a);
+        let ac = sub(c, a);
+        let ap = sub(pointer, a);
+        let den = cross(ab, ac);
+        if !den.is_finite() || den.abs() <= 1e-6 {
+            continue;
+        }
+        let u = cross(ap, ac) / den;
+        let v = cross(ab, ap) / den;
+        let w = 1. - u - v;
+        // No pixel-radius dilation: holes and trimmed boundaries remain
+        // holes. The small barycentric tolerance is numerical only.
+        if [u, v, w].iter().any(|x| !x.is_finite() || *x < -1e-7) {
+            continue;
+        }
+        let depth = w * da + u * db + v * dc;
+        if !depth.is_finite() {
+            continue;
+        }
+        let best = hits.entry(triangle.address).or_insert(depth);
+        *best = best.max(depth);
+    }
+    let Some((&address, &depth)) = hits.iter().max_by(|a, b| a.1.total_cmp(b.1)) else {
+        return PickResult {
+            outcome: PickOutcome::Miss,
+            nearest: None,
+        };
+    };
+    if hits
+        .iter()
+        .any(|(&other, &d)| other != address && depth - d <= 1e-8)
+    {
+        return PickResult {
+            outcome: PickOutcome::Ambiguous,
+            nearest: None,
+        };
+    }
+    PickResult {
+        outcome: PickOutcome::Hit(address),
+        nearest: Some(pointer),
+    }
+}
+
 fn build_pick_geometry(
-    review: &NativeTopologyReview,
+    catalog: &TopologyCatalog,
     kind: TopologyKind,
 ) -> Result<PickGeometry, String> {
     let mut primitives = Vec::new();
+    let mut triangles = Vec::new();
     let mut omitted = 0;
-    for (shell_index, shell) in review.catalog().shells.iter().enumerate() {
+    for (shell_index, shell) in catalog.shells.iter().enumerate() {
         let shell_index = u32::try_from(shell_index).map_err(|_| "Shell index overflow.")?;
         match kind {
             TopologyKind::Vertex => {
@@ -232,14 +310,32 @@ fn build_pick_geometry(
                     }
                 }
             }
-            TopologyKind::Face => return Err("Face picking is not yet implemented.".into()),
+            TopologyKind::Face => {
+                for (index, face) in shell.faces.iter().enumerate() {
+                    let address = topo_address(shell_index, kind, index)?;
+                    // If a front face is missing, selecting a rear face would
+                    // be misleading: withhold picking for the entire solid.
+                    let mesh = face
+                        .display_triangles_m
+                        .as_ref()
+                        .ok_or("Incomplete native face tessellation. Use catalog selection.")?;
+                    if mesh.len() > MAX_PICK_PRIMITIVES.saturating_sub(triangles.len()) {
+                        return Err("Face picking budget exceeded. Use catalog selection.".into());
+                    }
+                    triangles.extend(
+                        mesh.iter()
+                            .map(|&points_m| PickTriangle { address, points_m }),
+                    );
+                }
+            }
         }
     }
-    if primitives.is_empty() {
+    if primitives.is_empty() && triangles.is_empty() {
         return Err("No supported native pick primitives. Use catalog selection.".into());
     }
     Ok(PickGeometry {
         primitives: Arc::from(primitives),
+        triangles: Arc::from(triangles),
         omitted,
     })
 }
@@ -453,12 +549,15 @@ impl NativeTopologyWorkbench {
                 ui.selectable_value(&mut address.kind, TopologyKind::Vertex, "Vertex");
             });
             if old_kind != address.kind { address.index = 0; }
-            if address.kind == TopologyKind::Face { self.pick_enabled = false; }
-            ui.add_enabled_ui(address.kind != TopologyKind::Face && self.occurrence.is_some(), |ui| {
-                ui.checkbox(&mut self.pick_enabled, "Pick in viewport (X-ray)");
+            ui.add_enabled_ui(self.occurrence.is_some(), |ui| {
+                ui.checkbox(&mut self.pick_enabled, if address.kind==TopologyKind::Face {"Pick front face of selected occurrence"} else {"Pick in viewport (X-ray)"});
             });
             if self.pick_enabled {
-                ui.weak("Click near a native edge or vertex. Overlapping candidates are refused; rotate or zoom to separate them. Curved edge picking uses display samples.");
+                if address.kind==TopologyKind::Face {
+                    ui.weak("Click inside a trimmed native face. Nearest face of this occurrence wins; other components are not occlusion-tested. Equal-depth faces are refused.");
+                } else {
+                    ui.weak("Click near a native edge or vertex. Overlapping candidates are refused; rotate or zoom to separate them. Curved edge picking uses display samples.");
+                }
             }
             if let Some(notice) = &self.pick_notice { ui.weak(notice); }
 
@@ -506,15 +605,12 @@ impl NativeTopologyWorkbench {
             .occurrence
             .filter(|id| occurrences(session.document(), ready.key.asset).any(|c| c.id == *id))?;
         let kind = self.address?.kind;
-        if kind == TopologyKind::Face {
-            return None;
-        }
         if self
             .pick_cache
             .as_ref()
             .is_none_or(|(key, k, _)| *key != ready.key || *k != kind)
         {
-            match build_pick_geometry(&ready.review, kind) {
+            match build_pick_geometry(ready.review.catalog(), kind) {
                 Ok(geometry) => self.pick_cache = Some((ready.key, kind, geometry)),
                 Err(error) => {
                     self.pick_enabled = false;
@@ -561,7 +657,14 @@ impl NativeTopologyWorkbench {
                 )
             }
             PickOutcome::Miss => {
-                self.pick_notice = Some("No supported native element within 8 pixels.".into())
+                self.pick_notice = Some(
+                    if event.kind == TopologyKind::Face {
+                        "No trimmed native face under this pointer."
+                    } else {
+                        "No supported native element within 8 pixels."
+                    }
+                    .into(),
+                )
             }
             _ => {}
         }
@@ -719,6 +822,113 @@ mod tests {
         assert_eq!(
             pick_primitives(&points, egui::pos2(20., 20.), project).outcome,
             PickOutcome::Miss
+        );
+    }
+
+    #[test]
+    fn trimmed_kernel_face_picking_leaves_through_hole_empty_and_chooses_front_cap() {
+        use mecha_application::geometry::{
+            ExtrudeRequest, GeometryKernel, ProfileLoop2d, ProfileSegment2d,
+        };
+        let points = [[0., 0.], [0.1, 0.], [0.1, 0.1], [0., 0.1], [0., 0.]];
+        let kernel = TruckKernel::new();
+        let solid = kernel
+            .create_extrusion(&ExtrudeRequest {
+                outer_boundary: ProfileLoop2d {
+                    segments: points
+                        .windows(2)
+                        .map(|p| ProfileSegment2d::Line {
+                            start_m: p[0],
+                            end_m: p[1],
+                        })
+                        .collect(),
+                },
+                hole_boundaries: vec![ProfileLoop2d {
+                    segments: vec![ProfileSegment2d::CircularArc {
+                        center_m: [0.05, 0.05],
+                        radius_m: 0.02,
+                        start_angle_rad: 0.,
+                        sweep_angle_rad: -std::f64::consts::TAU,
+                    }],
+                }],
+                direction_unit: [0., 0., 1.],
+                distance_m: 0.05,
+                linear_tolerance_m: 1e-9,
+            })
+            .unwrap();
+        let native = kernel.serialize_shape(&solid).unwrap();
+        let catalog = kernel
+            .inspect_topology(&kernel.deserialize_shape(&native).unwrap())
+            .unwrap();
+        let geom = build_pick_geometry(&catalog, TopologyKind::Face).unwrap();
+        assert!(!geom.triangles.is_empty());
+        let top = catalog.shells[0]
+            .faces
+            .iter()
+            .position(|f| {
+                f.wires.len() == 2
+                    && f.display_triangles_m
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .flatten()
+                        .all(|p| (p[2] - 0.05).abs() < 1e-8)
+            })
+            .unwrap();
+        let bottom = catalog.shells[0]
+            .faces
+            .iter()
+            .position(|f| {
+                f.wires.len() == 2
+                    && f.display_triangles_m
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .flatten()
+                        .all(|p| p[2].abs() < 1e-8)
+            })
+            .unwrap();
+        let projection = |p: [f64; 3]| {
+            Some((
+                egui::pos2((p[0] * 1000.) as f32, (p[1] * 1000.) as f32),
+                p[2],
+            ))
+        };
+        let pointer = egui::pos2(20., 20.);
+        assert_eq!(
+            pick_face_triangles(&geom.triangles, pointer, projection).outcome,
+            PickOutcome::Hit(topo_address(0, TopologyKind::Face, top).unwrap())
+        );
+        assert_eq!(
+            pick_face_triangles(&geom.triangles, pointer, |p| projection(p)
+                .map(|(s, d)| (s, -d)))
+            .outcome,
+            PickOutcome::Hit(topo_address(0, TopologyKind::Face, bottom).unwrap())
+        );
+        assert_eq!(
+            pick_face_triangles(&geom.triangles, egui::pos2(50., 50.), projection).outcome,
+            PickOutcome::Miss
+        );
+        // An unavailable front-face mesh must never expose the rear face.
+        let mut incomplete = catalog.clone();
+        incomplete.shells[0].faces[top].display_triangles_m = None;
+        assert!(build_pick_geometry(&incomplete, TopologyKind::Face).is_err());
+        // A distinct face sharing the same front triangle is ambiguous.
+        let mut overlap = geom.triangles.to_vec();
+        let mut front = overlap
+            .iter()
+            .find(|t| {
+                t.address.index == top as u32
+                    && pick_face_triangles(std::slice::from_ref(t), pointer, projection).outcome
+                        == PickOutcome::Hit(t.address)
+            })
+            .copied()
+            .unwrap();
+        front.address.index = 999;
+        overlap.push(front);
+        assert_eq!(
+            pick_face_triangles(&overlap, pointer, projection).outcome,
+            PickOutcome::Ambiguous
         );
     }
 
@@ -956,6 +1166,99 @@ mod tests {
         assert_eq!(event.outcome, PickOutcome::Hit(vertex_address.unwrap()));
         panel.accept_pick(&app.session, event);
         assert_eq!(panel.address, vertex_address);
+        assert_eq!(selection, None);
+        // Top view projects the two caps over the same pixels. The real
+        // viewport must pick the front native cap, not the rear triangle.
+        drop(frame);
+        camera.set_preset(viewport::CameraPreset::Top);
+        let catalog = panel.ready.as_ref().unwrap().review.catalog();
+        let top = catalog.shells[0]
+            .faces
+            .iter()
+            .position(|f| {
+                f.display_triangles_m
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .flatten()
+                    .all(|p| (p[2] - 0.1).abs() < 1e-8)
+            })
+            .unwrap();
+        let top_address = topo_address(0, TopologyKind::Face, top).unwrap();
+        panel.address = Some(top_address);
+        scratch.native_topology_overlay = panel.overlay(&app.session);
+        scratch.native_topology_pick_scene = panel.pick_scene(&app.session);
+        let mut frame = |events: Vec<egui::Event>,
+                         scratch: &mut viewport::ViewportScratch,
+                         selection: &mut Option<Uuid>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        viewport::draw_with_scratch(
+                            ui,
+                            &doc,
+                            &cache,
+                            &mut camera,
+                            selection,
+                            scratch,
+                        );
+                    });
+                },
+            )
+        };
+        let mut output = frame(vec![], &mut scratch, &mut selection);
+        let positions: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == HIGHLIGHT_COLOR => {
+                    Some(*points)
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(positions.len(), 8);
+        let center = egui::pos2(
+            positions.iter().map(|p| p.x).sum::<f32>() / 8.,
+            positions.iter().map(|p| p.y).sum::<f32>() / 8.,
+        );
+        output.textures_delta.clear();
+        panel.address = Some(TopologyAddress {
+            index: ((top + 1) % 6) as u32,
+            ..top_address
+        });
+        for pressed in [true, false] {
+            let mut output = frame(
+                vec![
+                    egui::Event::PointerMoved(center),
+                    egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                &mut scratch,
+                &mut selection,
+            );
+            output.textures_delta.clear();
+        }
+        let event = scratch
+            .native_topology_pick_event
+            .take()
+            .expect("native face click event");
+        assert_eq!(event.outcome, PickOutcome::Hit(top_address));
+        panel.accept_pick(&app.session, event);
+        assert_eq!(panel.address, Some(top_address));
         assert_eq!(selection, None);
         assert_eq!(app.session.document(), &doc);
         assert_eq!(app.session.revision(), revision);
