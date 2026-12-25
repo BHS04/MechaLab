@@ -2,6 +2,7 @@ mod coworker_completion;
 mod coworker_feedback;
 mod coworker_parameters;
 mod coworker_typed_command;
+mod sketch_constraint_review;
 mod coworker_workflow;
 mod coworker_review;
 mod coworker_fit;
@@ -368,6 +369,8 @@ struct MechaLabApp {
     sketch_arc_sweep_deg: f64,
     sketch_construction: bool,
     show_sketch_constraint_annotations: bool,
+    show_sketch_constraint_states: bool,
+    sketch_constraint_review: sketch_constraint_review::ConstraintReview,
     sketch_viewport_tool: SketchViewportTool,
     sketch_pending_viewport_point_m: Option<[f64; 2]>,
     sketch_pending_arc_start_m: Option<[f64; 2]>,
@@ -545,6 +548,8 @@ impl Default for MechaLabApp {
             sketch_arc_sweep_deg: 90.0,
             sketch_construction: false,
             show_sketch_constraint_annotations: true,
+            show_sketch_constraint_states: true,
+            sketch_constraint_review: sketch_constraint_review::ConstraintReview::default(),
             sketch_viewport_tool: SketchViewportTool::Select,
             sketch_pending_viewport_point_m: None,
             sketch_pending_arc_start_m: None,
@@ -3069,6 +3074,11 @@ impl MechaLabApp {
                         });
                     }
 
+                    self.sketch_constraint_review.refresh(&self.session,sketch.id);
+                    ui.checkbox(&mut self.show_sketch_constraint_states,"Show constraint group markers");
+                    if let Some(constraint)=self.sketch_constraint_review.draw(ui,&self.session,sketch.id,self.sketch_selected_entity_id,self.busy||self.pending_reconciliation.is_some()){
+                        add_constraint=Some((sketch.id,constraint));
+                    }
                     ui.collapsing("Geometry", |ui| {
                         egui::ScrollArea::vertical()
                             .max_height(150.0)
@@ -3117,6 +3127,9 @@ impl MechaLabApp {
                                             Some(entity.id),
                                             format!("A · {label}{construction}"),
                                         );
+                                        if self.show_sketch_constraint_states && let Some(mark)=self.sketch_constraint_review.entity_mark(&self.session,sketch.id,entity.id){
+                                            ui.colored_label(mark.color,&mark.label);
+                                        }
                                         ui.selectable_value(
                                             &mut self.sketch_secondary_entity_id,
                                             Some(entity.id),
@@ -5189,6 +5202,12 @@ impl MechaLabApp {
         self.viewport_scratch.sketch_construction_enabled = self.sketch_construction;
         self.viewport_scratch.sketch_grid_snap_enabled = self.viewport_camera.snap_enabled;
         self.viewport_scratch.sketch_constraints_visible = self.show_sketch_constraint_annotations;
+        self.viewport_scratch.sketch_constraint_marks.clear();
+        if self.show_sketch_workbench && self.show_sketch_constraint_states && let Some(sketch)=self.sketch_selected_id{
+            self.sketch_constraint_review.refresh(&self.session,sketch);
+            self.viewport_scratch.sketch_constraint_marks=self.sketch_constraint_review.marks(&self.session,sketch);
+        }
+
         if !self.show_sketch_workbench || self.sketch_viewport_tool != SketchViewportTool::Select {
             self.viewport_scratch.sketch_drag_preview = None;
         }

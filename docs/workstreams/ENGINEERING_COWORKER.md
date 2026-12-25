@@ -482,3 +482,28 @@ requires a clean saved project and rejects a busy clearance worker.
 Old report evidence is cleared atomically with the new setup.
 No document edits, automatic analysis, saves, or feedback-profile
 recording are performed from typed input.
+
+## Implemented: authored sketch constraint groups and suggestions
+
+Sketch Workbench shows a numerical group-state marker on geometry and in
+the entity list: FREE (no constraints), DOF (underconstrained), FULL
+(locally full rank and satisfied), or VIOLATED (current unsatisfied
+residuals). Each marker refers to the connected group, not necessarily
+an item's individual freedom. The diagnostic evaluates the authored
+geometry directly using the existing bounded solver's residual scales,
+finite-difference Jacobian and shared numerical rank cutoff, without
+solving or mutating geometry. Dependent equations are counted separately;
+a violated equation or dependent row alone does not prove a contradiction.
+
+Select an entity and press Preview useful constraints. Current-alignment
+horizontal/vertical, measured line length or circle/arc radius, and
+last-resort Fix are considered on a temporary sketch copy. Only a
+compatible candidate that reduces the selected group's estimated DOF,
+keeps its residuals satisfied and does not increase dependent-equation
+count is offered. Add is an explicit normal undoable document edit; no
+dimension is invented or automatically applied. Review and suggestions
+are tied to the session, active sketch and revision; further edits or
+Undo expire them. Drag ghosts omit the old group markers. Unsupported
+numerical cases or sketches beyond the existing dense budget are not
+marked as solved. Larger sketches, pair suggestions and per-entity
+mobility within groups are still open.

@@ -4,13 +4,9 @@
 //! project document or commits a command. Callers must preview and explicitly
 //! apply the proposal through the revision-checked document session.
 
-use std::collections::HashSet;
-
-#[cfg(test)]
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::sketch_dependency::SketchDependencyError;
-#[cfg(test)]
 use crate::sketch_dependency::partition_sketch_constraints;
 
 use crate::sketch::{
@@ -214,7 +210,6 @@ struct ParameterBlock {
 /// Stable mapping from one dependency component into the source sketch's
 /// flat parameter vector and constraint array.
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg(test)]
 struct ComponentParameterLayout {
     entity_ids: Vec<Uuid>,
     parameter_indices: Vec<usize>,
@@ -226,7 +221,6 @@ struct ComponentParameterLayout {
 /// Entity and constraint indices follow the original sketch order. Parameter
 /// indices are expanded from the existing geometry blocks, so mixed geometry
 /// types and interleaved components are handled without assuming contiguity.
-#[cfg(test)]
 fn build_component_parameter_layout(
     sketch: &Sketch,
     blocks: &[ParameterBlock],
@@ -383,6 +377,231 @@ pub fn preview_sketch_translation(
         solve_result,
         valid,
     })
+}
+
+/// Numerical state of a connected group at its actual authored geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SketchConstraintState {
+    Unconstrained,
+    Underconstrained,
+    FullyConstrained,
+    Violated,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchConstraintGroupReview {
+    pub entity_ids: Vec<Uuid>,
+    pub state: SketchConstraintState,
+    pub remaining_dof: usize,
+    pub dependent_equations: usize,
+    pub violated_constraints: Vec<Uuid>,
+}
+
+/// Read-only linearization at the authored geometry, not a solve proposal.
+/// Use the same dense budget, residual tolerances, scaled Jacobian and global
+/// rank cutoff as the solver. A connected group's DOF is not an individual
+/// entity's DOF; violations do not prove inconsistent constraints.
+pub fn diagnose_sketch_constraints(
+    sketch: &Sketch,
+    settings: SketchSolveSettings,
+) -> Result<Vec<SketchConstraintGroupReview>, SketchSolveError> {
+    validate_settings(settings)?;
+    let estimated_parameters = estimate_parameter_count(sketch);
+    let estimated_equations = estimate_equation_count(sketch);
+    if estimated_parameters > settings.maximum_parameters
+        || estimated_equations > settings.maximum_equations
+    {
+        return Err(SketchSolveError::ResourceLimitExceeded {
+            parameters: estimated_parameters,
+            equations: estimated_equations,
+            maximum_parameters: settings.maximum_parameters,
+            maximum_equations: settings.maximum_equations,
+        });
+    }
+    let (parameters, blocks) = encode_parameters(sketch);
+    if parameters.iter().any(|v| !v.is_finite()) {
+        return Err(SketchSolveError::NonFiniteParameters);
+    }
+    let layouts = build_component_parameter_layout(sketch, &blocks)?;
+    let residuals = evaluate_system(sketch, &parameters, &blocks, settings)?;
+    if residuals.len() > settings.maximum_equations {
+        return Err(SketchSolveError::ResourceLimitExceeded {
+            parameters: parameters.len(),
+            equations: residuals.len(),
+            maximum_parameters: settings.maximum_parameters,
+            maximum_equations: settings.maximum_equations,
+        });
+    }
+    let jac = if residuals.is_empty() {
+        Vec::new()
+    } else {
+        numerical_jacobian(
+            sketch,
+            &parameters,
+            &blocks,
+            &scale_residuals(&residuals, settings),
+            settings,
+        )?
+    };
+    if jac.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(SketchSolveError::NonFiniteParameters);
+    }
+    let cutoff = jac.iter().flatten().map(|v| v.abs()).fold(0., f64::max) * settings.rank_tolerance;
+    let mut result = Vec::with_capacity(layouts.len());
+    for layout in layouts {
+        let ids: HashSet<_> = layout
+            .constraint_indices
+            .iter()
+            .map(|&i| sketch.constraints[i].id)
+            .collect();
+        let rows = residuals
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| ids.contains(&r.constraint_id))
+            .collect::<Vec<_>>();
+        let local = rows
+            .iter()
+            .map(|(i, _)| {
+                layout
+                    .parameter_indices
+                    .iter()
+                    .map(|&col| jac[*i][col])
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let rank = numerical_rank_with_threshold(&local, cutoff);
+        let dof = layout.parameter_indices.len().saturating_sub(rank);
+        let mut violated = rows
+            .iter()
+            .filter(|(_, r)| !residual_satisfied(**r, settings))
+            .map(|(_, r)| r.constraint_id)
+            .collect::<Vec<_>>();
+        violated.sort();
+        violated.dedup();
+        let state = if !violated.is_empty() {
+            SketchConstraintState::Violated
+        } else if ids.is_empty() {
+            SketchConstraintState::Unconstrained
+        } else if dof == 0 {
+            SketchConstraintState::FullyConstrained
+        } else {
+            SketchConstraintState::Underconstrained
+        };
+        result.push(SketchConstraintGroupReview {
+            entity_ids: layout.entity_ids,
+            state,
+            remaining_dof: dof,
+            dependent_equations: rows.len().saturating_sub(rank),
+            violated_constraints: violated,
+        });
+    }
+    Ok(result)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchConstraintSuggestion {
+    pub label: String,
+    pub constraint: SketchConstraint,
+    pub before_dof: usize,
+    pub after_dof: usize,
+}
+
+/// Offer compatible, already-satisfied constraints that actually reduce
+/// the selected group's estimated DOF. No new dimensions are invented;
+/// current geometry supplies the measured size. Fixed is a last-resort option.
+pub fn suggest_sketch_constraints(
+    sketch: &Sketch,
+    entity_id: Uuid,
+    settings: SketchSolveSettings,
+) -> Result<Vec<SketchConstraintSuggestion>, SketchSolveError> {
+    use mecha_domain::{SketchPointAnchor, SketchPointReference};
+    let baseline = diagnose_sketch_constraints(sketch, settings)?;
+    let Some(group) = baseline.iter().find(|g| g.entity_ids.contains(&entity_id)) else {
+        return Ok(vec![]);
+    };
+    if group.state == SketchConstraintState::Violated || group.remaining_dof == 0 {
+        return Ok(vec![]);
+    }
+    let Some(entity) = sketch.entities.iter().find(|e| e.id == entity_id) else {
+        return Ok(vec![]);
+    };
+    let mut candidates = Vec::<(String, SketchConstraintKind)>::new();
+    match &entity.geometry {
+        SketchGeometry::LineSegment { start_m, end_m } => {
+            let len = (end_m[0] - start_m[0]).hypot(end_m[1] - start_m[1]);
+            candidates.push((
+                "Horizontal (if already aligned)".into(),
+                SketchConstraintKind::Horizontal { entity_id },
+            ));
+            candidates.push((
+                "Vertical (if already aligned)".into(),
+                SketchConstraintKind::Vertical { entity_id },
+            ));
+            if len > 0. && len.is_finite() {
+                candidates.push((
+                    format!("Keep current length: {:.3} mm", len * 1000.),
+                    SketchConstraintKind::Distance {
+                        first: SketchPointReference {
+                            entity_id,
+                            anchor: SketchPointAnchor::Start,
+                        },
+                        second: SketchPointReference {
+                            entity_id,
+                            anchor: SketchPointAnchor::End,
+                        },
+                        distance_m: len,
+                    },
+                ));
+            }
+        }
+        SketchGeometry::Circle { radius_m, .. } | SketchGeometry::Arc { radius_m, .. } => {
+            candidates.push((
+                format!("Keep current radius: {:.3} mm", radius_m * 1000.),
+                SketchConstraintKind::Radius {
+                    entity_id,
+                    radius_m: *radius_m,
+                },
+            ));
+        }
+        SketchGeometry::Point { .. } => {}
+    }
+    candidates.push((
+        "Fix current geometry (locks available motion)".into(),
+        SketchConstraintKind::Fixed {
+            entity_id,
+            reference_geometry: entity.geometry.clone(),
+        },
+    ));
+    let mut result = Vec::new();
+    for (label, definition) in candidates {
+        if sketch
+            .constraints
+            .iter()
+            .any(|c| c.definition == definition)
+        {
+            continue;
+        }
+        let constraint = SketchConstraint::new(definition);
+        let mut copy = sketch.clone();
+        copy.constraints.push(constraint.clone());
+        let Ok(review) = diagnose_sketch_constraints(&copy, settings) else {
+            continue;
+        };
+        let Some(after) = review.iter().find(|g| g.entity_ids == group.entity_ids) else {
+            continue;
+        };
+        if after.state != SketchConstraintState::Violated
+            && after.remaining_dof < group.remaining_dof
+            && after.dependent_equations <= group.dependent_equations
+        {
+            result.push(SketchConstraintSuggestion {
+                label,
+                constraint,
+                before_dof: group.remaining_dof,
+                after_dof: after.remaining_dof,
+            });
+        }
+    }
+    Ok(result)
 }
 
 /// Solve the sketch from its current geometry using damped Gauss–Newton
@@ -1878,6 +2097,132 @@ mod tests {
         assert_eq!(result.iterations, 0);
         assert_eq!(result.equation_count, 0);
         assert_eq!(result.remaining_degrees_of_freedom, 0);
+    }
+
+    #[test]
+    fn authored_group_diagnostics_distinguish_free_partial_full_and_violated() {
+        let mut sketch = Sketch::new("Constraint markers", None);
+        let free = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0., 0.],
+        });
+        let partial = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0., 0.],
+            end_m: [0.02, 0.],
+        });
+        let full = SketchEntity::new(SketchGeometry::Circle {
+            center_m: [0.03, 0.03],
+            radius_m: 0.01,
+        });
+        let violated = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0., 0.],
+            end_m: [0.02, 0.01],
+        });
+        let ids = [free.id, partial.id, full.id, violated.id];
+        sketch.constraints = vec![
+            SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: partial.id,
+            }),
+            SketchConstraint::new(SketchConstraintKind::Fixed {
+                entity_id: full.id,
+                reference_geometry: full.geometry.clone(),
+            }),
+            SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: violated.id,
+            }),
+        ];
+        sketch.entities = vec![free, partial, full, violated];
+        let before = sketch.clone();
+        let review = diagnose_sketch_constraints(&sketch, SketchSolveSettings::default()).unwrap();
+        let group = |id| review.iter().find(|g| g.entity_ids.contains(&id)).unwrap();
+        assert_eq!(
+            (group(ids[0]).state, group(ids[0]).remaining_dof),
+            (SketchConstraintState::Unconstrained, 2)
+        );
+        assert_eq!(
+            (group(ids[1]).state, group(ids[1]).remaining_dof),
+            (SketchConstraintState::Underconstrained, 3)
+        );
+        assert_eq!(
+            (group(ids[2]).state, group(ids[2]).remaining_dof),
+            (SketchConstraintState::FullyConstrained, 0)
+        );
+        assert_eq!(group(ids[3]).state, SketchConstraintState::Violated);
+        assert_eq!(group(ids[3]).violated_constraints.len(), 1);
+        let choices =
+            suggest_sketch_constraints(&sketch, ids[1], SketchSolveSettings::default()).unwrap();
+        assert!(choices.iter().any(|c| matches!(
+            c.constraint.definition,
+            SketchConstraintKind::Distance { .. }
+        ) && c.before_dof == 3
+            && c.after_dof == 2));
+        assert!(choices.iter().all(|c| !matches!(
+            c.constraint.definition,
+            SketchConstraintKind::Horizontal { .. } | SketchConstraintKind::Vertical { .. }
+        )));
+        assert!(
+            suggest_sketch_constraints(&sketch, ids[3], SketchSolveSettings::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            suggest_sketch_constraints(&sketch, ids[2], SketchSolveSettings::default())
+                .unwrap()
+                .is_empty()
+        );
+        let mut candidate = sketch.clone();
+        candidate.constraints.push(choices[0].constraint.clone());
+        let updated =
+            diagnose_sketch_constraints(&candidate, SketchSolveSettings::default()).unwrap();
+        assert!(
+            updated
+                .iter()
+                .find(|g| g.entity_ids.contains(&ids[1]))
+                .unwrap()
+                .remaining_dof
+                < 3
+        );
+        assert_eq!(sketch, before);
+        let mut limited = SketchSolveSettings::default();
+        limited.maximum_parameters = 1;
+        assert!(matches!(
+            diagnose_sketch_constraints(&sketch, limited),
+            Err(SketchSolveError::ResourceLimitExceeded { .. })
+        ));
+    }
+    #[test]
+    fn connected_group_local_rank_matches_dense_and_dependency_warning_is_not_conflict() {
+        use mecha_domain::{SketchPointAnchor, SketchPointReference};
+        let mut sketch = Sketch::new("Connected", None);
+        let a = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0., 0.],
+        });
+        let b = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0., 0.],
+        });
+        let ids = [a.id, b.id];
+        let link = SketchConstraintKind::Coincident {
+            first: SketchPointReference {
+                entity_id: a.id,
+                anchor: SketchPointAnchor::Point,
+            },
+            second: SketchPointReference {
+                entity_id: b.id,
+                anchor: SketchPointAnchor::Point,
+            },
+        };
+        sketch.entities = vec![a, b];
+        sketch.constraints = vec![
+            SketchConstraint::new(link.clone()),
+            SketchConstraint::new(link),
+        ];
+        let groups = diagnose_sketch_constraints(&sketch, SketchSolveSettings::default()).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].entity_ids, ids);
+        assert_eq!(groups[0].state, SketchConstraintState::Underconstrained);
+        assert_eq!(groups[0].remaining_dof, 2);
+        assert_eq!(groups[0].dependent_equations, 2);
+        let dense = solve_sketch(&sketch, SketchSolveSettings::default()).unwrap();
+        assert_eq!(groups[0].remaining_dof, dense.remaining_degrees_of_freedom);
     }
 
     #[test]

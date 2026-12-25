@@ -1,0 +1,302 @@
+//! Revision-bound authored sketch group markers and reviewed constraint choices.
+use eframe::egui;
+use mecha_application::{
+    DocumentSession, SketchSolveSettings,
+    sketch_solver::{
+        SketchConstraintGroupReview, SketchConstraintState, SketchConstraintSuggestion,
+        diagnose_sketch_constraints, suggest_sketch_constraints,
+    },
+};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Key {
+    session: Uuid,
+    revision: u64,
+    sketch: Uuid,
+}
+#[derive(Default)]
+pub(crate) struct ConstraintReview {
+    key: Option<Key>,
+    groups: Option<Result<Vec<SketchConstraintGroupReview>, String>>,
+    suggestions: Option<(Uuid, Result<Vec<SketchConstraintSuggestion>, String>)>,
+}
+#[derive(Clone, Debug)]
+pub(crate) struct Mark {
+    pub label: String,
+    pub color: egui::Color32,
+}
+impl ConstraintReview {
+    fn key(session: &DocumentSession, sketch: Uuid) -> Key {
+        Key {
+            session: session.session_id(),
+            revision: session.revision(),
+            sketch,
+        }
+    }
+    pub(crate) fn refresh(&mut self, session: &DocumentSession, sketch: Uuid) {
+        let key = Self::key(session, sketch);
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        self.suggestions = None;
+        self.groups = Some(
+            session
+                .document()
+                .sketches
+                .iter()
+                .find(|s| s.id == sketch)
+                .ok_or("Sketch missing.".into())
+                .and_then(|s| {
+                    diagnose_sketch_constraints(s, SketchSolveSettings::default())
+                        .map_err(|e| e.to_string())
+                }),
+        );
+    }
+    fn group(
+        &self,
+        session: &DocumentSession,
+        sketch: Uuid,
+        entity: Uuid,
+    ) -> Option<&SketchConstraintGroupReview> {
+        if self.key != Some(Self::key(session, sketch)) {
+            return None;
+        }
+        self.groups
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|g| g.entity_ids.contains(&entity))
+    }
+    fn mark(g: &SketchConstraintGroupReview) -> Mark {
+        let (label, color) = match g.state {
+            SketchConstraintState::Unconstrained => (
+                format!("FREE {}", g.remaining_dof),
+                egui::Color32::from_rgb(103, 190, 255),
+            ),
+            SketchConstraintState::Underconstrained => (
+                format!("DOF {}", g.remaining_dof),
+                egui::Color32::from_rgb(255, 194, 80),
+            ),
+            SketchConstraintState::FullyConstrained => {
+                ("FULL".into(), egui::Color32::from_rgb(91, 224, 143))
+            }
+            SketchConstraintState::Violated => {
+                ("VIOLATED".into(), egui::Color32::from_rgb(255, 99, 108))
+            }
+        };
+        Mark { label, color }
+    }
+    pub(crate) fn entity_mark(
+        &self,
+        session: &DocumentSession,
+        sketch: Uuid,
+        entity: Uuid,
+    ) -> Option<Mark> {
+        self.group(session, sketch, entity).map(Self::mark)
+    }
+    pub(crate) fn marks(&self, session: &DocumentSession, sketch: Uuid) -> HashMap<Uuid, Mark> {
+        if self.key != Some(Self::key(session, sketch)) {
+            return HashMap::new();
+        }
+        self.groups
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(|groups| {
+                groups
+                    .iter()
+                    .flat_map(|g| g.entity_ids.iter().map(|&id| (id, Self::mark(g))))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    pub(crate) fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &DocumentSession,
+        sketch: Uuid,
+        selected: Option<Uuid>,
+        locked: bool,
+    ) -> Option<mecha_domain::SketchConstraint> {
+        self.refresh(session, sketch);
+        ui.strong("Constraint coworker • authored geometry");
+        ui.weak("Markers describe connected groups, not individual member DOF: FREE (blue), DOF (amber), FULL (green), violated (red).");
+        if let Some(Err(error)) = &self.groups {
+            ui.colored_label(egui::Color32::YELLOW, format!("Not evaluated: {error}"));
+            return None;
+        }
+        let Some(entity) = selected else {
+            ui.weak("Select a sketch entity to review group freedom and suggestions.");
+            return None;
+        };
+        let Some(group) = self.group(session, sketch, entity) else {
+            return None;
+        };
+        let mark = Self::mark(group);
+        ui.colored_label(
+            mark.color,
+            format!(
+                "{} · {} entity group · {} estimated DOF",
+                mark.label,
+                group.entity_ids.len(),
+                group.remaining_dof
+            ),
+        );
+        if group.dependent_equations > 0 {
+            ui.weak(format!(
+                "{} dependent equations; not proof of redundant or conflicting constraints.",
+                group.dependent_equations
+            ));
+        }
+        if group.state == SketchConstraintState::Violated {
+            ui.weak("Existing residuals are violated. Inspect constraints or preview solve; conflict not proven.");
+            return None;
+        }
+        if group.remaining_dof == 0 {
+            ui.weak("Group is locally fully constrained at the current pose.");
+            return None;
+        }
+        if ui
+            .add_enabled(!locked, egui::Button::new("Preview useful constraints"))
+            .clicked()
+        {
+            self.suggestions = Some((
+                entity,
+                session
+                    .document()
+                    .sketches
+                    .iter()
+                    .find(|s| s.id == sketch)
+                    .ok_or("Sketch missing.".into())
+                    .and_then(|s| {
+                        suggest_sketch_constraints(s, entity, SketchSolveSettings::default())
+                            .map_err(|e| e.to_string())
+                    }),
+            ));
+        }
+        let mut result = None;
+        if let Some((id, choices)) = &self.suggestions
+            && *id == entity
+        {
+            match choices {
+                Ok(choices) => {
+                    if choices.is_empty() {
+                        ui.weak("No compatible independent single-entity suggestion. Review pair constraints manually.");
+                    }
+                    for choice in choices {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{} · group DOF {} → {}",
+                                choice.label, choice.before_dof, choice.after_dof
+                            ));
+                            if ui.add_enabled(!locked, egui::Button::new("Add")).clicked() {
+                                result = Some(choice.constraint.clone());
+                            }
+                        });
+                    }
+                }
+                Err(error) => {
+                    ui.colored_label(egui::Color32::YELLOW, error);
+                }
+            }
+            ui.weak("Suggestions preserve current measured geometry. Add one explicitly; subsequent edits invalidate the preview. Fixed is not a substitute for design dimensions.");
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mecha_domain::{ProjectDocument, Sketch, SketchEntity, SketchGeometry};
+    #[test]
+    fn markers_are_revision_and_session_bound() {
+        let mut doc = ProjectDocument::new("Marks");
+        let mut sketch = Sketch::new("Drawing", None);
+        let point = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0., 0.],
+        });
+        let id = point.id;
+        let sketch_id = sketch.id;
+        sketch.entities.push(point);
+        doc.sketches.push(sketch);
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let mut review = ConstraintReview::default();
+        review.refresh(&session, sketch_id);
+        assert_eq!(review.marks(&session, sketch_id)[&id].label, "FREE 2");
+        let ctx = egui::Context::default();
+        let mut camera = crate::viewport::ViewportCamera::default();
+        camera.sketch_editing = true;
+        camera.set_preset(crate::viewport::CameraPreset::Top);
+        let mut scratch = crate::viewport::ViewportScratch::default();
+        scratch.selected_sketch = Some(sketch_id);
+        scratch.sketch_constraint_marks = review.marks(&session, sketch_id);
+        let mut selected = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960., 640.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    crate::viewport::draw_with_scratch(
+                        ui,
+                        session.document(),
+                        &HashMap::new(),
+                        &mut camera,
+                        &mut selected,
+                        &mut scratch,
+                    );
+                });
+            },
+        );
+        let primitives =
+            ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
+        output.textures_delta.clear();
+        let color = egui::Color32::from_rgb(103, 190, 255);
+        assert!(
+            primitives.iter().any(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(mesh) =>
+                    mesh.vertices.iter().any(|v| v.color == color),
+                _ => false,
+            }),
+            "free group marker not rendered"
+        );
+        assert_eq!(session.document(), &doc);
+        let constraint =
+            mecha_domain::SketchConstraint::new(mecha_domain::SketchConstraintKind::Fixed {
+                entity_id: id,
+                reference_geometry: SketchGeometry::Point {
+                    position_m: [0., 0.],
+                },
+            });
+        session
+            .execute(
+                mecha_application::DocumentCommand::AddSketchConstraint {
+                    sketch_id,
+                    constraint: Box::new(constraint),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .unwrap();
+        assert!(review.marks(&session, sketch_id).is_empty());
+        review.refresh(&session, sketch_id);
+        assert_eq!(review.marks(&session, sketch_id)[&id].label, "FULL");
+        session.undo(session.revision()).unwrap();
+        assert!(review.marks(&session, sketch_id).is_empty());
+        review.refresh(&session, sketch_id);
+        assert_eq!(review.marks(&session, sketch_id)[&id].label, "FREE 2");
+        assert!(
+            review
+                .marks(&DocumentSession::new_clean(doc).unwrap(), sketch_id)
+                .is_empty()
+        );
+    }
+}

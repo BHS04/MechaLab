@@ -1093,6 +1093,7 @@ pub struct ViewportScratch {
     pub sketch_grid_snap_enabled: bool,
     /// Constraint annotation visibility state for the active sketch.
     pub sketch_constraints_visible: bool,
+    pub(crate) sketch_constraint_marks: HashMap<Uuid,crate::sketch_constraint_review::Mark>,
     /// Current non-committed solid preview; independent of document history.
     pub transient_preview: Option<ViewportTransientPreview>,
     /// Revision-bound, display-only placement snapshot.
@@ -2542,6 +2543,103 @@ fn draw_internal(
         scratch.pointer_workplane_click = None;
     }
 
+    // Authored sketch entities and state labels remain visible even when the
+    // pointer leaves the viewport. Only snapping/cursor previews need hover.
+    if (camera.sketch_editing || scratch.sketch_radial_menu_enabled)
+        && let Some(sketch_id) = scratch.selected_sketch
+        && let Some(sketch) = project
+            .sketches
+            .iter()
+            .find(|sketch| sketch.id == sketch_id)
+    {
+        let sketch_projection = SketchViewportProjection {
+            workplane,
+            basis,
+            center,
+            scale,
+            screen_center,
+        };
+        let drag_preview = scratch.sketch_drag_preview.as_ref();
+        let moved_entity_ids = drag_preview.map(|preview| {
+            preview
+                .moved_entity_ids
+                .iter()
+                .copied()
+                .collect::<HashSet<_>>()
+        });
+        draw_sketch_entities(
+            &painter,
+            sketch,
+            sketch_projection,
+            SketchEntityDrawOptions {
+                selected_entity: scratch.selected_sketch_entity,
+                included_entities: None,
+                excluded_entities: moved_entity_ids.as_ref(),
+                override_color: None,
+            },
+        );
+        if let Some(preview) = drag_preview {
+            let ghost_color = if preview.valid {
+                Color32::from_rgb(75, 225, 155)
+            } else {
+                Color32::from_rgb(245, 105, 95)
+            };
+            draw_sketch_entities(
+                &painter,
+                &preview.candidate_sketch,
+                sketch_projection,
+                SketchEntityDrawOptions {
+                    selected_entity: None,
+                    included_entities: moved_entity_ids.as_ref(),
+                    excluded_entities: None,
+                    override_color: Some(ghost_color),
+                },
+            );
+            if let Some((_, cursor_m)) = scratch.pointer_workplane_drag_update {
+                let camera_point =
+                    project_camera_point(workplane.point(cursor_m[0], cursor_m[1]), basis);
+                let cursor_screen = egui::pos2(
+                    screen_center.x + (camera_point[0] - center[0]) as f32 * scale,
+                    screen_center.y - (camera_point[1] - center[1]) as f32 * scale,
+                );
+                let state = if preview.valid { "VALID" } else { "BLOCKED" };
+                painter.text(
+                    cursor_screen + Vec2::new(14.0, -14.0),
+                    Align2::LEFT_BOTTOM,
+                    format!(
+                        "{} entities · constraints {}/{} · {} · {}",
+                        preview.moved_entity_ids.len(),
+                        preview.satisfied_constraint_count,
+                        preview.constraint_count,
+                        state,
+                        if preview.grid_snap_enabled {
+                            "GRID"
+                        } else {
+                            "FREE"
+                        }
+                    ),
+                    FontId::monospace(11.0),
+                    ghost_color,
+                );
+            }
+        }
+        if drag_preview.is_none() {
+            for entity in &sketch.entities{
+                if let Some(mark)=scratch.sketch_constraint_marks.get(&entity.id) && let Some(pt)=sketch_entity_annotation_center(sketch,entity.id){
+                    let camera=project_camera_point(workplane.point(pt[0],pt[1]),basis);
+                    let pos=egui::pos2(screen_center.x+(camera[0]-center[0]) as f32*scale,screen_center.y-(camera[1]-center[1]) as f32*scale+16.);
+                    if pos.x.is_finite()&&pos.y.is_finite(){painter.text(pos,egui::Align2::CENTER_TOP,&mark.label,egui::FontId::monospace(10.),mark.color);}
+                }
+            }
+        }
+        if scratch.sketch_constraints_visible {
+            draw_sketch_constraint_annotations(
+                &painter,
+                drag_preview.map_or(sketch, |preview| &preview.candidate_sketch),
+                sketch_projection,
+            );
+        }
+    }
     if let Some(pointer) = response.hover_pos() {
         let coordinates = camera_ray_workplane_coordinates(
             pointer,
@@ -2691,92 +2789,6 @@ fn draw_internal(
                     candidate.kind.label(),
                     candidate.distance_pixels
                 ));
-            }
-        }
-        if camera.sketch_editing
-            && let Some(sketch_id) = scratch.selected_sketch
-            && let Some(sketch) = project
-                .sketches
-                .iter()
-                .find(|sketch| sketch.id == sketch_id)
-        {
-            let sketch_projection = SketchViewportProjection {
-                workplane,
-                basis,
-                center,
-                scale,
-                screen_center,
-            };
-            let drag_preview = scratch.sketch_drag_preview.as_ref();
-            let moved_entity_ids = drag_preview.map(|preview| {
-                preview
-                    .moved_entity_ids
-                    .iter()
-                    .copied()
-                    .collect::<HashSet<_>>()
-            });
-            draw_sketch_entities(
-                &painter,
-                sketch,
-                sketch_projection,
-                SketchEntityDrawOptions {
-                    selected_entity: scratch.selected_sketch_entity,
-                    included_entities: None,
-                    excluded_entities: moved_entity_ids.as_ref(),
-                    override_color: None,
-                },
-            );
-            if let Some(preview) = drag_preview {
-                let ghost_color = if preview.valid {
-                    Color32::from_rgb(75, 225, 155)
-                } else {
-                    Color32::from_rgb(245, 105, 95)
-                };
-                draw_sketch_entities(
-                    &painter,
-                    &preview.candidate_sketch,
-                    sketch_projection,
-                    SketchEntityDrawOptions {
-                        selected_entity: None,
-                        included_entities: moved_entity_ids.as_ref(),
-                        excluded_entities: None,
-                        override_color: Some(ghost_color),
-                    },
-                );
-                if let Some((_, cursor_m)) = scratch.pointer_workplane_drag_update {
-                    let camera_point =
-                        project_camera_point(workplane.point(cursor_m[0], cursor_m[1]), basis);
-                    let cursor_screen = egui::pos2(
-                        screen_center.x + (camera_point[0] - center[0]) as f32 * scale,
-                        screen_center.y - (camera_point[1] - center[1]) as f32 * scale,
-                    );
-                    let state = if preview.valid { "VALID" } else { "BLOCKED" };
-                    painter.text(
-                        cursor_screen + Vec2::new(14.0, -14.0),
-                        Align2::LEFT_BOTTOM,
-                        format!(
-                            "{} entities · constraints {}/{} · {} · {}",
-                            preview.moved_entity_ids.len(),
-                            preview.satisfied_constraint_count,
-                            preview.constraint_count,
-                            state,
-                            if preview.grid_snap_enabled {
-                                "GRID"
-                            } else {
-                                "FREE"
-                            }
-                        ),
-                        FontId::monospace(11.0),
-                        ghost_color,
-                    );
-                }
-            }
-            if scratch.sketch_constraints_visible {
-                draw_sketch_constraint_annotations(
-                    &painter,
-                    drag_preview.map_or(sketch, |preview| &preview.candidate_sketch),
-                    sketch_projection,
-                );
             }
         }
         if let (Some(preview), Some(cursor_m)) = (scratch.sketch_preview, preview_coordinates) {
