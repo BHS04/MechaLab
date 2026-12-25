@@ -1,5 +1,6 @@
 mod coworker_completion;
 mod coworker_parameters;
+mod coworker_workflow;
 mod clearance_workbench;
 mod measurement_workbench;
 mod component_inspector;
@@ -263,6 +264,7 @@ enum SketchViewportTool {
 
 struct MechaLabApp {
     completion: coworker_completion::CompletionPanel,
+    workflow_completion: coworker_workflow::WorkflowPanel,
     session: DocumentSession,
     project_name_input: String,
     current_file: Option<PathBuf>,
@@ -434,6 +436,7 @@ impl Default for MechaLabApp {
 
         Self {
             completion:coworker_completion::CompletionPanel::default(),
+            workflow_completion:coworker_workflow::WorkflowPanel::default(),
             project_name_input: project.name.clone(),
             session,
             current_file: None,
@@ -591,6 +594,23 @@ impl MechaLabApp {
             }
         }
         true
+    }
+
+    fn workflow_context(&self) -> coworker_workflow::WorkflowContext {
+        coworker_workflow::WorkflowContext {
+            commands: self.completion_context(),
+            saved_clean: self.current_file.is_some()
+                && self.current_file_sha256.is_some()
+                && !self.session.is_dirty(),
+            component_count: self.session.document().components.len(),
+        }
+    }
+
+    fn open_workflow_step(&mut self, command: coworker_completion::Command) -> bool {
+        if self.workflow_context().blocked(command).is_some() {
+            return false;
+        }
+        self.open_coworker_command(command)
     }
 
     fn apply_coworker_pair(&mut self, draft:coworker_parameters::PairDraft)->bool{
@@ -5544,6 +5564,10 @@ impl eframe::App for MechaLabApp {
                 };
                 if !ok{self.status="Coworker suggestion no longer available.".into();}
             }
+            let workflow_context=self.workflow_context();
+            if let Some(command)=self.workflow_completion.draw(ui,workflow_context){
+                if !self.open_workflow_step(command){self.status="Workflow step no longer available.".into();}
+            }
             ui.horizontal(|ui| {
                 ui.label("Project file");
                 if let Some(path) = &self.current_file {
@@ -6064,6 +6088,18 @@ fn main() -> std::process::ExitCode {
             Err(e) => { eprintln!("MECHALAB_IMU_PREDICT result=error {e}"); std::process::ExitCode::FAILURE }
         };
     }
+    if args.peek().is_some_and(|arg| arg == "--train-cad-workflows") {
+        args.next();
+        let paths=args.map(PathBuf::from).collect::<Vec<_>>();
+        let [model,report]=paths.as_slice() else {
+            eprintln!("usage: mechalab --train-cad-workflows NEW_MODEL.json NEW_REPORT.json");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match coworker_workflow::train_workflows(model,report) {
+            Ok(report)=>{println!("MECHALAB_CAD_WORKFLOWS result=ok top1={} top3={} model_bytes={}",report["top1"],report["top3"],report["model_bytes"]);std::process::ExitCode::SUCCESS}
+            Err(e)=>{eprintln!("MECHALAB_CAD_WORKFLOWS result=error {e}");std::process::ExitCode::FAILURE}
+        };
+    }
     if args.peek().is_some_and(|arg| arg == "--train-cad-completion") {
         args.next();
         let paths=args.map(PathBuf::from).collect::<Vec<_>>();
@@ -6549,6 +6585,21 @@ mod feature_worker_desktop_tests {
 mod coworker_desktop_tests{
     use super::*;
     use coworker_completion::Command;
+    #[test]
+    fn workflow_step_opens_only_available_workbench_without_edits() {
+        let mut app = MechaLabApp::default();
+        let before = app.session.document().clone();
+        let revision = app.session.revision();
+        assert!(!app.open_workflow_step(Command::Clearance));
+        assert!(!app.open_workflow_step(Command::Extrude));
+        assert!(app.open_workflow_step(Command::Sketch));
+        assert!(app.show_sketch_workbench);
+        assert_eq!(app.session.document(), &before);
+        assert_eq!(app.session.revision(), revision);
+        app.busy = true;
+        assert!(!app.open_workflow_step(Command::Kinematics));
+    }
+
     #[test]
     fn typed_pair_prefill_preserves_document_and_rejects_stale_or_unsaved_clearance(){
         let mut app=MechaLabApp::default();

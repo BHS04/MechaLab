@@ -279,7 +279,7 @@ fn tokens(text: &str) -> Vec<String> {
         })
         .collect()
 }
-fn feats(text: &str) -> BTreeMap<String, f64> {
+pub(crate) fn feats(text: &str) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for w in tokens(text) {
         *out.entry(format!("w:{w}")).or_insert(0.) += 2.;
@@ -294,7 +294,7 @@ fn feats(text: &str) -> BTreeMap<String, f64> {
     }
     out
 }
-fn normalize(v: &mut BTreeMap<String, f64>) {
+pub(crate) fn normalize(v: &mut BTreeMap<String, f64>) {
     let n = v.values().map(|x| x * x).sum::<f64>().sqrt();
     if n > 0. {
         for x in v.values_mut() {

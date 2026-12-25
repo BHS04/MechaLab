@@ -147,3 +147,41 @@ model. It complements the local command ranker and requires no
 additional model weights, credentials or external service. Tests
 cover ambiguous names, exact UUIDs, missing/duplicate/stale selections,
 unsaved Clearance and document-preserving workbench prefill.
+
+## Implemented: workflow recommendation preview
+
+Open **Engineering coworker • workflow suggestions** and describe a
+goal separately from command autocomplete. A second local sparse
+classifier ranks up to three of six reviewed templates: CAD fit review,
+robot description export, joint motion setup, movement dataset and
+model, sketch to solid, and linkage motion review. Choose a template
+to see three suggested workbenches and their purpose. Each step
+shows a reason if it is unavailable (e.g. missing sketch or saved
+document). **Open** rechecks these prerequisites and only opens that
+one existing workbench. A suggested sequence is guidance, not a
+completed checklist: each tool still has its own geometry, file,
+solver and action validation. No automatic edits, file writes,
+training runs, or simulation execution are triggered.
+
+The second sparse model trains independently on 48 authored task
+descriptions and loads on demand. Its offline benchmark uses 24
+separately authored examples of the six known workflow families and
+eight unrelated inputs, plus a literal workflow-name prefix baseline.
+The original 24-example development split exposed missed matches;
+additional examples and a lower threshold were introduced before
+writing the separate final evaluation split. The unrelated inputs
+were retained from development; they are not a fresh OOD test.
+This measures recognition of known tasks, not generalization to
+unseen workflow families or users. No private project data is used.
+
+```sh
+mechalab --train-cad-workflows NEW_MODEL.json NEW_REPORT.json
+```
+
+The final model serializes to 81,176 bytes (about 79 KiB).
+On the new 24-query evaluation, 23 ranked the intended template first
+(and in the top three); literal prefix alone found none. The remaining
+query, “check whether the lid has sufficient room for the header,”
+abstained. All eight retained unrelated inputs abstained. Development
+top-1 improved from 13/24 to 22/24. These small authored datasets do
+not establish real-user accuracy; the model never executes a step.
