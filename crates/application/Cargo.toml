@@ -69,3 +69,7 @@ required-features = ["physics-3d"]
 [[example]]
 name = "export_box_physics_urdf"
 required-features = ["physics-3d"]
+
+[[example]]
+name = "inspect_native_topology"
+required-features = ["truck-kernel"]

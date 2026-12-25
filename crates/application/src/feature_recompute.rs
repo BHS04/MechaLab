@@ -1146,6 +1146,130 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "truck-kernel")]
+    #[test]
+    fn native_topology_reference_survives_saved_reopen_but_not_changed_result() {
+        use crate::native_topology::{
+            NativeTopologyError, NativeTopologyReference, NativeTopologyReview,
+        };
+        use mecha_geometry::topology::{TopologyAddress, TopologyElement, TopologyKind};
+        let (document, feature_id) = document_with_profile();
+        let mut session = crate::DocumentSession::new_unsaved(document).unwrap();
+        let kernel = crate::TruckKernel::new();
+        let make_staged = |session: &crate::DocumentSession, digest: &str| {
+            let feature = session.document().extrude_features[0].clone();
+            let sketch = session.document().sketches[0].clone();
+            let output = evaluate_feature_snapshot(
+                &kernel,
+                FeatureEvaluationSnapshot {
+                    document_revision: session.revision(),
+                    input_fingerprint_sha256: digest.into(),
+                    feature,
+                    sketch,
+                    plane: PlaneFrame3::IDENTITY,
+                    target_feature: None,
+                    target_brep: None,
+                },
+                crate::SketchProfileTolerance::default(),
+                mecha_geometry::TessellationOptions {
+                    chordal_deviation_m: 1e-4,
+                    angular_deflection_rad: 0.25,
+                    max_triangles: 10_000,
+                },
+            )
+            .unwrap();
+            stage_feature_evaluation_output(output, "Native topology fixture").unwrap()
+        };
+        let staged = make_staged(&session, &"c".repeat(64));
+        let asset = staged.publication.asset.clone();
+        let revision = session.revision();
+        let (_, objects) = publish_staged_feature_result(&mut session, revision, staged).unwrap();
+        let mut bad = objects[1].clone();
+        bad.bytes[0] ^= 1;
+        assert!(matches!(
+            NativeTopologyReview::inspect(session.document(), feature_id, &bad, &kernel),
+            Err(NativeTopologyError::ObjectMismatch)
+        ));
+        let review =
+            NativeTopologyReview::inspect(session.document(), feature_id, &objects[1], &kernel)
+                .unwrap();
+        let face = TopologyAddress {
+            shell: 0,
+            kind: TopologyKind::Face,
+            index: 0,
+        };
+        let edge = TopologyAddress {
+            kind: TopologyKind::Edge,
+            ..face
+        };
+        let vertex = TopologyAddress {
+            kind: TopologyKind::Vertex,
+            ..face
+        };
+        let refs = [face, edge, vertex]
+            .map(|address| review.reference(session.document(), address).unwrap());
+        assert!(matches!(
+            review.resolve(session.document(), &refs[0]),
+            Ok(TopologyElement::Face(_))
+        ));
+        assert!(matches!(
+            review.reference(session.document(), TopologyAddress { index: 999, ..face }),
+            Err(NativeTopologyError::MissingElement)
+        ));
+        let dir = std::env::temp_dir().join(format!("mecha-topology-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("topology.json");
+        mecha_project::save_project_with_assets(&path, session.document(), &objects).unwrap();
+        let reopened = mecha_project::load_project(&path).unwrap();
+        let (_, native) =
+            mecha_project::load_project_generated_geometry_brep(&path, asset.id).unwrap();
+        let reopened_review =
+            NativeTopologyReview::inspect(&reopened, feature_id, &native, &kernel).unwrap();
+        assert_eq!(review.catalog(), reopened_review.catalog());
+        for reference in &refs {
+            let encoded = serde_json::to_vec(reference).unwrap();
+            let decoded: NativeTopologyReference = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(
+                review.resolve(session.document(), reference).unwrap(),
+                reopened_review.resolve(&reopened, &decoded).unwrap()
+            );
+        }
+        let mut wrong_project = reopened.clone();
+        wrong_project.project_id = Uuid::new_v4();
+        assert!(matches!(
+            reopened_review.resolve(&wrong_project, &refs[0]),
+            Err(NativeTopologyError::StaleReference)
+        ));
+        let mut altered_document = reopened.clone();
+        altered_document.extrude_features[0].state = ExtrudeFeatureState::Stale;
+        assert!(matches!(
+            reopened_review.resolve(&altered_document, &refs[0]),
+            Err(NativeTopologyError::StaleReference)
+        ));
+        // A real replacement publication must invalidate references even when
+        // the new result happens to have exactly the same visible geometry.
+        let staged = make_staged(&session, &"d".repeat(64));
+        assert_ne!(staged.publication.asset.id, asset.id);
+        let revision = session.revision();
+        let (_, new_objects) =
+            publish_staged_feature_result(&mut session, revision, staged).unwrap();
+        let new_review =
+            NativeTopologyReview::inspect(session.document(), feature_id, &new_objects[1], &kernel)
+                .unwrap();
+        assert!(matches!(
+            review.resolve(session.document(), &refs[0]),
+            Err(NativeTopologyError::StaleReference)
+        ));
+        assert!(matches!(
+            new_review.resolve(session.document(), &refs[0]),
+            Err(NativeTopologyError::StaleReference)
+        ));
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(), &reopened);
+        assert!(review.resolve(session.document(), &refs[0]).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(feature = "truck-boolean")]
     #[test]
     fn staged_publication_rejects_worker_output_from_an_old_revision() {

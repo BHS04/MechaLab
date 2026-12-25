@@ -76,3 +76,33 @@ Before runtime integration, extend the common backend suite to cover non-rectang
 - [Truck modeling crate](https://docs.rs/truck-modeling/0.6.0/truck_modeling/)
 - [Truck mesh algorithm crate](https://docs.rs/truck-meshalgo/0.4.0/truck_meshalgo/)
 - [Truck shape operations crate](https://docs.rs/truck-shapeops/0.4.0/truck_shapeops/)
+
+### Native topology addresses (v1)
+
+The adapter now exposes a separate **TopologyInspection** capability. Its
+owned catalog enumerates the validated solid's shells, native vertex
+positions, edges (vertex indices and curve class), and oriented face wires
+(including holes and shared edges). It is independent of render-triangle
+ordering or tessellation. The neutral catalog checks index bounds, closed
+wires, and opposite oriented edge incidence. The Truck decoder checks
+compressed edge and vertex indices before calling the upstream extractor.
+
+`NativeTopologyReview` reads the verified immutable native sidecar (or
+staged native object) for an up-to-date feature result. The address envelope
+includes project, feature and result asset UUID, input fingerprint,
+evaluator, actual B-rep SHA-256 and byte length, backend/format/version,
+plus shell, kind and catalog index. A reference survives saving and
+reopening that exact result. Stale features, changed result assets,
+different projects, missing elements and mismatching object bytes are
+rejected. No reference is automatically remapped after recomputation,
+including Boolean split/merge: semantic topology naming is a separate
+milestone. These are definition-local addresses, not component placements.
+
+Read-only command (requires the matching Truck feature configuration):
+```sh
+cargo run -p mecha-application --features truck-kernel --example inspect_native_topology -- project.json FEATURE_UUID
+```
+Use `truck-boolean` instead of `truck-kernel` when inspecting a project whose
+payload was produced by the Boolean-enabled kernel. This command lists
+native face references and shell counts. Direct viewport face/edge picking
+and persistent feature references across recompute are not yet implemented.

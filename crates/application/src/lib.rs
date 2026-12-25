@@ -25,6 +25,7 @@ pub mod extrude_feature;
 pub mod feature_graph;
 pub mod feature_recompute;
 pub mod geometry_query;
+pub mod native_topology;
 pub mod geometry_snap;
 pub mod inert_visual_glb;
 pub mod kinematics;

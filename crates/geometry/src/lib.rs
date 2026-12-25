@@ -5,6 +5,7 @@
 //! kernel objects opaque and transient.
 
 pub mod canonical_mesh;
+pub mod topology;
 
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -56,6 +57,7 @@ pub enum KernelCapability {
     BooleanIntersection,
     BooleanDifference,
     ShapeValidation,
+    TopologyInspection,
     Tessellation,
 }
 
@@ -538,6 +540,17 @@ pub trait GeometryKernel {
     ) -> Result<BackendShape, KernelError>;
 
     fn validate_shape(&self, shape: &BackendShape) -> Result<ShapeValidation, KernelError>;
+
+    /// Enumerate native vertices, edges and oriented face wires independently
+    /// of the display tessellation. Default adapters explicitly decline.
+    fn inspect_topology(
+        &self,
+        _shape: &BackendShape,
+    ) -> Result<topology::TopologyCatalog, KernelError> {
+        Err(KernelError::UnsupportedCapability(
+            KernelCapability::TopologyInspection,
+        ))
+    }
 
     fn tessellate(
         &self,

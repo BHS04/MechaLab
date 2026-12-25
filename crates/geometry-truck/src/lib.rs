@@ -81,6 +81,7 @@ impl TruckKernel {
             KernelCapability::Extrusion,
             KernelCapability::PlacedExtrusion,
             KernelCapability::ShapeValidation,
+            KernelCapability::TopologyInspection,
             KernelCapability::Tessellation,
         ];
         #[cfg(feature = "boolean-ops")]
@@ -346,6 +347,81 @@ impl GeometryKernel for TruckKernel {
         })
     }
 
+    fn inspect_topology(
+        &self,
+        shape: &BackendShape,
+    ) -> Result<mecha_geometry::topology::TopologyCatalog, KernelError> {
+        use mecha_geometry::topology::{
+            CurveKind, SurfaceKind, TopologyCatalog, TopologyEdge, TopologyEdgeUse, TopologyFace,
+            TopologyShell,
+        };
+        use truck_modeling::{Curve, Surface};
+        let solid = self.truck_shape(shape)?;
+        let compressed = solid.compress();
+        let index = |i: usize| u32::try_from(i).map_err(|_| KernelError::InvalidKernelResult);
+        let mut shells = Vec::with_capacity(compressed.boundaries.len());
+        for shell in compressed.boundaries {
+            let vertices_m = shell
+                .vertices
+                .into_iter()
+                .map(|p| [p.x, p.y, p.z])
+                .collect();
+            let edges = shell
+                .edges
+                .into_iter()
+                .map(|edge| {
+                    Ok(TopologyEdge {
+                        vertices: [index(edge.vertices.0)?, index(edge.vertices.1)?],
+                        curve: match edge.curve {
+                            Curve::Line(_) => CurveKind::Line,
+                            Curve::BSplineCurve(_) | Curve::NurbsCurve(_) => CurveKind::Spline,
+                            Curve::IntersectionCurve(_) => CurveKind::Intersection,
+                        },
+                    })
+                })
+                .collect::<Result<Vec<_>, KernelError>>()?;
+            let faces = shell
+                .faces
+                .into_iter()
+                .map(|face| {
+                    let wires = face
+                        .boundaries
+                        .into_iter()
+                        .map(|wire| {
+                            wire.into_iter()
+                                .map(|edge| {
+                                    Ok(TopologyEdgeUse {
+                                        edge: index(edge.index)?,
+                                        forward: edge.orientation,
+                                    })
+                                })
+                                .collect::<Result<Vec<_>, KernelError>>()
+                        })
+                        .collect::<Result<Vec<_>, KernelError>>()?;
+                    Ok(TopologyFace {
+                        surface: match face.surface {
+                            Surface::Plane(_) => SurfaceKind::Plane,
+                            Surface::BSplineSurface(_) | Surface::NurbsSurface(_) => {
+                                SurfaceKind::Spline
+                            }
+                            Surface::RevolutedCurve(_) => SurfaceKind::Revolution,
+                        },
+                        forward: face.orientation,
+                        wires,
+                    })
+                })
+                .collect::<Result<Vec<_>, KernelError>>()?;
+            shells.push(TopologyShell {
+                vertices_m,
+                edges,
+                faces,
+            });
+        }
+        let catalog = TopologyCatalog { shells };
+        catalog.validate()?;
+        Ok(catalog)
+    }
+
     fn tessellate(
         &self,
         shape: &BackendShape,
@@ -415,11 +491,39 @@ impl GeometryKernel for TruckKernel {
         {
             return Err(KernelError::InvalidSerializedShape);
         }
-        let solid: TruckSolid = serde_json::from_slice(&serialized.bytes).map_err(|error| {
+        // Truck's compressed extractor indexes vertices and edges directly.
+        // Check addresses before extraction so a corrupt index is an error,
+        // not an out-of-bounds panic on the CAD worker.
+        let compressed: truck_topology::compress::CompressedSolid<
+            Point3,
+            truck_modeling::Curve,
+            truck_modeling::Surface,
+        > = serde_json::from_slice(&serialized.bytes).map_err(|error| {
             KernelError::BackendFailure(format!(
                 "failed to deserialize Truck's compressed solid: {error}"
             ))
         })?;
+        if compressed.boundaries.is_empty()
+            || compressed.boundaries.iter().any(|shell| {
+                shell
+                    .vertices
+                    .iter()
+                    .any(|v| !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite())
+                    || shell.edges.iter().any(|e| {
+                        e.vertices.0 >= shell.vertices.len() || e.vertices.1 >= shell.vertices.len()
+                    })
+                    || shell.faces.iter().any(|face| {
+                        face.boundaries
+                            .iter()
+                            .flatten()
+                            .any(|e| e.index >= shell.edges.len())
+                    })
+            })
+        {
+            return Err(KernelError::InvalidSerializedShape);
+        }
+        let solid =
+            TruckSolid::extract(compressed).map_err(|_| KernelError::InvalidSerializedShape)?;
         TruckSolid::try_new(solid.boundaries().clone())
             .map_err(|_| KernelError::InvalidSerializedShape)?;
         resolve_intersections(&solid)?;
@@ -535,6 +639,72 @@ mod tests {
             .unwrap();
         assert_eq!(mesh.indices, reopened_mesh.indices);
         assert_eq!(mesh.positions_m, reopened_mesh.positions_m);
+    }
+
+    #[test]
+    fn topology_uses_native_wires_not_tessellation_and_round_trips() {
+        use mecha_geometry::topology::{
+            CurveKind, SurfaceKind, TopologyAddress, TopologyElement, TopologyKind,
+        };
+        let kernel = TruckKernel::new();
+        let shape = kernel.create_extrusion(&request()).unwrap();
+        let before = kernel.inspect_topology(&shape).unwrap();
+        assert_eq!(before.shells.len(), 1);
+        let shell = &before.shells[0];
+        assert_eq!(
+            (shell.vertices_m.len(), shell.edges.len(), shell.faces.len()),
+            (8, 12, 6)
+        );
+        assert!(shell.edges.iter().all(|e| e.curve == CurveKind::Line));
+        assert!(shell.faces.iter().all(|f| f.surface == SurfaceKind::Plane
+            && f.wires.len() == 1
+            && f.wires[0].len() == 4));
+        let address = TopologyAddress {
+            shell: 0,
+            kind: TopologyKind::Face,
+            index: 2,
+        };
+        assert!(matches!(
+            before.resolve(address),
+            Some(TopologyElement::Face(_))
+        ));
+        assert!(
+            before
+                .resolve(TopologyAddress {
+                    index: 6,
+                    ..address
+                })
+                .is_none()
+        );
+        let payload = kernel.serialize_shape(&shape).unwrap();
+        let reopened = kernel.deserialize_shape(&payload).unwrap();
+        assert_eq!(kernel.inspect_topology(&reopened).unwrap(), before);
+        let mut options = tessellation_options();
+        options.chordal_deviation_m *= 0.5;
+        kernel.tessellate(&reopened, options).unwrap();
+        assert_eq!(kernel.inspect_topology(&reopened).unwrap(), before);
+    }
+
+    #[test]
+    fn invalid_serialized_topology_indices_are_rejected_before_extraction() {
+        let kernel = TruckKernel::new();
+        let shape = kernel.create_extrusion(&request()).unwrap();
+        let payload = kernel.serialize_shape(&shape).unwrap();
+        for mutate_edge in [true, false] {
+            let mut json: serde_json::Value = serde_json::from_slice(&payload.bytes).unwrap();
+            if mutate_edge {
+                json["boundaries"][0]["edges"][0]["vertices"][0] = serde_json::json!(999999);
+            } else {
+                json["boundaries"][0]["faces"][0]["boundaries"][0][0]["index"] =
+                    serde_json::json!(999999);
+            }
+            let mut corrupt = payload.clone();
+            corrupt.bytes = serde_json::to_vec(&json).unwrap();
+            assert!(matches!(
+                kernel.deserialize_shape(&corrupt),
+                Err(KernelError::InvalidSerializedShape)
+            ));
+        }
     }
 
     #[test]
@@ -660,6 +830,28 @@ mod tests {
                 .iter()
                 .any(|face| face.boundaries().len() == 2)
         );
+        let native = kernel.serialize_shape(&solid).unwrap();
+        let a = kernel
+            .inspect_topology(&kernel.deserialize_shape(&native).unwrap())
+            .unwrap();
+        let b = kernel
+            .inspect_topology(&kernel.deserialize_shape(&native).unwrap())
+            .unwrap();
+        assert_eq!(a, b);
+        assert_eq!(
+            a.shells[0]
+                .faces
+                .iter()
+                .filter(|f| f.wires.len() == 2)
+                .count(),
+            2
+        );
+        assert!(
+            a.shells[0]
+                .edges
+                .iter()
+                .any(|e| e.curve == mecha_geometry::topology::CurveKind::Spline)
+        );
     }
 
     #[cfg(feature = "boolean-ops")]
@@ -686,6 +878,13 @@ mod tests {
             let bytes = kernel.serialize_shape(&result).unwrap();
             let reopened = kernel.deserialize_shape(&bytes).unwrap();
             assert!(kernel.validate_shape(&reopened).unwrap().is_valid);
+            let catalog = kernel.inspect_topology(&reopened).unwrap();
+            assert_eq!(
+                catalog,
+                kernel
+                    .inspect_topology(&kernel.deserialize_shape(&bytes).unwrap())
+                    .unwrap()
+            );
         }
     }
 
