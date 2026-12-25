@@ -41,7 +41,7 @@ impl UrdfWorkbench {
         }
         let mut open = self.open;
         egui::Window::new("Export URDF").open(&mut open).default_width(420.).vscroll(true).show(ctx,|ui|{
-            ui.weak("Export the grounded rigid-body joint tree at its authored zero pose. Choose frames only or a saved CAD visual bundle. Neither includes collision, inertia or controller data.");
+            ui.weak("Export the grounded rigid-body joint tree at its authored zero pose. Choose frames, saved CAD visuals, or explicit simulation box physics. No hardware controllers.");
             ui.label("Explicit simulation metadata (not physical motor ratings)");
             let mut changed=false;
             for (label,value) in [("Rotary effort (N·m)",&mut self.limits.rotary_effort_nm),("Rotary speed (rad/s)",&mut self.limits.rotary_velocity_rad_s),("Linear effort (N)",&mut self.limits.linear_effort_n),("Linear speed (m/s)",&mut self.limits.linear_velocity_m_s)]{
@@ -72,16 +72,32 @@ impl UrdfWorkbench {
                     self.visual_review = Some((key, source.to_path_buf(), review_saved_visual_urdf(source, Some(session.document()), self.limits)));
                     self.status = None;
             }
+            #[cfg(feature = "physics-3d")]
+            {
+                ui.weak("Optional box physics: imports your saved simulation settings, with explicit mass for every moving body. Uniform box inertia, not calibrated physical properties. Other collision modes are rejected.");
+                if ui.add_enabled(!locked && !session.is_dirty() && saved.is_some(), egui::Button::new("Review box physics from settings")).clicked()
+                    && let Some(source) = saved
+                    && let Some(settings_path) = rfd::FileDialog::new().add_filter("Saved simulation settings", &["json"]).pick_file() {
+                        let result = mecha_application::native_assembly::AssemblySettings::load(&settings_path).and_then(|settings|
+                            mecha_application::urdf_visuals::review_saved_box_physics_urdf(source, Some(session.document()), self.limits, &settings));
+                        self.visual_review = Some((key, source.to_path_buf(), result));
+                        self.status = None;
+                }
+            }
             if let Some((_, source, result)) = &self.visual_review {
                 match result {
                     Ok(bundle) => {
                         ui.label(format!("{} body visuals, {} unique OBJ meshes, {} triangles.", bundle.visual_count, bundle.unique_mesh_count, bundle.triangle_count));
+                        if bundle.collision_count > 0 {
+                            ui.colored_label(egui::Color32::YELLOW,format!("Simulation-only: {} box colliders, {} moving-body inertias.", bundle.collision_count, bundle.inertial_count));
+                        }
                         ui.weak("Select an existing parent directory. A new uniquely named export folder is created; existing data is never overwritten.");
                         if ui.add_enabled(!locked, egui::Button::new("Save new visual folder")).clicked()
                             && let Some(parent) = rfd::FileDialog::new().pick_folder() {
-                                let output = parent.join(format!("mechalab-visual-{}", &bundle.revision()[..16]));
+                                let kind = if bundle.collision_count > 0 { "physics" } else { "visual" };
+                                let output = parent.join(format!("mechalab-{kind}-{}", &bundle.revision()[..16]));
                                 self.status = Some(match bundle.write_new_directory(source, &output) {
-                                    Ok(path) => format!("Visual URDF saved: {}", path.display()),
+                                    Ok(path) => format!("URDF bundle saved: {}", path.display()),
                                     Err(e) => e,
                                 });
                         }
@@ -152,6 +168,37 @@ mod tests {
         });
         output.textures_delta.clear();
         assert!(workbench.visual_review.is_some());
+        #[cfg(feature = "physics-3d")]
+        {
+            use mecha_application::{
+                native_assembly::{AssemblySettings, read_saved},
+                urdf_visuals::review_saved_box_physics_urdf,
+            };
+            let snapshot = read_saved(&path, Some(&doc), 0.2).unwrap();
+            let settings = AssemblySettings::from_snapshot(&snapshot, false, 0.4).unwrap();
+            let physics =
+                review_saved_box_physics_urdf(&path, Some(&doc), limits, &settings).unwrap();
+            assert_eq!(physics.collision_count, 3);
+            assert_eq!(physics.inertial_count, 2);
+            let folder = std::env::temp_dir().join(format!("mecha-physics-{}", Uuid::new_v4()));
+            let urdf = physics.write_new_directory(&path, &folder).unwrap();
+            assert!(
+                std::fs::read_to_string(&urdf)
+                    .unwrap()
+                    .contains("<inertial>")
+            );
+            std::fs::remove_dir_all(&folder).unwrap();
+            workbench.visual_review = Some((
+                (session.session_id(), session.revision()),
+                path.clone(),
+                Ok(physics),
+            ));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                workbench.draw(ui.ctx(), &session, false, Some(&path))
+            });
+            output.textures_delta.clear();
+            assert!(workbench.visual_review.is_some());
+        }
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             workbench.draw(ui.ctx(), &session, true, Some(&path))
         });

@@ -246,3 +246,48 @@ cargo build -p mecha-application --features physics-3d \
   --example rotary_training_fixture --example export_visual_urdf --example native_sim_stream
 bash scripts/check_visual_urdf.sh target/debug/examples
 ```
+
+## Optional box simulation physics export
+
+For a saved assembly with a **box-proxy** simulation settings file, the
+desktop URDF panel also offers **Review box physics from settings**.
+It requires the exact CAD revision and the existing per-body mass table.
+It never fabricates mass from appearance or geometry density. The CLI is:
+
+```sh
+cargo build -p mecha-application --features physics-3d --example export_box_physics_urdf
+target/debug/examples/export_box_physics_urdf PROJECT.json SETTINGS.json /tmp/mecha-physics 1 2 3 .1
+python3 scripts/verify_box_physics_urdf.py PROJECT.json SETTINGS.json /tmp/mecha-physics
+```
+
+Each direct body mesh keeps its original **visual** triangles. The collision
+element is the same local axis-aligned box used by the native box mode: the
+full dimensions and offset come from the verified mesh extrema. Moving
+bodies get their explicitly saved simulation mass and center-of-mass
+inertia tensor. The exporter inspects actual Rapier collider-derived mass
+properties on a temporary clone and checks them against the uniform box
+formula before writing. The grounded body retains its collision geometry
+if present but has no dynamic inertia; intermediate frames have neither.
+The manifest includes the settings snapshot and the exported box and
+inertia records. Wrong revision, unsupported contact mode, missing mesh,
+unsupported joint tree, and invalid mass table are rejected.
+
+These are **simulated uniform-box assumptions**, not a physical CAD
+material or mass measurement. Native convex hull/mesh/decomposition modes,
+floor, friction, gravity, controller logic, and external engine contact
+behavior are not translated. The output does not promise that another
+simulator reproduces the native trajectory. Use the original native
+settings for repeatable simulation. No commands or hardware interface
+are exported. The default visual-only export is unchanged.
+
+```sh
+cargo build -p mecha-application --features physics-3d \
+  --example rotary_training_fixture --example export_box_physics_urdf
+bash scripts/check_box_physics_urdf.sh target/debug/examples
+```
+
+The smoke fixture compares the canonical mesh extrema, offset COM and
+inertia independently, then repeats with unequal masses. It checks that
+inertia changes proportionally without changing geometry, and rejects
+stale settings, non-box mode, and overwrite. Live ROS/RViz and external
+dynamics-engine testing remain distinct qualification steps.

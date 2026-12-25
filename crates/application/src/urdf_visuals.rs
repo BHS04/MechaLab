@@ -38,6 +38,8 @@ pub struct VisualUrdfBundle {
     pub visual_count: usize,
     pub unique_mesh_count: usize,
     pub triangle_count: usize,
+    pub collision_count: usize,
+    pub inertial_count: usize,
     xml: String,
     manifest: Vec<u8>,
     meshes: BTreeMap<Uuid, MeshFile>,
@@ -187,10 +189,121 @@ pub fn review_saved_visual_urdf(
         visual_count: instances.len(),
         unique_mesh_count: meshes.len(),
         triangle_count: rendered_indices / 3,
+        collision_count: 0,
+        inertial_count: 0,
         xml: urdf.xml,
         manifest,
         meshes,
     })
+}
+
+/// Optional physics export, deliberately limited to the native box-proxy
+/// collision mode and a revision-bound, explicitly saved mass table.
+/// Full mesh contact, friction/floor/gravity, controller and solver behavior
+/// are not translated into URDF. Grounded links have collision if available
+/// but no dynamic inertia. The exported moving mass is a simulation assumption.
+#[cfg(feature = "physics-3d")]
+pub fn review_saved_box_physics_urdf(
+    path: &Path,
+    expected: Option<&ProjectDocument>,
+    limits: UrdfMotionLimits,
+    settings: &crate::native_assembly::AssemblySettings,
+) -> Result<VisualUrdfBundle, String> {
+    use crate::native_assembly::{CollisionMode, read_saved};
+    let mut bundle = review_saved_visual_urdf(path, expected, limits)?;
+    let original = read_saved(path, expected, 1.0)?;
+    if original.saved_sha256.as_deref() != Some(bundle.revision.as_str()) {
+        return Err("Saved CAD changed during physics export.".into());
+    }
+    let snapshot = settings.apply_to(&original)?;
+    if snapshot.collision_mode() != CollisionMode::Boxes {
+        return Err("Physics URDF export currently supports saved box-proxy settings only.".into());
+    }
+    let world = snapshot.start(settings.floor, settings.friction)?;
+    let mut entries = Vec::new();
+    for (index, body) in snapshot.bodies.iter().enumerate() {
+        let id = body.id.ok_or("Missing saved body identity.")?;
+        let Some(bounds) = body.input.collider else {
+            if body.input.mass_kg.is_some() {
+                return Err("A moving body requires a collision box.".into());
+            }
+            continue;
+        };
+        let [x, y, z] = bounds.center_m;
+        let [sx, sy, sz] = bounds.half_m.map(|h| h * 2.);
+        let mut addition = String::new();
+        writeln!(&mut addition,
+            "    <collision>\n      <origin xyz=\"{x:.17e} {y:.17e} {z:.17e}\" rpy=\"0 0 0\"/>\n      <geometry><box size=\"{sx:.17e} {sy:.17e} {sz:.17e}\"/></geometry>\n    </collision>").unwrap();
+        let mut mass_record = None;
+        if let Some(requested_mass) = body.input.mass_kg {
+            let (mass, center, inertia) = world
+                .local_mass_properties(index)
+                .ok_or("Missing Rapier moving mass properties.")?;
+            // A uniform axis-aligned box has diagonal COM inertia. Verify
+            // this physical assumption against the actual native collider
+            // properties rather than silently fabricating an inertia tensor.
+            let expected_diag = [
+                mass * (sy * sy + sz * sz) / 12.,
+                mass * (sx * sx + sz * sz) / 12.,
+                mass * (sx * sx + sy * sy) / 12.,
+            ];
+            let close = |a: f64, b: f64| {
+                a.is_finite()
+                    && b.is_finite()
+                    && (a - b).abs() <= 1e-12 + 1e-9 * a.abs().max(b.abs())
+            };
+            if !close(mass, requested_mass)
+                || !center
+                    .iter()
+                    .zip(bounds.center_m)
+                    .all(|(&a, b)| close(a, b))
+                || (0..3).any(|i| {
+                    expected_diag[i] <= 0.
+                        || (0..3).any(|j| {
+                            !close(inertia[i][j], if i == j { expected_diag[i] } else { 0. })
+                        })
+                })
+            {
+                return Err(format!(
+                    "Native mass properties for {:?} do not match a uniform collision box.",
+                    body.name
+                ));
+            }
+            let [cx, cy, cz] = center;
+            let [ixx, iyy, izz] = expected_diag;
+            writeln!(&mut addition,
+                "    <inertial>\n      <origin xyz=\"{cx:.17e} {cy:.17e} {cz:.17e}\" rpy=\"0 0 0\"/>\n      <mass value=\"{mass:.17e}\"/>\n      <inertia ixx=\"{ixx:.17e}\" ixy=\"0\" ixz=\"0\" iyy=\"{iyy:.17e}\" iyz=\"0\" izz=\"{izz:.17e}\"/>\n    </inertial>").unwrap();
+            mass_record = Some(
+                json!({"mass_kg": mass, "center_m": center, "inertia_diag_kg_m2": expected_diag}),
+            );
+            bundle.inertial_count += 1;
+        }
+        let link_start = format!("  <link name=\"body_{}\">", id.simple());
+        if bundle.xml.matches(&link_start).count() != 1 {
+            return Err("Missing or repeated direct visual body link.".into());
+        }
+        bundle.xml = bundle.xml.replacen(
+            &link_start,
+            &format!("{link_start}\n{}", addition.trim_end()),
+            1,
+        );
+        bundle.collision_count += 1;
+        entries.push(json!({"body_id": id, "center_m": bounds.center_m, "size_m": [sx,sy,sz], "inertial": mass_record}));
+    }
+    if bundle.inertial_count == 0 {
+        return Err("No moving body with a verified mass.".into());
+    }
+    bundle.xml = bundle.xml.replace(
+        "MechaLab visual kinematic export. Display geometry only; no collision, inertia or controller data.",
+        "MechaLab simulation-only box proxy export. Inertias follow explicit saved mass assumptions; no hardware ratings or controller data.",
+    );
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&bundle.manifest).map_err(|e| e.to_string())?;
+    manifest["urdf_sha256"] = json!(mecha_project::sha256_hex(bundle.xml.as_bytes()));
+    manifest["physics"] = json!({"model": "native_uniform_box_proxy_v1", "settings": settings,
+        "bodies": entries, "external_solver_equivalence": false});
+    bundle.manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    Ok(bundle)
 }
 
 fn new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

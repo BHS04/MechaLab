@@ -65,3 +65,7 @@ required-features = ["physics-3d"]
 [[example]]
 name = "rotated_slot_fixture"
 required-features = ["physics-3d"]
+
+[[example]]
+name = "export_box_physics_urdf"
+required-features = ["physics-3d"]

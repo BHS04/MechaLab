@@ -24,7 +24,7 @@ def f32(value):
     return struct.pack("<f", float(value))
 
 
-def verify_bundle(project, folder):
+def verify_bundle(project, folder, allow_physics=False):
     raw = project.read_bytes()
     doc = json.loads(raw)
     manifest = json.loads((folder / "visual-urdf.json").read_text())
@@ -43,8 +43,10 @@ def verify_bundle(project, folder):
             b"<!-- mechalab_manifest_sha256: " + revision.encode() + b" -->" in xml,
             "URDF checksum or revision mismatch")
     robot = ET.fromstring(xml)
-    require(not robot.findall(".//collision") and not robot.findall(".//inertial"),
-            "Display geometry must not be treated as collision or inertia")
+    if not allow_physics:
+        require(not robot.findall(".//collision") and not robot.findall(".//inertial"),
+                "Display geometry must not be treated as collision or inertia")
+        require("physics" not in manifest, "Expected display-only bundle")
     assets = {a["id"]: a for a in doc["geometry_assets"] + doc.get("generated_geometry_assets", [])}
     components = {c["id"]: c for c in doc["components"]}
     expected = {b["id"]: (b, components[b["component_id"]]) for b in doc["bodies"]

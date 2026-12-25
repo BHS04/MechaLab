@@ -1487,6 +1487,22 @@ impl AssemblyWorld {
         })
     }
 
+    /// Read the actual collider-derived moving-body mass properties in its
+    /// authored local frame. Recompute on a temporary rigid body clone so an
+    /// unstepped solver can be inspected without altering the live state.
+    /// The tensor is about the center of mass, not the body origin.
+    pub fn local_mass_properties(&self, index: usize) -> Option<(f64, [f64; 3], [[f64; 3]; 3])> {
+        let mut body = self.bodies.get(*self.handles.get(index)?)?.clone();
+        if !body.is_dynamic() {
+            return None;
+        }
+        body.recompute_mass_properties_from_colliders(&self.colliders);
+        let props = &body.mass_properties().local_mprops;
+        let tensor = props.reconstruct_inertia_matrix();
+        Some((props.mass(), props.local_com.coords.into(),
+            std::array::from_fn(|i| std::array::from_fn(|j| tensor[(i, j)]))))
+    }
+
     pub fn frame(&self) -> Frame {
         Frame {
             drive: self.drive.as_ref().map(|drive| drive.sample),
@@ -1591,6 +1607,39 @@ mod tests {
             std::array::from_fn(|axis| if i & (1 << axis) == 0 { -0.025 } else { 0.025 })
         });
         (parts, prism, cube)
+    }
+
+    #[test]
+    fn local_mass_inspection_is_nonmutating_and_uses_com_tensor() {
+        let (mut parts, _, _) = contact_fixture();
+        parts[1].collider = Some(BoxProxy {
+            center_m: [0.03, -0.02, 0.01],
+            half_m: [0.02, 0.04, 0.06],
+        });
+        parts[1].pose.rotation_xyzw = [
+            0., 0., std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2,
+        ];
+        let mut inspected = AssemblyWorld::new(&parts, &[], true, 0.6).unwrap();
+        let mut reference = AssemblyWorld::new(&parts, &[], true, 0.6).unwrap();
+        assert!(inspected.local_mass_properties(0).is_none());
+        assert!(inspected.local_mass_properties(2).is_none());
+        let (mass, center, tensor) = inspected.local_mass_properties(1).unwrap();
+        assert!((mass - 0.4).abs() < 1e-12);
+        for i in 0..3 {
+            assert!((center[i] - parts[1].collider.unwrap().center_m[i]).abs() < 1e-12);
+            for j in 0..3 {
+                let size = [0.04_f64, 0.08, 0.12];
+                let expected = if i == j {
+                    mass * (size[(i+1)%3].powi(2) + size[(i+2)%3].powi(2)) / 12.
+                } else { 0. };
+                assert!((tensor[i][j] - expected).abs() < 1e-12);
+            }
+        }
+        for _ in 0..20 {
+            inspected.step().unwrap();
+            reference.step().unwrap();
+            assert_eq!(inspected.frame(), reference.frame());
+        }
     }
 
     #[test]
