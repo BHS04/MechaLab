@@ -1305,9 +1305,8 @@ and nested version-1 box `assumptions`. Floor settings must agree with
 the chosen engine; unsupported versions, unknown engines, extra fields,
 missing masses and mismatching CAD fingerprints are rejected. The older
 flat settings reader intentionally rejects this envelope. Headless
-training, URDF settings inputs, and legacy sensor exports still
-require their original settings format until profile-aware recording
-is qualified; do not strip the envelope to replay a different
+training and URDF settings inputs still require their original settings
+format until their articulated variants are independently qualified; do not strip the envelope to replay a different
 solver unintentionally.
 
 ### Articulated joint-motion timeline replay
@@ -1335,9 +1334,9 @@ or completed playback is marked `timeline_sample_applied=false`.
 The file reports configured effort caps, not measured motor effort.
 An incompatible file, disabled motor profile, failed step, or existing
 output path is rejected, without emitting a successful episode.
-Sensor streams, training exports and existing headless training
-remain original-solver-only until their synchronized recording schema
-is independently qualified.
+Training exports and existing headless training remain
+original-solver-only. Articulated sensors use the separate recording
+schema described below.
 
 Reproduce the saved-CAD desktop/headless qualification (without external
 physics or a graphical display) using the generated friction fixture:
@@ -1351,3 +1350,47 @@ The tests require exact 361-row equality across desktop and two headless
 replays for each motor profile, validate changing targets at every
 post-step row, and distinguish solver-setting hashes for the same
 timeline. Passive and legacy envelopes are rejected by this new CLI.
+
+### Synchronized articulated IMU and encoders
+
+All four articulated profiles now support ideal IMU and joint encoder
+recording from their actual simulated body velocities and joint
+coordinates. Attach sensors while paused, or load a saved CAD-bound
+sensor configuration to reset the chosen solver and both recorders
+together. Reset and timeline replay retain the mounts. Attachments made
+mid-run begin at that tick, with the first accelerometer value unknown.
+The original solver's CSV layout and sensor configuration format stay
+unchanged.
+
+Articulated run and sensor CSVs identify recording schema 2, the exact
+engine, a SHA-256 of normalized effective solver settings, and a
+per-tick simulation sample SHA-256. The latter is a deterministic chain
+of the exported run rows, seeded by the settings hash; two runs with
+different recorded command/state history cannot be joined simply
+because their CAD, timestamp and settings match. The hash does not
+certify unrounded internal solver state, or protect edited files from a
+party that recomputes all hashes. Mount identities, units and resolution
+are also recorded. Join sensor rows to matching run row hashes and
+ticks, not by row number alone. A bound sensor that observes a gap or
+inconsistent tick/settings stops; the failed sensor export is refused.
+
+For a complete motor timeline, record all three streams without the GUI:
+
+~~~sh
+mechalab --solver-sensor-replay assembly.json solver-settings.json position-timeline.json episode-sensors.json NEW_DIRECTORY
+~~~
+
+The output contains run.csv, imu.csv and encoders.csv, with compatible
+row identities; the directory must not exist. The headless runner
+only creates the directory once the entire simulation and both sensors
+succeed. It rejects passive/legacy settings for this motor replay,
+and does not export ML training transitions. Legacy training refuses
+any articulated sensor stream. Sensor noise, bias, fusion and hardware
+remain out of scope.
+
+In the saved friction qualification, the first integrated tick has a
+solver startup transient (2.4525 m/s² specific force on Z), so the
+accelerometer is checked against the measured velocity difference,
+not forced to zero. Ticks 2–10 of free fall read near zero; settled
+floor support reads +9.81 m/s². This is simulated sensor data, not
+calibration of a physical IMU.

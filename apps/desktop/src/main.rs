@@ -17,6 +17,8 @@ mod engineering_validation_workbench;
 pub mod feature_worker;
 pub mod geometry_snap;
 #[cfg(feature = "physics-3d")]
+mod recording_binding;
+#[cfg(feature = "physics-3d")]
 mod imu_recording;
 #[cfg(feature = "physics-3d")]
 mod encoder_recording;
@@ -5949,6 +5951,27 @@ fn main() -> std::process::ExitCode {
             }
             Err(err) => {
                 eprintln!("MECHALAB_TRAINING_BATCH result=error {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--solver-sensor-replay") {
+        args.next();
+        let paths = args.map(PathBuf::from).collect::<Vec<_>>();
+        let [project, settings, timeline, sensors, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --solver-sensor-replay PROJECT.json SOLVER_SETTINGS.json TIMELINE.json SENSORS.json NEW_DIRECTORY");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match assembly_physics_workbench::export_articulated_sensor_replay(
+            project, settings, timeline, sensors, output,
+        ) {
+            Ok(rows) => {
+                println!("MECHALAB_SOLVER_SENSOR_REPLAY result=ok samples={rows}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_SOLVER_SENSOR_REPLAY result=error {err}");
                 std::process::ExitCode::FAILURE
             }
         };

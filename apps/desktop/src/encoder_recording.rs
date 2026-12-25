@@ -1,4 +1,5 @@
 //! Synchronized, bounded absolute encoder trace for a single simulation run.
+use super::recording_binding::{SENSOR_HEADER, SampleBinding};
 use mecha_application::native_assembly::AssemblySnapshot;
 use mecha_simulation::{
     assembly_3d::{Frame, JointKind},
@@ -13,6 +14,7 @@ pub struct EncoderRecording {
     mounts: Vec<EncoderMount>,
     kinds: Vec<JointKind>,
     identity: Vec<String>,
+    binding: Option<SampleBinding>,
     csv: String,
     pub latest: Vec<EncoderSample>,
     pub samples: usize,
@@ -22,11 +24,24 @@ pub struct EncoderRecording {
 impl EncoderRecording {
     pub fn new(
         input: &AssemblySnapshot,
-        mut mounts: Vec<EncoderMount>,
+        mounts: Vec<EncoderMount>,
         frame: &Frame,
         floor: bool,
         friction: f64,
     ) -> Result<Self, String> {
+        Self::new_bound(input, mounts, frame, floor, friction, None)
+    }
+    pub(crate) fn new_bound(
+        input: &AssemblySnapshot,
+        mut mounts: Vec<EncoderMount>,
+        frame: &Frame,
+        floor: bool,
+        friction: f64,
+        binding: Option<&SampleBinding>,
+    ) -> Result<Self, String> {
+        if binding.is_some_and(|b| b.tick != Some(frame.ticks)) {
+            return Err("Encoder recording binding does not match the current tick.".into());
+        }
         mounts.sort_by_key(|m| m.joint_index);
         if mounts.is_empty()
             || mounts.len() > MAX_ENCODERS
@@ -79,23 +94,44 @@ impl EncoderRecording {
         }
         let mut rec = Self {
             mounts,kinds,identity,
+            binding: binding.cloned(),
             csv: "tick,time_s,source_sha256,joint_index,body_a_uuid,body_b_uuid,collision_model,floor_enabled,friction,body_masses_kg_semicolon,encoder_mode,counts_per_turn,metres_per_count,position_unit,count,position\n".into(),
             latest:vec![],samples:0,error:None,
         };
-        rec.append(frame)?;
+        if binding.is_some() {
+            rec.csv.pop();
+            rec.csv.push_str(SENSOR_HEADER);
+            rec.csv.push('\n');
+        }
+        rec.append(frame, binding)?;
         Ok(rec)
     }
     pub fn mounts(&self) -> &[EncoderMount] {
         &self.mounts
     }
     pub fn observe(&mut self, frame: &Frame) {
-        if self.error.is_none()
-            && let Err(e) = self.append(frame)
+        self.observe_bound(frame, None);
+    }
+    pub(crate) fn observe_bound(&mut self, frame: &Frame, binding: Option<&SampleBinding>) {
+        if self.error.is_some() {
+            return;
+        }
+        if self
+            .binding
+            .as_ref()
+            .is_some_and(|b| !b.matches(binding, frame.ticks))
+            || (self.binding.is_none() && binding.is_some())
         {
+            self.error = Some(
+                "Encoder observation does not match the bound simulation tick or settings.".into(),
+            );
+            return;
+        }
+        if let Err(e) = self.append(frame, binding) {
             self.error = Some(e);
         }
     }
-    fn append(&mut self, frame: &Frame) -> Result<(), String> {
+    fn append(&mut self, frame: &Frame, binding: Option<&SampleBinding>) -> Result<(), String> {
         if self
             .latest
             .first()
@@ -110,7 +146,7 @@ impl EncoderRecording {
             .map(|(m, k)| m.observe(*k, frame))
             .collect::<Result<Vec<_>, _>>()?;
         for (s, id) in next.iter().zip(&self.identity) {
-            let _ = writeln!(
+            let _ = write!(
                 self.csv,
                 "{},{:.12}{},{},{:.12}",
                 s.tick,
@@ -119,12 +155,22 @@ impl EncoderRecording {
                 s.count,
                 s.position
             );
+            if let Some(b) = binding {
+                self.csv.push_str(&b.sensor_suffix());
+            }
+            self.csv.push('\n');
         }
+        self.binding = binding.cloned();
         self.latest = next;
         self.samples += 1;
         Ok(())
     }
     pub fn save_new(&self, path: &Path) -> std::io::Result<()> {
+        if self.binding.is_some() && self.error.is_some() {
+            return Err(std::io::Error::other(
+                "Bound recording stopped on a sensor error; reset and replay.",
+            ));
+        }
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

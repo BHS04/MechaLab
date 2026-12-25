@@ -30,6 +30,7 @@ use super::{
     motion_tracking::{TrackingBaseline, TrackingReview, draw_comparison},
     native_3d_workbench::rotate,
     prediction_review::{Action as PredictionAction, PredictionPanel},
+    recording_binding::SampleBinding,
     training_dataset::TrainingDataset,
 };
 
@@ -44,6 +45,7 @@ struct RunTrace {
     profile: SolverProfile,
     floor_columns: Vec<usize>,
     replay_binding: Option<(String, String)>,
+    sample_binding: Option<SampleBinding>,
 }
 
 impl RunTrace {
@@ -144,6 +146,7 @@ impl RunTrace {
             profile: SolverProfile::Legacy,
             floor_columns: Vec::new(),
             replay_binding: None,
+            sample_binding: None,
         }
     }
 
@@ -152,12 +155,13 @@ impl RunTrace {
         floor: bool,
         friction: f64,
         profile: SolverProfile,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let mut trace = Self::new(input, floor, friction);
         trace.profile = profile;
         if profile.is_legacy() {
-            return trace;
+            return Ok(trace);
         }
+        trace.sample_binding = Some(SampleBinding::new(input, floor, friction, profile)?);
         trace.csv.pop();
         trace
             .csv
@@ -188,8 +192,10 @@ impl RunTrace {
                 }
             }
         }
-        trace.csv.push('\n');
-        trace
+        trace.csv.push_str(
+            ",recording_schema,effective_solver_settings_sha256,simulation_sample_sha256\n",
+        );
+        Ok(trace)
     }
     fn bind_articulated_replay(
         &mut self,
@@ -210,9 +216,13 @@ impl RunTrace {
             Sha256::digest(timeline.binding_json(input)?.as_bytes())
         );
         self.replay_binding = Some((settings_sha, timeline_sha));
-        self.csv.pop();
+        let suffix =
+            ",recording_schema,effective_solver_settings_sha256,simulation_sample_sha256\n";
+        let prefix_len = self.csv.len() - suffix.len();
+        self.csv.truncate(prefix_len);
         self.csv
-            .push_str(",replay_settings_sha256,replay_timeline_sha256,timeline_sample_applied\n");
+            .push_str(",replay_settings_sha256,replay_timeline_sha256,timeline_sample_applied");
+        self.csv.push_str(suffix);
         Ok(())
     }
 
@@ -223,6 +233,7 @@ impl RunTrace {
         drive: Option<(usize, f64)>,
         timeline_sample_applied: bool,
     ) {
+        let row_start = self.csv.len();
         self.append(frame, drive);
         if self.profile.is_legacy() {
             return;
@@ -264,6 +275,14 @@ impl RunTrace {
         }
         if let Some((settings, timeline)) = &self.replay_binding {
             let _ = write!(self.csv, ",{settings},{timeline},{timeline_sample_applied}");
+        }
+        if let Some(binding) = &mut self.sample_binding {
+            binding.advance(frame.ticks, &self.csv[row_start..]);
+            let _ = write!(
+                self.csv,
+                ",2,{},{}",
+                binding.settings_sha256, binding.sample_sha256
+            );
         }
         self.csv.push('\n');
     }
@@ -369,7 +388,7 @@ fn prepare_articulated_replay(
     timeline.validate_for(input)?;
     let mut world = profile.start(input, floor, friction)?;
     configure_profile_drives(profile, &mut world, &timeline.sample_at(input, 0)?)?;
-    let mut trace = RunTrace::new_profile(input, floor, friction, profile);
+    let mut trace = RunTrace::new_profile(input, floor, friction, profile)?;
     trace.bind_articulated_replay(input, floor, friction, timeline)?;
     trace.append_world(&world, &world.frame(), None, true);
     Ok((world, trace))
@@ -407,6 +426,80 @@ pub fn export_articulated_timeline(
     trace
         .save(output)
         .map_err(|error| format!("Could not save replay: {error}"))?;
+    Ok(trace.samples)
+}
+
+/// Record an entire articulated motor replay with the same bound samples as
+/// the desktop. Only create output after all physics and sensor ticks succeed.
+pub fn export_articulated_sensor_replay(
+    project: &Path,
+    settings_path: &Path,
+    timeline_path: &Path,
+    sensors_path: &Path,
+    output: &Path,
+) -> Result<usize, String> {
+    if output.exists() {
+        return Err("Choose a new recording directory.".into());
+    }
+    let settings = SolverSettings::load(settings_path)?;
+    let input = settings.apply_to(&read_saved(project, None, 1.0)?)?;
+    let timeline = PositionTimeline::load(&input, timeline_path)?;
+    let sensors = EpisodeSensors::load(&input, sensors_path)?;
+    let (mount, mounts) = sensors.mounts(&input)?;
+    let profile = settings.profile();
+    let (floor, friction) = (
+        settings.assumptions().floor,
+        settings.assumptions().friction,
+    );
+    let (mut world, mut trace) =
+        prepare_articulated_replay(&input, floor, friction, profile, &timeline)?;
+    let initial = world.frame();
+    let mut imu = ImuRecording::new_bound(
+        &input,
+        mount,
+        &initial,
+        floor,
+        friction,
+        trace.sample_binding.as_ref(),
+    )?;
+    let mut enc = EncoderRecording::new_bound(
+        &input,
+        mounts,
+        &initial,
+        floor,
+        friction,
+        trace.sample_binding.as_ref(),
+    )?;
+    for tick in 1..=timeline.last_tick() {
+        configure_profile_drives(profile, &mut world, &timeline.sample_at(&input, tick)?)?;
+        world
+            .step()
+            .map_err(|error| format!("Physics failed at tick {tick}: {error}"))?;
+        let frame = world.frame();
+        trace.append_world(&world, &frame, None, true);
+        imu.observe_bound(&frame, trace.sample_binding.as_ref());
+        enc.observe_bound(&frame, trace.sample_binding.as_ref());
+        if let Some(error) = imu.error.as_ref().or(enc.error.as_ref()) {
+            return Err(format!("Sensor failed at tick {tick}: {error}"));
+        }
+    }
+    std::fs::create_dir(output).map_err(|e| format!("Cannot create recording directory: {e}"))?;
+    let paths = [
+        output.join("run.csv"),
+        output.join("imu.csv"),
+        output.join("encoders.csv"),
+    ];
+    let result = trace
+        .save(&paths[0])
+        .and_then(|_| imu.save_new(&paths[1]))
+        .and_then(|_| enc.save_new(&paths[2]));
+    if let Err(error) = result {
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
+        }
+        let _ = std::fs::remove_dir(output);
+        return Err(format!("Recording not exported: {error}"));
+    }
     Ok(trace.samples)
 }
 
@@ -679,14 +772,20 @@ impl AssemblyPhysicsWorkbench {
         }
         match result {
             Ok(built) => {
-                self.commit_profile_scene(
+                if let Err(error) = self.commit_profile_scene(
                     built.inputs,
                     Some(pending.source),
                     built.world,
                     built.floor,
                     built.friction,
                     built.profile,
-                );
+                ) {
+                    self.error = Some(error);
+                    if pending.settings_load {
+                        self.settings_status = Some((false, "Settings not loaded; previous simulation retained.".into()));
+                    }
+                    return;
+                }
                 if pending.settings_load {
                     self.settings_status =
                         Some((true, "Settings loaded; ready to start a fresh run.".into()));
@@ -757,7 +856,15 @@ impl AssemblyPhysicsWorkbench {
         floor: bool,
         friction: f64,
     ) {
-        self.commit_profile_scene(inputs,source,world,floor,friction,SolverProfile::Legacy);
+        self.commit_profile_scene(
+            inputs,
+            source,
+            world,
+            floor,
+            friction,
+            SolverProfile::Legacy,
+        )
+        .expect("legacy trace requires no saved binding");
     }
 
     fn commit_profile_scene(
@@ -768,13 +875,13 @@ impl AssemblyPhysicsWorkbench {
         floor: bool,
         friction: f64,
         profile: SolverProfile,
-    ) {
+    ) -> Result<(), String> {
+        let mut trace = RunTrace::new_profile(&inputs, floor, friction, profile)?;
+        trace.append_world(&world, &world.frame(), None, false);
         self.prediction.invalidate();
         if self.scene.as_ref().is_some_and(|s| s.profile != profile) {
             self.tracking_baseline = None;
         }
-        let mut trace = RunTrace::new_profile(&inputs, floor, friction, profile);
-        trace.append_world(&world, &world.frame(), None, false);
         let scene = Scene {
             profile,
             inputs,
@@ -829,6 +936,7 @@ impl AssemblyPhysicsWorkbench {
         self.sensor_setup_status = None;
         self.drive_joint = None;
         self.error = None;
+        Ok(())
     }
 
     /// Derive the new snapshot only from the current scene. New CAD and
@@ -837,7 +945,7 @@ impl AssemblyPhysicsWorkbench {
         self.pause();
         let Some(scene) = &self.scene else { return };
         let source = scene.source;
-        let profile=scene.profile;
+        let profile = scene.profile;
         let imu_mount = scene.imu.as_ref().map(ImuRecording::mount);
         let imu_draft = (self.imu_body, self.imu_offset, self.imu_euler);
         let mounts = scene.encoders.as_ref().map(|e| e.mounts().to_vec());
@@ -848,13 +956,26 @@ impl AssemblyPhysicsWorkbench {
         };
         let result = revised.and_then(|input| {
             let masses: Vec<_> = input.bodies.iter().map(|b| b.input.mass_kg).collect();
-            let world=if profile.is_legacy() {scene.world.restart(&masses,self.floor,self.friction)}
-                else {profile.start(&input,self.floor,self.friction)};
-            world.map(|world|(input,world))
+            let world = if profile.is_legacy() {
+                scene.world.restart(&masses, self.floor, self.friction)
+            } else {
+                profile.start(&input, self.floor, self.friction)
+            };
+            world.map(|world| (input, world))
         });
         match result {
             Ok((input, world)) => {
-                self.commit_profile_scene(input,source,world,self.floor,self.friction,profile);
+                if let Err(error) = self.commit_profile_scene(
+                    input,
+                    source,
+                    world,
+                    self.floor,
+                    self.friction,
+                    profile,
+                ) {
+                    self.error = Some(error);
+                    return;
+                }
                 if let Some(mount) = imu_mount {
                     self.restore_imu(mount);
                     (self.imu_body, self.imu_offset, self.imu_euler) = imu_draft;
@@ -1161,7 +1282,6 @@ impl AssemblyPhysicsWorkbench {
                 .scene
                 .as_ref()
                 .ok_or("Load a saved CAD assembly first.")?;
-            if !scene.profile.is_legacy() {return Err("Sensor setup loading is not yet qualified for articulated profiles.".into());}
             if scene.source != Some(current) || scene.inputs.saved_sha256.is_none() {
                 return Err("Reload the current saved CAD before loading sensors.".into());
             }
@@ -1172,11 +1292,31 @@ impl AssemblyPhysicsWorkbench {
             let euler = mount.euler_degrees().map_err(str::to_owned)?;
             let input = scene.inputs.clone();
             let masses: Vec<_> = input.bodies.iter().map(|b| b.input.mass_kg).collect();
-            let world = scene.world.restart(&masses, scene.floor, scene.friction)?;
+            let world = if scene.profile.is_legacy() {
+                scene.world.restart(&masses, scene.floor, scene.friction)?
+            } else {
+                scene.profile.start(&input, scene.floor, scene.friction)?
+            };
             let initial = world.frame();
-            let imu = ImuRecording::new(&input, mount, &initial, scene.floor, scene.friction)?;
-            let enc =
-                EncoderRecording::new(&input, encoders, &initial, scene.floor, scene.friction)?;
+            let mut trace =
+                RunTrace::new_profile(&input, scene.floor, scene.friction, scene.profile)?;
+            trace.append_world(&world, &initial, None, false);
+            let imu = ImuRecording::new_bound(
+                &input,
+                mount,
+                &initial,
+                scene.floor,
+                scene.friction,
+                trace.sample_binding.as_ref(),
+            )?;
+            let enc = EncoderRecording::new_bound(
+                &input,
+                encoders,
+                &initial,
+                scene.floor,
+                scene.friction,
+                trace.sample_binding.as_ref(),
+            )?;
             let timeline = self.timeline.clone();
             if let Some(t) = &timeline {
                 t.validate_for(&input)?;
@@ -1192,23 +1332,38 @@ impl AssemblyPhysicsWorkbench {
                 mount,
                 euler,
                 timeline,
+                scene.profile,
+                trace,
             ))
         })();
-        let (input, world, source, floor, friction, imu, enc, mount, euler, timeline) =
-            match prepared {
-                Ok(value) => value,
-                Err(e) => {
-                    self.sensor_setup_status = Some((
-                        false,
-                        format!("Sensor setup not loaded; prior run retained: {e}"),
-                    ));
-                    return Err(e);
-                }
-            };
+        let (
+            input,
+            world,
+            source,
+            floor,
+            friction,
+            imu,
+            enc,
+            mount,
+            euler,
+            timeline,
+            profile,
+            trace,
+        ) = match prepared {
+            Ok(value) => value,
+            Err(e) => {
+                self.sensor_setup_status = Some((
+                    false,
+                    format!("Sensor setup not loaded; prior run retained: {e}"),
+                ));
+                return Err(e);
+            }
+        };
         let selected_encoder = enc.mounts()[0];
         let count = enc.mounts().len();
-        self.commit_scene(input, source, world, floor, friction);
+        self.commit_profile_scene(input, source, world, floor, friction, profile)?;
         let scene = self.scene.as_mut().expect("committed scene");
+        scene.trace = trace;
         scene.imu = Some(imu);
         scene.encoders = Some(enc);
         self.imu_body = mount.body_index;
@@ -1425,7 +1580,10 @@ impl AssemblyPhysicsWorkbench {
         })();
         match result {
             Ok((input, source, world, floor, friction, profile, replay_trace)) => {
-                self.commit_profile_scene(input, source, world, floor, friction, profile);
+                if let Err(error) = self.commit_profile_scene(input, source, world, floor, friction, profile) {
+                    self.timeline_status = Some(format!("Timeline not started: {error}"));
+                    return;
+                }
                 if let Some(trace) = replay_trace {
                     self.scene.as_mut().unwrap().trace = trace;
                 }
@@ -1459,13 +1617,13 @@ impl AssemblyPhysicsWorkbench {
     fn restore_imu(&mut self, mount: ImuMount) {
         self.prediction.invalidate();
         let Some(scene) = &mut self.scene else { return };
-        if !scene.profile.is_legacy() {self.imu_status=Some("Sensor recording needs a profile-aware format; currently legacy only.".into());return;}
-        match ImuRecording::new(
+        match ImuRecording::new_bound(
             &scene.inputs,
             mount,
             &scene.world.frame(),
             scene.floor,
             scene.friction,
+            scene.trace.sample_binding.as_ref(),
         ) {
             Ok(rec) => {
                 scene.imu = Some(rec);
@@ -1489,18 +1647,18 @@ impl AssemblyPhysicsWorkbench {
     fn restore_encoders(&mut self, mounts: Vec<EncoderMount>) {
         self.prediction.invalidate();
         let Some(scene) = &mut self.scene else { return };
-        if !scene.profile.is_legacy() {self.encoder_status=Some("Sensor recording needs a profile-aware format; currently legacy only.".into());return;}
         if mounts.is_empty() {
             scene.encoders = None;
             self.encoder_status = Some("All encoders detached.".into());
             return;
         }
-        match EncoderRecording::new(
+        match EncoderRecording::new_bound(
             &scene.inputs,
             mounts,
             &scene.world.frame(),
             scene.floor,
             scene.friction,
+            scene.trace.sample_binding.as_ref(),
         ) {
             Ok(rec) => {
                 scene.encoders = Some(rec);
@@ -1580,10 +1738,10 @@ impl AssemblyPhysicsWorkbench {
                         .trace
                         .append_world(&scene.world,&frame, self.drive_joint.map(|i| (i, self.drive_voltage)),self.timeline_active);
                     if let Some(imu) = &mut scene.imu {
-                        imu.observe(&frame);
+                        imu.observe_bound(&frame, scene.trace.sample_binding.as_ref());
                     }
                     if let Some(rec) = &mut scene.encoders {
-                        rec.observe(&frame);
+                        rec.observe_bound(&frame, scene.trace.sample_binding.as_ref());
                     }
                     if self.timeline_active
                         && self
@@ -1728,7 +1886,7 @@ impl AssemblyPhysicsWorkbench {
                         }
                     });
                     if !profile.is_legacy() {
-                        ui.weak("Articulated: grounded, exactly aligned open-tree box assemblies only. New mode controls and labelled run CSV are available; profile settings and motor timelines can be saved; training and sensor exports are not yet qualified.");
+                        ui.weak("Articulated: grounded, exactly aligned open-tree box assemblies only. New mode controls and labelled run CSV are available; profile settings, motor timelines and synchronized sensor recordings can be saved; training exports are not yet qualified.");
                     } else {
                         ui.weak("Articulated profiles require a current saved CAD box assembly. Demos, closed loops and other collision modes use the original solver.");
                     }
@@ -1775,7 +1933,7 @@ impl AssemblyPhysicsWorkbench {
             ui.weak("Training CSV: observation at tick t, command applied over the next tick, then next observation. Attach IMU/encoders before reset or replay; no nudges. Ground-truth poses and contact labels are excluded.");
             let current = (session.document().project_id, session.revision());
             ui.horizontal_wrapped(|ui| {
-                let saved = self.scene.as_ref().is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some() && s.profile.is_legacy());
+                let saved = self.scene.as_ref().is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some());
                 if ui.add_enabled(saved && self.scene.as_ref().is_some_and(|s|s.imu.is_some() && s.encoders.is_some()),egui::Button::new("Save episode sensor setup…")).clicked(){self.save_episode_sensors();}
                 let can_load = saved && self.last.is_none() && self.pending_build.is_none() && !self.mass_draft_changed();
                 if ui.add_enabled(can_load,egui::Button::new("Load sensor setup & reset recording…")).clicked() {
@@ -1788,7 +1946,7 @@ impl AssemblyPhysicsWorkbench {
             if let Some((ok,message)) = &self.sensor_setup_status {
                 ui.colored_label(if *ok { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, message);
             }
-            ui.weak("Original solver only: use saved CAD, timeline, applied settings and sensor setup with --training-episode for terminal replay.");
+            ui.weak("Original solver: --training-episode. Articulated motor profiles: --solver-sensor-replay for synchronized run, IMU and encoder CSVs (not training transitions).");
             let stale_now = self.scene.as_ref().and_then(|s| s.source).is_some_and(|source| source != current);
             let enabled = !stale_now && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
             let can_review = enabled && self.last.is_none() && self.scene.as_ref().is_some_and(|s|
@@ -2012,7 +2170,6 @@ impl AssemblyPhysicsWorkbench {
             let mut export_imu=false;
             if let Some(scene)=&self.scene{
                 ui.collapsing("Virtual IMU (accelerometer + gyro)",|ui|{
-                    if !scene.profile.is_legacy() { ui.weak("Profile-aware sensor recording is not yet qualified.");return; }
                     ui.weak("Ideal sensor axes, specific force and angular velocity at native solver ticks. No noise, bias, fusion or hardware. A level supported sensor reads +9.81 m/s² on Z; free fall reads near zero.");
                     ui.add_enabled_ui(enabled && self.last.is_none(),|ui|{
                         let label=scene.inputs.bodies.get(self.imu_body).map_or("Select body",|b|b.name.as_str());
@@ -2072,7 +2229,6 @@ impl AssemblyPhysicsWorkbench {
             let mut export_encoder=false;
             if let Some(scene)=&self.scene {
                 ui.collapsing("Virtual joint encoders",|ui|{
-                    if !scene.profile.is_legacy() { ui.weak("Profile-aware sensor recording is not yet qualified.");return; }
                     ui.weak("Ideal absolute encoder readings at 240 Hz: wrapped rotary radians or signed linear metres. No velocity estimate, noise, calibration or hardware.");
                     ui.add_enabled_ui(enabled && self.last.is_none(), |ui|{
                         let label=scene.inputs.joints.get(self.encoder_joint).map_or("Select movable joint",|(name,_)|name.as_str());
@@ -2418,6 +2574,31 @@ mod tests {
             timeline.save_new(&input, &timeline_path).unwrap();
             // Explicitly reload the reusable recipe before playback.
             panel.timeline = Some(PositionTimeline::load(&input, &timeline_path).unwrap());
+            let mount = ImuMount::from_euler_degrees(2, [0.; 3], [0.; 3]).unwrap();
+            let mounts = vec![
+                EncoderMount {
+                    joint_index: 0,
+                    resolution: Resolution::Linear {
+                        metres_per_count: 0.0001,
+                    },
+                },
+                EncoderMount {
+                    joint_index: 1,
+                    resolution: Resolution::Linear {
+                        metres_per_count: 0.0001,
+                    },
+                },
+            ];
+            let sensor_path = temp.join(format!("{stem}-sensors.json"));
+            EpisodeSensors::new(&input, mount, &mounts)
+                .unwrap()
+                .save_new(&sensor_path)
+                .unwrap();
+            panel
+                .load_episode_sensors_from_path(&sensor_path, source)
+                .unwrap();
+            assert_eq!(panel.scene.as_ref().unwrap().profile, profile);
+            assert_eq!(panel.timeline.as_ref().unwrap(), &timeline);
             panel.start_timeline(Instant::now());
             assert!(panel.timeline_active);
             assert_eq!(panel.scene.as_ref().unwrap().profile, profile);
@@ -2437,6 +2618,49 @@ mod tests {
             let scene = panel.scene.as_ref().unwrap();
             let csv = scene.trace.csv.clone();
             assert_eq!(scene.trace.samples, 361);
+            let imu = scene.imu.as_ref().unwrap();
+            let enc = scene.encoders.as_ref().unwrap();
+            assert_eq!((imu.samples, enc.samples), (361, 361));
+            assert!(imu.error.is_none() && enc.error.is_none());
+            let imu_csv = imu.csv().to_owned();
+            let enc_csv = enc.csv().to_owned();
+            let sensor_output = temp.join(format!("{stem}-recording"));
+            let sensor_repeat = temp.join(format!("{stem}-recording-repeat"));
+            for output in [&sensor_output, &sensor_repeat] {
+                assert_eq!(
+                    export_articulated_sensor_replay(
+                        &project,
+                        &settings_path,
+                        &timeline_path,
+                        &sensor_path,
+                        output
+                    )
+                    .unwrap(),
+                    361
+                );
+                assert_eq!(
+                    std::fs::read_to_string(output.join("run.csv")).unwrap(),
+                    csv
+                );
+                assert_eq!(
+                    std::fs::read_to_string(output.join("imu.csv")).unwrap(),
+                    imu_csv
+                );
+                assert_eq!(
+                    std::fs::read_to_string(output.join("encoders.csv")).unwrap(),
+                    enc_csv
+                );
+            }
+            assert!(
+                export_articulated_sensor_replay(
+                    &project,
+                    &settings_path,
+                    &timeline_path,
+                    &sensor_path,
+                    &sensor_output
+                )
+                .is_err()
+            );
             assert_eq!(
                 export_articulated_timeline(&project, &settings_path, &timeline_path, &output_path)
                     .unwrap(),
@@ -2454,7 +2678,7 @@ mod tests {
                     .is_err()
             );
             let rows: Vec<Vec<&str>> = csv.lines().map(|l| l.split(',').collect()).collect();
-            let col = |name| rows[0].iter().position(|v| *v == name).unwrap();
+            let col = |name: &str| rows[0].iter().position(|v| *v == name).unwrap();
             let target = col("articulated_joint_02_target_si");
             let measured = col("joint_02_m");
             let settings_sha = col("replay_settings_sha256");
@@ -2462,6 +2686,31 @@ mod tests {
             let applied = col("timeline_sample_applied");
             let effort = col("position_joint_02_last_impulse_abs_ns");
             let actual_effort = col("motor_effort_measurement");
+            let sample_hash = col("simulation_sample_sha256");
+            let effective_settings = col("effective_solver_settings_sha256");
+            let imu_rows: Vec<Vec<&str>> =
+                imu_csv.lines().map(|r| r.split(',').collect()).collect();
+            let enc_rows: Vec<Vec<&str>> =
+                enc_csv.lines().map(|r| r.split(',').collect()).collect();
+            let ic = |name| imu_rows[0].iter().position(|v| *v == name).unwrap();
+            let ec = |name| enc_rows[0].iter().position(|v| *v == name).unwrap();
+            assert_eq!(imu_rows.len(), 362);
+            assert_eq!(enc_rows.len(), 723);
+            let az = ic("specific_force_sensor_z_m_s2");
+            assert!(imu_rows[1][az].is_empty());
+            // Rapier's first step has a startup transient (the measured
+            // velocity increment is three quarters of g*dt in this fixture).
+            // Do not hide it or force an artificial zero IMU reading.
+            let first_vz = rows[2][col("body_03_com_vz_m_s")].parse::<f64>().unwrap();
+            let first_az = imu_rows[2][az].parse::<f64>().unwrap();
+            assert!((first_az - (first_vz / STEP_S + 9.81)).abs() < 1e-6);
+            for tick in 2..=10 {
+                assert!(imu_rows[tick + 1][az].parse::<f64>().unwrap().abs() < 0.1);
+            }
+            if profile.floor() {
+                let settled = imu_rows[241][az].parse::<f64>().unwrap();
+                assert!((settled - 9.81).abs() < 0.2, "supported imu: {settled}");
+            }
             digests.push((
                 rows[1][settings_sha].to_owned(),
                 rows[1][timeline_sha].to_owned(),
@@ -2477,6 +2726,35 @@ mod tests {
                 assert_eq!(row[timeline_sha], rows[1][timeline_sha]);
                 assert_eq!(row[actual_effort], "unavailable");
                 assert!(row[effort].is_empty());
+                assert_eq!(row[settings_sha], row[effective_settings]);
+                let imu_row = &imu_rows[tick as usize + 1];
+                assert_eq!(imu_row.len(), imu_rows[0].len());
+                assert_eq!(imu_row[0], row[0]);
+                assert_eq!(imu_row[1], row[1]);
+                assert_eq!(imu_row[ic("simulation_sample_sha256")], row[sample_hash]);
+                assert_eq!(
+                    imu_row[ic("effective_solver_settings_sha256")],
+                    row[effective_settings]
+                );
+                for j in 0..2 {
+                    let enc_row = &enc_rows[2 * tick as usize + 1 + j];
+                    assert_eq!(enc_row.len(), enc_rows[0].len());
+                    assert_eq!(enc_row[0], row[0]);
+                    assert_eq!(enc_row[1], row[1]);
+                    assert_eq!(enc_row[ec("simulation_sample_sha256")], row[sample_hash]);
+                    assert_eq!(
+                        enc_row[ec("effective_solver_settings_sha256")],
+                        row[effective_settings]
+                    );
+                    let actual = row[col(&format!("joint_{:02}_m", j + 1))]
+                        .parse::<f64>()
+                        .unwrap();
+                    let observed = enc_row[ec("position")].parse::<f64>().unwrap();
+                    assert!((actual - observed).abs() <= 0.000050001);
+                }
+                if tick > 0 {
+                    assert_ne!(row[sample_hash], rows[tick as usize][sample_hash]);
+                }
             }
             assert_ne!(rows[242][target], rows[243][target]);
             assert!((rows[301][measured].parse::<f64>().unwrap() - 0.4).abs() > 0.001);
@@ -2494,7 +2772,7 @@ mod tests {
                     .last()
                     .unwrap()
                     .split(',')
-                    .last(),
+                    .nth(applied),
                 Some("false")
             );
             assert!(panel.training_dataset().is_err());
@@ -2728,6 +3006,16 @@ mod tests {
             assert_eq!(panel.scene.as_ref().unwrap().profile, profile);
             assert!(panel.error.is_none());
             assert_eq!(panel.scene.as_ref().unwrap().world.ticks(), 0);
+            if !profile.motors() {
+                panel.restore_imu(ImuMount::from_euler_degrees(2, [0.;3], [0.;3]).unwrap());
+                panel.restore_encoders(vec![EncoderMount { joint_index: 0, resolution: Resolution::Linear { metres_per_count: 0.0001 } }]);
+                for _ in 0..10 { panel.step(); }
+                let scene = panel.scene.as_ref().unwrap();
+                assert!(scene.imu.as_ref().unwrap().error.is_none());
+                assert!(scene.encoders.as_ref().unwrap().error.is_none());
+                assert_eq!(scene.imu.as_ref().unwrap().samples, 11);
+                assert_eq!(scene.encoders.as_ref().unwrap().samples, 11);
+            }
             std::fs::remove_file(profile_path).unwrap();
             let mut output = ctx.run_ui(egui::RawInput::default(), |root| {
                 panel.draw(root.ctx(), &session, Some(&path))

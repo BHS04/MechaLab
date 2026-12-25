@@ -1,4 +1,5 @@
 //! A separate, bounded sensor trace. Ground-truth pose is deliberately absent.
+use super::recording_binding::{SENSOR_HEADER, SampleBinding};
 use mecha_application::native_assembly::AssemblySnapshot;
 use mecha_simulation::{
     assembly_3d::Frame,
@@ -11,6 +12,7 @@ pub struct ImuRecording {
     sensor: IdealImu,
     csv: String,
     identity_csv: String,
+    binding: Option<SampleBinding>,
     pub latest: ImuSample,
     pub samples: usize,
     pub error: Option<String>,
@@ -24,6 +26,20 @@ impl ImuRecording {
         floor: bool,
         friction: f64,
     ) -> Result<Self, String> {
+        Self::new_bound(input, mount, frame, floor, friction, None)
+    }
+
+    pub(crate) fn new_bound(
+        input: &AssemblySnapshot,
+        mount: ImuMount,
+        frame: &Frame,
+        floor: bool,
+        friction: f64,
+        binding: Option<&SampleBinding>,
+    ) -> Result<Self, String> {
+        if binding.is_some_and(|b| b.tick != Some(frame.ticks)) {
+            return Err("IMU recording binding does not match the current tick.".into());
+        }
         let body = input
             .bodies
             .get(mount.body_index)
@@ -58,9 +74,15 @@ impl ImuRecording {
             sensor,
             csv:"tick,time_s,source_sha256,body_index,body_uuid,collision_model,floor_enabled,friction,body_mass_kg,com_offset_body_x_m,com_offset_body_y_m,com_offset_body_z_m,sensor_to_body_qx,sensor_to_body_qy,sensor_to_body_qz,sensor_to_body_qw,specific_force_sensor_x_m_s2,specific_force_sensor_y_m_s2,specific_force_sensor_z_m_s2,gyro_sensor_x_rad_s,gyro_sensor_y_rad_s,gyro_sensor_z_rad_s\n".into(),
             identity_csv,
+            binding: binding.cloned(),
             latest,samples:0,error:None,
         };
-        rec.append(latest);
+        if binding.is_some() {
+            rec.csv.pop();
+            rec.csv.push_str(SENSOR_HEADER);
+            rec.csv.push('\n');
+        }
+        rec.append(latest, binding);
         Ok(rec)
     }
 
@@ -68,16 +90,28 @@ impl ImuRecording {
         self.sensor.mount()
     }
     pub fn observe(&mut self, frame: &Frame) {
+        self.observe_bound(frame, None);
+    }
+    pub(crate) fn observe_bound(&mut self, frame: &Frame, binding: Option<&SampleBinding>) {
         if self.error.is_some() {
             return;
         }
+        if self.binding.as_ref().is_some_and(|b| {
+            !b.matches(binding, frame.ticks) || self.latest.tick.checked_add(1) != Some(frame.ticks)
+        }) || (self.binding.is_none() && binding.is_some())
+        {
+            self.error = Some(
+                "IMU observation does not match the bound simulation tick or settings.".into(),
+            );
+            return;
+        }
         match self.sensor.observe(frame) {
-            Ok(sample) => self.append(sample),
+            Ok(sample) => self.append(sample, binding),
             Err(error) => self.error = Some(error.into()),
         }
     }
 
-    fn append(&mut self, sample: ImuSample) {
+    fn append(&mut self, sample: ImuSample, binding: Option<&SampleBinding>) {
         let _ = write!(
             self.csv,
             "{},{:.12}{}",
@@ -95,12 +129,21 @@ impl ImuRecording {
         for v in sample.gyro_sensor_rad_s {
             let _ = write!(self.csv, ",{v:.9}");
         }
+        if let Some(b) = binding {
+            self.csv.push_str(&b.sensor_suffix());
+        }
         self.csv.push('\n');
+        self.binding = binding.cloned();
         self.latest = sample;
         self.samples += 1;
     }
 
     pub fn save_new(&self, path: &Path) -> std::io::Result<()> {
+        if self.binding.is_some() && self.error.is_some() {
+            return Err(std::io::Error::other(
+                "Bound recording stopped on a sensor error; reset and replay.",
+            ));
+        }
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

@@ -96,6 +96,9 @@ impl TrainingDataset {
         if run.header.contains(&"articulated_solver_profile") { return Err("Articulated runs are not qualified for legacy training exports.".into()); }
         let imu = Table::parse(imu_csv, bound)?;
         let enc = Table::parse(encoder_csv, bound * sensor_count)?;
+        if imu.header.contains(&"articulated_solver_profile") || enc.header.contains(&"articulated_solver_profile") {
+            return Err("Articulated sensor streams are not qualified for legacy training exports.".into());
+        }
         let n = run.rows.len();
         if n < 3 || imu.rows.len() != n || enc.rows.len() != n * sensor_count {
             return Err("Replay from tick zero with both sensor types attached, then run at least two ticks.".into());
