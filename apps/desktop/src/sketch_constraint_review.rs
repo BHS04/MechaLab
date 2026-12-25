@@ -3,8 +3,9 @@ use eframe::egui;
 use mecha_application::{
     DocumentSession, SketchSolveSettings,
     sketch_solver::{
-        SketchConstraintGroupReview, SketchConstraintState, SketchConstraintSuggestion,
-        diagnose_sketch_constraints, suggest_sketch_constraints, suggest_sketch_pair_constraints,
+        ExistingConstraintReview, SketchConstraintGroupReview, SketchConstraintState,
+        SketchConstraintSuggestion, diagnose_sketch_constraints, suggest_sketch_constraints,
+        suggest_sketch_pair_constraints,
     },
 };
 use std::collections::HashMap;
@@ -123,6 +124,83 @@ impl ConstraintReview {
             })
             .unwrap_or_default()
     }
+    fn existing_constraint(
+        &self,
+        session: &DocumentSession,
+        sketch: Uuid,
+        constraint: Uuid,
+    ) -> Option<&ExistingConstraintReview> {
+        if self.key != Some(Self::key(session, sketch)) {
+            return None;
+        }
+        self.groups
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .iter()
+            .flat_map(|group| &group.constraint_reviews)
+            .find(|r| r.constraint_id == constraint)
+    }
+
+    pub(crate) fn draw_existing_constraint(
+        &self,
+        ui: &mut egui::Ui,
+        session: &DocumentSession,
+        sketch: Uuid,
+        constraint: Uuid,
+    ) {
+        let Some(review) = self.existing_constraint(session, sketch, constraint) else {
+            ui.weak("Not evaluated");
+            return;
+        };
+        let violated = review.residuals.iter().filter(|r| !r.satisfied).count();
+        let (label, color) = if review.incompatible_with.is_some() {
+            ("CONFLICT", egui::Color32::LIGHT_RED)
+        } else if violated > 0 {
+            ("VIOLATED", egui::Color32::LIGHT_RED)
+        } else if review.duplicate_of.is_some() {
+            ("DUPLICATE", egui::Color32::YELLOW)
+        } else if review.locally_rank_neutral == Some(true) {
+            ("RANK-NEUTRAL", egui::Color32::YELLOW)
+        } else {
+            ("SATISFIED", egui::Color32::LIGHT_GREEN)
+        };
+        let sketch = session.document().sketches.iter().find(|s| s.id == sketch);
+        let row_name = |id: Uuid| {
+            sketch
+                .and_then(|s| s.constraints.iter().position(|c| c.id == id))
+                .map(|i| format!("#{} ({id})", i + 1))
+                .unwrap_or_else(|| id.to_string())
+        };
+        let mut details = vec![format!(
+            "{violated}/{} equations violated at the authored pose.",
+            review.residuals.len()
+        )];
+        if let Some(other) = review.incompatible_with {
+            details.push(format!("Incompatible targets of the same measurement with {}. Choose the intended dimension, not whichever is currently satisfied.", row_name(other)));
+        }
+        if let Some(other) = review.duplicate_of {
+            details.push(format!("Equivalent relation to {}. Review removal of this later copy; no automatic deletion.", row_name(other)));
+        }
+        if review.locally_rank_neutral == Some(true) && review.duplicate_of.is_none() {
+            details.push("Removing this relation preserves estimated rank at this pose. This is not proof of global redundancy; keep design intent unless independently reviewed.".into());
+        }
+        if violated > 0 && review.incompatible_with.is_none() {
+            details.push("Preview solve or edit the intended target. A violated residual alone is not a conflict proof.".into());
+        }
+        for r in &review.residuals {
+            details.push(format!(
+                "Equation {}: {:+.6e} {:?} ({})",
+                r.component_index + 1,
+                r.value,
+                r.unit,
+                if r.satisfied { "satisfied" } else { "violated" }
+            ));
+        }
+        ui.colored_label(color, label)
+            .on_hover_text(details.join("\n"));
+    }
+
     fn pair_choices(
         &self,
         session: &DocumentSession,
@@ -239,7 +317,7 @@ impl ConstraintReview {
             ));
         }
         if group.state == SketchConstraintState::Violated {
-            ui.weak("Existing residuals are violated. Inspect constraints or preview solve; conflict not proven.");
+            ui.weak("Existing residuals are violated. Review CONFLICT/VIOLATED badges in the Constraints list; a violation alone is not proof of conflict.");
             return None;
         }
         if group.remaining_dof == 0 {
@@ -382,6 +460,109 @@ mod tests {
         assert!(review.pair_choices(&session, id, refs).is_none());
     }
 
+    #[test]
+    fn relation_review_expires_and_reappears_after_undo() {
+        use mecha_domain::{SketchConstraint, SketchConstraintKind};
+        let mut doc = ProjectDocument::new("Conflicting radii");
+        let mut sketch = Sketch::new("Ring", None);
+        let entity = SketchEntity::new(SketchGeometry::Circle {
+            center_m: [0., 0.],
+            radius_m: 0.02,
+        });
+        let sid = sketch.id;
+        let first = SketchConstraint::new(SketchConstraintKind::Radius {
+            entity_id: entity.id,
+            radius_m: 0.02,
+        });
+        let second = SketchConstraint::new(SketchConstraintKind::Radius {
+            entity_id: entity.id,
+            radius_m: 0.03,
+        });
+        let (a, b) = (first.id, second.id);
+        sketch.entities.push(entity);
+        sketch.constraints = vec![first, second];
+        doc.sketches.push(sketch);
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let mut review = ConstraintReview::default();
+        review.refresh(&session, sid);
+        assert_eq!(
+            review
+                .existing_constraint(&session, sid, a)
+                .unwrap()
+                .incompatible_with,
+            Some(b)
+        );
+        assert!(
+            !review
+                .existing_constraint(&session, sid, b)
+                .unwrap()
+                .residuals[0]
+                .satisfied
+        );
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 300.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    review.draw_existing_constraint(ui, &session, sid, a);
+                });
+            },
+        );
+        let primitives =
+            ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
+        output.textures_delta.clear();
+        assert!(
+            primitives.iter().any(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => mesh
+                    .vertices
+                    .iter()
+                    .any(|v| v.color == egui::Color32::LIGHT_RED),
+                _ => false,
+            }),
+            "conflict badge was not rendered"
+        );
+        session
+            .execute(
+                mecha_application::DocumentCommand::RemoveSketchConstraint {
+                    sketch_id: sid,
+                    constraint_id: b,
+                },
+                session.revision(),
+            )
+            .unwrap();
+        assert!(review.existing_constraint(&session, sid, a).is_none());
+        review.refresh(&session, sid);
+        assert_eq!(
+            review
+                .existing_constraint(&session, sid, a)
+                .unwrap()
+                .incompatible_with,
+            None
+        );
+        assert!(review.existing_constraint(&session, sid, b).is_none());
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(), &doc);
+        assert!(review.existing_constraint(&session, sid, a).is_none());
+        review.refresh(&session, sid);
+        assert_eq!(
+            review
+                .existing_constraint(&session, sid, a)
+                .unwrap()
+                .incompatible_with,
+            Some(b)
+        );
+        assert!(
+            review
+                .existing_constraint(&DocumentSession::new_clean(doc).unwrap(), sid, a)
+                .is_none()
+        );
+    }
     #[test]
     fn mixed_group_marks_locked_and_moving_entities_separately() {
         use mecha_domain::{

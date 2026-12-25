@@ -387,6 +387,165 @@ pub enum SketchConstraintState {
     FullyConstrained,
     Violated,
 }
+/// Evidence about one existing relation, not a recommendation to delete it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExistingConstraintReview {
+    pub constraint_id: Uuid,
+    pub residuals: Vec<SketchSolveResidual>,
+    /// Earlier equivalent definition (including safe reversed-reference forms).
+    pub duplicate_of: Option<Uuid>,
+    /// First other relation imposing an incompatible target on the same measure.
+    pub incompatible_with: Option<Uuid>,
+    /// Only estimated on satisfied groups, within the bounded rank budget.
+    /// True means dropping this relation preserves the current local rank;
+    /// it does not establish global equivalence or safe deletion.
+    pub locally_rank_neutral: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DefinitionPair {
+    Duplicate,
+    IncompatibleTargets,
+    Unclassified,
+}
+
+/// Compare only relations with provably identical measurement functions.
+/// A target difference strictly exceeding two absolute residual tolerances
+/// leaves no shared acceptable interval. Do not infer contradiction from
+/// rank dependence or a failed nonlinear solve.
+fn compare_constraint_definitions(
+    a: &SketchConstraintKind,
+    b: &SketchConstraintKind,
+    settings: SketchSolveSettings,
+) -> DefinitionPair {
+    use SketchConstraintKind as K;
+    if a == b {
+        return DefinitionPair::Duplicate;
+    }
+    let same_pair = |a, b, c, d| (a == c && b == d) || (a == d && b == c);
+    let same_entities = |a, b, c, d| (a == c && b == d) || (a == d && b == c);
+    let targets = |x: f64, y: f64, tolerance: f64| {
+        if x == y {
+            DefinitionPair::Duplicate
+        } else if (x - y).abs() > 2.0 * tolerance {
+            DefinitionPair::IncompatibleTargets
+        } else {
+            DefinitionPair::Unclassified
+        }
+    };
+    match (a, b) {
+        (
+            K::Coincident {
+                first: a,
+                second: b,
+            },
+            K::Coincident {
+                first: c,
+                second: d,
+            },
+        ) if same_pair(a, b, c, d) => DefinitionPair::Duplicate,
+        (
+            K::Parallel {
+                first_entity_id: a,
+                second_entity_id: b,
+            },
+            K::Parallel {
+                first_entity_id: c,
+                second_entity_id: d,
+            },
+        )
+        | (
+            K::Perpendicular {
+                first_entity_id: a,
+                second_entity_id: b,
+            },
+            K::Perpendicular {
+                first_entity_id: c,
+                second_entity_id: d,
+            },
+        )
+        | (
+            K::Equal {
+                first_entity_id: a,
+                second_entity_id: b,
+            },
+            K::Equal {
+                first_entity_id: c,
+                second_entity_id: d,
+            },
+        ) if same_entities(a, b, c, d) => DefinitionPair::Duplicate,
+        (
+            K::Angle {
+                first_entity_id: a,
+                second_entity_id: b,
+                angle_rad: x,
+            },
+            K::Angle {
+                first_entity_id: c,
+                second_entity_id: d,
+                angle_rad: y,
+            },
+        ) if same_entities(a, b, c, d) => targets(*x, *y, settings.angle_tolerance_rad),
+        (
+            K::Distance {
+                first: a,
+                second: b,
+                distance_m: x,
+            },
+            K::Distance {
+                first: c,
+                second: d,
+                distance_m: y,
+            },
+        ) if same_pair(a, b, c, d) => targets(*x, *y, settings.length_tolerance_m),
+        (
+            K::HorizontalDistance {
+                first: a,
+                second: b,
+                distance_m: x,
+            },
+            K::HorizontalDistance {
+                first: c,
+                second: d,
+                distance_m: y,
+            },
+        )
+        | (
+            K::VerticalDistance {
+                first: a,
+                second: b,
+                distance_m: x,
+            },
+            K::VerticalDistance {
+                first: c,
+                second: d,
+                distance_m: y,
+            },
+        ) => {
+            // Same anchor order retains the sign; reversing both endpoints negates it.
+            // When the two anchors are identical the same-order case wins.
+            if a == c && b == d {
+                targets(*x, *y, settings.length_tolerance_m)
+            } else if a == d && b == c {
+                targets(*x, -*y, settings.length_tolerance_m)
+            } else {
+                DefinitionPair::Unclassified
+            }
+        }
+        (
+            K::Radius {
+                entity_id: a,
+                radius_m: x,
+            },
+            K::Radius {
+                entity_id: b,
+                radius_m: y,
+            },
+        ) if a == b => targets(*x, *y, settings.length_tolerance_m),
+        _ => DefinitionPair::Unclassified,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SketchConstraintGroupReview {
     pub entity_ids: Vec<Uuid>,
@@ -398,6 +557,7 @@ pub struct SketchConstraintGroupReview {
     pub entity_dof: Vec<(Uuid, Option<usize>)>,
     pub dependent_equations: usize,
     pub violated_constraints: Vec<Uuid>,
+    pub constraint_reviews: Vec<ExistingConstraintReview>,
 }
 
 impl SketchConstraintGroupReview {
@@ -566,6 +726,79 @@ pub fn diagnose_sketch_constraints(
                 (id, local_dof)
             })
             .collect();
+        // This review uses the already-built Jacobian and authored residuals;
+        // it neither edits the sketch nor attempts an expensive solve per relation.
+        let constraints: Vec<_> = layout
+            .constraint_indices
+            .iter()
+            .map(|&i| &sketch.constraints[i])
+            .collect();
+        let mut constraint_reviews: Vec<_> = constraints
+            .iter()
+            .map(|c| {
+                let relation_rows: Vec<_> = rows
+                    .iter()
+                    .filter(|(_, r)| r.constraint_id == c.id)
+                    .map(|(_, r)| SketchSolveResidual {
+                        constraint_id: r.constraint_id,
+                        component_index: r.component_index,
+                        value: r.value,
+                        unit: r.unit,
+                        satisfied: residual_satisfied(**r, settings),
+                    })
+                    .collect();
+                let neutral = if state != SketchConstraintState::Violated
+                    && rows.len() > rank
+                    && layout.parameter_indices.len() <= 48
+                    && rows.len() <= 128
+                {
+                    let remaining: Vec<_> = local
+                        .iter()
+                        .zip(&rows)
+                        .filter(|(_, (_, r))| r.constraint_id != c.id)
+                        .map(|(row, _)| row.clone())
+                        .collect();
+                    let reduced_rank = numerical_rank_with_threshold(&remaining, cutoff);
+                    // A row subset cannot have higher exact rank than the original.
+                    (reduced_rank <= rank).then_some(reduced_rank == rank)
+                } else {
+                    None
+                };
+                ExistingConstraintReview {
+                    constraint_id: c.id,
+                    residuals: relation_rows,
+                    duplicate_of: None,
+                    incompatible_with: None,
+                    locally_rank_neutral: neutral,
+                }
+            })
+            .collect();
+        // Input order supplies a deterministic first witness. For incompatible
+        // targets mark both relations regardless of which one is currently satisfied.
+        for i in 0..constraints.len() {
+            for j in 0..i {
+                match compare_constraint_definitions(
+                    &constraints[j].definition,
+                    &constraints[i].definition,
+                    settings,
+                ) {
+                    DefinitionPair::Duplicate => {
+                        constraint_reviews[i]
+                            .duplicate_of
+                            .get_or_insert(constraints[j].id);
+                    }
+                    DefinitionPair::IncompatibleTargets => {
+                        constraint_reviews[i]
+                            .incompatible_with
+                            .get_or_insert(constraints[j].id);
+                        constraint_reviews[j]
+                            .incompatible_with
+                            .get_or_insert(constraints[i].id);
+                    }
+                    DefinitionPair::Unclassified => {}
+                }
+            }
+        }
         result.push(SketchConstraintGroupReview {
             entity_dof,
             entity_ids: layout.entity_ids,
@@ -573,6 +806,7 @@ pub fn diagnose_sketch_constraints(
             remaining_dof: dof,
             dependent_equations: rows.len().saturating_sub(rank),
             violated_constraints: violated,
+            constraint_reviews,
         });
     }
     Ok(result)
@@ -2495,6 +2729,167 @@ mod tests {
         assert_eq!(groups[0].dependent_equations, 2);
         let dense = solve_sketch(&sketch, SketchSolveSettings::default()).unwrap();
         assert_eq!(groups[0].remaining_dof, dense.remaining_degrees_of_freedom);
+    }
+
+    #[test]
+    fn existing_relation_review_distinguishes_duplicate_conflict_and_violation() {
+        let settings = SketchSolveSettings::default();
+        let mut sketch = Sketch::new("Review relations", None);
+        let a = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0., 0.],
+        });
+        let b = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.02, 0.],
+        });
+        let c = line([0., 0.], [0.02, 0.01]);
+        let a_ref = SketchPointReference {
+            entity_id: a.id,
+            anchor: SketchPointAnchor::Point,
+        };
+        let b_ref = SketchPointReference {
+            entity_id: b.id,
+            anchor: SketchPointAnchor::Point,
+        };
+        let first = SketchConstraint::new(SketchConstraintKind::HorizontalDistance {
+            first: a_ref,
+            second: b_ref,
+            distance_m: 0.02,
+        });
+        let reverse = SketchConstraint::new(SketchConstraintKind::HorizontalDistance {
+            first: b_ref,
+            second: a_ref,
+            distance_m: -0.02,
+        });
+        let conflict = SketchConstraint::new(SketchConstraintKind::HorizontalDistance {
+            first: b_ref,
+            second: a_ref,
+            distance_m: -0.03,
+        });
+        let repairable =
+            SketchConstraint::new(SketchConstraintKind::Horizontal { entity_id: c.id });
+        let (first_id, reverse_id, conflict_id, repairable_id) =
+            (first.id, reverse.id, conflict.id, repairable.id);
+        sketch.entities = vec![a, b, c];
+        sketch.constraints = vec![first, reverse, repairable];
+        let review = diagnose_sketch_constraints(&sketch, settings).unwrap();
+        let group = &review[0];
+        assert_eq!(group.constraint_reviews[0].locally_rank_neutral, Some(true));
+        assert_eq!(group.constraint_reviews[1].duplicate_of, Some(first_id));
+        assert_eq!(group.constraint_reviews[1].locally_rank_neutral, Some(true));
+        assert_eq!(group.constraint_reviews[0].incompatible_with, None);
+        let ordinary_violation = &review[1].constraint_reviews[0];
+        assert_eq!(ordinary_violation.constraint_id, repairable_id);
+        assert!(!ordinary_violation.residuals[0].satisfied);
+        assert_eq!(ordinary_violation.incompatible_with, None);
+        assert_eq!(ordinary_violation.locally_rank_neutral, None);
+        sketch.constraints.push(conflict);
+        let original = sketch.clone();
+        let review = diagnose_sketch_constraints(&sketch, settings).unwrap();
+        let rows = &review[0].constraint_reviews;
+        assert_eq!(review[0].state, SketchConstraintState::Violated);
+        assert_eq!(rows[0].constraint_id, first_id);
+        assert!(rows[0].residuals[0].satisfied);
+        assert_eq!(rows[0].incompatible_with, Some(conflict_id));
+        assert_eq!(rows[1].constraint_id, reverse_id);
+        assert_eq!(rows[1].duplicate_of, Some(first_id));
+        assert_eq!(rows[2].constraint_id, conflict_id);
+        assert_eq!(rows[2].incompatible_with, Some(first_id));
+        assert!(!rows[2].residuals[0].satisfied);
+        assert!(rows.iter().all(|r| r.locally_rank_neutral.is_none()));
+        assert_eq!(sketch, original);
+    }
+
+    #[test]
+    fn target_conflict_requires_same_measurement_and_disjoint_tolerances() {
+        let settings = SketchSolveSettings::default();
+        let entity = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let radius = |entity_id, radius_m| SketchConstraintKind::Radius {
+            entity_id,
+            radius_m,
+        };
+        let a = radius(entity, 0.02);
+        assert_eq!(
+            compare_constraint_definitions(
+                &a,
+                &radius(entity, 0.02 + settings.length_tolerance_m),
+                settings
+            ),
+            DefinitionPair::Unclassified
+        );
+        assert_eq!(
+            compare_constraint_definitions(&a, &radius(entity, 0.03), settings),
+            DefinitionPair::IncompatibleTargets
+        );
+        assert_eq!(
+            compare_constraint_definitions(&a, &radius(other, 0.03), settings),
+            DefinitionPair::Unclassified
+        );
+        let angle = |first_entity_id, second_entity_id, angle_rad| SketchConstraintKind::Angle {
+            first_entity_id,
+            second_entity_id,
+            angle_rad,
+        };
+        assert_eq!(
+            compare_constraint_definitions(
+                &angle(entity, other, 0.8),
+                &angle(other, entity, 0.8),
+                settings
+            ),
+            DefinitionPair::Duplicate
+        );
+        assert_eq!(
+            compare_constraint_definitions(
+                &angle(entity, other, 0.8),
+                &angle(other, entity, 1.1),
+                settings
+            ),
+            DefinitionPair::IncompatibleTargets
+        );
+        let a_ref = SketchPointReference {
+            entity_id: entity,
+            anchor: SketchPointAnchor::Start,
+        };
+        let b_ref = SketchPointReference {
+            entity_id: other,
+            anchor: SketchPointAnchor::End,
+        };
+        let distance = |first, second, distance_m| SketchConstraintKind::Distance {
+            first,
+            second,
+            distance_m,
+        };
+        assert_eq!(
+            compare_constraint_definitions(
+                &distance(a_ref, b_ref, 0.02),
+                &distance(b_ref, a_ref, 0.02),
+                settings
+            ),
+            DefinitionPair::Duplicate
+        );
+        assert_eq!(
+            compare_constraint_definitions(
+                &distance(a_ref, b_ref, 0.02),
+                &distance(b_ref, a_ref, 0.021),
+                settings
+            ),
+            DefinitionPair::IncompatibleTargets
+        );
+        assert_eq!(
+            compare_constraint_definitions(
+                &distance(a_ref, b_ref, 0.02),
+                &distance(
+                    a_ref,
+                    SketchPointReference {
+                        anchor: SketchPointAnchor::Start,
+                        ..b_ref
+                    },
+                    0.021
+                ),
+                settings
+            ),
+            DefinitionPair::Unclassified
+        );
     }
 
     #[test]

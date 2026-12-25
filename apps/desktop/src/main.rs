@@ -3075,7 +3075,7 @@ impl MechaLabApp {
                     }
 
                     self.sketch_constraint_review.refresh(&self.session,sketch.id);
-                    ui.checkbox(&mut self.show_sketch_constraint_states,"Show constraint group markers");
+                    ui.checkbox(&mut self.show_sketch_constraint_states,"Show constraint mobility markers");
                     if let Some(constraint)=self.sketch_constraint_review.draw(ui,&self.session,sketch.id,self.sketch_selected_entity_id,self.busy||self.pending_reconciliation.is_some()){
                         add_constraint=Some((sketch.id,constraint));
                     }
@@ -3526,7 +3526,8 @@ impl MechaLabApp {
                     if sketch.constraints.is_empty() {
                         ui.weak("No constraints. A sketch with no constraints cannot be solved.");
                     } else {
-                        for constraint in &sketch.constraints {
+                        ui.weak("Hover a badge for residuals and related constraint numbers. Red conflict means incompatible targets of the same measurement; rank-neutral does not mean safe to delete.");
+                        for (index, constraint) in sketch.constraints.iter().enumerate() {
                             let description = match &constraint.definition {
                                 SketchConstraintKind::Horizontal { .. } => "Horizontal",
                                 SketchConstraintKind::Vertical { .. } => "Vertical",
@@ -3541,10 +3542,12 @@ impl MechaLabApp {
                                 SketchConstraintKind::VerticalDistance { .. } => "Vertical distance",
                                 SketchConstraintKind::Radius { .. } => "Radius",
                             };
-                            ui.horizontal(|ui| {
-                                ui.label(description);
-                                ui.small(constraint.id.to_string());
-                                if ui.small_button("Remove").clicked() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!("#{} {description}", index + 1));
+                                self.sketch_constraint_review.draw_existing_constraint(ui,&self.session,sketch.id,constraint.id);
+                                let constraint_id = constraint.id.to_string();
+                                ui.small(&constraint_id[..8]).on_hover_text(&constraint_id);
+                                if ui.add_enabled(!self.busy && self.pending_reconciliation.is_none(), egui::Button::new("Remove").small()).clicked() {
                                     remove_constraint = Some((sketch.id, constraint.id));
                                 }
                             });
