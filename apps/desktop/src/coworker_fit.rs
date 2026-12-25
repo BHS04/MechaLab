@@ -12,6 +12,8 @@ pub(crate) struct FitReviewPanel {
 pub(crate) enum FitAction {
     Setup,
     Run(Request),
+    Focus(crate::coworker_fit_report::FocusTarget),
+    ClearFocus,
 }
 
 impl FitReviewPanel {
@@ -22,6 +24,7 @@ impl FitReviewPanel {
         current: Option<Request>,
         locked: bool,
         has_run: bool,
+        focused: bool,
         report: Option<&crate::coworker_fit_report::FitReport>,
     ) -> Option<FitAction> {
         let mut action = None;
@@ -59,8 +62,11 @@ impl FitReviewPanel {
                 }
                 if ui.small_button("Cancel preview").clicked(){self.preview=None;}
             }
-            if let Some(report)=report { report.draw(ui); }
-            else if has_run { ui.weak("Previous audit is no longer current. The document, setup or a workbench report changed; prepare a new fit review."); }
+            if let Some(report)=report {
+                if let Some(target)=report.draw(ui,locked){action=Some(FitAction::Focus(target));}
+            }
+            if focused&&ui.small_button("Clear warning highlight").clicked(){action=Some(FitAction::ClearFocus);}
+            if report.is_none()&&has_run { ui.weak("Previous audit is no longer current. The document, setup or a workbench report changed; prepare a new fit review."); }
         });
         action
     }

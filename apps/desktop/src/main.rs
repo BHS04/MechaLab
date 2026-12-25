@@ -270,6 +270,7 @@ struct MechaLabApp {
     workflow_completion: coworker_workflow::WorkflowPanel,
     fit_review: coworker_fit::FitReviewPanel,
     fit_run: Option<coworker_fit_report::FitRun>,
+    fit_focus: Option<coworker_fit_report::FocusTarget>,
     session: DocumentSession,
     project_name_input: String,
     current_file: Option<PathBuf>,
@@ -444,6 +445,7 @@ impl Default for MechaLabApp {
             workflow_completion:coworker_workflow::WorkflowPanel::default(),
             fit_review:coworker_fit::FitReviewPanel::default(),
             fit_run:None,
+            fit_focus:None,
             project_name_input: project.name.clone(),
             session,
             current_file: None,
@@ -620,6 +622,20 @@ impl MechaLabApp {
         self.open_coworker_command(command)
     }
 
+    fn fit_focus_allowed(&self,target:coworker_fit_report::FocusTarget)->bool {
+        if self.completion_context().locked{return false;}
+        self.fit_run.as_ref().is_some_and(|run|run.focus_allowed(target,&self.session,
+            self.current_file.as_deref().zip(self.current_file_sha256.as_deref()),
+            &self.measurement,&self.clearance,&self.engineering_validation))
+    }
+
+    fn focus_fit_warning(&mut self,target:coworker_fit_report::FocusTarget)->bool {
+        if !self.fit_focus_allowed(target){return false;}
+        self.selected_component=Some(target.selected);
+        self.fit_focus=Some(target);
+        true
+    }
+
     fn current_fit_request(&self) -> Option<clearance_workbench::Request> {
         if self.completion_context().locked { return None; }
         self.clearance.fit_request(&self.session,self.current_file.as_deref().zip(self.current_file_sha256.as_deref()))
@@ -633,6 +649,7 @@ impl MechaLabApp {
         self.measurement.measure(&self.session,&self.viewport_mesh_cache);
         self.engineering_validation.run(&self.session);
         self.engineering_validation.open=true;
+        self.fit_focus=None;
         self.fit_run=Some(coworker_fit_report::FitRun{
             request:request.clone(),
             measure_token:self.measurement.fit_token().expect("measurement run token"),
@@ -5177,6 +5194,8 @@ impl MechaLabApp {
             &self.session, self.busy || self.pending_reconciliation.is_some()
         ).cloned();
         self.viewport_scratch.pattern_warning_ids = self.duplicate_editor.fit_warning_ids();
+        if self.fit_focus.is_some_and(|target|!self.fit_focus_allowed(target)){self.fit_focus=None;}
+        self.viewport_scratch.fit_warning_pair=self.fit_focus.map(|target|target.pair);
         if let Some(gpu) = &self.viewport_gpu {
             viewport::draw_gpu_with_scratch(
                 ui,
@@ -5604,9 +5623,13 @@ impl eframe::App for MechaLabApp {
             }
             let fit_request=self.current_fit_request();
             let fit_summary=self.fit_run.as_ref().and_then(|run|run.report(&self.session,self.current_file.as_deref().zip(self.current_file_sha256.as_deref()),&self.measurement,&self.clearance,&self.engineering_validation));
-            if let Some(action)=self.fit_review.draw(ui,&self.session,fit_request,context.locked,self.fit_run.is_some(),fit_summary.as_ref()) {
+            if let Some(action)=self.fit_review.draw(ui,&self.session,fit_request,context.locked,self.fit_run.is_some(),self.fit_focus.is_some(),fit_summary.as_ref()) {
                 match action {
                     coworker_fit::FitAction::Setup=>{self.clearance.open=true;},
+                    coworker_fit::FitAction::Focus(target)=>{
+                        self.status=if self.focus_fit_warning(target){"Warning occurrence selected. Highlight shows conservative mesh bounds only.".into()}else{"Warning is no longer current.".into()};
+                    }
+                    coworker_fit::FitAction::ClearFocus=>{self.fit_focus=None;},
                     coworker_fit::FitAction::Run(request)=>{
                         self.status=if self.run_fit_review(&request,ui.ctx()){
                             "Measurement and validation computed; saved clearance worker running. Review all three results.".into()
@@ -6654,6 +6677,7 @@ mod coworker_desktop_tests{
             app.viewport_mesh_cache.insert(asset.id,viewport::ViewportMesh::decode_with_budget(&metadata,&object.bytes,1).unwrap());
         }
         assert!(app.clearance.prefill(&app.session,[Some(a),Some(b)]));
+        app.clearance.set_test_gap_mm(10_000.); // Force a warning on the small test assembly, not a recommended design gap.
         let request=app.current_fit_request().unwrap();
         assert!(!app.measurement.open);
         app.current_file_sha256=Some("stale".into());
@@ -6685,9 +6709,33 @@ mod coworker_desktop_tests{
         assert_eq!(value["checks"][1]["details"]["pairs"],expected_clearance.findings.len());
         assert_eq!(value["checks"][2]["details"]["not_evaluated"],expected_validation.findings.iter().filter(|f|f.status==mecha_application::engineering_validation::ValidationStatus::NotEvaluated).count());
         assert_eq!(value["manifest_sha256"],sha);
+        let finding=expected_clearance.findings.iter().find(|f|f.status!=mecha_application::clearance::BroadPhaseStatus::MinimumClearanceEstablished).expect("test gap must create a warning");
+        let pair=finding.pair.ids();
+        let target=coworker_fit_report::FocusTarget{token:audit.clearance_token,pair,selected:pair[0]};
+        assert!(audit.focus_allowed(target,&app.session,Some((&path,&sha)),&app.measurement,&app.clearance,&app.engineering_validation));
+        assert!(!audit.focus_allowed(coworker_fit_report::FocusTarget{selected:Uuid::new_v4(),..target},&app.session,Some((&path,&sha)),&app.measurement,&app.clearance,&app.engineering_validation));
+        assert_eq!(value["warning_pairs"][0]["pair"],serde_json::to_value(pair).unwrap());
         assert!(audit.report(&app.session,Some((&path,"changed")), &app.measurement,&app.clearance,&app.engineering_validation).is_none());
+        assert!(app.focus_fit_warning(target));
+        assert_eq!(app.selected_component,Some(pair[0]));
+        assert_eq!(app.fit_focus,Some(target));
+        assert!(app.focus_fit_warning(coworker_fit_report::FocusTarget{selected:pair[1],..target}));
+        assert_eq!(app.selected_component,Some(pair[1]));
+        let mut output=ctx.run_ui(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(960.,640.))),..Default::default()},|ui|{
+            egui::CentralPanel::default().show(ui,|ui|{
+                app.viewport_scratch.fit_warning_pair=Some(pair);
+                viewport::draw_with_scratch(ui,app.session.document(),&app.viewport_mesh_cache,&mut app.viewport_camera,&mut app.selected_component,&mut app.viewport_scratch);
+            });
+        });
+        let primitives=ctx.tessellate(std::mem::take(&mut output.shapes),output.pixels_per_point);
+        output.textures_delta.clear();
+        for color in [egui::Color32::from_rgb(255,90,96),egui::Color32::from_rgb(255,184,74)] {
+            assert!(primitives.iter().any(|p|match &p.primitive{egui::epaint::Primitive::Mesh(mesh)=>mesh.vertices.iter().any(|v|v.color==color),_=>false}),"warning bounds missing");
+        }
         app.engineering_validation.run(&app.session);
-        assert!(audit.report(&app.session,Some((&path,&sha)),&app.measurement,&app.clearance,&app.engineering_validation).is_none());
+        assert!(!app.fit_focus_allowed(target));
+        assert!(!app.focus_fit_warning(target));
+        assert!(app.fit_run.as_ref().unwrap().report(&app.session,Some((&path,&sha)),&app.measurement,&app.clearance,&app.engineering_validation).is_none());
         println!("FIT_REVIEW measurement_envelopes=2 clearance_pairs={} validation_findings={}",expected_clearance.findings.len(),expected_validation.findings.len());
         assert_eq!(app.session.document(),&doc);
         assert_eq!(app.session.revision(),revision);

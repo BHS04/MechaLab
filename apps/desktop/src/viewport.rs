@@ -1099,6 +1099,7 @@ pub struct ViewportScratch {
     pub placement_preview: Option<mecha_application::component_placement::PlacementPreview>,
     pub pattern_preview: Option<mecha_application::component_placement::PlacementPreview>,
     pub pattern_warning_ids: std::collections::HashSet<Uuid>,
+    pub fit_warning_pair: Option<[Uuid;2]>,
     /// Monotonic token used to reject late geometry-worker preview results.
     #[cfg(test)]
     transient_preview_generation: u64,
@@ -3419,6 +3420,33 @@ fn draw_internal(
         );
     }
 
+    if let Some(pair)=scratch.fit_warning_pair {
+        let warning_painter=painter.with_clip_rect(rect);
+        let mut drawn=0;
+        for (index,id) in pair.into_iter().enumerate() {
+            let Some(component)=scratch.component_indices.get(&id).and_then(|i|project.components.get(*i)) else {continue;};
+            let Some(asset)=component.geometry_asset_id else {continue;};
+            let Some(digest)=scratch.asset_indices.get(&asset).and_then(|i|mesh_digest_at(project,*i)) else {continue;};
+            let Some(mesh)=mesh_cache.get(&asset).filter(|m|m.source_sha256==digest) else {continue;};
+            let Some(world)=scratch.world_transform_cache.get(&id).copied() else {continue;};
+            let Some(corners)=fit_warning_corners(world,mesh.local_bounds_min,mesh.local_bounds_max) else {continue;};
+            let points=corners.map(|point|{
+                let view=project_camera_point(point,basis);
+                project_screen(egui::pos2(view[0] as f32,view[1] as f32))
+            });
+            if !points.iter().all(|p|p.x.is_finite()&&p.y.is_finite()){continue;}
+            let color=if index==0{Color32::from_rgb(255, 90, 96)}else{Color32::from_rgb(255,184,74)};
+            for i in 0..8 {
+                for bit in [1,2,4] {
+                    if i&bit==0 {warning_painter.line_segment([points[i],points[i|bit]],Stroke::new(2.0,color));}
+                }
+            }
+            drawn+=1;
+        }
+        warning_painter.text(rect.right_top()+Vec2::new(-12.,70.),Align2::RIGHT_TOP,
+            format!("Audit pair · {drawn}/2 mesh bounds · red A / amber B"),FontId::monospace(11.),Color32::YELLOW);
+    }
+
     painter.text(
         rect.left_top() + Vec2::new(12.0, 10.0),
         Align2::LEFT_TOP,
@@ -4430,6 +4458,17 @@ fn component_world_point(
         }
     }
     Some(point)
+}
+
+fn fit_warning_corners(world:ComponentWorldTransform,min:[f64;3],max:[f64;3])->Option<[[f64;3];8]> {
+    let mut low=[f64::INFINITY;3];
+    let mut high=[f64::NEG_INFINITY;3];
+    for i in 0..8 {
+        let local=std::array::from_fn(|axis|if i&(1<<axis)==0{min[axis]}else{max[axis]});
+        let point=world.transform_point(local)?;
+        for axis in 0..3 {low[axis]=low[axis].min(point[axis]);high[axis]=high[axis].max(point[axis]);}
+    }
+    Some(std::array::from_fn(|i|std::array::from_fn(|axis|if i&(1<<axis)==0{low[axis]}else{high[axis]})))
 }
 
 fn local_component_world_transform(transform: &Transform) -> Option<ComponentWorldTransform> {

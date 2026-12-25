@@ -272,3 +272,29 @@ revision, saved manifest fingerprint, named occurrence UUIDs and gap
 in mm. It does not include the local file path. It is a summary, not
 a substitute for detailed workbench findings or a certification.
 Copying is explicit; no report file is written or uploaded.
+
+## Implemented: warning-to-CAD navigation
+
+A current fit audit now lists up to 32 flagged *mesh occurrence*
+pairs, possible interference first and then by increasing bound
+separation. The summary JSON includes the displayed pairs, names,
+UUIDs, finding categories and bound gaps, with the display limit
+explicit; the complete counts and the full Clearance workbench
+remain available. Established-gap pairs are not listed as warnings.
+
+Click **Select A** or **Select B** to select the corresponding
+occurrence in the CAD viewport/project inspector. The two verified
+viewport mesh envelopes are highlighted red (A) and amber (B),
+using their authored world transforms. The overlay is conservative
+world-axis bounds, not an exact intersection surface. If the
+viewport mesh is unavailable or its source digest does not match,
+the overlay omits that box and shows the number available. Tree
+selection respects the user's active search filter.
+
+The action revalidates the audit's current document, snapshot,
+three result identities, actual warning pair and chosen occurrence.
+Changing a report, revision, selection/gap used by the audit or
+saved snapshot clears stale highlights. **Clear warning highlight**
+removes the display overlay. Selecting a warning changes no CAD
+geometry, project file or undo history; it does not rerun or edit
+the clearance check.

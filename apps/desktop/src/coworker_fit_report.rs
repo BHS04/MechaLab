@@ -5,7 +5,7 @@ use crate::engineering_validation_workbench::EngineeringValidationWorkbench;
 use crate::measurement_workbench::MeasurementWorkbench;
 use mecha_application::{
     DocumentSession,
-    clearance::{BroadPhaseClearanceReport, BroadPhaseStatus},
+    clearance::{BroadPhaseClearanceReport, BroadPhaseStatus, ClearanceFinding},
     engineering_validation::{EngineeringValidationReport, ValidationStatus},
     live_measurement::LiveMeasurement,
 };
@@ -39,6 +39,45 @@ struct Check {
     follow_up: &'static str,
 }
 
+const MAX_WARNING_ROWS: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FocusTarget {
+    pub(crate) token: Uuid,
+    pub(crate) pair: [Uuid; 2],
+    pub(crate) selected: Uuid,
+}
+#[derive(Debug, Serialize)]
+struct WarningRow {
+    pair: [Uuid; 2],
+    names: [String; 2],
+    status: &'static str,
+    aabb_separation_mm: f64,
+}
+
+fn warning_findings(report: &BroadPhaseClearanceReport) -> Vec<&ClearanceFinding> {
+    let mut warnings = report
+        .findings
+        .iter()
+        .filter(|f| f.status != BroadPhaseStatus::MinimumClearanceEstablished)
+        .collect::<Vec<_>>();
+    warnings.sort_by(|a, b| {
+        let severity = |f: &ClearanceFinding| {
+            if f.status == BroadPhaseStatus::PossibleInterference {
+                0
+            } else {
+                1
+            }
+        };
+        severity(a)
+            .cmp(&severity(b))
+            .then(a.aabb_separation_m.total_cmp(&b.aabb_separation_m))
+            .then(a.pair.cmp(&b.pair))
+    });
+    warnings.truncate(MAX_WARNING_ROWS);
+    warnings
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct FitReport {
     format: &'static str,
@@ -49,6 +88,10 @@ pub(crate) struct FitReport {
     required_gap_mm: f64,
     checks: [Check; 3],
     limitations: &'static str,
+    warning_pairs: Vec<WarningRow>,
+    warning_pair_display_limit: usize,
+    #[serde(skip)]
+    clearance_token: Uuid,
 }
 
 impl FitRun {
@@ -76,6 +119,35 @@ impl FitRun {
                 .unwrap();
             json!({"id":id,"name":part.name})
         });
+        let warning_pairs = c
+            .and_then(|r| r.as_ref().ok())
+            .map(|report| {
+                warning_findings(report)
+                    .into_iter()
+                    .map(|f| {
+                        let pair = f.pair.ids();
+                        WarningRow {
+                            pair,
+                            names: pair.map(|id| {
+                                session
+                                    .document()
+                                    .components
+                                    .iter()
+                                    .find(|c| c.id == id)
+                                    .map(|c| c.name.clone())
+                                    .unwrap_or_else(|| id.to_string())
+                            }),
+                            status: if f.status == BroadPhaseStatus::PossibleInterference {
+                                "possible_interference"
+                            } else {
+                                "margin_not_established"
+                            },
+                            aabb_separation_mm: f.aabb_separation_m * 1000.,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Some(FitReport {
             format: "mechalab.coworker.fit-review.v1",
             project_id: session.document().project_id,
@@ -84,7 +156,43 @@ impl FitRun {
             parts,
             required_gap_mm: self.request.gap_mm,
             checks: [measurement(m), clearance_check(c), validation_check(v)],
+            warning_pairs,
+            warning_pair_display_limit: MAX_WARNING_ROWS,
+            clearance_token: self.clearance_token,
             limitations: "Selected saved snapshot only. Conservative mesh bounds, authored CAD and limited validation rules; not exact collision, electrical, dynamic, or fabrication certification. A report being available or reviewed does not mean the design passed.",
+        })
+    }
+    pub(crate) fn focus_allowed(
+        &self,
+        target: FocusTarget,
+        session: &DocumentSession,
+        saved: Option<(&Path, &str)>,
+        measure: &MeasurementWorkbench,
+        clearance: &ClearanceWorkbench,
+        validation: &EngineeringValidationWorkbench,
+    ) -> bool {
+        if target.token != self.clearance_token
+            || !target.pair.contains(&target.selected)
+            || clearance.request(session, saved).as_ref() != Some(&self.request)
+            || measure.fit_result(session, self.measure_token).is_none()
+            || validation
+                .fit_result(session, self.validation_token)
+                .is_none()
+        {
+            return false;
+        }
+        let Some(Some(Ok(report))) = clearance.fit_result(&self.request, self.clearance_token)
+        else {
+            return false;
+        };
+        report.findings.iter().any(|f| {
+            f.pair.ids() == target.pair && f.status != BroadPhaseStatus::MinimumClearanceEstablished
+        }) && target.pair.iter().all(|id| {
+            session
+                .document()
+                .components
+                .iter()
+                .any(|c| c.id == *id && c.geometry_asset_id.is_some())
         })
     }
 }
@@ -235,7 +343,8 @@ fn validation_check(report: &EngineeringValidationReport) -> Check {
 }
 
 impl FitReport {
-    pub(crate) fn draw(&self, ui: &mut eframe::egui::Ui) {
+    pub(crate) fn draw(&self, ui: &mut eframe::egui::Ui, locked: bool) -> Option<FocusTarget> {
+        let mut focus = None;
         ui.separator();
         ui.strong("Current fit-audit summary");
         for check in &self.checks {
@@ -252,6 +361,47 @@ impl FitReport {
             ui.label(&check.summary);
             ui.weak(check.follow_up);
         }
+        if !self.warning_pairs.is_empty() {
+            ui.strong("Flagged mesh pairs (up to 32; interference first)");
+            eframe::egui::ScrollArea::vertical()
+                .id_salt("fit_warning_pairs")
+                .max_height(160.)
+                .show(ui, |ui| {
+                    for (i, row) in self.warning_pairs.iter().enumerate() {
+                        ui.push_id(i, |ui| {
+                            ui.label(format!(
+                                "{} · {:.3} mm lower bound: {} / {}",
+                                row.status.replace('_', " "),
+                                row.aabb_separation_mm,
+                                row.names[0],
+                                row.names[1]
+                            ));
+                            ui.horizontal(|ui| {
+                                for j in 0..2 {
+                                    if ui
+                                        .add_enabled(
+                                            !locked,
+                                            eframe::egui::Button::new(format!(
+                                                "Select {}",
+                                                if j == 0 { "A" } else { "B" }
+                                            )),
+                                        )
+                                        .on_hover_text(row.pair[j].to_string())
+                                        .clicked()
+                                    {
+                                        focus = Some(FocusTarget {
+                                            token: self.clearance_token,
+                                            pair: row.pair,
+                                            selected: row.pair[j],
+                                        });
+                                    }
+                                }
+                            });
+                        });
+                    }
+                });
+            ui.weak("Both occurrence bounds are highlighted if their verified viewport meshes are available. These are not exact collision surfaces.");
+        }
         ui.weak(self.limitations);
         if ui
             .add_enabled(
@@ -263,6 +413,7 @@ impl FitReport {
         {
             ui.ctx().copy_text(text);
         }
+        focus
     }
 }
 
@@ -272,6 +423,53 @@ mod tests {
     use mecha_application::clearance::{
         ClearancePair, ClearanceTolerance, ComponentBounds, WorldAabb, assess_broad_phase_clearance,
     };
+    #[test]
+    fn warning_rows_exclude_established_prioritize_interference_and_bound_output() {
+        let mut findings = Vec::new();
+        for i in 0..40 {
+            let a = Uuid::from_u128(1 + i);
+            let b = Uuid::from_u128(100 + i);
+            findings.push(ClearanceFinding {
+                pair: ClearancePair::new(a, b).unwrap(),
+                status: if i % 3 == 0 {
+                    BroadPhaseStatus::MinimumClearanceEstablished
+                } else if i % 3 == 1 {
+                    BroadPhaseStatus::PossibleInterference
+                } else {
+                    BroadPhaseStatus::MinimumClearanceNotEstablished
+                },
+                aabb_separation_m: i as f64 * 0.0001,
+                axis_gap_m: [0.; 3],
+                axis_overlap_m: None,
+            });
+        }
+        // Include more findings to exercise the cap.
+        for i in 0..20 {
+            findings.push(ClearanceFinding {
+                pair: ClearancePair::new(Uuid::from_u128(1000 + i), Uuid::from_u128(2000 + i))
+                    .unwrap(),
+                status: BroadPhaseStatus::MinimumClearanceNotEstablished,
+                aabb_separation_m: 0.1,
+                axis_gap_m: [0.; 3],
+                axis_overlap_m: None,
+            });
+        }
+        let report = BroadPhaseClearanceReport {
+            tolerance: ClearanceTolerance::new(0.001).unwrap(),
+            findings,
+        };
+        let rows = warning_findings(&report);
+        assert_eq!(rows.len(), MAX_WARNING_ROWS);
+        assert_eq!(rows[0].status, BroadPhaseStatus::PossibleInterference);
+        assert!(
+            rows.iter()
+                .all(|f| f.status != BroadPhaseStatus::MinimumClearanceEstablished)
+        );
+        assert!(rows.windows(2).all(|p| !(p[0].status
+            == BroadPhaseStatus::MinimumClearanceNotEstablished
+            && p[1].status == BroadPhaseStatus::PossibleInterference)));
+    }
+
     #[test]
     fn conservative_overlap_and_errors_never_become_pass() {
         let a = Uuid::new_v4();

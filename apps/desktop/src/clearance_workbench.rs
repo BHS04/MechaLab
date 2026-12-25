@@ -189,6 +189,11 @@ impl ClearanceWorkbench {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_test_gap_mm(&mut self, gap: f64) {
+        self.gap_mm = gap;
+    }
+
+    #[cfg(test)]
     pub(crate) fn draft_parts(&self) -> [Option<Uuid>; 2] {
         self.selected
     }
