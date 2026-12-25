@@ -5958,6 +5958,32 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--export-imu-model") {
+        args.next();
+        let paths = args.map(PathBuf::from).collect::<Vec<_>>();
+        let [study, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --export-imu-model STUDY.json NEW_MODEL.json");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::export_imu_model(study, output) {
+            Ok(()) => { println!("MECHALAB_IMU_MODEL result=ok"); std::process::ExitCode::SUCCESS }
+            Err(e) => { eprintln!("MECHALAB_IMU_MODEL result=error {e}"); std::process::ExitCode::FAILURE }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--predict-imu-model") {
+        args.next();
+        let paths = args.map(PathBuf::from).collect::<Vec<_>>();
+        let [model, origins, profile, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --predict-imu-model MODEL.json ORIGINS.csv PROFILE.json NEW_OUTPUT.csv");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::predict_imu_model(model, origins, profile, output) {
+            Ok(rows) => { println!("MECHALAB_IMU_PREDICT result=ok rows={rows}"); std::process::ExitCode::SUCCESS }
+            Err(e) => { eprintln!("MECHALAB_IMU_PREDICT result=error {e}"); std::process::ExitCode::FAILURE }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--articulated-imu-augmentation") {
         args.next();
         let values = args.collect::<Vec<_>>();

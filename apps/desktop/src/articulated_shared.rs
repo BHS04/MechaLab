@@ -5,6 +5,7 @@ use super::*;
 #[path = "articulated_imu_augmentation.rs"]
 mod imu_augmentation;
 pub use imu_augmentation::train_imu_augmentation_study;
+pub(super) use imu_augmentation::AugmentationSpec;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

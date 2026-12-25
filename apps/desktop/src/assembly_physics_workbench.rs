@@ -2263,6 +2263,20 @@ impl AssemblyPhysicsWorkbench {
                         }
                     }
                 }
+                PredictionAction::ExportImu => {
+                    self.pause();
+                    if let Some(study)=rfd::FileDialog::new().add_filter("IMU augmentation study",&["json"]).pick_file() {
+                        if let Some(output)=rfd::FileDialog::new().add_filter("Noise-trained forecast model",&["json"]).set_file_name("imu-augmented-model.json").save_file() {
+                            let _=self.prediction.export_imu_from_study(&study,&output);
+                        }
+                    }
+                }
+                PredictionAction::LoadImuProfile => {
+                    self.pause();
+                    if let Some(profile)=rfd::FileDialog::new().add_filter("Synthetic IMU profile",&["json"]).pick_file() {
+                        let _=self.prediction.load_imu_profile(&profile);
+                    }
+                }
                 PredictionAction::ApplyShared(context,with_file) => {
                     let sensor_path=if with_file{rfd::FileDialog::new().add_filter("MechaLab sensor setup",&["json"]).pick_file()}else{None};
                     if !with_file||sensor_path.is_some(){

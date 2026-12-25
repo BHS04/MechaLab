@@ -6,10 +6,10 @@ use super::*;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct AugmentationSpec {
+pub(in crate::training_baseline::articulated) struct AugmentationSpec {
     version: u32,
     seed: u64,
-    train_copies: usize,
+    pub(in crate::training_baseline::articulated) train_copies: usize,
     evaluation_copies: usize,
     accel_bias_half_width_m_s2: [f64; 3],
     accel_noise_half_width_m_s2: [f64; 3],
@@ -18,7 +18,7 @@ pub(super) struct AugmentationSpec {
 }
 
 impl AugmentationSpec {
-    fn validate(&self) -> Result<(), String> {
+    pub(in crate::training_baseline::articulated) fn validate(&self) -> Result<(), String> {
         if self.version != 1
             || !(1..=8).contains(&self.train_copies)
             || !(1..=8).contains(&self.evaluation_copies)
@@ -51,6 +51,35 @@ impl AugmentationSpec {
             .all(|x| *x == 0.)
         {
             return Err("Specify at least one nonzero IMU error range".into());
+        }
+        Ok(())
+    }
+    pub(in crate::training_baseline::articulated) fn permits(
+        &self,
+        profile: &NoiseProfile,
+    ) -> Result<(), String> {
+        profile.validate()?;
+        for (bias, width, allowed_bias, allowed_width) in [
+            (
+                &profile.accel_bias_m_s2,
+                &profile.accel_uniform_half_width_m_s2,
+                &self.accel_bias_half_width_m_s2,
+                &self.accel_noise_half_width_m_s2,
+            ),
+            (
+                &profile.gyro_bias_rad_s,
+                &profile.gyro_uniform_half_width_rad_s,
+                &self.gyro_bias_half_width_rad_s,
+                &self.gyro_noise_half_width_rad_s,
+            ),
+        ] {
+            for i in 0..3 {
+                if bias[i].abs() > allowed_bias[i] || width[i] > allowed_width[i] {
+                    return Err(
+                        "Synthetic IMU profile exceeds the trained augmentation range".into(),
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -506,6 +535,25 @@ mod tests {
         assert!(SavedSharedForecast::load(&output).is_err());
         assert!(export_shared_forecast(&output, &temp.join("refused-model.json")).is_err());
         assert!(!temp.join("refused-model.json").exists());
+        let model_path = temp.join("noise-trained.json");
+        let mut desktop = crate::prediction_review::PredictionPanel::default();
+        desktop.export_imu_from_study(&output, &model_path).unwrap();
+        let model = SavedImuForecast::load(&model_path).unwrap();
+        assert!(SavedSharedForecast::load(&model_path).is_err());
+        assert!(SavedArticulatedForecast::load(&model_path).is_err());
+        assert!(export_imu_model(&output, &model_path).is_err());
+        let model_bytes = std::fs::read(&model_path).unwrap();
+        let artifact: serde_json::Value = serde_json::from_slice(&model_bytes).unwrap();
+        assert_eq!(
+            artifact["shared"]["model"],
+            r["results"]["augmented_fit"]["model"]
+        );
+        let invalid = temp.join("invalid-model.json");
+        let mut broken = artifact.clone();
+        broken["shared"]["contexts"][0]["settings_sha256"] = json!("0".repeat(64));
+        std::fs::write(&invalid, serde_json::to_vec(&broken).unwrap()).unwrap();
+        assert!(SavedImuForecast::load(&invalid).is_err());
+        let mut scored = 0;
         let mut total_clean_fallback = 0;
         let mut total_aug_fallback = 0;
         for cell in r["results"]["contexts"].as_array().unwrap() {
@@ -524,11 +572,170 @@ mod tests {
             total_aug_fallback += noisy["augmented_fit"]["all"]["fallback_samples"]
                 .as_u64()
                 .unwrap();
+            let effective = SolverSettings::from_json(
+                &serde_json::to_vec(&cell["effective_settings"]).unwrap(),
+            )
+            .unwrap();
+            let scene = effective.apply_to(&input).unwrap();
+            for case in ["test_a", "test_b"] {
+                let timeline =
+                    PositionTimeline::load(&scene, &temp.join(format!("{case}.json"))).unwrap();
+                let trace = simulate_articulated_training_episode(
+                    &scene,
+                    true,
+                    effective.assumptions().friction,
+                    SolverProfile::ArticulatedFloorMotors,
+                    &timeline,
+                    mount,
+                    vec![EncoderMount {
+                        joint_index: 1,
+                        resolution: Resolution::Linear {
+                            metres_per_count: 0.00001,
+                        },
+                    }],
+                )
+                .unwrap();
+                let data = trace.csv();
+                let mutate = |name: &str, value: &str| {
+                    let mut lines = data.lines();
+                    let head = lines.next().unwrap();
+                    let index = head.split(',').position(|x| x == name).unwrap();
+                    let mut changed = format!("{head}\n");
+                    for line in lines {
+                        let mut fields = line.split(',').collect::<Vec<_>>();
+                        fields[index] = value;
+                        changed.push_str(&fields.join(","));
+                        changed.push('\n');
+                    }
+                    changed
+                };
+                assert!(
+                    model
+                        .review(
+                            &mutate("meta_effective_solver_settings_sha256", &"0".repeat(64)),
+                            None
+                        )
+                        .is_err()
+                );
+                assert!(
+                    model
+                        .review(
+                            &mutate("meta_encoder_02_metres_per_count", "0.000020000000"),
+                            None
+                        )
+                        .is_err()
+                );
+                let ideal = model.review(data, None).unwrap();
+                assert_eq!(ideal.scored, 238);
+                let (origin, _) = articulated_origin_csv(data).unwrap();
+                let origin_path = temp.join("origin.csv");
+                std::fs::write(&origin_path, origin).unwrap();
+                let data_path = temp.join("labeled.csv");
+                std::fs::write(&data_path, data).unwrap();
+                for trial in tests["noisy_trials"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|t| t["id"] == case)
+                {
+                    let profile_path = temp.join("profile.json");
+                    std::fs::write(
+                        &profile_path,
+                        serde_json::to_vec(&trial["profile"]).unwrap(),
+                    )
+                    .unwrap();
+                    let profile = ImuReviewProfile::load(&profile_path).unwrap();
+                    let review = model.review(data, Some(&profile)).unwrap();
+                    let expected = &trial["augmented_fit"];
+                    assert_eq!(review.scored, 238);
+                    assert_eq!(review.fallback_count, expected["all"]["fallback_samples"]);
+                    assert!(
+                        (review.moving_rmse.unwrap()
+                            - expected["moving"]["guarded_rmse_m"].as_f64().unwrap())
+                        .abs()
+                            < 1e-12
+                    );
+                    desktop.load_imu_profile(&profile_path).unwrap();
+                    desktop.evaluate(Ok(data)).unwrap();
+                    assert_eq!(
+                        desktop.review.as_ref().unwrap().moving_rmse,
+                        review.moving_rmse
+                    );
+                    let pred_path = temp.join(format!(
+                        "prediction-{}-{case}-{}.csv",
+                        cell["id"].as_str().unwrap(),
+                        trial["copy"]
+                    ));
+                    assert_eq!(
+                        predict_imu_model(&model_path, &origin_path, &profile_path, &pred_path)
+                            .unwrap(),
+                        238
+                    );
+                    let csv = std::fs::read_to_string(&pred_path).unwrap();
+                    assert!(
+                        csv.starts_with("prediction_mode,model_sha256,synthetic_profile_sha256,")
+                    );
+                    assert_eq!(csv.lines().count(), 239);
+                    for (line, point) in csv.lines().skip(1).zip(&review.points) {
+                        let fields = line.split(',').collect::<Vec<_>>();
+                        assert_eq!(fields[3].parse::<usize>().unwrap(), point.origin_tick);
+                        assert!(
+                            (fields[7].parse::<f64>().unwrap() - point.raw_delta).abs() <= 5.1e-10
+                        );
+                        assert!(
+                            (fields[8].parse::<f64>().unwrap() - point.guarded_delta).abs()
+                                <= 5.1e-10
+                        );
+                        assert_eq!(fields[10] != "none", point.fallback);
+                    }
+                    assert!(
+                        csv.lines()
+                            .skip(1)
+                            .all(|row| row.starts_with("synthetic_imu,"))
+                    );
+                    assert!(
+                        predict_imu_model(&model_path, &origin_path, &profile_path, &pred_path)
+                            .is_err()
+                    );
+                    let refused = temp.join("refused-prediction.csv");
+                    assert!(
+                        predict_imu_model(&model_path, &data_path, &profile_path, &refused)
+                            .is_err()
+                    );
+                    assert!(!refused.exists());
+                    scored += review.scored;
+                }
+                let bad = temp.join("bad-profile.json");
+                let mut bad_profile = tests["noisy_trials"][0]["profile"].clone();
+                bad_profile["gyro_bias_rad_s"] = json!([0.1, 0., 0.]);
+                std::fs::write(&bad, serde_json::to_vec(&bad_profile).unwrap()).unwrap();
+                let prior = desktop.review.as_ref().unwrap().moving_rmse;
+                assert!(desktop.load_imu_profile(&bad).is_err());
+                assert_eq!(desktop.review.as_ref().unwrap().moving_rmse, prior);
+                let refused = temp.join("refused-prediction.csv");
+                assert!(predict_imu_model(&model_path, &origin_path, &bad, &refused).is_err());
+                assert!(!refused.exists());
+            }
             println!(
                 "IMU_AUGMENTATION {} clean={} noisy={}",
                 cell["id"], clean, noisy
             );
         }
+        assert_eq!(scored, 5712);
+        assert_eq!(std::fs::read(&model_path).unwrap(), model_bytes);
+        assert!(desktop.shared_context(3).is_some());
+        let ctx = eframe::egui::Context::default();
+        let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            let _ = desktop.draw(
+                ui,
+                true,
+                Some(model.source()),
+                Some(model.engine()),
+                true,
+                true,
+            );
+        });
+        out.textures_delta.clear();
         assert!(total_aug_fallback < total_clean_fallback);
         assert_eq!(std::fs::read(&project).unwrap(), before);
         assert!(

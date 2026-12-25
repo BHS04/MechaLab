@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::training_baseline::{
     ForecastReview, SavedArticulatedForecast, SavedForecast, SavedSharedForecast,
-    SharedReplayContext,
+    SharedReplayContext, SavedImuForecast, ImuReviewProfile,
 };
 
 #[derive(Default)]
@@ -14,6 +14,7 @@ pub(crate) struct PredictionPanel {
     pub(crate) review: Option<ForecastReview>,
     selected: usize,
     context_selected: usize,
+    imu_profile: Option<ImuReviewProfile>,
     status: Option<(bool, String)>,
 }
 
@@ -21,6 +22,7 @@ enum LoadedForecast {
     Original(SavedForecast),
     Articulated(SavedArticulatedForecast),
     Shared(SavedSharedForecast),
+    ImuAugmented(SavedImuForecast),
 }
 impl LoadedForecast {
     fn load(path: &Path) -> Result<Self, String> {
@@ -31,11 +33,8 @@ impl LoadedForecast {
                 .or_else(|articulated| {
                     SavedSharedForecast::load(path)
                         .map(Self::Shared)
-                        .map_err(|shared| {
-                            format!(
-                                "Original: {original}; articulated: {articulated}; shared: {shared}"
-                            )
-                        })
+                        .or_else(|shared| SavedImuForecast::load(path).map(Self::ImuAugmented)
+                            .map_err(|imu| format!("Original: {original}; articulated: {articulated}; shared: {shared}; IMU augmented: {imu}")))
                 }),
         }
     }
@@ -44,6 +43,7 @@ impl LoadedForecast {
             Self::Original(m) => m.source(),
             Self::Articulated(m) => m.source(),
             Self::Shared(m) => m.source(),
+            Self::ImuAugmented(m) => m.source(),
         }
     }
     fn engine(&self) -> Option<&str> {
@@ -51,6 +51,7 @@ impl LoadedForecast {
             Self::Original(_) => None,
             Self::Articulated(m) => Some(m.engine()),
             Self::Shared(m) => Some(m.engine()),
+            Self::ImuAugmented(m) => Some(m.engine()),
         }
     }
     fn describe(&self) -> String {
@@ -58,13 +59,15 @@ impl LoadedForecast {
             Self::Original(m) => m.describe(),
             Self::Articulated(m) => m.describe(),
             Self::Shared(m) => m.describe(),
+            Self::ImuAugmented(m) => m.describe(),
         }
     }
-    fn review(&self, trace: &str) -> Result<ForecastReview, String> {
+    fn review(&self, trace: &str, profile: Option<&ImuReviewProfile>) -> Result<ForecastReview, String> {
         match self {
             Self::Original(m) => m.review(trace),
             Self::Articulated(m) => m.review(trace),
             Self::Shared(m) => m.review(trace),
+            Self::ImuAugmented(m) => m.review(trace,profile),
         }
     }
 }
@@ -73,6 +76,8 @@ pub(crate) enum Action {
     None,
     Load,
     ExportShared,
+    ExportImu,
+    LoadImuProfile,
     ApplyShared(SharedReplayContext, bool),
     SaveContext(SharedReplayContext),
     Evaluate,
@@ -88,6 +93,7 @@ impl PredictionPanel {
         self.invalidate();
         self.model = None;
         self.context_selected = 0;
+        self.imu_profile = None;
         self.name.clear();
         let result = LoadedForecast::load(path);
         match result {
@@ -122,6 +128,38 @@ impl PredictionPanel {
         }
     }
 
+    pub(crate) fn export_imu_from_study(&mut self, study: &Path, output: &Path) -> Result<(), String> {
+        match crate::training_baseline::export_imu_model(study, output) {
+            Ok(()) => self.load(output),
+            Err(e) => {
+                self.status = Some((false, format!("Noise-trained model not exported: {e}")));
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) fn load_imu_profile(&mut self, path: &Path) -> Result<(), String> {
+        let result = ImuReviewProfile::load(path).and_then(|p| {
+            match self.model.as_ref() {
+                Some(LoadedForecast::ImuAugmented(m)) => m.validate_profile(&p)?,
+                _ => return Err("Load a noise-trained forecast first.".into()),
+            }
+            Ok(p)
+        });
+        match result {
+            Ok(p) => {
+                self.invalidate();
+                self.status = Some((true, format!("{}; evaluate again.", p.label())));
+                self.imu_profile = Some(p);
+                Ok(())
+            }
+            Err(e) => {
+                self.status = Some((false, format!("Noise profile not changed: {e}")));
+                Err(e)
+            }
+        }
+    }
+
     pub(crate) fn evaluate(&mut self, trace: Result<&str, String>) -> Result<(), String> {
         self.invalidate();
         let result = trace.and_then(|s| {
@@ -131,9 +169,10 @@ impl PredictionPanel {
                 .ok_or("Load a saved forecast model first.")?;
             let description = match model {
                 LoadedForecast::Shared(m) => Some(m.context_description(s)?),
+                LoadedForecast::ImuAugmented(m) => Some(format!("{}; {}",m.context_description(s)?,self.imu_profile.as_ref().map_or("Ideal recorded IMU".into(),|p|p.label()))),
                 _ => None,
             };
-            Ok((model.review(s)?, description))
+            Ok((model.review(s,self.imu_profile.as_ref())?, description))
         });
         match result {
             Ok((review, description)) => {
@@ -158,6 +197,7 @@ impl PredictionPanel {
     pub(crate) fn shared_context(&self, index: usize) -> Option<SharedReplayContext> {
         match self.model.as_ref() {
             Some(LoadedForecast::Shared(m)) => m.replay_context(index),
+            Some(LoadedForecast::ImuAugmented(m)) => m.replay_context(index),
             _ => None,
         }
     }
@@ -178,6 +218,7 @@ impl PredictionPanel {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Load forecast model…").clicked() { action = Action::Load; }
                 if ui.button("Export shared study model…").clicked() { action = Action::ExportShared; }
+                if ui.button("Export noise-trained model…").clicked() { action = Action::ExportImu; }
                 if ui.add_enabled(self.model.is_some(), egui::Button::new("Unload")).clicked() {
                     *self = Self::default();
                     action = Action::None;
@@ -192,7 +233,18 @@ impl PredictionPanel {
                 if !compatible { ui.colored_label(Color32::YELLOW, "Load the exact saved CAD and solver profile used to train this model."); }
                 else if !can_evaluate { ui.weak("Pause and record a complete compatible sensor trace from reset."); }
             }
-            if matches!(self.model,Some(LoadedForecast::Shared(_))) {
+            if matches!(self.model,Some(LoadedForecast::ImuAugmented(_))) {
+                ui.weak("Noise-trained model: review ideal recordings or apply explicit synthetic errors in memory. The original recording never changes.");
+                ui.horizontal_wrapped(|ui|{
+                    if ui.button("Load synthetic IMU profile…").clicked(){action=Action::LoadImuProfile;}
+                    if ui.add_enabled(self.imu_profile.is_some(),egui::Button::new("Use ideal IMU")).clicked(){
+                        self.imu_profile=None;
+                        self.invalidate();
+                    }
+                });
+                ui.label(self.imu_profile.as_ref().map_or("Ideal recorded IMU (no synthetic error)".into(),|p|p.label()));
+            }
+            if matches!(self.model,Some(LoadedForecast::Shared(_)|LoadedForecast::ImuAugmented(_))) {
                 let context=self.shared_context(self.context_selected);
                 let label=context.as_ref().map_or("Select trained settings".into(),|c|c.label());
                 egui::ComboBox::from_id_salt("shared_replay_context").selected_text(label).show_ui(ui,|ui|{

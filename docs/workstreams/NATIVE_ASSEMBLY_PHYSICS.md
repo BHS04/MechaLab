@@ -1964,3 +1964,64 @@ model values exactly in unit qualification; changing held-out labels
 and features did not alter either fitted coefficient set. This is a
 positive controlled simulation result, not proof of transfer to real
 sensors, arbitrary noise ranges or hardware control.
+
+#### Reuse the noise-trained forecast
+
+Export the augmented fit (not the clean control) from a completed
+IMU augmentation study:
+
+```sh
+mechalab --export-imu-model STUDY.json NEW_MODEL.json
+mechalab --articulated-origin-trace DATASET.csv NEW_ORIGINS.csv
+mechalab --predict-imu-model NEW_MODEL.json NEW_ORIGINS.csv PROFILE.json NEW_PREDICTIONS.csv
+```
+
+The model is a distinct `mechalab_articulated_imu_augmented_forecast_v1`
+artifact, with the source study digest and training augmentation limits.
+It embeds the exact validated four-context settings and sensor contract,
+plus the augmented fit's coefficients and input envelope. The original
+clean shared model and V2 loaders still reject this outer format.
+The exporter validates the augmented training row count against the
+number of copies, complete context roster, canonical settings digests,
+sensor metadata, feature names and finite coefficient ranges. An
+arbitrary settings combination, different CAD revision or changed
+encoder/IMU contract cannot be used merely because values are
+within marginal ranges.
+
+In Assembly Physics → **Movement prediction (saved model)**, choose
+**Export noise-trained model…** or **Load forecast model…**. You can
+apply one of the four exact trained settings with the existing sensor
+checks, then replay explicitly. **Evaluate recorded trace** initially
+uses the ideal recorded IMU. **Load synthetic IMU profile…** accepts
+the same explicit fixed-bias/white-error JSON as the earlier robustness
+benchmark. The per-axis bias magnitude and uniform half-width must
+fall within the model's declared training augmentation ranges. The
+panel shows the seed and profile digest, and **Use ideal IMU** clears
+the synthetic profile. A wrong profile leaves the prior selection and
+review intact. Changing the noise selection invalidates prior scores;
+re-evaluate the paused recording. The original simulation, sensor
+recording, timeline and model never change. Predictions never command
+motors.
+
+CLI inference requires label-free origins and an explicitly supplied
+profile (zero errors for ideal readings). Its prediction CSV prefixes
+every row with synthetic-IMU mode, model digest and profile digest;
+it is not a V2 training dataset or real sensor stream. Guard checks
+remain unchanged, and all accepted profiles still use the actual
+train-fitted marginal envelope with previous encoder delta fallback.
+The desktop scores the original ideal encoder endpoints only after
+the label-free prediction path completes. This establishes reusable
+offline simulated inference, not live sensor realism or physical
+robot control.
+
+Saved-CAD reload qualification exported the augmented control from the
+four-context study and independently replayed both held-out motion
+families in each context. All 24 recorded noisy trials (5,712 scored
+origins) reproduced the study's per-trial moving RMSE to 1e-12 m and
+the exact fallback counts. Desktop review and CLI raw/guarded
+predictions agreed at the CSV's nine-decimal precision. Unrecognized
+settings, altered encoder resolution, altered context digests,
+out-of-range noise, labeled CLI inputs and overwrites were refused.
+The original model bytes and CAD were unchanged. Desktop view
+qualification was headless; physical display and actual sensor
+measurements are still unverified.

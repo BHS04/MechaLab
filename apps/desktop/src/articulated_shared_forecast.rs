@@ -501,7 +501,11 @@ pub(super) fn shared_model_bytes(v: &serde_json::Value) -> Result<Vec<u8>, Strin
     {
         return Err("Expected a four-context shared study report".into());
     }
-    let cells = v["contexts"].as_array().ok_or("Missing study contexts")?;
+    shared_record_bytes(v, &v["contexts"], &v["known_context_model"])
+}
+
+pub(super) fn shared_record_bytes(v: &serde_json::Value, cells: &serde_json::Value, fit: &serde_json::Value) -> Result<Vec<u8>, String> {
+    let cells = cells.as_array().ok_or("Missing study contexts")?;
     if cells.len() != 4 {
         return Err("Expected exactly four study cells".into());
     }
@@ -518,7 +522,7 @@ pub(super) fn shared_model_bytes(v: &serde_json::Value) -> Result<Vec<u8>, Strin
     let record = json!({"format":FORMAT,"source_sha256":v["source_sha256"],"engine":v["engine"],"joint_index":v["joint_index"],
         "coordinate_unit":v["position_unit"],"horizon_ticks":v["horizon_ticks"],"sample_rate_hz":v["sample_rate_hz"],
         "mass_body_uuid":v["mass_body_uuid"],"ridge":v["ridge"],"guard":GUARD,
-        "features":v["known_context_model"]["features"],"model":v["known_context_model"]["model"],"contexts":contexts});
+        "features":fit["features"],"model":fit["model"],"contexts":contexts});
     let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
     SavedSharedForecast::parse(&bytes)?;
     Ok(bytes)

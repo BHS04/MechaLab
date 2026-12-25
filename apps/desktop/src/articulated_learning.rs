@@ -950,6 +950,11 @@ fn prepared_plan_hash(prepared: &[PreparedCase]) -> String {
         hash(identity.as_slice().iter().map(|v|v.to_string()).collect::<Vec<_>>().join("\n").as_bytes())
 }
 
+#[path = "articulated_imu_model.rs"]
+mod imu_model;
+pub use imu_model::{export_imu_model, predict_imu_model};
+pub(crate) use imu_model::{SavedImuForecast, ImuReviewProfile};
+
 #[path = "articulated_imu_robustness.rs"]
 mod imu_robustness;
 pub use imu_robustness::run_imu_robustness;
