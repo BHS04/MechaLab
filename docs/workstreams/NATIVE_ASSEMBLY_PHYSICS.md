@@ -2223,3 +2223,75 @@ identical to the no-error run. Unit tests verified rotary count wrap,
 signed linear values, repeatable bounded count errors and rejection of
 invalid profile ranges. This was headless desktop simulation, not a
 measured hardware timing study.
+
+#### Synchronized measured-sensor episode (schema 3)
+
+Configure both measured IMU and measured encoder profiles at tick zero,
+then play the complete articulated motor timeline. In Assembly Physics,
+**Export age-aware measured transitions CSV…** exports the separate
+schema-3 transition table. The command-line equivalent also writes a
+complete, independently reproducible recording bundle:
+
+```sh
+mechalab --solver-measured-episode PROJECT.json SETTINGS.json TIMELINE.json SENSORS.json IMU_PROFILE.json ENCODER_PROFILE.json NEW_DIRECTORY
+```
+
+Both overlays run during the same solver replay. The nine output files
+are the unchanged ideal `run.csv`, `imu.csv`, `encoders.csv`,
+both measured CSVs, both canonical profile JSONs, the original V2
+`ideal-transitions.csv`, and `measured-transitions.csv` (schema 3).
+Existing directories are refused, a failed export removes the new
+partial directory, and no authoritative ideal file is overwritten.
+
+The builder first validates the complete ideal replay, including its
+rolling solver-sample hash, current saved CAD/settings and authored
+motor commands. It then checks every measured IMU and encoder row
+against the exact ideal stream, canonical profile, body or joint
+identity, resolution and solver-sample hash. Acquisition and delivery
+ticks, freshness/availability, held count and position, and the
+historical acquisition hash must match the configured period/delay
+and deterministic count error. Synthetic IMU values must agree
+within serialization precision. Neither stream is resampled or
+perturbed a second time. A corrupted or mismatched measurement
+refuses the bundle.
+
+Each row at tick t (1 through the penultimate simulation tick) contains
+six measured IMU values and, for each mounted encoder, status,
+availability, freshness, acquisition tick, age, measured count and
+position, plus the prior *distinct delivered acquisition* count,
+position and tick. Velocity is estimated only after two deliveries
+as their displacement divided by acquisition interval; held values
+retain the same estimate rather than supplying a misleading zero
+velocity. Rotary displacement uses the shortest arc and may alias
+if motion exceeds half a turn between acquisitions. An explicit
+velocity-valid flag and blanks distinguish unavailable history from
+zero movement. Unavailable encoder rows are retained, not filled in
+from the future. The reset IMU acceleration is unknown, so tick zero
+is used only for causal encoder history, not emitted as a training row.
+
+Only the authored upcoming action at t+1 and explicit
+`label_ideal_encoder_XX_count/position` targets at t+1 are exported;
+the ideal **current** encoder position and ideal IMU are not features,
+nor are future measured observations. Labels are absolute ideal
+quantized encoder endpoints; a rotary learner must use circular
+error. Whole-trace digests, source and profile metadata are
+provenance only, not predictors, and `label_*` columns must never be
+fed into inference. The version-2 learners do not accept this schema.
+A future explicit age-aware learner may use measured position,
+availability, age, distinct-acquisition velocity and causal action
+features with a declared fallback for missing data. This step prepares
+a validated corpus; it does not claim a trained new model or
+physical sensor performance.
+
+Saved-CAD qualification replayed the same 360-tick authored timeline
+in both articulated motor profiles with simultaneous IMU measurement
+errors and 60 Hz/12.5 ms encoder acquisitions. Each produced 359
+schema-3 transitions (357 with an available encoder), for 718 total.
+Initially unavailable encoder values and missing velocity stayed
+blank. Previous acquisition ticks remained four ticks apart, and
+held-state velocity matched the causal distinct-acquisition estimate.
+The two repeated nine-file headless bundles matched the desktop
+ideal/measurement/dataset bytes. Altered encoder acquisition ticks,
+ages, counts, status, capture hash or IMU values were refused;
+existing output directories were refused. The ideal V2 files and
+physics remained unchanged. This is headless replay qualification.

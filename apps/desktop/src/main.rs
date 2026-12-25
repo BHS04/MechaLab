@@ -45,6 +45,8 @@ mod motion_tracking;
 #[cfg(feature = "physics-3d")]
 mod training_dataset;
 #[cfg(feature = "physics-3d")]
+mod measured_dataset;
+#[cfg(feature = "physics-3d")]
 mod native_3d_workbench;
 mod package_settings;
 #[cfg(feature = "rover-bench")]
@@ -6181,6 +6183,19 @@ fn main() -> std::process::ExitCode {
                 eprintln!("MECHALAB_SOLVER_TRAINING_EPISODE result=error {err}");
                 std::process::ExitCode::FAILURE
             }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--solver-measured-episode") {
+        args.next();
+        let paths=args.map(PathBuf::from).collect::<Vec<_>>();
+        let [project,settings,timeline,sensors,imu_profile,encoder_profile,output]=paths.as_slice() else {
+            eprintln!("usage: mechalab --solver-measured-episode PROJECT.json SETTINGS.json TIMELINE.json SENSORS.json IMU_PROFILE.json ENCODER_PROFILE.json NEW_DIRECTORY");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match assembly_physics_workbench::export_articulated_measured_episode(project,settings,timeline,sensors,imu_profile,encoder_profile,output) {
+            Ok(n)=>{println!("MECHALAB_MEASURED_EPISODE result=ok transitions={n}");std::process::ExitCode::SUCCESS}
+            Err(e)=>{eprintln!("MECHALAB_MEASURED_EPISODE result=error {e}");std::process::ExitCode::FAILURE}
         };
     }
     #[cfg(feature = "physics-3d")]

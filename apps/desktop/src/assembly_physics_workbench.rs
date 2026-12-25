@@ -34,6 +34,7 @@ use super::{
     prediction_review::{Action as PredictionAction, PredictionPanel},
     recording_binding::SampleBinding,
     training_dataset::{ArticulatedContract, TrainingDataset},
+    measured_dataset::MeasuredDataset,
     training_baseline::SharedReplayContext,
 };
 
@@ -538,6 +539,36 @@ pub fn export_articulated_encoder_measurements(
         return Err(format!("Encoder measurement recording not exported: {e}"));
     }
     Ok(trace.samples)
+}
+
+/// Replay both sensors together and export the separate schema-3 data.
+pub fn export_articulated_measured_episode(project:&Path,settings_path:&Path,timeline_path:&Path,sensors_path:&Path,
+    imu_profile:&Path,encoder_profile:&Path,output:&Path)->Result<usize,String>{
+    if output.exists(){return Err("Choose a new measured episode directory.".into());}
+    let noise=NoiseProfile::load(imu_profile)?;
+    let errors=EncoderErrorProfile::load(encoder_profile)?;
+    let settings=SolverSettings::load(settings_path)?;
+    let input=settings.apply_to(&read_saved(project,None,1.)?)?;
+    let timeline=PositionTimeline::load(&input,timeline_path)?;
+    let sensors=EpisodeSensors::load(&input,sensors_path)?;
+    let (mount,mounts)=sensors.mounts(&input)?;
+    let (floor,friction,profile)=(settings.assumptions().floor,settings.assumptions().friction,settings.profile());
+    let (trace,imu,enc)=simulate_articulated_recording_with_noise(&input,floor,friction,profile,&timeline,mount,mounts,&||false,Some(noise.clone()),Some(errors.clone()))?;
+    let contract=ArticulatedContract{input:&input,floor,friction,profile,timeline:&timeline};
+    let measured=crate::measured_dataset::build(&trace.csv,imu.csv(),enc.csv(),&imu.measured.as_ref().ok_or("Missing measured IMU")?.csv,
+        &enc.measured.as_ref().ok_or("Missing measured encoders")?.csv,enc.mounts(),&noise,&errors,contract)?;
+    let ideal=TrainingDataset::build_articulated(&trace.csv,imu.csv(),enc.csv(),enc.mounts().len(),
+        ArticulatedContract{input:&input,floor,friction,profile,timeline:&timeline})?;
+    let ib=noise.canonical_bytes()?;let eb=errors.canonical_bytes()?;
+    std::fs::create_dir(output).map_err(|e|e.to_string())?;
+    let paths=["run.csv","imu.csv","encoders.csv","imu-measured.csv","encoders-measured.csv","imu-profile.json","encoder-profile.json","ideal-transitions.csv","measured-transitions.csv"].map(|n|output.join(n));
+    let write_new=|p:&Path,bytes:&[u8]|{use std::io::Write as _;std::fs::OpenOptions::new().write(true).create_new(true).open(p)?.write_all(bytes)};
+    let result=trace.save(&paths[0]).and_then(|_|imu.save_new(&paths[1])).and_then(|_|enc.save_new(&paths[2]))
+        .and_then(|_|imu.save_measured_new(&paths[3])).and_then(|_|enc.save_measured_new(&paths[4]))
+        .and_then(|_|write_new(&paths[5],&ib)).and_then(|_|write_new(&paths[6],&eb))
+        .and_then(|_|ideal.save_new(&paths[7])).and_then(|_|measured.save_new(&paths[8]));
+    if let Err(e)=result{for path in &paths{let _=std::fs::remove_file(path);}let _=std::fs::remove_dir(output);return Err(format!("Measured episode not exported: {e}"));}
+    Ok(measured.transitions)
 }
 
 fn simulate_articulated_recording(
@@ -1612,6 +1643,35 @@ impl AssemblyPhysicsWorkbench {
         }
     }
 
+    fn measured_training_dataset(&self)->Result<MeasuredDataset,String>{
+        let scene=self.scene.as_ref().ok_or("No assembly simulation")?;
+        if scene.profile.is_legacy()||!scene.profile.motors()||self.timeline_active||self.last.is_some()||scene.nudged||self.error.is_some(){
+            return Err("Complete and pause an articulated motor timeline without nudges.".into());
+        }
+        let imu=scene.imu.as_ref().ok_or("Attach an IMU")?;
+        let enc=scene.encoders.as_ref().ok_or("Attach encoders")?;
+        let mi=imu.measured.as_ref().ok_or("Configure IMU errors at reset")?;
+        let me=enc.measured.as_ref().ok_or("Configure encoder errors at reset")?;
+        if imu.error.is_some()||enc.error.is_some()||mi.error.is_some()||me.error.is_some()||mi.samples!=imu.samples||me.samples!=enc.samples{
+            return Err("Incomplete sensor recording; reset and replay.".into());
+        }
+        let timeline=self.timeline.as_ref().ok_or("Replay a saved timeline")?;
+        crate::measured_dataset::build(&scene.trace.csv,imu.csv(),enc.csv(),&mi.csv,&me.csv,enc.mounts(),
+            &imu.noise_profile().ok_or("Missing IMU error profile")?,&enc.error_profile().ok_or("Missing encoder error profile")?,
+            ArticulatedContract{input:&scene.inputs,floor:scene.floor,friction:scene.friction,profile:scene.profile,timeline})
+    }
+
+    fn export_measured_training(&mut self){
+        self.pause();
+        let data=match self.measured_training_dataset(){Ok(d)=>d,Err(e)=>{self.export_status=Some((false,e));return;}};
+        if let Some(path)=rfd::FileDialog::new().add_filter("Measured transitions CSV",&["csv"]).set_file_name("mechalab-measured-transitions.csv").save_file(){
+            self.export_status=Some(match data.save_new(&path){
+                Ok(())=>(true,format!("Saved {} measured transitions; {} have delivered encoder observations.",data.transitions,data.available_rows)),
+                Err(e)=>(false,format!("Measured transition export refused: {e}"))
+            });
+        }
+    }
+
     fn save_episode_sensors(&mut self) {
         self.pause();
         let Some(scene) = &self.scene else { return };
@@ -2360,6 +2420,10 @@ impl AssemblyPhysicsWorkbench {
             if ui.add_enabled(self.scene.as_ref().is_some_and(|s|s.profile.motors() && s.trace.samples>=3 && s.imu.is_some() && s.encoders.is_some()),egui::Button::new("Export training transitions CSV…")).clicked(){
                 self.export_training();
             }
+            if ui.add_enabled(self.scene.as_ref().is_some_and(|s|!s.profile.is_legacy()&&s.profile.motors()&&s.imu.as_ref().is_some_and(|i|i.measured.is_some())&&s.encoders.as_ref().is_some_and(|e|e.measured.is_some())) && !self.timeline_active && self.last.is_none(),egui::Button::new("Export age-aware measured transitions CSV…")).clicked(){
+                self.export_measured_training();
+            }
+            ui.weak("Measured transitions are a distinct schema with explicit encoder availability/age, causal measurement history and ideal endpoint labels.");
             ui.weak("Training CSV: observation at tick t, command applied over the next tick, then next observation. Attach IMU/encoders before reset or replay; no nudges. Ground-truth poses and contact labels are excluded.");
             let current = (session.document().project_id, session.revision());
             ui.horizontal_wrapped(|ui| {
@@ -3568,6 +3632,73 @@ mod tests {
             let refused=temp.join("refused-encoder-measurement");
             assert!(export_articulated_encoder_measurements(&project,&settings_path,&timeline_path,&sensor_path,&bad_encoder,&refused).is_err());
             assert!(!refused.exists());
+            let age_data=panel.measured_training_dataset().unwrap();
+            let ideal_data=panel.training_dataset().unwrap();
+            assert_eq!(age_data.transitions,359);
+            assert_eq!(age_data.available_rows,357);
+            let age_rows=read_rows(age_data.csv());
+            let old_rows=read_rows(ideal_data.csv());
+            let ac=|key:&str|age_rows[0].iter().position(|x|x==key).unwrap();
+            let oc=|key:&str|old_rows[0].iter().position(|x|x==key).unwrap();
+            assert_eq!(age_rows.len(),360);
+            assert!(!age_rows[0].iter().any(|x|x.starts_with("obs_encoder_")||x.starts_with("obs_imu_")||x.starts_with("next_obs_")));
+            for t in 1..=359{
+                let row=&age_rows[t];
+                let old=&old_rows[t];
+                assert_eq!(row[ac("schema_version")],"3");
+                assert_eq!(row[ac("tick")],t.to_string());
+                assert_eq!(row[ac("label_tick")],(t+1).to_string());
+                assert_eq!(row[ac("label_sample_sha256")],old[oc("meta_next_sample_sha256")]);
+                for (j,mount) in enc.mounts().iter().enumerate(){
+                    let tag=format!("obs_measured_encoder_{:02}",mount.joint_index+1);
+                    let mr=&measured_enc_rows[1+t*2+j];
+                    let col=|suffix:&str|ac(&format!("{tag}_{suffix}"));
+                    assert_eq!(row[col("status")],mr[menc("measurement_status")]);
+                    assert_eq!(row[col("acquisition_tick")],mr[menc("acquisition_tick")]);
+                    assert_eq!(row[col("age_ticks")],mr[menc("age_ticks")]);
+                    if t<3{assert_eq!(row[col("available")],"0");assert!(row[col("position")].is_empty());}
+                    else{
+                        assert_eq!(row[col("available")],"1");
+                        assert_eq!(row[col("count")],mr[menc("measured_count")]);
+                        assert_eq!(row[col("position")].parse::<f64>().unwrap(),mr[menc("measured_position")].parse::<f64>().unwrap());
+                        if t<7{assert_eq!(row[col("velocity_valid")],"0");assert!(row[col("velocity_si")].is_empty());}
+                        else{
+                            assert_eq!(row[col("velocity_valid")],"1");
+                            let current=row[col("acquisition_tick")].parse::<usize>().unwrap();
+                            let prior=row[col("previous_acquisition_tick")].parse::<usize>().unwrap();
+                            assert_eq!(current-prior,4);
+                            let v=(row[col("position")].parse::<f64>().unwrap()-row[col("previous_position")].parse::<f64>().unwrap())*240./4.;
+                            assert!((row[col("velocity_si")].parse::<f64>().unwrap()-v).abs()<1e-12);
+                        }
+                    }
+                    assert_eq!(row[ac(&format!("label_ideal_encoder_{:02}_position",mount.joint_index+1))],old[oc(&format!("next_obs_encoder_{:02}_position",mount.joint_index+1))]);
+                }
+            }
+            let combined=temp.join(format!("{stem}-combined"));
+            let combined_repeat=temp.join(format!("{stem}-combined-repeat"));
+            for out in [&combined,&combined_repeat]{
+                assert_eq!(export_articulated_measured_episode(&project,&settings_path,&timeline_path,&sensor_path,&noise_path,&encoder_profile,out).unwrap(),359);
+                for (name,expected) in [("run.csv",csv.as_str()),("imu.csv",imu_csv.as_str()),("encoders.csv",enc_csv.as_str()),
+                    ("imu-measured.csv",measured_csv.as_str()),("encoders-measured.csv",measured_enc_csv.as_str()),
+                    ("ideal-transitions.csv",ideal_data.csv()),("measured-transitions.csv",age_data.csv())]{
+                    assert_eq!(std::fs::read_to_string(out.join(name)).unwrap(),expected);
+                }
+            }
+            assert!(export_articulated_measured_episode(&project,&settings_path,&timeline_path,&sensor_path,&noise_path,&encoder_profile,&combined).is_err());
+            let mutate=|trace:&str,name:&str,value:&str,row:usize|{
+                let mut lines=trace.lines();let head=lines.next().unwrap();
+                let col=head.split(',').position(|x|x==name).unwrap();
+                let mut out=format!("{head}\n");
+                for (i,line) in lines.enumerate(){let mut fields=line.split(',').collect::<Vec<_>>();if i==row{fields[col]=value;}out.push_str(&fields.join(","));out.push('\n');}
+                out
+            };
+            let build=|mi:&str,me:&str|crate::measured_dataset::build(&csv,&imu_csv,&enc_csv,mi,me,enc.mounts(),&noise,&encoder_errors,
+                ArticulatedContract{input:&scene.inputs,floor:scene.floor,friction:scene.friction,profile,timeline:&timeline});
+            for (field,value) in [("acquisition_tick","99"),("measured_count","999999"),("age_ticks","999"),("measurement_status","fresh"),("acquisition_sample_sha256","bad")] {
+                assert!(build(&measured_csv,&mutate(&measured_enc_csv,field,value,8)).is_err());
+            }
+            assert!(build(&mutate(&measured_csv,"measured_gyro_sensor_x_rad_s","99",4),&measured_enc_csv).is_err());
+            println!("AGE_AWARE_DATASET {} {} transitions {} available",stem,age_data.transitions,age_data.available_rows);
             println!("MEASURED_ENCODERS {} {} ticks {} channel rows",stem,measured_enc.samples,measured_enc_rows.len()-1);
             let sensor_output = temp.join(format!("{stem}-recording"));
             let sensor_repeat = temp.join(format!("{stem}-recording-repeat"));

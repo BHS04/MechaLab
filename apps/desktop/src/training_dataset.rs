@@ -11,12 +11,12 @@ use mecha_simulation::{
 use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, io::Write as _, path::Path};
 
-struct Table<'a> {
-    header: Vec<&'a str>,
-    rows: Vec<Vec<&'a str>>,
+pub(crate) struct Table<'a> {
+    pub(crate) header: Vec<&'a str>,
+    pub(crate) rows: Vec<Vec<&'a str>>,
 }
 impl<'a> Table<'a> {
-    fn parse(csv: &'a str, max_rows: usize) -> Result<Self, String> {
+    pub(crate) fn parse(csv: &'a str, max_rows: usize) -> Result<Self, String> {
         let mut lines = csv.lines();
         let header = lines
             .next()
@@ -44,13 +44,13 @@ impl<'a> Table<'a> {
         }
         Ok(Self { header, rows })
     }
-    fn col(&self, name: &str) -> Result<usize, String> {
+    pub(crate) fn col(&self, name: &str) -> Result<usize, String> {
         self.header
             .iter()
             .position(|h| *h == name)
             .ok_or_else(|| format!("Missing trace column {name}"))
     }
-    fn cols(&self, names: &[&str]) -> Result<Vec<usize>, String> {
+    pub(crate) fn cols(&self, names: &[&str]) -> Result<Vec<usize>, String> {
         names.iter().map(|n| self.col(n)).collect()
     }
 }

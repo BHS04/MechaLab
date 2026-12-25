@@ -64,7 +64,11 @@ impl EncoderErrorProfile {
             ((u128::from(z) * width) >> 64) as i64 - i64::from(self.noise_half_width_counts);
         self.bias_counts + noise
     }
-    fn capture(&self, m: EncoderMount, s: EncoderSample) -> Result<EncoderSample, String> {
+    pub(crate) fn capture(
+        &self,
+        m: EncoderMount,
+        s: EncoderSample,
+    ) -> Result<EncoderSample, String> {
         let count = s
             .count
             .checked_add(self.error(s.tick, m.joint_index))
@@ -102,6 +106,13 @@ struct Packet {
     samples: Vec<EncoderSample>,
 }
 
+pub(crate) const MEASURED_ENCODER_HEADER: &str = concat!(
+    "measurement_schema,encoder_profile_sha256,seed,sample_period_ticks,delay_ticks,bias_counts,noise_half_width_counts,",
+    "tick,time_s,source_sha256,joint_index,body_a_uuid,body_b_uuid,collision_model,floor_enabled,friction,body_masses_kg_semicolon,encoder_mode,counts_per_turn,metres_per_count,position_unit,",
+    "measurement_status,acquisition_tick,acquisition_time_s,age_ticks,measured_count,measured_position,acquisition_sample_sha256,",
+    "articulated_solver_profile,effective_solver_settings_sha256,simulation_sample_sha256\n"
+);
+
 pub(crate) struct MeasuredEncoders {
     profile: EncoderErrorProfile,
     metadata: String,
@@ -136,12 +147,19 @@ impl MeasuredEncoders {
             profile.bias_counts,
             profile.noise_half_width_counts
         );
-        let mut m=Self{profile,metadata,pending:VecDeque::new(),delivered:None,
-            csv:concat!("measurement_schema,encoder_profile_sha256,seed,sample_period_ticks,delay_ticks,bias_counts,noise_half_width_counts,",
-                "tick,time_s,source_sha256,joint_index,body_a_uuid,body_b_uuid,collision_model,floor_enabled,friction,body_masses_kg_semicolon,encoder_mode,counts_per_turn,metres_per_count,position_unit,",
-                "measurement_status,acquisition_tick,acquisition_time_s,age_ticks,measured_count,measured_position,acquisition_sample_sha256,",
-                "articulated_solver_profile,effective_solver_settings_sha256,simulation_sample_sha256\n").into(),
-            samples:0,latest:vec![],latest_source_tick:None,latest_tick:0,fresh:false,error:None};
+        let mut m = Self {
+            profile,
+            metadata,
+            pending: VecDeque::new(),
+            delivered: None,
+            csv: MEASURED_ENCODER_HEADER.into(),
+            samples: 0,
+            latest: vec![],
+            latest_source_tick: None,
+            latest_tick: 0,
+            fresh: false,
+            error: None,
+        };
         m.append(mounts, ideal, identity, binding)?;
         Ok(m)
     }
