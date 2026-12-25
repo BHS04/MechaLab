@@ -32,6 +32,72 @@ use super::{
     training_dataset::TrainingDataset,
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SolverProfile {
+    #[default]
+    Legacy,
+    ArticulatedPassive,
+    ArticulatedMotors,
+    ArticulatedFloor,
+    ArticulatedFloorMotors,
+}
+
+impl SolverProfile {
+    fn is_legacy(self) -> bool {
+        self == Self::Legacy
+    }
+    fn motors(self) -> bool {
+        matches!(
+            self,
+            Self::Legacy | Self::ArticulatedMotors | Self::ArticulatedFloorMotors
+        )
+    }
+    fn floor(self) -> bool {
+        matches!(self, Self::ArticulatedFloor | Self::ArticulatedFloorMotors)
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Legacy => "Original rigid-body solver",
+            Self::ArticulatedPassive => "Articulated passive",
+            Self::ArticulatedMotors => "Articulated motors",
+            Self::ArticulatedFloor => "Articulated floor",
+            Self::ArticulatedFloorMotors => "Articulated floor + motors",
+        }
+    }
+    fn engine(self) -> &'static str {
+        match self {
+            Self::Legacy => "rapier3d-f64",
+            Self::ArticulatedPassive => "rapier3d-f64-articulated-passive-v1",
+            Self::ArticulatedMotors => "rapier3d-f64-articulated-motors-v1",
+            Self::ArticulatedFloor => "rapier3d-f64-articulated-floor-v1",
+            Self::ArticulatedFloorMotors => "rapier3d-f64-articulated-floor-motors-v1",
+        }
+    }
+    fn start(
+        self,
+        input: &AssemblySnapshot,
+        floor: bool,
+        friction: f64,
+    ) -> Result<AssemblyWorld, String> {
+        if !self.is_legacy()
+            && (input.saved_sha256.is_none()
+                || input.collision_mode() != CollisionMode::Boxes
+                || floor != self.floor())
+        {
+            return Err("Articulated profiles require a saved CAD box-proxy assembly and their specified floor setting.".into());
+        }
+        let mut world = input.start(floor, friction)?;
+        match self {
+            Self::Legacy => {}
+            Self::ArticulatedPassive => world.enable_passive_articulated_tree()?,
+            Self::ArticulatedMotors => world.enable_articulated_motor_tree()?,
+            Self::ArticulatedFloor => world.enable_articulated_floor_tree()?,
+            Self::ArticulatedFloorMotors => world.enable_articulated_floor_motor_tree()?,
+        }
+        Ok(world)
+    }
+}
+
 #[derive(Default)]
 struct RunTrace {
     csv: String,
@@ -40,6 +106,8 @@ struct RunTrace {
     collision_model: &'static str,
     position_columns: Vec<usize>,
     tracking: TrackingReview,
+    profile: SolverProfile,
+    floor_columns: Vec<usize>,
 }
 
 impl RunTrace {
@@ -137,7 +205,96 @@ impl RunTrace {
             collision_model: input.collision_mode().csv_name(),
             position_columns,
             tracking: TrackingReview::new(input),
+            profile: SolverProfile::Legacy,
+            floor_columns: Vec::new(),
         }
+    }
+
+    fn new_profile(
+        input: &AssemblySnapshot,
+        floor: bool,
+        friction: f64,
+        profile: SolverProfile,
+    ) -> Self {
+        let mut trace = Self::new(input, floor, friction);
+        trace.profile = profile;
+        if profile.is_legacy() {
+            return trace;
+        }
+        trace.csv.pop();
+        trace
+            .csv
+            .push_str(",articulated_solver_profile,motor_effort_measurement");
+        for &i in &trace.position_columns {
+            for field in ["target_si", "stiffness_si", "damping_si", "effort_limit_si"] {
+                let _ = write!(trace.csv, ",articulated_joint_{:02}_{field}", i + 1);
+            }
+        }
+        if profile.floor() {
+            trace.floor_columns = input
+                .bodies
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| b.input.mass_kg.is_some().then_some(i))
+                .collect();
+            for &i in &trace.floor_columns {
+                for field in [
+                    "gap_m",
+                    "com_vx_m_s",
+                    "com_vy_m_s",
+                    "com_vz_m_s",
+                    "active_pair",
+                    "normal_impulse_n_s",
+                    "tangent_impulse_sum_n_s",
+                ] {
+                    let _ = write!(trace.csv, ",floor_body_{:02}_{field}", i + 1);
+                }
+            }
+        }
+        trace.csv.push('\n');
+        trace
+    }
+    fn append_world(&mut self, world: &AssemblyWorld, frame: &Frame, drive: Option<(usize, f64)>) {
+        self.append(frame, drive);
+        if self.profile.is_legacy() {
+            return;
+        }
+        self.csv.pop();
+        let _ = write!(self.csv, ",{},unavailable", self.profile.engine());
+        let commands = world.articulated_position_commands();
+        for &i in &self.position_columns {
+            if let Some(d) = commands.and_then(|c| c.get(i)).copied().flatten() {
+                let _ = write!(
+                    self.csv,
+                    ",{:.12},{:.12},{:.12},{:.12}",
+                    d.target, d.stiffness, d.damping, d.max_effort
+                );
+            } else {
+                self.csv.push_str(",,,,");
+            }
+        }
+        let observations = world.articulated_floor_observations();
+        for &i in &self.floor_columns {
+            if let Some(o) = observations
+                .as_ref()
+                .and_then(|os| os.iter().find(|o| o.body_index == i))
+            {
+                let _ = write!(
+                    self.csv,
+                    ",{:.12},{:.12},{:.12},{:.12},{},{:.12},{:.12}",
+                    o.gap_m,
+                    o.horizontal_com_velocity_m_s[0],
+                    o.horizontal_com_velocity_m_s[1],
+                    o.vertical_com_velocity_m_s,
+                    o.active_pair,
+                    o.solver_normal_impulse_n_s,
+                    o.solver_tangent_impulse_sum_n_s
+                );
+            } else {
+                self.csv.push_str(",,,,,,,");
+            }
+        }
+        self.csv.push('\n');
     }
 
     fn append(&mut self, frame: &Frame, drive: Option<(usize, f64)>) {
@@ -200,7 +357,7 @@ impl RunTrace {
         }
         s.push('\n');
         self.samples += 1;
-        self.tracking.observe(frame);
+        if self.profile.is_legacy() { self.tracking.observe(frame); }
     }
 
     fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -280,6 +437,7 @@ pub fn export_headless_episode(
 }
 
 struct Scene {
+    profile: SolverProfile,
     inputs: AssemblySnapshot,
     world: AssemblyWorld,
     trace: RunTrace,
@@ -292,6 +450,7 @@ struct Scene {
 }
 
 struct BuiltScene {
+    profile: SolverProfile,
     inputs: AssemblySnapshot,
     world: AssemblyWorld,
     floor: bool,
@@ -300,8 +459,17 @@ struct BuiltScene {
 
 impl BuiltScene {
     fn build(inputs: AssemblySnapshot, floor: bool, friction: f64) -> Result<Self, String> {
-        let world = inputs.start(floor, friction)?;
+        Self::build_profile(inputs, floor, friction, SolverProfile::Legacy)
+    }
+    fn build_profile(
+        inputs: AssemblySnapshot,
+        floor: bool,
+        friction: f64,
+        profile: SolverProfile,
+    ) -> Result<Self, String> {
+        let world = profile.start(&inputs, floor, friction)?;
         Ok(Self {
+            profile,
             inputs,
             world,
             floor,
@@ -471,12 +639,13 @@ impl AssemblyPhysicsWorkbench {
         }
         match result {
             Ok(built) => {
-                self.commit_scene(
+                self.commit_profile_scene(
                     built.inputs,
                     Some(pending.source),
                     built.world,
                     built.floor,
                     built.friction,
+                    built.profile,
                 );
                 if pending.settings_load {
                     self.settings_status =
@@ -548,10 +717,26 @@ impl AssemblyPhysicsWorkbench {
         floor: bool,
         friction: f64,
     ) {
+        self.commit_profile_scene(inputs,source,world,floor,friction,SolverProfile::Legacy);
+    }
+
+    fn commit_profile_scene(
+        &mut self,
+        inputs: AssemblySnapshot,
+        source: Option<(Uuid, u64)>,
+        world: AssemblyWorld,
+        floor: bool,
+        friction: f64,
+        profile: SolverProfile,
+    ) {
         self.prediction.invalidate();
-        let mut trace = RunTrace::new(&inputs, floor, friction);
-        trace.append(&world.frame(), None);
+        if self.scene.as_ref().is_some_and(|s| s.profile != profile) {
+            self.tracking_baseline = None;
+        }
+        let mut trace = RunTrace::new_profile(&inputs, floor, friction, profile);
+        trace.append_world(&world, &world.frame(), None);
         let scene = Scene {
+            profile,
             inputs,
             world,
             source,
@@ -586,7 +771,11 @@ impl AssemblyPhysicsWorkbench {
             .position(|(_, j)| j.kind != JointKind::Fixed)
             .unwrap_or(0);
         self.encoder_status = None;
-        self.position_draft = scene.world.position_drives().to_vec();
+        self.position_draft = scene
+            .world
+            .articulated_position_commands()
+            .unwrap_or_else(|| scene.world.position_drives())
+            .to_vec();
         self.position_status = None;
         self.timeline = None;
         self.timeline_active = false;
@@ -608,6 +797,7 @@ impl AssemblyPhysicsWorkbench {
         self.pause();
         let Some(scene) = &self.scene else { return };
         let source = scene.source;
+        let profile=scene.profile;
         let imu_mount = scene.imu.as_ref().map(ImuRecording::mount);
         let imu_draft = (self.imu_body, self.imu_offset, self.imu_euler);
         let mounts = scene.encoders.as_ref().map(|e| e.mounts().to_vec());
@@ -618,14 +808,13 @@ impl AssemblyPhysicsWorkbench {
         };
         let result = revised.and_then(|input| {
             let masses: Vec<_> = input.bodies.iter().map(|b| b.input.mass_kg).collect();
-            scene
-                .world
-                .restart(&masses, self.floor, self.friction)
-                .map(|world| (input, world))
+            let world=if profile.is_legacy() {scene.world.restart(&masses,self.floor,self.friction)}
+                else {profile.start(&input,self.floor,self.friction)};
+            world.map(|world|(input,world))
         });
         match result {
             Ok((input, world)) => {
-                self.commit_scene(input, source, world, self.floor, self.friction);
+                self.commit_profile_scene(input,source,world,self.floor,self.friction,profile);
                 if let Some(mount) = imu_mount {
                     self.restore_imu(mount);
                     (self.imu_body, self.imu_offset, self.imu_euler) = imu_draft;
@@ -723,6 +912,7 @@ impl AssemblyPhysicsWorkbench {
         mode: CollisionMode,
     ) {
         let Some(scene) = &self.scene else { return };
+        if !scene.profile.is_legacy() {self.error=Some("Switch to original solver before changing collision geometry.".into());return;}
         let Some(path) = path else {
             self.error = Some("Save or reopen the CAD assembly.".into());
             return;
@@ -736,6 +926,41 @@ impl AssemblyPhysicsWorkbench {
         let (floor, friction) = (scene.floor, scene.friction);
         self.start_build(current, path.to_path_buf(), false, move || {
             BuiltScene::build(revised?, floor, friction)
+        });
+    }
+
+    fn request_solver_profile(
+        &mut self,
+        current: (Uuid, u64),
+        path: Option<&Path>,
+        profile: SolverProfile,
+    ) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        let Some(path) = path else {
+            self.error = Some("Save the current CAD before selecting a solver.".into());
+            return;
+        };
+        if scene.source != Some(current)
+            || self.mass_draft_changed()
+            || self.last.is_some()
+            || self.pending_build.is_some()
+        {
+            self.error = Some(
+                "Pause and load the current saved CAD; apply or discard mass edits first.".into(),
+            );
+            return;
+        }
+        let input = scene.inputs.clone();
+        let floor = if profile.is_legacy() {
+            scene.floor
+        } else {
+            profile.floor()
+        };
+        let friction = scene.friction;
+        self.start_build(current, path.to_path_buf(), false, move || {
+            BuiltScene::build_profile(input, floor, friction, profile)
         });
     }
 
@@ -763,6 +988,7 @@ impl AssemblyPhysicsWorkbench {
         if scene.source != Some(current_source) {
             return Err("Load the current saved CAD assembly before saving settings.".into());
         }
+        if !scene.profile.is_legacy() {return Err("Articulated settings persistence is not yet qualified; export the labelled run CSV.".into());}
         // Save applied values, never an uncommitted mass/floor/friction edit.
         AssemblySettings::from_snapshot(&scene.inputs, scene.floor, scene.friction)?.save_new(path)
     }
@@ -821,6 +1047,7 @@ impl AssemblyPhysicsWorkbench {
 
     fn training_dataset(&self) -> Result<TrainingDataset, String> {
         let scene = self.scene.as_ref().ok_or("No assembly simulation")?;
+        if !scene.profile.is_legacy() { return Err("Training exports are not yet qualified for articulated solver profiles.".into()); }
         let imu = scene
             .imu
             .as_ref()
@@ -887,6 +1114,7 @@ impl AssemblyPhysicsWorkbench {
                 .scene
                 .as_ref()
                 .ok_or("Load a saved CAD assembly first.")?;
+            if !scene.profile.is_legacy() {return Err("Sensor setup loading is not yet qualified for articulated profiles.".into());}
             if scene.source != Some(current) || scene.inputs.saved_sha256.is_none() {
                 return Err("Reload the current saved CAD before loading sensors.".into());
             }
@@ -1011,7 +1239,7 @@ impl AssemblyPhysicsWorkbench {
         let Some(scene) = &self.scene else { return };
         let Some(path) = rfd::FileDialog::new()
             .add_filter("CSV", &["csv"])
-            .set_file_name("mechalab-assembly-run.csv")
+            .set_file_name(if scene.profile.is_legacy() {"mechalab-assembly-run.csv"} else {"mechalab-articulated-run.csv"})
             .save_file()
         else {
             return;
@@ -1028,14 +1256,15 @@ impl AssemblyPhysicsWorkbench {
     fn position_draft_changed(&self) -> bool {
         self.scene
             .as_ref()
-            .is_some_and(|scene| self.position_draft.as_slice() != scene.world.position_drives())
+            .is_some_and(|scene| self.position_draft.as_slice() != scene.world.articulated_position_commands().unwrap_or_else(||scene.world.position_drives()))
     }
 
     fn apply_position_draft(&mut self) {
         self.pause();
         if let Some(scene) = &mut self.scene {
             self.position_status = Some(
-                match scene.world.configure_position_drives(&self.position_draft) {
+                match if scene.profile.is_legacy() { scene.world.configure_position_drives(&self.position_draft) }
+                    else {scene.world.configure_articulated_position_drives(&self.position_draft)} {
                     Ok(()) => format!(
                         "Applied {} simulated position targets.",
                         self.position_draft.iter().flatten().count()
@@ -1048,7 +1277,7 @@ impl AssemblyPhysicsWorkbench {
 
     fn discard_position_draft(&mut self) {
         if let Some(scene) = &self.scene {
-            self.position_draft = scene.world.position_drives().to_vec();
+            self.position_draft = scene.world.articulated_position_commands().unwrap_or_else(||scene.world.position_drives()).to_vec();
         }
         self.position_status = None;
     }
@@ -1058,6 +1287,7 @@ impl AssemblyPhysicsWorkbench {
             return;
         }
         let Some(scene) = &self.scene else { return };
+        if !scene.profile.is_legacy() {self.timeline_status=Some("Timelines are not yet qualified for articulated profiles.".into());return;}
         let result = if let Some(timeline) = &mut self.timeline {
             if !self.next_keyframe_s.is_finite() || !(0.0..=30.0).contains(&self.next_keyframe_s) {
                 Err("Enter a keyframe time from 0 to 30 seconds.".into())
@@ -1092,6 +1322,7 @@ impl AssemblyPhysicsWorkbench {
             return;
         };
         let Some(scene) = &self.scene else { return };
+        if !scene.profile.is_legacy() {self.timeline_status=Some("Timelines are not yet qualified for articulated profiles.".into());return;}
         let imu_mount = scene.imu.as_ref().map(ImuRecording::mount);
         let imu_draft = (self.imu_body, self.imu_offset, self.imu_euler);
         let mounts = scene.encoders.as_ref().map(|e| e.mounts().to_vec());
@@ -1147,6 +1378,7 @@ impl AssemblyPhysicsWorkbench {
     fn restore_imu(&mut self, mount: ImuMount) {
         self.prediction.invalidate();
         let Some(scene) = &mut self.scene else { return };
+        if !scene.profile.is_legacy() {self.imu_status=Some("Sensor recording needs a profile-aware format; currently legacy only.".into());return;}
         match ImuRecording::new(
             &scene.inputs,
             mount,
@@ -1176,6 +1408,7 @@ impl AssemblyPhysicsWorkbench {
     fn restore_encoders(&mut self, mounts: Vec<EncoderMount>) {
         self.prediction.invalidate();
         let Some(scene) = &mut self.scene else { return };
+        if !scene.profile.is_legacy() {self.encoder_status=Some("Sensor recording needs a profile-aware format; currently legacy only.".into());return;}
         if mounts.is_empty() {
             scene.encoders = None;
             self.encoder_status = Some("All encoders detached.".into());
@@ -1266,7 +1499,7 @@ impl AssemblyPhysicsWorkbench {
                     let frame = scene.world.frame();
                     scene
                         .trace
-                        .append(&frame, self.drive_joint.map(|i| (i, self.drive_voltage)));
+                        .append_world(&scene.world,&frame, self.drive_joint.map(|i| (i, self.drive_voltage)));
                     if let Some(imu) = &mut scene.imu {
                         imu.observe(&frame);
                     }
@@ -1341,7 +1574,7 @@ impl AssemblyPhysicsWorkbench {
             if self.draw_pending(ui) { return; }
             ui.collapsing("Assumptions (apply by loading or resetting)",|ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut self.floor,"Add level floor");
+                    ui.add_enabled(self.scene.as_ref().is_none_or(|s|s.profile.is_legacy()),egui::Checkbox::new(&mut self.floor,"Add level floor"));
                     ui.label("Friction");
                     ui.add(egui::DragValue::new(&mut self.friction).range(0.0..=2.0).speed(0.02));
                     ui.label("Default mass when loading CAD");
@@ -1374,7 +1607,7 @@ impl AssemblyPhysicsWorkbench {
             if let Some(scene) = &self.scene {
                 let current = (session.document().project_id, session.revision());
                 let mode = scene.inputs.collision_mode();
-                let can_switch = scene.source == Some(current) && !pending && self.last.is_none();
+                let can_switch = scene.source == Some(current) && !pending && self.last.is_none() && scene.profile.is_legacy();
                 ui.label(match mode {
                     CollisionMode::Boxes => "Collision: box proxies",
                     CollisionMode::ConvexHulls => "Collision: convex hulls",
@@ -1400,6 +1633,29 @@ impl AssemblyPhysicsWorkbench {
                 ui.weak("Switching resets the run; export CSV first. Fixed meshes preserve grounded openings. Moving compounds use one hull per closed indexed island (up to 16); holes inside an individual island are still filled. Approximate decomposition is experimental (up to 4 moving bodies), may take several seconds and cannot certify clearances. Orthogonal cells preserve openings aligned to the saved local mesh axes. Assembly rotation is supported; diagonal, curved or otherwise unsupported local meshes are rejected.");
             }
             if self.draw_pending(ui) { return; }
+            if let Some(scene)=&self.scene {
+                let current=(session.document().project_id,session.revision());
+                let profile=scene.profile;
+                let can_switch=scene.source==Some(current) && path.is_some() && !pending && self.last.is_none();
+                let boxes=scene.inputs.collision_mode()==CollisionMode::Boxes;
+                ui.group(|ui| {
+                    ui.strong(format!("Solver: {}",profile.name()));
+                    ui.weak("Switching rebuilds from saved zero pose, disconnects drives and resets the run. Floor modes select the floor automatically. Export the run before switching.");
+                    ui.horizontal_wrapped(|ui| {
+                        for choice in [SolverProfile::Legacy,SolverProfile::ArticulatedPassive,SolverProfile::ArticulatedMotors,SolverProfile::ArticulatedFloor,SolverProfile::ArticulatedFloorMotors] {
+                            if ui.add_enabled(can_switch && choice!=profile && (choice.is_legacy() || boxes),egui::Button::new(choice.name())).clicked() {
+                                self.request_solver_profile(current,path,choice);
+                            }
+                        }
+                    });
+                    if !profile.is_legacy() {
+                        ui.weak("Articulated: grounded, exactly aligned open-tree box assemblies only. New mode controls and labelled run CSV are available; legacy training, timeline and sensor exports/settings persistence are not yet qualified.");
+                    } else {
+                        ui.weak("Articulated profiles require a current saved CAD box assembly. Demos, closed loops and other collision modes use the original solver.");
+                    }
+                });
+            }
+            if self.draw_pending(ui) { return; }
             if pending {
                 ui.colored_label(Color32::YELLOW, "Unapplied mass assumptions. Apply or discard before running.");
                 ui.horizontal_wrapped(|ui| {
@@ -1411,12 +1667,12 @@ impl AssemblyPhysicsWorkbench {
             }
             ui.horizontal_wrapped(|ui| {
                 let current = (session.document().project_id, session.revision());
-                let can_save = !stale && self.scene.as_ref().is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some());
+                let can_save = !stale && self.scene.as_ref().is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some() && s.profile.is_legacy());
                 if ui.add_enabled(can_save, egui::Button::new("Save applied settings…")).clicked() {
                     self.pause();
                     self.save_settings(current);
                 }
-                if ui.add_enabled(path.is_some(), egui::Button::new("Load settings…")).clicked() {
+                if ui.add_enabled(path.is_some(), egui::Button::new("Load settings (original solver)…")).clicked() {
                     self.pause();
                     self.load_settings(session, path);
                 }
@@ -1434,13 +1690,13 @@ impl AssemblyPhysicsWorkbench {
                 self.pause();
                 self.export_run();
             }
-            if ui.add_enabled(self.scene.as_ref().is_some_and(|s|s.trace.samples>=3 && s.imu.is_some() && s.encoders.is_some()),egui::Button::new("Export training transitions CSV…")).clicked(){
+            if ui.add_enabled(self.scene.as_ref().is_some_and(|s|s.profile.is_legacy() && s.trace.samples>=3 && s.imu.is_some() && s.encoders.is_some()),egui::Button::new("Export training transitions CSV…")).clicked(){
                 self.export_training();
             }
             ui.weak("Training CSV: observation at tick t, command applied over the next tick, then next observation. Attach IMU/encoders before reset or replay; no nudges. Ground-truth poses and contact labels are excluded.");
             let current = (session.document().project_id, session.revision());
             ui.horizontal_wrapped(|ui| {
-                let saved = self.scene.as_ref().is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some());
+                let saved = self.scene.as_ref().is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some() && s.profile.is_legacy());
                 if ui.add_enabled(saved && self.scene.as_ref().is_some_and(|s|s.imu.is_some() && s.encoders.is_some()),egui::Button::new("Save episode sensor setup…")).clicked(){self.save_episode_sensors();}
                 let can_load = saved && self.last.is_none() && self.pending_build.is_none() && !self.mass_draft_changed();
                 if ui.add_enabled(can_load,egui::Button::new("Load sensor setup & reset recording…")).clicked() {
@@ -1457,7 +1713,7 @@ impl AssemblyPhysicsWorkbench {
             let stale_now = self.scene.as_ref().and_then(|s| s.source).is_some_and(|source| source != current);
             let enabled = !stale_now && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
             let can_review = enabled && self.last.is_none() && self.scene.as_ref().is_some_and(|s|
-                s.inputs.saved_sha256.is_some() && s.trace.samples >= 4 && s.imu.is_some() && s.encoders.is_some() && !s.nudged);
+                s.profile.is_legacy() && s.inputs.saved_sha256.is_some() && s.trace.samples >= 4 && s.imu.is_some() && s.encoders.is_some() && !s.nudged);
             let source = self.scene.as_ref().and_then(|s| s.inputs.saved_sha256.as_deref());
             match self.prediction.draw(ui, can_review, source) {
                 PredictionAction::Load => {
@@ -1487,7 +1743,7 @@ impl AssemblyPhysicsWorkbench {
                             ui.selectable_value(&mut self.selected,i, &p.name);
                         }
                     });
-                    if ui.add_enabled(run_enabled && !self.timeline_active,egui::Button::new("Nudge +X")).clicked() {
+                    if ui.add_enabled(run_enabled && !self.timeline_active && scene.profile.is_legacy(),egui::Button::new("Nudge +X")).clicked() {
                         match scene.world.impulse(self.selected,[0.5,0.0,0.0]){
                             Ok(())=>{scene.nudged=true; self.prediction.invalidate();},
                             Err(err)=>self.error=Some(err.to_owned()),
@@ -1501,6 +1757,7 @@ impl AssemblyPhysicsWorkbench {
                 let frame = scene.world.frame();
                 ui.collapsing("Joint position control", |ui| {
                     ui.weak("Ideal force-based simulated motors, not electrical or hardware commands. Up to eight independent targets, in open-chain assemblies only. Limited hinge travel must be 180° or less.");
+                    if !scene.profile.motors() { ui.weak("Passive profile: position motors disabled. Select a motor profile to drive joints."); return; }
                     if frame.closed_loop.is_some() {
                         ui.weak("Closed loops use the existing four-bar/DC circuit workflow.");
                         return;
@@ -1543,19 +1800,20 @@ impl AssemblyPhysicsWorkbench {
                                         ui.add(egui::DragValue::new(&mut command.damping).range(0.001..=max_d).speed(0.1).suffix(d_unit));
                                     });
                                 }
-                                if let Some(sample) = frame.position_drives[i] {
-                                    let error = sample.command.target - frame.joint_coordinate[i];
+                                let applied = scene.world.articulated_position_commands().and_then(|c|c[i]).or(frame.position_drives[i].map(|s|s.command));
+                                if let Some(command) = applied {
+                                    let error = command.target - frame.joint_coordinate[i];
                                     let (scale, unit) = if matches!(joint.kind, JointKind::Revolute{..}) {(180.0/std::f64::consts::PI,"°")} else {(1000.0," mm")};
                                     let error = if matches!(joint.kind, JointKind::Revolute{..}) {
                                         (error + std::f64::consts::PI).rem_euclid(2.0*std::f64::consts::PI)-std::f64::consts::PI
                                     } else {error};
-                                    ui.weak(format!("Applied target {:.2}{unit} | error {:+.2}{unit}",sample.command.target*scale,error*scale));
+                                    ui.weak(format!("Applied target {:.2}{unit} | error {:+.2}{unit}",command.target*scale,error*scale));
                                 }
                             });
                         }
                         ui.horizontal_wrapped(|ui| {
                             let count = self.position_draft.iter().flatten().count();
-                            if ui.add_enabled(self.drive_joint.is_none() && count <= MAX_POSITION_DRIVES && self.position_draft.as_slice() != scene.world.position_drives(),
+                            if ui.add_enabled(self.drive_joint.is_none() && count <= MAX_POSITION_DRIVES && self.position_draft.as_slice() != scene.world.articulated_position_commands().unwrap_or_else(||scene.world.position_drives()),
                                 egui::Button::new("Apply joint targets")).clicked() {
                                 apply_targets = true;
                             }
@@ -1565,10 +1823,10 @@ impl AssemblyPhysicsWorkbench {
                         });
                     });
                     if let Some(status) = &self.position_status { ui.label(status); }
-                    ui.weak("Apply while paused. Resets and CAD reloads disconnect all motors. CSV includes applied targets, parameters and the last solver impulse, not hardware measurements.");
+                    ui.weak(if scene.profile.is_legacy() { "Apply while paused. Resets and CAD reloads disconnect all motors. CSV includes applied targets, parameters and the last solver impulse, not hardware measurements." } else { "Apply while paused. Articulated commands use saved A-to-B coordinates and configured limits; actual motor effort is unavailable. Reset disconnects all drives. Single-turn rehearsal only." });
                 });
             }
-            if let Some(scene)=&self.scene {
+            if let Some(scene)=&self.scene && scene.profile.is_legacy() {
                 scene.trace.tracking.draw(ui, &scene.inputs, stale_now, scene.nudged);
                 let eligible = !stale_now && !scene.nudged && self.last.is_none() && self.error.is_none();
                 draw_comparison(ui,&mut self.tracking_baseline,&scene.trace.tracking,&scene.inputs,scene.floor,scene.friction,eligible);
@@ -1585,6 +1843,7 @@ impl AssemblyPhysicsWorkbench {
             let mut pose_to_draft=None;
             if let Some(scene)=&self.scene {
                 ui.collapsing("Joint-motion timeline",|ui|{
+                    if !scene.profile.is_legacy() { ui.weak("Timeline replay is currently qualified for the original solver only.");return; }
                     ui.weak("Set draft joint targets above, capture a pose at time zero, then add later keyframes. Keep the same enabled motors and gains. Targets interpolate at 240 Hz through real simulation, not by teleporting CAD.");
                     if scene.world.frame().closed_loop.is_some() {
                         ui.weak("Position timelines currently require an open-chain assembly.");
@@ -1674,6 +1933,7 @@ impl AssemblyPhysicsWorkbench {
             let mut export_imu=false;
             if let Some(scene)=&self.scene{
                 ui.collapsing("Virtual IMU (accelerometer + gyro)",|ui|{
+                    if !scene.profile.is_legacy() { ui.weak("Profile-aware sensor recording is not yet qualified.");return; }
                     ui.weak("Ideal sensor axes, specific force and angular velocity at native solver ticks. No noise, bias, fusion or hardware. A level supported sensor reads +9.81 m/s² on Z; free fall reads near zero.");
                     ui.add_enabled_ui(enabled && self.last.is_none(),|ui|{
                         let label=scene.inputs.bodies.get(self.imu_body).map_or("Select body",|b|b.name.as_str());
@@ -1733,6 +1993,7 @@ impl AssemblyPhysicsWorkbench {
             let mut export_encoder=false;
             if let Some(scene)=&self.scene {
                 ui.collapsing("Virtual joint encoders",|ui|{
+                    if !scene.profile.is_legacy() { ui.weak("Profile-aware sensor recording is not yet qualified.");return; }
                     ui.weak("Ideal absolute encoder readings at 240 Hz: wrapped rotary radians or signed linear metres. No velocity estimate, noise, calibration or hardware.");
                     ui.add_enabled_ui(enabled && self.last.is_none(), |ui|{
                         let label=scene.inputs.joints.get(self.encoder_joint).map_or("Select movable joint",|(name,_)|name.as_str());
@@ -1780,6 +2041,7 @@ impl AssemblyPhysicsWorkbench {
             }
             if let Some(scene) = &mut self.scene {
                 ui.collapsing("Simulated hinge circuit", |ui| {
+                    if !scene.profile.is_legacy() { ui.weak("DC circuit coupling is not qualified in articulated profiles.");return; }
                     let before = self.drive_joint;
                     let label = self.drive_joint.and_then(|i| scene.inputs.joints.get(i))
                         .map_or("Disconnected", |(name,_)| name.as_str());
@@ -1809,6 +2071,17 @@ impl AssemblyPhysicsWorkbench {
                 if let Some(sample)=frame.drive {
                     ui.monospace(format!("Motor {:+.3} A | back-EMF {:+.2} V | torque {:+.3} N·m",
                         sample.current_a,sample.back_emf_v,sample.torque_nm));
+                }
+                if let Some(observations)=scene.world.articulated_floor_observations() {
+                    ui.collapsing("Floor contact observations",|ui|{
+                        ui.weak("Signed minimum box gap, COM velocity and latest tick solver impulse magnitudes. Active pairs may be predictive; not calibrated forces.");
+                        for o in observations {
+                            ui.monospace(format!("{} | gap {:+.3} mm | Vz {:+.4} m/s | pair {}",
+                                scene.inputs.bodies[o.body_index].name,o.gap_m*1000.,o.vertical_com_velocity_m_s,o.active_pair));
+                            ui.monospace(format!("normal {:.6} N·s | tangent sum {:.6} N·s",
+                                o.solver_normal_impulse_n_s,o.solver_tangent_impulse_sum_n_s));
+                        }
+                    });
                 }
                 ui.monospace(format!("t {:.3} s | {} bodies | {} active contact pairs",
                     f64::from(frame.ticks)*STEP_S,frame.bodies.len(),frame.active_contacts));
@@ -1847,7 +2120,7 @@ impl AssemblyPhysicsWorkbench {
                 if response.dragged() { self.yaw += f64::from(ui.input(|i| i.pointer.delta().x))*0.012; }
                 ui.add(egui::Slider::new(&mut self.zoom,0.35..=3.0).text("Preview zoom"));
                 paint(&painter,response.rect,&scene.inputs,&frame,self.yaw,self.zoom,self.show_collision_boxes);
-                ui.weak("Drag the preview to orbit. Nudge applies a simulated impulse, not a hardware command.");
+                ui.weak(if scene.profile.is_legacy() { "Drag the preview to orbit. Nudge applies a simulated impulse, not a hardware command." } else { "Drag the preview to orbit. Articulated modes stop at unqualified contacts; no nudges or hardware commands." });
             }
         });
         self.open = open;
@@ -2003,6 +2276,170 @@ mod tests {
             assert!(Instant::now() < until, "background build did not finish");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    #[ignore = "Requires generated saved articulated friction CAD fixture"]
+    fn desktop_articulated_profiles_switch_drive_export_and_reset() {
+        let folder = PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_ARTICULATED_FIXTURE")
+                .expect("Set fixture directory"),
+        );
+        let path = folder.join("assembly.json");
+        let (doc, _) = mecha_project::load_project_with_fingerprint(&path).unwrap();
+        let session = DocumentSession::new_clean(doc).unwrap();
+        let source = (session.document().project_id, session.revision());
+        let input = read_saved(&path, Some(session.document()), 1.).unwrap();
+        let settings = AssemblySettings::load(&folder.join("settings.json")).unwrap();
+        let input = settings.apply_to(&input).unwrap();
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.open();
+        panel
+            .install_scene(
+                input.clone(),
+                Some(source),
+                settings.floor,
+                settings.friction,
+            )
+            .unwrap();
+        panel.step();
+        let old_frame = panel.scene.as_ref().unwrap().world.frame();
+        let old_csv = panel.scene.as_ref().unwrap().trace.csv.clone();
+        panel.request_solver_profile(source, Some(&path), SolverProfile::ArticulatedFloorMotors);
+        assert!(panel.pending_build.is_some());
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame(), old_frame);
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, old_csv);
+        wait_for_worker(&mut panel, source, &path);
+        let scene = panel.scene.as_ref().unwrap();
+        assert_eq!(scene.profile, SolverProfile::ArticulatedFloorMotors);
+        assert!(scene.floor && panel.error.is_none());
+        assert_eq!(scene.world.ticks(), 0);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |root| {
+            panel.draw(root.ctx(), &session, Some(&path))
+        });
+        output.textures_delta.clear();
+        for _ in 0..240 {
+            panel.step();
+        }
+        assert!(panel.error.is_none());
+        panel.position_draft[1] = Some(PositionDrive {
+            target: 0.4,
+            stiffness: 100.,
+            damping: 0.01,
+            max_effort: 1.5,
+        });
+        assert!(panel.position_draft_changed());
+        panel.apply_position_draft();
+        assert!(!panel.position_draft_changed());
+        for _ in 0..60 {
+            panel.step();
+        }
+        let scene = panel.scene.as_ref().unwrap();
+        assert!(panel.error.is_none());
+        assert!((scene.world.frame().joint_coordinate[1] - 0.081487956).abs() < 0.0001);
+        let frame = scene.world.frame();
+        assert!(frame.position_drives.iter().all(Option::is_none));
+        assert!(scene.world.articulated_floor_observations().unwrap()[1].active_pair);
+        let csv = scene.trace.csv.clone();
+        let mut lines = csv.lines();
+        let header = lines.next().unwrap().split(',').collect::<Vec<_>>();
+        let row = lines.last().unwrap().split(',').collect::<Vec<_>>();
+        assert_eq!(row.len(), header.len());
+        let col = |key| header.iter().position(|v| *v == key).unwrap();
+        assert_eq!(
+            row[col("articulated_solver_profile")],
+            SolverProfile::ArticulatedFloorMotors.engine()
+        );
+        assert_eq!(row[col("motor_effort_measurement")], "unavailable");
+        assert_eq!(row[col("articulated_joint_02_target_si")], "0.400000000000");
+        assert!(row[col("position_joint_02_last_impulse_abs_ns")].is_empty());
+        assert!(
+            row[col("floor_body_03_normal_impulse_n_s")]
+                .parse::<f64>()
+                .unwrap()
+                > 0.
+        );
+        assert!(panel.training_dataset().is_err());
+        assert!(
+            TrainingDataset::build(&csv, "", "", 1, false)
+                .err()
+                .unwrap()
+                .contains("Articulated")
+        );
+        let out = std::env::temp_dir().join(format!("mecha-articulated-{}.csv", Uuid::new_v4()));
+        scene.trace.save(&out).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), csv);
+        assert!(panel.save_settings_to_path(&out, source).is_err());
+        std::fs::remove_file(out).unwrap();
+        // Reset keeps the chosen solver, exact settings and fresh disarmed state.
+        panel.reset_scene(&session, Some(&path));
+        assert_eq!(
+            panel.scene.as_ref().unwrap().profile,
+            SolverProfile::ArticulatedFloorMotors
+        );
+        assert_eq!(panel.scene.as_ref().unwrap().world.ticks(), 0);
+        assert!(panel.position_draft.iter().all(Option::is_none));
+        for _ in 0..240 {
+            panel.step();
+        }
+        panel.position_draft[1] = Some(PositionDrive {
+            target: 0.4,
+            stiffness: 100.,
+            damping: 0.01,
+            max_effort: 1.5,
+        });
+        panel.apply_position_draft();
+        for _ in 0..60 {
+            panel.step();
+        }
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, csv);
+        for profile in [
+            SolverProfile::ArticulatedPassive,
+            SolverProfile::ArticulatedMotors,
+            SolverProfile::ArticulatedFloor,
+            SolverProfile::Legacy,
+        ] {
+            panel.request_solver_profile(source, Some(&path), profile);
+            wait_for_worker(&mut panel, source, &path);
+            let scene = panel.scene.as_ref().unwrap();
+            assert_eq!(scene.profile, profile);
+            assert_eq!(scene.world.ticks(), 0);
+            assert!(panel.error.is_none());
+            if !profile.is_legacy() {
+                assert_eq!(scene.floor, profile.floor());
+                assert!(panel.position_draft.iter().all(Option::is_none));
+            }
+            let mut output = ctx.run_ui(egui::RawInput::default(), |root| {
+                panel.draw(root.ctx(), &session, Some(&path))
+            });
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn desktop_articulated_invalid_tree_preserves_original_run() {
+        let session =
+            DocumentSession::new_clean(mecha_domain::ProjectDocument::new("Rejected solver"))
+                .unwrap();
+        let source = (session.document().project_id, session.revision());
+        let path = PathBuf::from("synthetic-four-bar.json");
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.open();
+        let mut input = four_bar_demo();
+        input.saved_sha256 = Some("a".repeat(64));
+        panel
+            .install_scene(input, Some(source), false, 0.4)
+            .unwrap();
+        panel.step();
+        let frame = panel.scene.as_ref().unwrap().world.frame();
+        let csv = panel.scene.as_ref().unwrap().trace.csv.clone();
+        panel.request_solver_profile(source, Some(&path), SolverProfile::ArticulatedMotors);
+        wait_for_worker(&mut panel, source, &path);
+        assert!(panel.error.is_some());
+        assert_eq!(panel.scene.as_ref().unwrap().profile, SolverProfile::Legacy);
+        assert_eq!(panel.scene.as_ref().unwrap().world.frame(), frame);
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, csv);
     }
 
     #[test]

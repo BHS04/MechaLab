@@ -695,3 +695,44 @@ this is explicitly not a tuned target-tracking demonstration.
 Independent external contact integration, arbitrary friction/impact
 models, other collision pairs and desktop integration are separate
 qualification tasks.
+
+### Desktop Assembly Physics workbench
+
+Open a saved CAD assembly in **Assembly Physics**, using box proxies.
+The solver section provides explicit choices for the original rigid-body
+solver (default), articulated passive, articulated motors, articulated
+floor, and articulated floor + motors. Switch while paused and after
+applying/discarding mass edits. The background build validates the fresh
+saved zero-pose tree before replacing the old simulation. If the candidate
+fails or the CAD revision changes, the prior run remains intact. Selecting
+an articulated profile applies its required floor setting automatically.
+
+Motor profiles use the existing joint-position draft controls, with
+authored A-to-B units and the configured cap; passive profiles disable
+motors. Floor modes display per-moving-body gap, vertical COM velocity,
+active pair status and latest-tick normal/tangent impulse magnitudes.
+A reset preserves the selected profile and applied mass/friction
+assumptions, restores authored positions, and disconnects drives.
+Loading new CAD or an existing settings file selects the original solver.
+
+Export **run CSV** before switching or resetting. Articulated CSVs
+include their exact engine identity, exact saved CAD hash, existing
+applied mass/friction and body-pose columns, separate position-command
+columns in SI, and floor observations when applicable. Legacy motor
+impulse columns remain empty for articulated commands and the metadata
+explicitly says effort measurement is unavailable. The floor impulses
+are latest-tick solver observations, not the CLI's interval aggregates
+or calibrated force measurements.
+
+The original solver's settings and trace layout are unchanged.
+Legacy training conversion explicitly rejects an articulated-labelled
+trace, and the old sensor, tracking comparison, timeline, DC circuit,
+nudge and settings-save workflows are unavailable in articulated
+profiles pending profile-aware qualification. This avoids publishing
+unlabeled motion or treating an unavailable effort as zero. Export
+the labelled run for review instead. The desktop remains simulation-only.
+The headless desktop regression with a generated saved reversed-stage
+friction fixture checks mode replacement, actual driven motion,
+deterministic reset/replay, CSV command/contact provenance, and rejection
+of an incompatible tree. Graphical desktop rendering on a host with
+an actual display and broader solver interoperability remain separate.

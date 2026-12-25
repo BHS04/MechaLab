@@ -93,6 +93,7 @@ impl TrainingDataset {
         }
         let bound = EPISODE_STEPS as usize + 1;
         let run = Table::parse(run_csv, bound)?;
+        if run.header.contains(&"articulated_solver_profile") { return Err("Articulated runs are not qualified for legacy training exports.".into()); }
         let imu = Table::parse(imu_csv, bound)?;
         let enc = Table::parse(encoder_csv, bound * sensor_count)?;
         let n = run.rows.len();
