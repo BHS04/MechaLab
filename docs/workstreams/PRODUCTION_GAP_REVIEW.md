@@ -19,7 +19,7 @@ autocomplete classifier.
 | Priority | Area | Current practical capability | Gap / next acceptance test |
 |---|---|---|---|
 | P0 | CAD sketch and design constraints | Planar point/segment/circle/arc, bounded dense solver, residual annotations, undoable edits, authored group and bounded per-entity local DOF review, reviewed single and pair suggestions | general nonlinear conflicting/redundant constraint diagnosis beyond witnessed same-measure contradictions; sparse component solving and dimension-driven drag. Test mixed disjoint/connected profiles, redundant/contradictory relations, repeated edit/undo/reopen. |
-| P0 | Native solid CAD and topology | Truck extrusion/Pocket feature proof, opt-in Boolean, revision-checked recompute, imported mesh patterns, verified immutable-result topology catalog and addresses | Viewport-native face/edge/vertex selection, semantic topology evolution across recomputation; dependable fillet/chamfer/revolve/sweep, hole and feature editing; dimensional references surviving recompute. Establish kernel conformance, exact bounds/volume and representative failure cases before expanding UI. |
+| P0 | Native solid CAD and topology | Truck extrusion/Pocket feature proof, opt-in Boolean, revision-checked recompute, imported mesh patterns, verified immutable-result topology catalog and addresses, desktop list selection with native outline | Direct viewport-native face/edge/vertex picking, semantic topology evolution across recomputation; dependable fillet/chamfer/revolve/sweep, hole and feature editing; dimensional references surviving recompute. Establish kernel conformance, exact bounds/volume and representative failure cases before expanding UI. |
 | P0 | Assembly/mates | Persistent bodies, frames, joints, nominal mobility, mating-frame correction and planar four-bar | General 3D constrained assembly solver, cylindrical/concentric/planar mates, constraint-driven drag, closed-loop branch handling. Verify an imported multi-body arm and independent closed chain through save/reopen with residual and actual DOF agreement. |
 | P0 | PCB–mechanical fit | KiCad board geometry/reference mapping, saved conservative mesh checks, coworker destination and straight swept bounds | Complete actual board/component envelope and connector/ribbon/cable-aware geometry, exact B-rep or qualified mesh distance/interference, stable PCB pin/body mapping and sidecar reconciliation. Validate one board/enclosure assembly end-to-end; no manufacturing decision from AABB alone. |
 | P0 | Engineering runtime and reliability | Rapier fixed/hinge/slide plus bounded planar loop, replay, sensors, motor limits, headless datasets | Robust generic multi-body contact/mass/inertia/friction and actuator qualification, more joint types, stable closed loops; compare with analytic and MuJoCo reference traces for multiple parameter ranges and compare with measured hardware only when available. Never infer hardware accuracy from a simulated benchmark. |
@@ -46,8 +46,9 @@ autocomplete classifier.
    Next validate drag, edit, solve, undo and save on a representative sketch,
    and progress native solid topology and feature editing.
 2. **CAD identity and editing:** immutable native-result vertex/edge/face
-   addresses now bind to verified payload and feature provenance. Next add
-   viewport face/edge selection, stable feature-dependency remapping where
+   addresses now bind to verified payload and feature provenance. The
+   desktop selects catalog elements and highlights their native outlines.
+   Next add direct viewport picking, stable feature-dependency remapping where
    provable, and demonstrate a revision-safe fillet/hole or other reliable
    native solid operation on a closed sketch.
 3. **Assembly review and solve:** accurate body/joint constraint-state

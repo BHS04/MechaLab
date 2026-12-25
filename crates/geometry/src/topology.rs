@@ -41,6 +41,9 @@ pub enum SurfaceKind {
 pub struct TopologyEdge {
     pub vertices: [u32; 2],
     pub curve: CurveKind,
+    /// Optional bounded native-curve samples for display only. A straight
+    /// edge uses its exact vertices instead. Do not use samples for metrology.
+    pub display_samples_m: Option<Vec<[f64; 3]>>,
 }
 
 /// Orientation describes traversal of the stored edge in this wire.
@@ -101,6 +104,18 @@ impl TopologyCatalog {
                     .any(|&v| v as usize >= shell.vertices_m.len())
             }) {
                 return Err(invalid());
+            }
+            for edge in &shell.edges {
+                if let Some(samples) = &edge.display_samples_m {
+                    if samples.len() < 3
+                        || samples.len() > 65
+                        || samples.iter().flatten().any(|v| !v.is_finite())
+                        || samples.first() != shell.vertices_m.get(edge.vertices[0] as usize)
+                        || samples.last() != shell.vertices_m.get(edge.vertices[1] as usize)
+                    {
+                        return Err(invalid());
+                    }
+                }
             }
             let mut incidence = vec![(0u32, 0u32); shell.edges.len()];
             for face in &shell.faces {

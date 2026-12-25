@@ -355,13 +355,16 @@ impl GeometryKernel for TruckKernel {
             CurveKind, SurfaceKind, TopologyCatalog, TopologyEdge, TopologyEdgeUse, TopologyFace,
             TopologyShell,
         };
-        use truck_modeling::{Curve, Surface};
+        use truck_modeling::{Curve, ParametricCurve, Surface};
         let solid = self.truck_shape(shape)?;
         let compressed = solid.compress();
         let index = |i: usize| u32::try_from(i).map_err(|_| KernelError::InvalidKernelResult);
         let mut shells = Vec::with_capacity(compressed.boundaries.len());
+        // Fixed display sampling is independent of topology identities and
+        // never a substitute for a kernel distance or curve-length query.
+        let mut sample_budget = 250_000usize;
         for shell in compressed.boundaries {
-            let vertices_m = shell
+            let vertices_m: Vec<[f64; 3]> = shell
                 .vertices
                 .into_iter()
                 .map(|p| [p.x, p.y, p.z])
@@ -370,13 +373,50 @@ impl GeometryKernel for TruckKernel {
                 .edges
                 .into_iter()
                 .map(|edge| {
+                    let kind = match &edge.curve {
+                        Curve::Line(_) => CurveKind::Line,
+                        Curve::BSplineCurve(_) | Curve::NurbsCurve(_) => CurveKind::Spline,
+                        Curve::IntersectionCurve(_) => CurveKind::Intersection,
+                    };
+                    let start = *vertices_m
+                        .get(edge.vertices.0)
+                        .ok_or(KernelError::InvalidKernelResult)?;
+                    let end = *vertices_m
+                        .get(edge.vertices.1)
+                        .ok_or(KernelError::InvalidKernelResult)?;
+                    let display_samples_m = if kind != CurveKind::Line && sample_budget >= 33 {
+                        sample_budget -= 33;
+                        edge.curve.try_range_tuple().and_then(|(a, b)| {
+                            if !a.is_finite() || !b.is_finite() || a >= b {
+                                return None;
+                            }
+                            let mut samples: Vec<[f64; 3]> = (0..=32)
+                                .map(|i| {
+                                    let f = f64::from(i) / 32.;
+                                    let p = edge.curve.subs(a * (1. - f) + b * f);
+                                    [p.x, p.y, p.z]
+                                })
+                                .collect();
+                            if samples.iter().flatten().any(|v| !v.is_finite()) {
+                                return None;
+                            }
+                            let near = |a: [f64; 3], b: [f64; 3]| {
+                                (0..3).all(|i| (a[i] - b[i]).abs() <= 1e-6)
+                            };
+                            if !near(samples[0], start) || !near(samples[32], end) {
+                                return None;
+                            }
+                            samples[0] = start;
+                            samples[32] = end;
+                            Some(samples)
+                        })
+                    } else {
+                        None
+                    };
                     Ok(TopologyEdge {
                         vertices: [index(edge.vertices.0)?, index(edge.vertices.1)?],
-                        curve: match edge.curve {
-                            Curve::Line(_) => CurveKind::Line,
-                            Curve::BSplineCurve(_) | Curve::NurbsCurve(_) => CurveKind::Spline,
-                            Curve::IntersectionCurve(_) => CurveKind::Intersection,
-                        },
+                        curve: kind,
+                        display_samples_m,
                     })
                 })
                 .collect::<Result<Vec<_>, KernelError>>()?;
@@ -852,6 +892,14 @@ mod tests {
                 .iter()
                 .any(|e| e.curve == mecha_geometry::topology::CurveKind::Spline)
         );
+        let curved = a.shells[0]
+            .edges
+            .iter()
+            .find_map(|e| e.display_samples_m.as_ref())
+            .expect("sampled native curve");
+        assert_eq!(curved.len(), 33);
+        let midpoint = curved[16];
+        assert!((0..3).any(|i| (midpoint[i] - (curved[0][i] + curved[32][i]) * 0.5).abs() > 0.001));
     }
 
     #[cfg(feature = "boolean-ops")]

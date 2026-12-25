@@ -1099,6 +1099,8 @@ pub struct ViewportScratch {
     /// Revision-bound, display-only placement snapshot.
     pub placement_preview: Option<mecha_application::component_placement::PlacementPreview>,
     pub pattern_preview: Option<mecha_application::component_placement::PlacementPreview>,
+    #[cfg(feature = "truck-kernel")]
+    pub(crate) native_topology_overlay: Option<crate::native_topology_workbench::TopologyOverlay>,
     pub pattern_warning_ids: std::collections::HashSet<Uuid>,
     pub fit_warning_pair: Option<[Uuid;2]>,
     /// Monotonic token used to reject late geometry-worker preview results.
@@ -3430,6 +3432,33 @@ fn draw_internal(
             FontId::monospace(11.0),
             color,
         );
+    }
+
+    #[cfg(feature = "truck-kernel")]
+    if let Some(overlay) = &scratch.native_topology_overlay
+        && scratch.visible_asset_ids.contains(&overlay.asset_id)
+        && scratch.component_indices.get(&overlay.component_id)
+            .and_then(|&i| project.components.get(i))
+            .is_some_and(|c| c.geometry_asset_id == Some(overlay.asset_id))
+        && let Some(world) = scratch.world_transform_cache.get(&overlay.component_id).copied()
+    {
+        let overlay_painter = painter.with_clip_rect(rect);
+        let color = crate::native_topology_workbench::HIGHLIGHT_COLOR;
+        let screen = |point: [f64;3]| -> Option<egui::Pos2> {
+            let view = project_camera_point(world.transform_point(point)?, basis);
+            let p = project_screen(egui::pos2(view[0] as f32, view[1] as f32));
+            (p.x.is_finite() && p.y.is_finite()).then_some(p)
+        };
+        for &[a,b] in &overlay.lines {
+            if let (Some(a),Some(b)) = (screen(a),screen(b)) {
+                overlay_painter.line_segment([a,b],Stroke::new(3.,color));
+            }
+        }
+        for &point in &overlay.points {
+            if let Some(point) = screen(point) { overlay_painter.circle_filled(point,5.,color); }
+        }
+        overlay_painter.text(rect.left_bottom()+Vec2::new(12.,-12.),Align2::LEFT_BOTTOM,
+            &overlay.label,FontId::monospace(12.),color);
     }
 
     if let Some(pair)=scratch.fit_warning_pair {

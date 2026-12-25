@@ -106,3 +106,19 @@ Use `truck-boolean` instead of `truck-kernel` when inspecting a project whose
 payload was produced by the Boolean-enabled kernel. This command lists
 native face references and shell counts. Direct viewport face/edge picking
 and persistent feature references across recompute are not yet implemented.
+
+### Desktop native topology workbench
+
+In a Truck-enabled desktop build, open **Extrude Feature → Feature history
+→ Inspect native topology** on an up-to-date feature. A bounded background
+worker reads the staged result or its verified saved sidecar (32 MiB native
+payload limit); a stale session/revision/result is discarded. The panel
+browses shells, face/edge/vertex indices and can copy the verified native
+reference JSON. A selected visible occurrence displays an X-ray purple
+outline using its actual component world transform. Straight edges use their
+native vertices, and curved edges use up to 33 native parametric samples
+(display only, global sample budget). If curve sampling is unavailable,
+only endpoints are shown and the outline is explicitly marked partial.
+Upstream hidden solid results remain catalog-only. The overlay does not
+replace display meshes or determine dimensions. Direct click picking and
+occlusion-aware selection remain separate work.

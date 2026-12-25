@@ -25,6 +25,8 @@ mod desktop_smoke;
 mod engineering_validation_workbench;
 #[cfg(feature = "truck-kernel")]
 pub mod feature_worker;
+#[cfg(feature = "truck-kernel")]
+mod native_topology_workbench;
 pub mod geometry_snap;
 #[cfg(feature = "physics-3d")]
 mod recording_binding;
@@ -314,6 +316,8 @@ struct MechaLabApp {
     movement_training: training_workbench::TrainingWorkbench,
     staged_asset_objects: Vec<Arc<AssetObject>>,
     #[cfg(feature = "truck-kernel")]
+    native_topology: native_topology_workbench::NativeTopologyWorkbench,
+    #[cfg(feature = "truck-kernel")]
     feature_recompute_service: Option<feature_worker::FeatureRecomputeService>,
     #[cfg(feature = "truck-kernel")]
     pending_feature_recompute: Option<feature_worker::FeatureBatch>,
@@ -492,6 +496,8 @@ impl Default for MechaLabApp {
             #[cfg(feature = "physics-3d")]
             movement_training: training_workbench::TrainingWorkbench::default(),
             staged_asset_objects: Vec::new(),
+            #[cfg(feature = "truck-kernel")]
+            native_topology: native_topology_workbench::NativeTopologyWorkbench::default(),
             #[cfg(feature = "truck-kernel")]
             feature_recompute_service: None,
             #[cfg(feature = "truck-kernel")]
@@ -3930,6 +3936,8 @@ impl MechaLabApp {
 
         #[cfg(feature = "truck-kernel")]
         let mut recompute_feature_id = None;
+        #[cfg(feature = "truck-kernel")]
+        let mut inspect_feature_id = None;
         let mut depth_edit = None;
         let mut edit_source_sketch = None;
         let mut open = self.show_extrude_workbench;
@@ -4116,6 +4124,15 @@ impl MechaLabApp {
                                 },
                             );
                         });
+                        #[cfg(feature = "truck-kernel")]
+                        if ui.add_enabled(
+                            feature.state == ExtrudeFeatureState::UpToDate && !self.busy
+                                && self.pending_feature_recompute.is_none()
+                                && !self.native_topology.is_busy(),
+                            egui::Button::new("Inspect native topology"),
+                        ).clicked() {
+                            inspect_feature_id = Some(feature.id);
+                        }
                         let can_edit = !self.busy && self.pending_reconciliation.is_none();
                         ui.horizontal(|ui| {
                             // The draft belongs to this feature, not to the
@@ -4192,6 +4209,12 @@ impl MechaLabApp {
         #[cfg(feature = "truck-kernel")]
         if let Some(feature_id) = recompute_feature_id {
             self.request_feature_recompute(feature_id, true);
+        }
+        #[cfg(feature = "truck-kernel")]
+        if let Some(feature_id) = inspect_feature_id {
+            if let Err(error) = self.native_topology.request(&self.session, feature_id, &self.staged_asset_objects, self.current_file.as_deref(), self.selected_component) {
+                self.status = error;
+            }
         }
     }
 
@@ -5256,6 +5279,11 @@ impl MechaLabApp {
         self.viewport_scratch.pattern_warning_ids = self.duplicate_editor.fit_warning_ids();
         if self.fit_focus.is_some_and(|target|!self.fit_focus_allowed(target)){self.fit_focus=None;}
         self.viewport_scratch.fit_warning_pair=self.fit_focus.map(|target|target.pair);
+        #[cfg(feature = "truck-kernel")]
+        {
+            self.native_topology.poll(&self.session, ui.ctx());
+            self.viewport_scratch.native_topology_overlay = self.native_topology.overlay(&self.session);
+        }
         if let Some(gpu) = &self.viewport_gpu {
             viewport::draw_gpu_with_scratch(
                 ui,
@@ -5849,6 +5877,8 @@ impl eframe::App for MechaLabApp {
         self.draw_import_recovery(&ctx);
         self.draw_sketch_workbench(&ctx);
         self.draw_extrude_workbench(&ctx);
+        #[cfg(feature = "truck-kernel")]
+        self.native_topology.draw(&ctx, &self.session);
         self.draw_assembly_workbench(&ctx);
         self.draw_kinematics_workbench(&ctx);
         self.saved_motion
