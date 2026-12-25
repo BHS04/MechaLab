@@ -83,6 +83,9 @@ impl Coordinate {
 const N: usize = 13;
 const RIDGE: f64 = 0.001;
 const MAX_ROWS: usize = 7200;
+#[path = "articulated_learning.rs"]
+mod articulated;
+pub use articulated::train_articulated;
 #[path = "training_frozen.rs"]
 mod frozen;
 pub(crate) use frozen::{ForecastReview, SavedForecast};

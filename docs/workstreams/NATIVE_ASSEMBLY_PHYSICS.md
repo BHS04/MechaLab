@@ -1424,3 +1424,60 @@ The existing CPU trainer, model format, batch design and prediction
 review remain schema-version-1 only and do not silently load version-2
 data. Training and held-out evaluation for the new engine are a
 subsequent qualification step. No physical motor control is involved.
+
+### One-step articulated CPU movement model
+
+Use a saved CAD assembly, one motor-capable solver settings file, an
+IMU + encoder setup, and a small plan of separately authored motion
+families. Every case uses the same exact solver/settings and sensors.
+Each timeline must drive the selected encoder joint for at least 34
+ticks. Plan filenames are relative basenames beside the plan.
+
+~~~json
+{
+  "version": 1,
+  "episodes": [
+    {"id":"forward","family":"forward","split":"train","timeline":"forward.json"},
+    {"id":"slow-return","family":"slow-return","split":"validation","timeline":"slow-return.json"},
+    {"id":"reversal","family":"reversal","split":"test","timeline":"reversal.json"}
+  ]
+}
+~~~
+
+~~~sh
+mechalab --train-articulated assembly.json solver-settings.json episode-sensors.json plan.json 2 NEW_MODEL_DIRECTORY
+~~~
+
+The runner verifies all split assignments first, generates each complete
+version-2 dataset using the real articulated solver, and fits the
+existing (13-feature, standardized ridge) CPU learner to train families
+only. It deliberately rejects exact duplicate timelines and keeps the
+same ordered target/gain recipe, including tempo changes and repeated
+identical poses, within one split regardless of family names. Use
+several genuinely distinct authored families in each split. The
+regularization and five-percent training-envelope fallback are fixed
+before testing. Test predictions are compared against last position
+and constant velocity on identical rows; the report includes per-family
+and moving/all-row error and fallback counts. Sensor or solver settings
+are never silently mixed.
+
+The input allowlist contains measured encoder position/history, current
+IMU, the commanded target error, target change (linear) or circular
+position features (rotary), and configured motor parameters only. The
+immediate next encoder observation supplies the supervised displacement,
+never an input feature. All hashes are provenance. The output contains
+a separate \`mechalab_articulated_forecast_v2\` model.json and report.json;
+the original frozen-model loader intentionally rejects it. The model
+currently supports offline one-step evaluation, not live inference,
+multi-step forecasting, autonomous control, or physical validation.
+
+Saved friction fixture qualification: 4 training, 2 validation and 2
+held-out test families (540 simulation ticks per family). On the 880
+moving held-out samples, guarded one-step displacement RMSE was
+0.02243 mm, versus 0.09196 mm constant velocity and 2.75098 mm
+carry-last-position. Across all 1,076 held-out samples the guarded RMSE
+was 0.02030 mm; six samples used the fallback. Worst moving test family
+was 0.02300 mm. This first benchmark is for a linear encoder on a
+simulated articulated floor/motor slider, not a general robot movement
+accuracy guarantee. Rotation and transfer to different physical
+settings still need separate qualification.

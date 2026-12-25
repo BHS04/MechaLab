@@ -5956,6 +5956,31 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--train-articulated") {
+        args.next();
+        let values = args.collect::<Vec<_>>();
+        let [project, settings, sensors, plan, joint, output] = values.as_slice() else {
+            eprintln!("usage: mechalab --train-articulated PROJECT.json SOLVER_SETTINGS.json SENSORS.json PLAN.json JOINT_INDEX NEW_DIRECTORY");
+            return std::process::ExitCode::FAILURE;
+        };
+        let Some(joint) = joint.to_str().and_then(|s| s.parse::<usize>().ok()) else {
+            eprintln!("Invalid joint index");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::train_articulated(
+            std::path::Path::new(project), std::path::Path::new(settings), std::path::Path::new(sensors), std::path::Path::new(plan), joint, std::path::Path::new(output)
+        ) {
+            Ok(report) => {
+                println!("MECHALAB_ARTICULATED_TRAIN result=ok test={}",report["scores"]["test"]);
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_ARTICULATED_TRAIN result=error {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--solver-training-episode") {
         args.next();
         let paths = args.map(PathBuf::from).collect::<Vec<_>>();

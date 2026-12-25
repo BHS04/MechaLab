@@ -539,25 +539,39 @@ pub fn export_articulated_training_episode(
         settings.assumptions().friction,
         settings.profile(),
     );
-    let (trace, imu, enc) =
-        simulate_articulated_recording(&input, floor, friction, profile, &timeline, mount, mounts)?;
-    let dataset = TrainingDataset::build_articulated(
-        &trace.csv,
-        imu.csv(),
-        enc.csv(),
-        enc.mounts().len(),
-        ArticulatedContract {
-            input: &input,
-            floor,
-            friction,
-            profile,
-            timeline: &timeline,
-        },
+    let dataset = simulate_articulated_training_episode(
+        &input, floor, friction, profile, &timeline, mount, mounts,
     )?;
     dataset
         .save_new(output)
         .map_err(|e| format!("Could not save articulated training episode: {e}"))?;
     Ok(dataset.transitions)
+}
+
+pub(crate) fn simulate_articulated_training_episode(
+    input: &AssemblySnapshot,
+    floor: bool,
+    friction: f64,
+    profile: SolverProfile,
+    timeline: &PositionTimeline,
+    mount: ImuMount,
+    mounts: Vec<EncoderMount>,
+) -> Result<TrainingDataset, String> {
+    let (trace, imu, enc) =
+        simulate_articulated_recording(input, floor, friction, profile, timeline, mount, mounts)?;
+    TrainingDataset::build_articulated(
+        &trace.csv,
+        imu.csv(),
+        enc.csv(),
+        enc.mounts().len(),
+        ArticulatedContract {
+            input,
+            floor,
+            friction,
+            profile,
+            timeline,
+        },
+    )
 }
 
 /// Replay a validated timeline from authored state without initializing a desktop
