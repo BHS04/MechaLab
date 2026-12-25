@@ -1894,3 +1894,73 @@ raw error alone did not establish robust deployed inference; training
 augmentation and guard qualification are necessary. These are synthetic
 test-fixture results, not physical-robot measurements. Repeated runs
 left the original dataset bytes untouched.
+
+#### Training-only IMU augmentation research
+
+Use the same saved CAD, solver settings, episode sensors, authored
+motion family plan, and four-cell mass/friction grid as the shared
+context study. Run a separate experiment with the profile below:
+
+```json
+{
+  "version": 1,
+  "seed": 42,
+  "train_copies": 8,
+  "evaluation_copies": 3,
+  "accel_bias_half_width_m_s2": [0.1, 0.1, 0.1],
+  "accel_noise_half_width_m_s2": [0.03, 0.03, 0.03],
+  "gyro_bias_half_width_rad_s": [0.003, 0.003, 0.003],
+  "gyro_noise_half_width_rad_s": [0.01, 0.01, 0.01]
+}
+```
+
+```sh
+mechalab --articulated-imu-augmentation PROJECT.json SETTINGS.json SENSORS.json PLAN.json GRID.json AUGMENTATION.json JOINT_INDEX NEW_REPORT.json
+```
+
+Both fits use the identical genuine training family rows from the same
+four CAD-derived physical contexts. The clean fit uses each once; the
+augmented fit includes the clean rows and the requested number of
+in-memory copies of **training** origins only. Each copy has a fixed
+per-episode bias drawn from the symmetric bias range plus bounded
+per-tick, per-axis uniform error. No motor inputs, physical-context
+features, ideal encoder observations or encoder labels change. Copies
+are not new physical simulations or independent authored motion
+families. The same fixed ridge and training-feature guard are used for
+both fits; no hyperparameters or envelope widths are chosen from
+validation or test.
+
+Seeds are derived from the master seed, exact context name, split,
+episode ID, and copy index using domain-separated SHA-256; collisions
+among all trials are rejected. The independently authored validation
+and test families are never used for fitting or scaling, and each gets
+its own independently keyed noise trials. The report compares raw and
+guarded RMSE, fallback and encoder-only baselines on clean and noisy
+observations for both fits, with per-trial seed/profile/digest and
+separate validation/test results. It also retains the two experimental
+coefficient sets and the exact CAD/settings/sensor/recipe/dataset
+identities. Copy counts are 1–8; the conservative limit is one million
+expanded origins across all four cells, checked before replay. No
+additional dependencies, output CSV edits, or GPU training are required.
+
+This deliberately distinct research report cannot be opened or exported
+as an existing shared or exact-context deployed model. A noisy
+measurement-aware model artifact and inference policy require their own
+qualification. The profile models bounded independent measurement
+errors, not a characterized real IMU; encoder noise, latency, sensor
+dropout, drift and live simulation noise remain separate work.
+
+Saved-CAD qualification used two training motion families, one validation
+family and two held-out test families, each replayed in four contexts.
+The clean fit used 1,904 scored training origins; the augmented fit used
+17,136 rows (eight noisy copies plus clean). On 5,712 independently
+seeded noisy test origins the clean fit fell back 5,712 times; the
+augmented fit fell back zero times. Guarded moving RMSE under noise was
+0.016–0.023 mm per context for the augmented fit versus
+0.057–0.111 mm for the clean fit's constant-velocity fallback.
+Clean moving RMSE remained approximately 0.016–0.023 mm for both models.
+The fixed seed and identical synthetic inputs reproduced report and
+model values exactly in unit qualification; changing held-out labels
+and features did not alter either fitted coefficient set. This is a
+positive controlled simulation result, not proof of transfer to real
+sensors, arbitrary noise ranges or hardware control.

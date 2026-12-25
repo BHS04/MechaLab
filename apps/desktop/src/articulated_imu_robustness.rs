@@ -5,17 +5,17 @@ use super::*;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NoiseProfile {
-    version: u32,
-    seed: u64,
-    accel_bias_m_s2: [f64; 3],
-    accel_uniform_half_width_m_s2: [f64; 3],
-    gyro_bias_rad_s: [f64; 3],
-    gyro_uniform_half_width_rad_s: [f64; 3],
+pub(super) struct NoiseProfile {
+    pub(super) version: u32,
+    pub(super) seed: u64,
+    pub(super) accel_bias_m_s2: [f64; 3],
+    pub(super) accel_uniform_half_width_m_s2: [f64; 3],
+    pub(super) gyro_bias_rad_s: [f64; 3],
+    pub(super) gyro_uniform_half_width_rad_s: [f64; 3],
 }
 
 impl NoiseProfile {
-    fn validate(&self) -> Result<(), String> {
+    pub(super) fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err("Unsupported IMU robustness profile version".into());
         }
@@ -43,7 +43,7 @@ impl NoiseProfile {
     }
     // Stateless SplitMix64 finalizer; fixed unique channel/tick counter for a
     // given seed. Top 53 bits map to [0,1), then to [-1,1). No global RNG.
-    fn unit(&self, tick: usize, channel: usize) -> f64 {
+    pub(super) fn unit(&self, tick: usize, channel: usize) -> f64 {
         let counter = (tick as u64) * 6 + channel as u64 + 1;
         let mut z = self
             .seed
@@ -53,7 +53,7 @@ impl NoiseProfile {
         z ^= z >> 31;
         2. * ((z >> 11) as f64 / 9007199254740992.) - 1.
     }
-    fn perturb(&self, s: &Sample, tick: usize) -> Sample {
+    pub(super) fn perturb(&self, s: &Sample, tick: usize) -> Sample {
         let mut noisy = s.clone();
         for i in 0..6 {
             let (b, w) = if i < 3 {

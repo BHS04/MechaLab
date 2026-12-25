@@ -961,7 +961,7 @@ pub use shared_forecast::{export_shared_forecast, predict_shared_forecast};
 
 #[path = "articulated_shared.rs"]
 mod shared;
-pub use shared::train_shared_context_study;
+pub use shared::{train_shared_context_study, train_imu_augmentation_study};
 pub(crate) use shared::{SharedStudyGrid, SharedStudyResult, run_shared_context_study};
 
 pub(crate) fn train_articulated_cases(

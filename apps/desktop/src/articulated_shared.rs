@@ -2,6 +2,10 @@
 //! Deliberately separate from exact-context V2 inference.
 use super::*;
 
+#[path = "articulated_imu_augmentation.rs"]
+mod imu_augmentation;
+pub use imu_augmentation::train_imu_augmentation_study;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SharedStudyGrid {
@@ -214,6 +218,19 @@ pub(crate) fn run_shared_context_study(
     expected: Option<&ArticulatedSetupInfo>,
     control: &TrainingControl,
 ) -> Result<SharedStudyResult, String> {
+    run_shared_study_inner(paths, cases, plan_sha, spec, joint, expected, control, None)
+}
+
+fn run_shared_study_inner(
+    paths: &ArticulatedInputs,
+    cases: Vec<ArticulatedCase>,
+    plan_sha: Option<String>,
+    spec: &SharedStudyGrid,
+    joint: usize,
+    expected: Option<&ArticulatedSetupInfo>,
+    control: &TrainingControl,
+    augmentation: Option<&imu_augmentation::AugmentationSpec>,
+) -> Result<SharedStudyResult, String> {
     control.check()?;
     let base = load_setup(paths)?;
     if expected.is_some_and(|s| {
@@ -238,6 +255,9 @@ pub(crate) fn run_shared_context_study(
     control.begin(1, cases.len());
     let (prepared, families) = prepare_cases(&base.input, cases, idx, control)?;
     let plan_sha = plan_sha.unwrap_or_else(|| prepared_plan_hash(&prepared));
+    if let Some(a) = augmentation {
+        a.validate_training_size(&prepared)?;
+    }
     control.check()?;
     control.begin(5, 4 * prepared.len());
     let mut seen_settings = BTreeSet::new();
@@ -328,6 +348,18 @@ pub(crate) fn run_shared_context_study(
         });
     }
     control.check()?;
+    if let Some(a) = augmentation {
+        let result = imu_augmentation::study(&cells, coordinate, a, control)?;
+        let mut report = json!({"format":"mechalab_articulated_imu_augmentation_study_v1",
+            "source_sha256":base.info.source,"engine":base.info.engine,
+            "base_settings_sha256":base.info.settings_sha,"sensor_setup_sha256":base.info.sensor_sha,
+            "mass_body_uuid":spec.mass_body_uuid,"joint_index":joint,"position_unit":coordinate.unit(),
+            "horizon_ticks":1,"sample_rate_hz":240,"plan_sha256":plan_sha,"families":families,
+            "sensor_mount_contract":common_mount,"ridge":RIDGE,"augmentation":a,
+            "qualification":"Research-only: training-only synthetic IMU augmentation, clean and independent-seed noisy held-out comparisons. Not a deployed model or hardware qualification."});
+        report["results"] = result;
+        return Ok(SharedStudyResult { report });
+    }
     control.begin(2, 4);
     let known = fit_width(samples(&cells, false), N + 2)?;
     control.advance();
