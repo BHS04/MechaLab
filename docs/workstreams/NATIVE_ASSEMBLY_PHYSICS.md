@@ -1824,3 +1824,73 @@ resolution, discarded worker result, and unapplied mass draft all left
 the original recording intact. The settings exports reproduced the model
 bindings, refused overwrite, and the saved CAD bytes did not change.
 The workbench was exercised headlessly, not on a physical device.
+
+#### Offline IMU measurement-robustness study
+
+The frozen articulated (exact-context V2 or four-context shared) forecast
+can be tested against repeatable synthetic sensor measurement errors
+without changing the physics solver, ideal IMU or encoder recordings, or
+trained coefficients. Export a completed schema-2 training episode with
+its original matching CAD, solver settings, and sensor contract. Create
+a JSON profile, for example:
+
+```json
+{
+  "version": 1,
+  "seed": 42,
+  "accel_bias_m_s2": [0.1, -0.05, 0.02],
+  "accel_uniform_half_width_m_s2": [0.03, 0.03, 0.03],
+  "gyro_bias_rad_s": [0.002, -0.003, 0.001],
+  "gyro_uniform_half_width_rad_s": [0.01, 0.01, 0.01]
+}
+```
+
+```sh
+mechalab --articulated-imu-robustness MODEL.json DATASET.csv PROFILE.json NEW_REPORT.json
+```
+
+Each sensor-frame axis receives a constant bias plus independently
+keyed bounded uniform error (not a Gaussian distribution). The seed,
+absolute origin tick and channel determine the value using SplitMix64
+integer mixing and a 53-bit uniform mapping. The profile is explicit
+about units and uniform half-widths. Bias magnitude plus half-width
+must not exceed 100 m/s² or 20 rad/s per axis; negative half-widths,
+nonfinite values, unknown fields and incompatible versions are refused.
+These are input validation bounds, not measured real-sensor limits.
+Zero error preserves the input bits. Use different seeds for independent
+episode trials; identical seeds use the same error sequence.
+
+The command checks the frozen model and the original labeled episode
+using their existing model/trace contracts. It strips all future columns,
+perturbs only the six causal IMU features in memory and calculates clean
+and noisy predictions before loading the labels for scoring. Encoders,
+motor commands, physical-context inputs and reference labels remain
+unchanged. The report includes both raw and guarded errors for all,
+moving and stationary samples, unchanged carry-last/constant-velocity
+baselines, fallback changes, realized per-axis mean/RMS error, and model,
+dataset and perturbed-feature SHA-256 fingerprints. The file is a
+separately versioned robustness report, not a new authoritative training
+dataset. It refuses overwrites. Neither the model nor the CSV is edited.
+
+This first slice is an offline sensitivity analysis, not live sensor
+noise, simulation-domain augmentation, a calibrated IMU emulator,
+hardware validation or control. Models trained on ideal constant gyro
+channels can fall back very frequently after even small synthetic
+errors; report those failures rather than masking them. Future work can
+use independent training-only seeded measurement augmentations and
+held-out noise tests before introducing live virtual sensor errors.
+
+Qualification on the compact saved-CAD friction fixture used three
+separate authored motion families (one per split), four physical
+contexts, and 158 held-out scored origins per context. The same seed
+reproduced the report exactly; a changed seed changed the perturbed
+feature digest. Zero noise reproduced every original prediction bit
+and guard decision. The example bias/noise profile increased fallback
+counts from 480/632 to 632/632. The unguarded moving RMSE across cells
+was 0.016–0.024 mm clean and 0.016–0.024 mm under the example noise,
+but the guard fell back to the encoder-only constant-velocity baseline
+on all noisy moving origins (0.058–0.118 mm per cell). Thus reasonable
+raw error alone did not establish robust deployed inference; training
+augmentation and guard qualification are necessary. These are synthetic
+test-fixture results, not physical-robot measurements. Repeated runs
+left the original dataset bytes untouched.

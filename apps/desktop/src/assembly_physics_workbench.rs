@@ -3023,6 +3023,68 @@ mod tests {
             assert_eq!(data.csv(), direct.csv());
             panel.evaluate_prediction(source);
             assert_eq!(panel.prediction.review.as_ref().unwrap().points.len(), 158);
+            // Simulate measurement errors separately from the exact physics trace.
+            let trace = temp.join(format!("{}-robustness.csv", c.id));
+            data.save_new(&trace).unwrap();
+            let original = std::fs::read(&trace).unwrap();
+            let noise = temp.join(format!("{}-noise.json", c.id));
+            let mut p = serde_json::json!({
+                "version":1,"seed":42,
+                "accel_bias_m_s2":[0.,0.,0.],"accel_uniform_half_width_m_s2":[0.,0.,0.],
+                "gyro_bias_rad_s":[0.,0.,0.],"gyro_uniform_half_width_rad_s":[0.,0.,0.]
+            });
+            let run = |p: &serde_json::Value, name: &str| {
+                std::fs::write(&noise, serde_json::to_vec(p).unwrap()).unwrap();
+                let output = temp.join(format!("{}-{name}.json", c.id));
+                assert_eq!(
+                    crate::training_baseline::run_imu_robustness(&model, &trace, &noise, &output).unwrap(),
+                    158
+                );
+                let bytes = std::fs::read(&output).unwrap();
+                assert!(
+                    crate::training_baseline::run_imu_robustness(&model, &trace, &noise, &output).is_err()
+                );
+                assert_eq!(std::fs::read(&output).unwrap(), bytes);
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+            };
+            let zero = run(&p, "zero");
+            assert_eq!(zero["clean"], zero["noisy_imu"]);
+            assert_eq!(zero["identical_prediction_rows"], 158);
+            let review = panel.prediction.review.as_ref().unwrap();
+            assert_eq!(
+                zero["clean"]["all"]["fallback_samples"],
+                review.fallback_count
+            );
+            assert!(
+                (zero["clean"]["moving"]["guarded_rmse_m"].as_f64().unwrap() - review.moving_rmse.unwrap())
+                    .abs()
+                    < 1e-12
+            );
+            p["accel_bias_m_s2"] = serde_json::json!([0.1, -0.05, 0.02]);
+            p["accel_uniform_half_width_m_s2"] = serde_json::json!([0.03, 0.03, 0.03]);
+            p["gyro_bias_rad_s"] = serde_json::json!([0.002, -0.003, 0.001]);
+            p["gyro_uniform_half_width_rad_s"] = serde_json::json!([0.01, 0.01, 0.01]);
+            let noisy = run(&p, "noisy");
+            assert_eq!(noisy, run(&p, "repeat"));
+            assert_eq!(noisy["clean"], zero["clean"]);
+            assert_eq!(
+                noisy["clean"]["all"]["constant_velocity_rmse_m"],
+                noisy["noisy_imu"]["all"]["constant_velocity_rmse_m"]
+            );
+            p["seed"] = serde_json::json!(43);
+            assert_ne!(
+                noisy["perturbed_imu_sha256"],
+                run(&p, "new-seed")["perturbed_imu_sha256"]
+            );
+            p["gyro_uniform_half_width_rad_s"] = serde_json::json!([-1., 0., 0.]);
+            std::fs::write(&noise, serde_json::to_vec(&p).unwrap()).unwrap();
+            let refused = temp.join("invalid-robustness.json");
+            assert!(
+                crate::training_baseline::run_imu_robustness(&model, &trace, &noise, &refused).is_err()
+            );
+            assert!(!refused.exists());
+            assert_eq!(std::fs::read(&trace).unwrap(), original);
+            println!("IMU_ROBUSTNESS {} {}", c.id, noisy);
             println!(
                 "SHARED_CONTEXT_REPLAY {} {} transitions",
                 c.id, data.transitions

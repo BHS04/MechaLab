@@ -5958,6 +5958,25 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--articulated-imu-robustness") {
+        args.next();
+        let paths = args.map(PathBuf::from).collect::<Vec<_>>();
+        let [model, dataset, profile, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --articulated-imu-robustness MODEL.json DATASET.csv PROFILE.json NEW_REPORT.json");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::run_imu_robustness(model, dataset, profile, output) {
+            Ok(rows) => {
+                println!("MECHALAB_IMU_ROBUSTNESS result=ok rows={rows}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("MECHALAB_IMU_ROBUSTNESS result=error {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--articulated-origin-trace") {
         args.next();
         let paths = args.map(PathBuf::from).collect::<Vec<_>>();

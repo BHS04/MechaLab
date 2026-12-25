@@ -169,9 +169,9 @@ impl SharedReplayContext {
 pub(crate) struct SavedSharedForecast {
     source: String,
     engine: String,
-    coordinate: Coordinate,
-    joint: usize,
-    model: Model,
+    pub(super) coordinate: Coordinate,
+    pub(super) joint: usize,
+    pub(super) model: Model,
     contexts: Vec<Context>,
 }
 
@@ -180,7 +180,7 @@ impl SavedSharedForecast {
         Self::parse(&read_bounded(path, 512 * 1024)?)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Self, String> {
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let r: SharedRecord = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         let coordinate = match r.coordinate_unit.as_str() {
             "m" => Coordinate::Linear,
@@ -442,7 +442,7 @@ impl SavedSharedForecast {
         Ok(context)
     }
 
-    fn samples(&self, csv: &str, labeled: Option<usize>) -> Result<Vec<Sample>, String> {
+    pub(super) fn samples(&self, csv: &str, labeled: Option<usize>) -> Result<Vec<Sample>, String> {
         let c = self.context(csv)?;
         let mut sensors = Some(c.sensors.clone());
         let mut samples = read_v2_samples(

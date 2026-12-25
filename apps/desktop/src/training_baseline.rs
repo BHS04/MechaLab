@@ -85,7 +85,7 @@ const RIDGE: f64 = 0.001;
 const MAX_ROWS: usize = 7200;
 #[path = "articulated_learning.rs"]
 mod articulated;
-pub use articulated::{train_articulated,origin_articulated,predict_articulated,train_articulated_study,train_shared_context_study,export_shared_forecast,predict_shared_forecast};
+pub use articulated::{run_imu_robustness,train_articulated,origin_articulated,predict_articulated,train_articulated_study,train_shared_context_study,export_shared_forecast,predict_shared_forecast};
 pub(crate) use articulated::{SavedArticulatedForecast,SavedSharedForecast,SharedReplayContext,ArticulatedInputs,ArticulatedCase,ArticulatedSetupInfo,ArticulatedTrainingResult,inspect_articulated_setup,load_articulated_plan,train_articulated_cases,train_articulated_cases_variant,ArticulatedContextVariant,SharedStudyGrid,SharedStudyResult,run_shared_context_study};
 #[path = "training_frozen.rs"]
 mod frozen;

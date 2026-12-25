@@ -394,9 +394,12 @@ pub(crate) struct SavedArticulatedForecast {
 
 impl SavedArticulatedForecast {
     pub(crate) fn load(path: &Path) -> Result<Self, String> {
-        let bytes = read_bounded(path, 128 * 1024)?;
+        Self::parse(&read_bounded(path, 128 * 1024)?)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
         let record: ArticulatedRecord =
-            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         let coordinate = match record.coordinate_unit.as_str() {
             "m" => Coordinate::Linear,
             "rad" => Coordinate::Rotary,
@@ -946,6 +949,10 @@ fn prepared_plan_hash(prepared: &[PreparedCase]) -> String {
         let identity=prepared.iter().map(|(c,_,recipe,authored)|json!({"id":c.id,"family":c.family,"split":c.split,"timeline_sha256":recipe,"authored_sha256":authored,"tempo_percent":c.tempo_percent})).collect::<Vec<_>>();
         hash(identity.as_slice().iter().map(|v|v.to_string()).collect::<Vec<_>>().join("\n").as_bytes())
 }
+
+#[path = "articulated_imu_robustness.rs"]
+mod imu_robustness;
+pub use imu_robustness::run_imu_robustness;
 
 #[path = "articulated_shared_forecast.rs"]
 mod shared_forecast;
@@ -2113,6 +2120,34 @@ mod tests {
         let origins = temp.join("heldout-origins.csv");
         let predictions = temp.join("predictions.csv");
         test_data.save_new(&data_file).unwrap();
+        let noise = temp.join("imu-noise.json");
+        std::fs::write(
+            &noise,
+            serde_json::to_vec(&json!({
+                "version":1,"seed":1,
+                "accel_bias_m_s2":[0.,0.,0.],"accel_uniform_half_width_m_s2":[0.,0.,0.],
+                "gyro_bias_rad_s":[0.,0.,0.],"gyro_uniform_half_width_rad_s":[0.,0.,0.]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let stress = temp.join("imu-stress.json");
+        assert_eq!(
+            run_imu_robustness(&model_path, &data_file, &noise, &stress).unwrap(),
+            538
+        );
+        let stress_report: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&stress).unwrap()).unwrap();
+        assert_eq!(stress_report["clean"], stress_report["noisy_imu"]);
+        assert_eq!(stress_report["identical_prediction_rows"], 538);
+        assert!(
+            (stress_report["clean"]["moving"]["guarded_rmse_m"]
+                .as_f64()
+                .unwrap()
+                - expected)
+                .abs()
+                < 1e-12
+        );
         assert_eq!(origin_articulated(&data_file, &origins).unwrap(), 539);
         assert_eq!(
             predict_articulated(&model_path, &origins, &predictions).unwrap(),
