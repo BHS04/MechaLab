@@ -4,6 +4,7 @@ mod coworker_workflow;
 mod coworker_review;
 mod coworker_fit;
 mod coworker_fit_report;
+mod coworker_correction_review;
 mod clearance_workbench;
 mod measurement_workbench;
 mod component_inspector;
@@ -271,6 +272,7 @@ struct MechaLabApp {
     fit_review: coworker_fit::FitReviewPanel,
     fit_run: Option<coworker_fit_report::FitRun>,
     fit_focus: Option<coworker_fit_report::FocusTarget>,
+    applied_correction_review: Option<coworker_correction_review::AppliedReview>,
     session: DocumentSession,
     project_name_input: String,
     current_file: Option<PathBuf>,
@@ -446,6 +448,7 @@ impl Default for MechaLabApp {
             fit_review:coworker_fit::FitReviewPanel::default(),
             fit_run:None,
             fit_focus:None,
+            applied_correction_review:None,
             project_name_input: project.name.clone(),
             session,
             current_file: None,
@@ -654,6 +657,14 @@ impl MechaLabApp {
         if self.placement_editor.correction_target().is_some_and(|target| !self.fit_focus_allowed(target)) {
             self.placement_editor.invalidate_correction();
             self.status="Clearance suggestion expired; rerun the fit audit.".into();
+        }
+    }
+
+    fn record_placement_outcome(&mut self,outcome:placement_editor::PlacementOutcome) {
+        self.status=outcome.status;
+        if let Some(applied)=outcome.correction {
+            self.applied_correction_review=Some(coworker_correction_review::AppliedReview::run(applied,&self.session,&self.viewport_mesh_cache));
+            self.status="Placement updated; actual destination review available. Not saved automatically.".into();
         }
     }
 
@@ -5664,6 +5675,9 @@ impl eframe::App for MechaLabApp {
                     }
                 }
             }
+            if self.applied_correction_review.as_mut().is_some_and(|r|r.draw(ui,&self.session,context.locked,&self.viewport_mesh_cache)){
+                self.applied_correction_review=None;
+            }
             ui.horizontal(|ui| {
                 ui.label("Project file");
                 if let Some(path) = &self.current_file {
@@ -5770,8 +5784,8 @@ impl eframe::App for MechaLabApp {
         });
 
         self.invalidate_stale_fit_correction();
-        if let Some(status) = self.placement_editor.draw(&ctx, &mut self.session, document_locked) {
-            self.status = status;
+        if let Some(outcome) = self.placement_editor.draw(&ctx, &mut self.session, document_locked) {
+            self.record_placement_outcome(outcome);
         }
         if let Some(id) = self.duplicate_editor.draw(&ctx, &mut self.session, document_locked, &self.viewport_mesh_cache) {
             self.selected_component = Some(id);
@@ -6840,6 +6854,49 @@ mod coworker_desktop_tests{
         assert!((pair_gap-correction.pair_after_mm).abs()<1e-7);
         applied.undo(applied.revision()).unwrap();
         assert_eq!(applied.document(),&doc);
+        // Exercise exactly the desktop Apply path, not just the core command.
+        let outcome=app.placement_editor.apply_current(&mut app.session,false).unwrap();
+        app.record_placement_outcome(outcome);
+        assert!(app.session.is_dirty());
+        assert_eq!(std::fs::read(&path).unwrap(),before_file);
+        let review=app.applied_correction_review.as_ref().unwrap().current_result(&app.session).unwrap().as_ref().unwrap();
+        assert_eq!(review.report,checked);
+        assert_eq!(app.session.document(),mecha_project::load_project(&after_path).as_ref().unwrap());
+        // Missing cache must not inherit the previous positive result.
+        let review=app.applied_correction_review.as_mut().unwrap();
+        review.recheck(&app.session,&HashMap::new());
+        assert!(review.current_result(&app.session).unwrap().is_err());
+        review.recheck(&app.session,&app.viewport_mesh_cache);
+        assert_eq!(review.current_result(&app.session).unwrap().as_ref().unwrap().report,checked);
+        let mut output=ctx.run_ui(egui::RawInput::default(),|ui|{
+            egui::CentralPanel::default().show(ui,|ui|{
+                assert!(!review.draw(ui,&app.session,false,&app.viewport_mesh_cache));
+            });
+        });
+        output.textures_delta.clear();
+        app.session.undo(app.session.revision()).unwrap();
+        assert!(review.current_result(&app.session).is_none());
+        assert_eq!(app.session.document(),&doc);
+        // Explicitly edited draft still rechecks but must report actual overlap.
+        app.session=DocumentSession::new_clean(doc.clone()).unwrap();
+        assert!(app.clearance.prefill(&app.session,[Some(a),Some(b)]));
+        let request=app.current_fit_request().unwrap();
+        assert!(app.run_fit_review(&request,&ctx));
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+        while app.clearance.completed_report().is_none() && std::time::Instant::now()<deadline {
+            app.clearance.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let new_target=coworker_fit_report::FocusTarget{token:app.fit_run.as_ref().unwrap().clearance_token,..target};
+        assert!(app.suggest_fit_correction(new_target).is_ok());
+        app.placement_editor.set_test_target_mm([0.,0.,1.]);
+        let outcome=app.placement_editor.apply_current(&mut app.session,false).unwrap();
+        app.record_placement_outcome(outcome);
+        let edited=app.applied_correction_review.as_ref().unwrap().current_result(&app.session).unwrap().as_ref().unwrap();
+        assert!(edited.report.findings.iter().any(|f|f.pair==pair&&f.status==BroadPhaseStatus::PossibleInterference));
+        app.session.undo(app.session.revision()).unwrap();
+        assert!(app.applied_correction_review.as_ref().unwrap().current_result(&app.session).is_none());
+
         app.engineering_validation.run(&app.session);
         app.invalidate_stale_fit_correction();
         assert!(app.placement_editor.viewport_preview(&app.session,false).is_none());

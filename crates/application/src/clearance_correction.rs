@@ -3,8 +3,8 @@
 use crate::{
     DocumentSession,
     clearance::{
-        BroadPhaseStatus, ClearancePair, ClearanceTolerance, ComponentBounds,
-        MAX_CLEARANCE_COMPONENTS, WorldAabb, assess_broad_phase_clearance,
+        BroadPhaseClearanceReport, BroadPhaseStatus, ClearancePair, ClearanceTolerance,
+        ComponentBounds, MAX_CLEARANCE_COMPONENTS, WorldAabb, assess_broad_phase_clearance,
     },
     component_placement::{PlacementDraft, RotationAxis, begin_translation, preview_placement},
     geometry_query::build_world_transforms,
@@ -39,80 +39,14 @@ pub fn suggest_translation<'a>(
     moving: Uuid,
     fixed: Uuid,
     tolerance: ClearanceTolerance,
-    mut lookup: impl FnMut(Uuid) -> Option<CachedMeshBounds<'a>>,
+    lookup: impl FnMut(Uuid) -> Option<CachedMeshBounds<'a>>,
 ) -> Result<Correction, String> {
-    let doc = session.document();
-    if doc.components.len() > MAX_MEASUREMENT_COMPONENTS {
-        return Err("Project exceeds the correction component budget.".into());
-    }
-    let by_id: HashMap<_, _> = doc.components.iter().map(|c| (c.id, c)).collect();
-    let part = by_id
-        .get(&moving)
-        .ok_or("Selected part no longer exists.")?;
-    let parents: HashSet<_> = doc
-        .components
-        .iter()
-        .filter_map(|c| c.parent_component_id)
-        .collect();
-    let asset = part
-        .geometry_asset_id
-        .ok_or("Select an imported mesh part.")?;
-    if part.kind != ComponentKind::Part
-        || part.parent_component_id.is_some()
-        || parents.contains(&moving)
-        || !doc.geometry_assets.iter().any(|g| g.id == asset)
-        || doc.bodies.iter().any(|b| b.component_id == moving)
-        || doc
-            .import_lineages
-            .iter()
-            .flat_map(|l| &l.mappings)
-            .any(|m| m.component_id == Some(moving))
-    {
-        return Err("Automatic suggestions are limited to loose root imported parts, not bodies, groups, managed imports or native features.".into());
-    }
+    let ReviewBounds {
+        mut bounds,
+        source_local: local,
+        meshless_leaves,
+    } = collect_bounds(session, moving, lookup)?;
     let draft = begin_translation(session, moving)?;
-    let mesh_count = doc
-        .components
-        .iter()
-        .filter(|c| c.geometry_asset_id.is_some())
-        .count();
-    if mesh_count > MAX_CLEARANCE_COMPONENTS {
-        return Err("Too many mesh occurrences for a complete correction review.".into());
-    }
-    let world = build_world_transforms(doc, &by_id).map_err(|e| e.to_string())?;
-    let digests: HashMap<_, _> = doc
-        .geometry_assets
-        .iter()
-        .map(|g| (g.id, g.mesh_sha256.as_str()))
-        .chain(
-            doc.generated_geometry_assets
-                .iter()
-                .map(|g| (g.id, g.mesh_sha256.as_str())),
-        )
-        .collect();
-    let mut bounds = Vec::with_capacity(mesh_count);
-    let mut source_local = None;
-    for c in &doc.components {
-        let Some(id) = c.geometry_asset_id else {
-            continue;
-        };
-        let data = lookup(id)
-            .filter(|b| digests.get(&id).is_some_and(|d| *d == b.mesh_sha256))
-            .ok_or_else(|| {
-                format!(
-                    "Full verified mesh bounds missing for {}. Load meshes and retry.",
-                    c.name
-                )
-            })?;
-        let local = WorldAabb::new(data.min_m, data.max_m).map_err(|e| e.to_string())?;
-        if c.id == moving {
-            source_local = Some(local);
-        }
-        bounds.push(ComponentBounds {
-            component_id: c.id,
-            world_aabb: world_bounds(local, world[&c.id]).map_err(|e| e.to_string())?,
-        });
-    }
     let target_pair = ClearancePair::new(moving, fixed).map_err(|e| e.to_string())?;
     let index = bounds
         .iter()
@@ -130,13 +64,7 @@ pub fn suggest_translation<'a>(
     if original.status == BroadPhaseStatus::MinimumClearanceEstablished {
         return Err("The selected pair already establishes the requested gap.".into());
     }
-    let pairs = bounds
-        .iter()
-        .filter(|b| b.component_id != moving)
-        .map(|b| ClearancePair::new(moving, b.component_id))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    let local = source_local.ok_or("Moving mesh missing.")?;
+    let pairs = destination_pairs(&bounds, moving)?;
     // Numerical cushion only, not a prescribed engineering tolerance.
     let magnitude = a
         .min_m()
@@ -219,14 +147,149 @@ pub fn suggest_translation<'a>(
             required_gap_mm: tolerance.minimum_gap_m() * 1000.0,
             checked_pairs: pairs.len(),
             closest_after_mm: closest * 1000.0,
-            meshless_leaves: doc
-                .components
-                .iter()
-                .filter(|c| c.geometry_asset_id.is_none() && !parents.contains(&c.id))
-                .count(),
+            meshless_leaves,
         });
     }
     Err("No single-axis move within 1000 mm establishes the requested gap to every mesh. Review placement manually.".into())
+}
+
+struct ReviewBounds {
+    bounds: Vec<ComponentBounds>,
+    source_local: WorldAabb,
+    meshless_leaves: usize,
+}
+
+fn collect_bounds<'a>(
+    session: &DocumentSession,
+    moving: Uuid,
+    mut lookup: impl FnMut(Uuid) -> Option<CachedMeshBounds<'a>>,
+) -> Result<ReviewBounds, String> {
+    let doc = session.document();
+    if doc.components.len() > MAX_MEASUREMENT_COMPONENTS {
+        return Err("Project exceeds the correction component budget.".into());
+    }
+    let by_id: HashMap<_, _> = doc.components.iter().map(|c| (c.id, c)).collect();
+    let part = by_id
+        .get(&moving)
+        .ok_or("Selected part no longer exists.")?;
+    let parents: HashSet<_> = doc
+        .components
+        .iter()
+        .filter_map(|c| c.parent_component_id)
+        .collect();
+    let asset = part
+        .geometry_asset_id
+        .ok_or("Select an imported mesh part.")?;
+    if part.kind != ComponentKind::Part
+        || part.parent_component_id.is_some()
+        || parents.contains(&moving)
+        || !doc.geometry_assets.iter().any(|g| g.id == asset)
+        || doc.bodies.iter().any(|b| b.component_id == moving)
+        || doc
+            .import_lineages
+            .iter()
+            .flat_map(|l| &l.mappings)
+            .any(|m| m.component_id == Some(moving))
+    {
+        return Err("Automatic suggestions are limited to loose root imported parts, not bodies, groups, managed imports or native features.".into());
+    }
+    let mesh_count = doc
+        .components
+        .iter()
+        .filter(|c| c.geometry_asset_id.is_some())
+        .count();
+    if mesh_count > MAX_CLEARANCE_COMPONENTS {
+        return Err("Too many mesh occurrences for a complete correction review.".into());
+    }
+    let world = build_world_transforms(doc, &by_id).map_err(|e| e.to_string())?;
+    let digests: HashMap<_, _> = doc
+        .geometry_assets
+        .iter()
+        .map(|g| (g.id, g.mesh_sha256.as_str()))
+        .chain(
+            doc.generated_geometry_assets
+                .iter()
+                .map(|g| (g.id, g.mesh_sha256.as_str())),
+        )
+        .collect();
+    let mut bounds = Vec::with_capacity(mesh_count);
+    let mut source_local = None;
+    for c in &doc.components {
+        let Some(id) = c.geometry_asset_id else {
+            continue;
+        };
+        let data = lookup(id)
+            .filter(|b| digests.get(&id).is_some_and(|d| *d == b.mesh_sha256))
+            .ok_or_else(|| {
+                format!(
+                    "Full verified mesh bounds missing for {}. Load meshes and retry.",
+                    c.name
+                )
+            })?;
+        let local = WorldAabb::new(data.min_m, data.max_m).map_err(|e| e.to_string())?;
+        if c.id == moving {
+            source_local = Some(local);
+        }
+        bounds.push(ComponentBounds {
+            component_id: c.id,
+            world_aabb: world_bounds(local, world[&c.id]).map_err(|e| e.to_string())?,
+        });
+    }
+    Ok(ReviewBounds {
+        bounds,
+        source_local: source_local.ok_or("Moving mesh missing.")?,
+        meshless_leaves: doc
+            .components
+            .iter()
+            .filter(|c| c.geometry_asset_id.is_none() && !parents.contains(&c.id))
+            .count(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DestinationReview {
+    pub report: BroadPhaseClearanceReport,
+    pub meshless_leaves: usize,
+}
+
+/// Recompute every moving-to-other mesh pair using the actual current authored
+/// transforms, not the old proposal. Missing bounds are errors, never passes.
+/// Valid for unsaved documents. No saved-file or exact surface certification.
+pub fn review_destination<'a>(
+    session: &DocumentSession,
+    moving: Uuid,
+    fixed: Uuid,
+    tolerance: ClearanceTolerance,
+    lookup: impl FnMut(Uuid) -> Option<CachedMeshBounds<'a>>,
+) -> Result<DestinationReview, String> {
+    let ReviewBounds {
+        bounds,
+        meshless_leaves,
+        ..
+    } = collect_bounds(session, moving, lookup)?;
+    let target = ClearancePair::new(moving, fixed).map_err(|e| e.to_string())?;
+    let pairs = destination_pairs(&bounds, moving)?;
+    if !pairs.contains(&target) {
+        return Err("Original warning partner missing.".into());
+    }
+    let report =
+        assess_broad_phase_clearance(&bounds, &pairs, tolerance).map_err(|e| e.to_string())?;
+    Ok(DestinationReview {
+        report,
+        meshless_leaves,
+    })
+}
+
+fn destination_pairs(
+    bounds: &[ComponentBounds],
+    moving: Uuid,
+) -> Result<Vec<ClearancePair>, String> {
+    bounds
+        .iter()
+        .filter(|b| b.component_id != moving)
+        .map(|b| ClearancePair::new(moving, b.component_id))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -311,6 +374,44 @@ mod tests {
                 Some(mesh(&free))
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    fn actual_review_uses_committed_transform_not_previous_proposal() {
+        let (doc, [a, b, _]) = fixture();
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let tolerance = ClearanceTolerance::new(0.002).unwrap();
+        let initial = review_destination(&session, a, b, tolerance, |_| Some(mesh(&doc))).unwrap();
+        assert!(
+            initial
+                .report
+                .findings
+                .iter()
+                .any(|f| f.status == BroadPhaseStatus::PossibleInterference)
+        );
+        let correction =
+            suggest_translation(&session, a, b, tolerance, |_| Some(mesh(&doc))).unwrap();
+        crate::component_placement::apply_translation(
+            &mut session,
+            &correction.draft,
+            correction.target_mm,
+        )
+        .unwrap();
+        let after = review_destination(&session, a, b, tolerance, |_| Some(mesh(&doc))).unwrap();
+        assert_eq!(after.report.findings.len(), 2);
+        assert!(
+            after
+                .report
+                .findings
+                .iter()
+                .all(|f| f.status == BroadPhaseStatus::MinimumClearanceEstablished)
+        );
+        assert!(review_destination(&session, a, b, tolerance, |_| None).is_err());
+        session.undo(session.revision()).unwrap();
+        assert_eq!(
+            review_destination(&session, a, b, tolerance, |_| Some(mesh(&doc))).unwrap(),
+            initial
         );
     }
 

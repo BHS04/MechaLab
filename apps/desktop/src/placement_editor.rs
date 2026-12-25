@@ -8,6 +8,11 @@ use mecha_application::{
 };
 use uuid::Uuid;
 
+pub(crate) struct PlacementOutcome {
+    pub status: String,
+    pub correction: Option<crate::coworker_correction_review::AppliedCorrection>,
+}
+
 #[derive(Default)]
 pub struct PlacementEditor {
     open: bool,
@@ -120,18 +125,65 @@ impl PlacementEditor {
             .and_then(|result| result.as_ref().ok())
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_target_mm(&mut self, target: [f64; 3]) {
+        self.target_mm = target;
+    }
+
+    /// The same explicit Apply action used by the button and regression tests.
+    pub(crate) fn apply_current(
+        &mut self,
+        session: &mut DocumentSession,
+        locked: bool,
+    ) -> Result<PlacementOutcome, String> {
+        if locked || !self.open {
+            return Err("Placement editor is not available.".into());
+        }
+        let draft = self.draft.as_ref().ok_or("No placement draft.")?;
+        let changed = apply_placement(
+            session,
+            draft,
+            self.target_mm,
+            self.rotation_axis,
+            self.rotation_deg,
+        )?;
+        let correction = if changed {
+            self.correction.as_ref().map(|(target, c)| {
+                crate::coworker_correction_review::AppliedCorrection::new(
+                    session,
+                    *target,
+                    c,
+                    self.target_mm == c.target_mm && self.rotation_deg == 0.0,
+                )
+            })
+        } else {
+            None
+        };
+        self.open = false;
+        self.correction = None;
+        self.refresh_preview(session, locked);
+        Ok(PlacementOutcome {
+            status: if changed {
+                "Component placement updated. Undo is available.".into()
+            } else {
+                "No placement change.".into()
+            },
+            correction,
+        })
+    }
+
     pub fn draw(
         &mut self,
         ctx: &egui::Context,
         session: &mut DocumentSession,
         locked: bool,
-    ) -> Option<String> {
+    ) -> Option<PlacementOutcome> {
         if !self.open {
             return None;
         }
         self.refresh_preview(session, locked);
         let mut open = self.open;
-        let mut outcome = None;
+        let mut apply_requested = false;
         egui::Window::new("Edit component placement")
             .open(&mut open)
             .default_width(330.0)
@@ -212,22 +264,7 @@ impl PlacementEditor {
                             )
                             .clicked()
                         {
-                            match apply_placement(
-                                session,
-                                draft,
-                                self.target_mm,
-                                self.rotation_axis,
-                                self.rotation_deg,
-                            ) {
-                                Ok(changed) => {
-                                    outcome = Some(if changed {
-                                        "Component placement updated. Undo is available.".into()
-                                    } else {
-                                        "No placement change.".into()
-                                    });
-                                }
-                                Err(error) => self.message = Some(error),
-                            }
+                            apply_requested=true;
                         }
                     });
                     if let Some(result) = &self.preview_result {
@@ -251,7 +288,18 @@ impl PlacementEditor {
                     ui.label(message);
                 }
             });
-        self.open = open && outcome.is_none();
+        self.open = open;
+        let outcome = if apply_requested {
+            match self.apply_current(session, locked) {
+                Ok(outcome) => Some(outcome),
+                Err(error) => {
+                    self.message = Some(error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let prior_key = self.preview_key;
         self.refresh_preview(session, locked);
         if prior_key != self.preview_key {

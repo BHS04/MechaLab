@@ -324,3 +324,23 @@ used. Rerun the clearance review after applying. The destination
 check is **not** a swept motion test, exact B-rep test, joint solver,
 electrical check or fabrication certificate. Meshless leaves are
 reported separately and are not evaluated.
+
+## Implemented: post-apply destination review
+
+When the user explicitly applies a coworker placement draft, MechaLab
+recomputes the moving occurrence's actual current world bounds from
+the authored document and verified mesh cache. It independently checks
+every moving-to-other mesh pair against the original requested gap.
+The applied-placement panel compares the before/proposed/actual bound
+gaps, counts possible interference and unestablished margins, and lists
+up to eight warning examples. Even a manually modified draft gets
+a fresh review rather than inheriting the original proposal's result.
+Unknown/stale mesh bounds produce an explicit unverified result; retry
+is available when the meshes load. Undo, further document edits or a
+new session expire the result. The original closed/saved audit is not
+reused as proof. A normal manual placement remains a normal edit.
+
+This is evidence for the current in-memory authored revision, not a
+saved project review, exact CAD collision or physical safety check.
+No automatic save is performed. The user can explicitly save and then
+rerun the complete saved fit audit.
