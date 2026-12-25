@@ -1522,3 +1522,37 @@ Guarded RMSE was 0.00009681 rad (0.00555°), versus 0.00023682 rad
 in the score. The reload test reproduces the original held-out metric
 and observes crossing the wrapped zero-angle boundary. These are
 fixture-specific simulation results, not hardware accuracy.
+
+### Desktop articulated training workflow
+
+Open the **Movement Training** window and expand **Articulated training
+(V2)**:
+
+1. Choose a saved CAD assembly, its articulated motor solver settings,
+   and saved episode sensor setup. Select **Check setup** to verify the
+   source, engine and sensor identities, then choose an encoder joint.
+2. Add saved timeline files, assign related motions the same family and
+   split, or open an existing training plan. You can save a new reusable
+   plan alongside its timelines; cases from different folders can also
+   be trained directly without saving a plan.
+3. Choose **Train & evaluate on CPU**. The worker reloads and validates
+   the reviewed inputs, checks every case and split before simulation,
+   generates complete synchronized episodes, fits the model on train
+   families only and scores each split.
+
+The window remains responsive. Closing it keeps the worker running;
+cancellation checks every 16 simulation ticks and between validation,
+fitting and scoring phases. There is only one movement-training or
+dataset-generation worker at a time. Cancelling or rejecting an input
+preserves the last completed result and does not save a partial model
+or report. Use **Save V2 model…** or **Save evaluation report…** to
+write a new file. Models can be opened in the Assembly Physics movement
+prediction panel. Existing files are never overwritten.
+
+The model and report produced by the desktop using an existing plan
+are byte-identical to the CLI on the same saved CAD qualification.
+No package build or ROS installation is required; the original V1
+batch/training workflow remains separate. Desktop tests exercise the
+egui panel and the actual background worker without requiring a
+display; native visual-host verification remains a separate release
+gate.

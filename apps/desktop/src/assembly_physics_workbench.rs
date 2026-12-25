@@ -451,8 +451,16 @@ pub fn export_articulated_sensor_replay(
         settings.assumptions().floor,
         settings.assumptions().friction,
     );
-    let (trace, imu, enc) =
-        simulate_articulated_recording(&input, floor, friction, profile, &timeline, mount, mounts)?;
+    let (trace, imu, enc) = simulate_articulated_recording(
+        &input,
+        floor,
+        friction,
+        profile,
+        &timeline,
+        mount,
+        mounts,
+        &|| false,
+    )?;
     std::fs::create_dir(output).map_err(|e| format!("Cannot create recording directory: {e}"))?;
     let paths = [
         output.join("run.csv"),
@@ -481,7 +489,11 @@ fn simulate_articulated_recording(
     timeline: &PositionTimeline,
     mount: ImuMount,
     mounts: Vec<EncoderMount>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(RunTrace, ImuRecording, EncoderRecording), String> {
+    if cancelled() {
+        return Err("Training cancelled before simulation.".into());
+    }
     let (mut world, mut trace) =
         prepare_articulated_replay(input, floor, friction, profile, timeline)?;
     let initial = world.frame();
@@ -502,6 +514,9 @@ fn simulate_articulated_recording(
         trace.sample_binding.as_ref(),
     )?;
     for tick in 1..=timeline.last_tick() {
+        if tick % 16 == 0 && cancelled() {
+            return Err("Training cancelled during simulation.".into());
+        }
         configure_profile_drives(profile, &mut world, &timeline.sample_at(input, tick)?)?;
         world
             .step()
@@ -557,8 +572,34 @@ pub(crate) fn simulate_articulated_training_episode(
     mount: ImuMount,
     mounts: Vec<EncoderMount>,
 ) -> Result<TrainingDataset, String> {
-    let (trace, imu, enc) =
-        simulate_articulated_recording(input, floor, friction, profile, timeline, mount, mounts)?;
+    simulate_articulated_training_episode_controlled(
+        input,
+        floor,
+        friction,
+        profile,
+        timeline,
+        mount,
+        mounts,
+        &|| false,
+    )
+}
+
+pub(crate) fn simulate_articulated_training_episode_controlled(
+    input: &AssemblySnapshot,
+    floor: bool,
+    friction: f64,
+    profile: SolverProfile,
+    timeline: &PositionTimeline,
+    mount: ImuMount,
+    mounts: Vec<EncoderMount>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<TrainingDataset, String> {
+    let (trace, imu, enc) = simulate_articulated_recording(
+        input, floor, friction, profile, timeline, mount, mounts, cancelled,
+    )?;
+    if cancelled() {
+        return Err("Training cancelled before transition validation.".into());
+    }
     TrainingDataset::build_articulated(
         &trace.csv,
         imu.csv(),

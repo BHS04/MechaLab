@@ -29,6 +29,7 @@ pub(crate) struct TrainingWorkbench {
     result: Option<TrainingResult>,
     status: Option<(bool, String)>,
     designer: crate::batch_designer::BatchDesigner,
+    articulated: crate::articulated_training_panel::ArticulatedTrainingPanel,
 }
 impl Drop for TrainingWorkbench {
     fn drop(&mut self) {
@@ -92,7 +93,7 @@ impl TrainingWorkbench {
         })
     }
     fn start(&mut self) -> Result<(), String> {
-        if self.job.is_some() || self.designer.busy() {
+        if self.job.is_some() || self.designer.busy() || self.articulated.busy() {
             return Err("A training or dataset worker is already active.".into());
         }
         let spec = self.spec()?;
@@ -186,7 +187,8 @@ impl TrainingWorkbench {
     pub fn draw(&mut self, ctx: &egui::Context) {
         self.poll();
         self.designer.poll();
-        if self.job.is_some() || self.designer.busy() {
+        self.articulated.poll();
+        if self.job.is_some() || self.designer.busy() || self.articulated.busy() {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
         if !self.open {
@@ -205,12 +207,15 @@ impl TrainingWorkbench {
     fn draw_content(&mut self, ui: &mut egui::Ui) {
         ui.heading("Train movement forecasts");
         ui.weak("CPU-only simulated sensor readouts. Use a completed MechaLab episode batch with separate training and held-out families. Predictions are not motor commands.");
-        if let Some(path) = self.designer.draw(ui, self.job.is_none()) {
+        self.articulated.draw(ui, self.job.is_none() && !self.designer.busy());
+        ui.separator();
+        ui.heading("Original solver training (V1)");
+        if let Some(path) = self.designer.draw(ui, self.job.is_none() && !self.articulated.busy()) {
             let _ = self.select(path);
         }
         ui.separator();
         ui.heading("2. Select batch & train");
-        let busy = self.job.is_some() || self.designer.busy();
+        let busy = self.job.is_some() || self.designer.busy() || self.articulated.busy();
         ui.add_enabled_ui(!busy, |ui| {
             if ui.button("Choose completed batch folder…").clicked()
                 && let Some(path) = rfd::FileDialog::new().pick_folder()

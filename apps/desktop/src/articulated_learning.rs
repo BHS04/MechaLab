@@ -2,8 +2,10 @@
 //! The training plan generates fresh, checked simulation datasets; no V1
 //! relabelling, future metadata features, or hardware control.
 use super::*;
+#[cfg(test)]
+use crate::assembly_physics_workbench::simulate_articulated_training_episode;
 use crate::{
-    assembly_physics_workbench::simulate_articulated_training_episode,
+    assembly_physics_workbench::simulate_articulated_training_episode_controlled,
     episode_sensors::EpisodeSensors,
 };
 use mecha_application::{
@@ -646,18 +648,42 @@ pub fn predict_articulated(
     Ok(points.len())
 }
 
-pub fn train_articulated(
-    project: &Path,
-    settings_path: &Path,
-    sensor_path: &Path,
-    plan_path: &Path,
-    joint: usize,
-    output: &Path,
-) -> Result<serde_json::Value, String> {
-    if output.exists() {
-        return Err("Choose a new model output directory".into());
-    }
-    let settings = SolverSettings::load(settings_path)?;
+#[derive(Clone)]
+pub(crate) struct ArticulatedInputs {
+    pub project: std::path::PathBuf,
+    pub settings: std::path::PathBuf,
+    pub sensors: std::path::PathBuf,
+}
+
+#[derive(Clone)]
+pub(crate) struct ArticulatedCase {
+    pub id: String,
+    pub family: String,
+    pub split: String,
+    pub timeline: std::path::PathBuf,
+}
+
+#[derive(Clone)]
+pub(crate) struct ArticulatedSetupInfo {
+    pub source: String,
+    pub engine: String,
+    pub settings_sha: String,
+    pub sensor_sha: String,
+    pub choices: Vec<JointChoice>,
+}
+
+struct ArticulatedSetup {
+    info: ArticulatedSetupInfo,
+    input: AssemblySnapshot,
+    profile: mecha_application::native_assembly::SolverProfile,
+    floor: bool,
+    friction: f64,
+    mount: mecha_simulation::virtual_imu::ImuMount,
+    mounts: Vec<mecha_simulation::virtual_encoder::EncoderMount>,
+}
+
+fn load_setup(paths: &ArticulatedInputs) -> Result<ArticulatedSetup, String> {
+    let settings = SolverSettings::load(&paths.settings)?;
     let profile = settings.profile();
     if profile.is_legacy() || !profile.motors() {
         return Err("Select one articulated motor solver".into());
@@ -666,46 +692,165 @@ pub fn train_articulated(
         settings.assumptions().floor,
         settings.assumptions().friction,
     );
-    let input = settings.apply_to(&read_saved(project, None, 1.)?)?;
-    let source = input.saved_sha256.as_deref().ok_or("Saved CAD required")?;
+    let input = settings.apply_to(&read_saved(&paths.project, None, 1.)?)?;
+    let source = input.saved_sha256.clone().ok_or("Saved CAD required")?;
     let settings_sha = hash(
         SolverSettings::from_snapshot(&input, floor, friction, profile)?
             .binding_json()?
             .as_bytes(),
     );
-    let sensor_config = EpisodeSensors::load(&input, sensor_path)?;
-    let (mount, mounts) = sensor_config.mounts(&input)?;
-    let idx = joint.checked_sub(1).ok_or("Joint indices start at one")?;
-    let coordinate = match input.joints.get(idx).ok_or("Unknown joint")?.1.kind {
-        JointKind::Prismatic { .. } => Coordinate::Linear,
-        JointKind::Revolute { .. } => Coordinate::Rotary,
-        JointKind::Fixed => return Err("Choose a movable joint".into()),
-    };
-    if !mounts.iter().any(|m| m.joint_index == idx) {
-        return Err("Selected joint needs an encoder".into());
+    let sensors = EpisodeSensors::load(&input, &paths.sensors)?;
+    let sensor_sha = hash(&serde_json::to_vec(&sensors).map_err(|e| e.to_string())?);
+    let (mount, mounts) = sensors.mounts(&input)?;
+    let mut choices = Vec::new();
+    for m in &mounts {
+        let (name, j) = input
+            .joints
+            .get(m.joint_index)
+            .ok_or("Missing encoder joint")?;
+        let coordinate = match j.kind {
+            JointKind::Prismatic { .. } => Coordinate::Linear,
+            JointKind::Revolute { .. } => Coordinate::Rotary,
+            JointKind::Fixed => return Err("Fixed joint cannot have an encoder".into()),
+        };
+        choices.push(JointChoice {
+            index: m.joint_index + 1,
+            name: name.clone(),
+            coordinate,
+        });
     }
-    let plan_bytes = read_bounded(plan_path, 256 * 1024)?;
-    let plan: Plan = serde_json::from_slice(&plan_bytes).map_err(|e| e.to_string())?;
+    choices.sort_by_key(|c| c.index);
+    if choices.is_empty() {
+        return Err("Attach an encoder before training.".into());
+    }
+    let info = ArticulatedSetupInfo {
+        source,
+        engine: profile.engine().into(),
+        settings_sha,
+        sensor_sha,
+        choices,
+    };
+    Ok(ArticulatedSetup {
+        info,
+        input,
+        profile,
+        floor,
+        friction,
+        mount,
+        mounts,
+    })
+}
+
+pub(crate) fn inspect_articulated_setup(
+    paths: &ArticulatedInputs,
+) -> Result<ArticulatedSetupInfo, String> {
+    Ok(load_setup(paths)?.info)
+}
+
+pub(crate) fn load_articulated_plan(path: &Path) -> Result<(Vec<ArticulatedCase>, String), String> {
+    let bytes = read_bounded(path, 256 * 1024)?;
+    let plan: Plan = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if plan.version != 1 || !(3..=32).contains(&plan.episodes.len()) {
         return Err("Training plan needs 3 to 32 episodes".into());
     }
-    let parent = plan_path.parent().unwrap_or(Path::new("."));
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let cases = plan
+        .episodes
+        .into_iter()
+        .map(|c| {
+            if !c.timeline.strip_suffix(".json").is_some_and(valid_name) {
+                return Err("Invalid relative timeline filename".into());
+            }
+            Ok(ArticulatedCase {
+                id: c.id,
+                family: c.family,
+                split: c.split,
+                timeline: parent.join(c.timeline),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((cases, hash(&bytes)))
+}
+
+pub(crate) struct ArticulatedTrainingResult {
+    pub report: serde_json::Value,
+    model: serde_json::Value,
+}
+impl ArticulatedTrainingResult {
+    pub(crate) fn save_report(&self, path: &Path) -> Result<(), String> {
+        save_output(
+            path,
+            &serde_json::to_vec_pretty(&self.report).map_err(|e| e.to_string())?,
+        )
+    }
+    pub(crate) fn save_model(&self, path: &Path) -> Result<(), String> {
+        save_output(
+            path,
+            &serde_json::to_vec_pretty(&self.model).map_err(|e| e.to_string())?,
+        )
+    }
+}
+
+pub(crate) fn train_articulated_cases(
+    paths: &ArticulatedInputs,
+    cases: Vec<ArticulatedCase>,
+    joint: usize,
+    expected_setup: Option<&ArticulatedSetupInfo>,
+    plan_sha: Option<String>,
+    control: &TrainingControl,
+) -> Result<ArticulatedTrainingResult, String> {
+    control.check()?;
+    if !(3..=32).contains(&cases.len()) {
+        return Err("Training plan needs 3 to 32 episodes".into());
+    }
+    let setup = load_setup(paths)?;
+    if expected_setup.is_some_and(|s| {
+        s.source != setup.info.source
+            || s.engine != setup.info.engine
+            || s.settings_sha != setup.info.settings_sha
+            || s.sensor_sha != setup.info.sensor_sha
+    }) {
+        return Err(
+            "CAD, solver settings or sensor setup changed after review. Inspect the setup again."
+                .into(),
+        );
+    }
+    let ArticulatedSetup {
+        info,
+        input,
+        profile,
+        floor,
+        friction,
+        mount,
+        mounts,
+    } = setup;
+    let source = &info.source;
+    let settings_sha = info.settings_sha;
+    let idx = joint.checked_sub(1).ok_or("Joint indices start at one")?;
+    let coordinate = info
+        .choices
+        .iter()
+        .find(|c| c.index == joint)
+        .ok_or("Select an encoder-equipped movable joint")?
+        .coordinate;
+    control.begin(1, cases.len() * 2);
     let mut ids = BTreeSet::new();
     let mut recipes = BTreeSet::new();
     let mut families = BTreeMap::new();
     let mut shapes = BTreeMap::new();
     let mut shape_families = BTreeMap::new();
     let mut prepared = Vec::new();
-    for c in plan.episodes {
+    for c in cases {
+        control.check()?;
         if !valid_name(&c.id)
             || !valid_name(&c.family)
             || !ids.insert(c.id.clone())
             || !["train", "validation", "test"].contains(&c.split.as_str())
-            || !c.timeline.strip_suffix(".json").is_some_and(valid_name)
+            || c.timeline.extension().and_then(|x| x.to_str()) != Some("json")
         {
-            return Err("Invalid plan case or relative timeline filename".into());
+            return Err("Invalid plan case or timeline filename".into());
         }
-        let timeline = PositionTimeline::load(&input, &parent.join(&c.timeline))?;
+        let timeline = PositionTimeline::load(&input, &c.timeline)?;
         if timeline.last_tick() < 34 || timeline.sample_at(&input, 0)?[idx].is_none() {
             return Err("Each episode must drive the selected joint for at least 34 ticks".into());
         }
@@ -723,7 +868,12 @@ pub fn train_articulated(
             return Err("Duplicate exact timeline is not independent training data".into());
         }
         prepared.push((c, timeline, recipe));
+        control.advance();
     }
+    let plan_sha=plan_sha.unwrap_or_else(||{
+        let identity=prepared.iter().map(|(c,_,recipe)|json!({"id":c.id,"family":c.family,"split":c.split,"timeline_sha256":recipe})).collect::<Vec<_>>();
+        hash(identity.as_slice().iter().map(|v|v.to_string()).collect::<Vec<_>>().join("\n").as_bytes())
+    });
     for split in ["train", "validation", "test"] {
         if !prepared.iter().any(|(c, _, _)| c.split == split) {
             return Err("Require separate train, validation and test families".into());
@@ -733,7 +883,8 @@ pub fn train_articulated(
     let mut episodes = Vec::new();
     let mut per_input = BTreeMap::new();
     for (case, timeline, recipe) in prepared {
-        let data = simulate_articulated_training_episode(
+        control.check()?;
+        let data = simulate_articulated_training_episode_controlled(
             &input,
             floor,
             friction,
@@ -741,6 +892,7 @@ pub fn train_articulated(
             &timeline,
             mount,
             mounts.clone(),
+            &|| control.is_cancelled(),
         )?;
         let samples = read_v2(
             data.csv(),
@@ -760,7 +912,10 @@ pub fn train_articulated(
             split: case.split,
             samples,
         });
+        control.advance();
     }
+    control.check()?;
+    control.begin(2, 1);
     let model = fit(
         episodes
             .iter()
@@ -768,10 +923,14 @@ pub fn train_articulated(
             .flat_map(|e| e.samples.iter().cloned()),
         false,
     )?;
+    control.check()?;
+    control.advance();
+    control.begin(3, episodes.len());
     let mut split_scores = BTreeMap::<String, Metrics>::new();
     let mut family_scores = BTreeMap::<String, (String, Metrics)>::new();
     let mut episode_reports = Vec::new();
     for e in &episodes {
+        control.check()?;
         let mut metrics = Metrics::default();
         let split = split_scores.entry(e.split.clone()).or_default();
         let family = family_scores
@@ -788,7 +947,10 @@ pub fn train_articulated(
             }
         }
         episode_reports.push(json!({"id":e.id,"family":e.family,"split":e.split,"metrics":metrics.json(coordinate),"input":per_input[&e.id]}));
+        control.advance();
     }
+    control.check()?;
+    control.begin(4, 1);
     let test = &split_scores["test"];
     if test.moving.n == 0 {
         return Err("Held-out families must contain movement".into());
@@ -824,34 +986,55 @@ pub fn train_articulated(
     });
     let report = json!({
         "format":"mechalab_articulated_training_report_v2","engine":profile.engine(),"source_sha256":source,
-        "effective_solver_settings_sha256":settings_sha,"plan_sha256":hash(&plan_bytes),"joint_index":joint,
+        "effective_solver_settings_sha256":settings_sha,"plan_sha256":plan_sha,"joint_index":joint,
         "position_unit":coordinate.unit(),"horizon_ticks":1,"families":family_counts,"scores":split_reports,
         "per_family":family_reports,"per_episode":episode_reports,"worst_test_family":worst,
         "qualification":"One-step simulated encoder forecast only. Features use current observations, previous delta and origin command; no future labels or provenance. No hardware or closed-loop qualification."
     });
-    std::fs::create_dir(output).map_err(|e| e.to_string())?;
-    let files = [
-        ("model.json", model_record),
-        ("report.json", report.clone()),
-    ];
-    for (name, value) in files {
-        let result = (|| -> Result<(), String> {
-            let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(output.join(name))
-                .map_err(|e| e.to_string())?;
-            f.write_all(&bytes).map_err(|e| e.to_string())
-        })();
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(output.join("model.json"));
-            let _ = std::fs::remove_file(output.join("report.json"));
-            let _ = std::fs::remove_dir(output);
-            return Err(e);
-        }
+    control.check()?;
+    control.advance();
+    Ok(ArticulatedTrainingResult {
+        report,
+        model: model_record,
+    })
+}
+
+pub fn train_articulated(
+    project: &Path,
+    settings_path: &Path,
+    sensor_path: &Path,
+    plan_path: &Path,
+    joint: usize,
+    output: &Path,
+) -> Result<serde_json::Value, String> {
+    if output.exists() {
+        return Err("Choose a new model output directory".into());
     }
-    Ok(report)
+    let paths = ArticulatedInputs {
+        project: project.into(),
+        settings: settings_path.into(),
+        sensors: sensor_path.into(),
+    };
+    let (cases, sha) = load_articulated_plan(plan_path)?;
+    let result = train_articulated_cases(
+        &paths,
+        cases,
+        joint,
+        None,
+        Some(sha),
+        &TrainingControl::default(),
+    )?;
+    std::fs::create_dir(output).map_err(|e| e.to_string())?;
+    if let Err(e) = result
+        .save_model(&output.join("model.json"))
+        .and_then(|_| result.save_report(&output.join("report.json")))
+    {
+        let _ = std::fs::remove_file(output.join("model.json"));
+        let _ = std::fs::remove_file(output.join("report.json"));
+        let _ = std::fs::remove_dir(output);
+        return Err(e);
+    }
+    Ok(result.report)
 }
 
 #[cfg(test)]
@@ -1036,6 +1219,9 @@ mod tests {
             report["families"],
             json!({"train":4,"validation":2,"test":2})
         );
+        crate::articulated_training_panel::check_articulated_desktop_training(
+            &project, &settings, &sensors, &plan, 2, &output, &temp,
+        );
         assert_eq!(report["scores"]["test"]["all"]["samples"], 1076);
         let moving = report["scores"]["test"]["moving"]["samples"]
             .as_u64()
@@ -1067,6 +1253,27 @@ mod tests {
         // Independent held-out trace: reload without fitting, strip the true
         // labels, then compare with the original evaluation report.
         let test_timeline = PositionTimeline::load(&input, &temp.join("test_a.json")).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let cancelled = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 3
+        };
+        assert!(
+            simulate_articulated_training_episode_controlled(
+                &input,
+                true,
+                friction,
+                profile,
+                &test_timeline,
+                mount,
+                encoders.clone(),
+                &cancelled
+            )
+            .err()
+            .unwrap()
+            .contains("cancelled during simulation")
+        );
+        assert_eq!(calls.get(), 4);
         let test_data = simulate_articulated_training_episode(
             &input,
             true,

@@ -33,6 +33,8 @@ mod training_baseline;
 #[cfg(feature = "physics-3d")]
 mod training_workbench;
 #[cfg(feature = "physics-3d")]
+mod articulated_training_panel;
+#[cfg(feature = "physics-3d")]
 mod prediction_review;
 #[cfg(feature = "physics-3d")]
 mod motion_tracking;
