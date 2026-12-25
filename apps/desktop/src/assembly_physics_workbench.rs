@@ -9,7 +9,7 @@ use eframe::egui::{self, Color32, Stroke};
 use mecha_application::{
     DocumentSession,
     native_assembly::{
-        AssemblySettings, AssemblySnapshot, CollisionMode, check_four_bar_demo, demo,
+        AssemblySettings, AssemblySnapshot, CollisionMode, SolverProfile, SolverSettings, check_four_bar_demo, demo,
         four_bar_demo, read_saved,
     },
     position_timeline::{MAX_KEYFRAMES, PositionTimeline},
@@ -31,72 +31,6 @@ use super::{
     prediction_review::{Action as PredictionAction, PredictionPanel},
     training_dataset::TrainingDataset,
 };
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum SolverProfile {
-    #[default]
-    Legacy,
-    ArticulatedPassive,
-    ArticulatedMotors,
-    ArticulatedFloor,
-    ArticulatedFloorMotors,
-}
-
-impl SolverProfile {
-    fn is_legacy(self) -> bool {
-        self == Self::Legacy
-    }
-    fn motors(self) -> bool {
-        matches!(
-            self,
-            Self::Legacy | Self::ArticulatedMotors | Self::ArticulatedFloorMotors
-        )
-    }
-    fn floor(self) -> bool {
-        matches!(self, Self::ArticulatedFloor | Self::ArticulatedFloorMotors)
-    }
-    fn name(self) -> &'static str {
-        match self {
-            Self::Legacy => "Original rigid-body solver",
-            Self::ArticulatedPassive => "Articulated passive",
-            Self::ArticulatedMotors => "Articulated motors",
-            Self::ArticulatedFloor => "Articulated floor",
-            Self::ArticulatedFloorMotors => "Articulated floor + motors",
-        }
-    }
-    fn engine(self) -> &'static str {
-        match self {
-            Self::Legacy => "rapier3d-f64",
-            Self::ArticulatedPassive => "rapier3d-f64-articulated-passive-v1",
-            Self::ArticulatedMotors => "rapier3d-f64-articulated-motors-v1",
-            Self::ArticulatedFloor => "rapier3d-f64-articulated-floor-v1",
-            Self::ArticulatedFloorMotors => "rapier3d-f64-articulated-floor-motors-v1",
-        }
-    }
-    fn start(
-        self,
-        input: &AssemblySnapshot,
-        floor: bool,
-        friction: f64,
-    ) -> Result<AssemblyWorld, String> {
-        if !self.is_legacy()
-            && (input.saved_sha256.is_none()
-                || input.collision_mode() != CollisionMode::Boxes
-                || floor != self.floor())
-        {
-            return Err("Articulated profiles require a saved CAD box-proxy assembly and their specified floor setting.".into());
-        }
-        let mut world = input.start(floor, friction)?;
-        match self {
-            Self::Legacy => {}
-            Self::ArticulatedPassive => world.enable_passive_articulated_tree()?,
-            Self::ArticulatedMotors => world.enable_articulated_motor_tree()?,
-            Self::ArticulatedFloor => world.enable_articulated_floor_tree()?,
-            Self::ArticulatedFloorMotors => world.enable_articulated_floor_motor_tree()?,
-        }
-        Ok(world)
-    }
-}
 
 #[derive(Default)]
 struct RunTrace {
@@ -988,15 +922,21 @@ impl AssemblyPhysicsWorkbench {
         if scene.source != Some(current_source) {
             return Err("Load the current saved CAD assembly before saving settings.".into());
         }
-        if !scene.profile.is_legacy() {return Err("Articulated settings persistence is not yet qualified; export the labelled run CSV.".into());}
         // Save applied values, never an uncommitted mass/floor/friction edit.
-        AssemblySettings::from_snapshot(&scene.inputs, scene.floor, scene.friction)?.save_new(path)
+        SolverSettings::from_snapshot(&scene.inputs, scene.floor, scene.friction, scene.profile)?
+            .save_new(path)
     }
 
     fn save_settings(&mut self, current_source: (Uuid, u64)) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Assembly settings", &["json"])
-            .set_file_name("mechalab-assembly-settings.json")
+            .set_file_name(
+                if self.scene.as_ref().is_some_and(|s| !s.profile.is_legacy()) {
+                    "mechalab-solver-settings.json"
+                } else {
+                    "mechalab-assembly-settings.json"
+                },
+            )
             .save_file()
         else {
             return;
@@ -1035,12 +975,13 @@ impl AssemblyPhysicsWorkbench {
         let project_path = project_path.to_path_buf();
         let mass = self.moving_mass;
         self.start_build(source, project_path.clone(), true, move || {
-            let settings = AssemblySettings::load(&path)?;
+            let settings = SolverSettings::load(&path)?;
             let input = read_saved(&project_path, Some(&expected), mass)?;
-            BuiltScene::build(
+            BuiltScene::build_profile(
                 settings.apply_to(&input)?,
-                settings.floor,
-                settings.friction,
+                settings.assumptions().floor,
+                settings.assumptions().friction,
+                settings.profile(),
             )
         });
     }
@@ -1649,7 +1590,7 @@ impl AssemblyPhysicsWorkbench {
                         }
                     });
                     if !profile.is_legacy() {
-                        ui.weak("Articulated: grounded, exactly aligned open-tree box assemblies only. New mode controls and labelled run CSV are available; legacy training, timeline and sensor exports/settings persistence are not yet qualified.");
+                        ui.weak("Articulated: grounded, exactly aligned open-tree box assemblies only. New mode controls and labelled run CSV are available; profile settings can be saved; training, timeline and sensor exports are not yet qualified.");
                     } else {
                         ui.weak("Articulated profiles require a current saved CAD box assembly. Demos, closed loops and other collision modes use the original solver.");
                     }
@@ -1667,18 +1608,18 @@ impl AssemblyPhysicsWorkbench {
             }
             ui.horizontal_wrapped(|ui| {
                 let current = (session.document().project_id, session.revision());
-                let can_save = !stale && self.scene.as_ref().is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some() && s.profile.is_legacy());
+                let can_save = !stale && self.scene.as_ref().is_some_and(|s| s.source == Some(current) && s.inputs.saved_sha256.is_some());
                 if ui.add_enabled(can_save, egui::Button::new("Save applied settings…")).clicked() {
                     self.pause();
                     self.save_settings(current);
                 }
-                if ui.add_enabled(path.is_some(), egui::Button::new("Load settings (original solver)…")).clicked() {
+                if ui.add_enabled(path.is_some(), egui::Button::new("Load applied settings…")).clicked() {
                     self.pause();
                     self.load_settings(session, path);
                 }
             });
             if self.draw_pending(ui) { return; }
-            ui.weak("Settings are a separate file for an exact saved CAD revision. Loading resets the run; save CSV first. No drive or live state is stored.");
+            ui.weak("Settings preserve the selected solver and applied assumptions for an exact saved CAD revision. Original settings files select the original solver. Loading resets the run; save CSV first. No drive or live state is stored.");
             if let Some((saved, message)) = &self.settings_status {
                 ui.colored_label(if *saved { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, message);
             }
@@ -1709,7 +1650,7 @@ impl AssemblyPhysicsWorkbench {
             if let Some((ok,message)) = &self.sensor_setup_status {
                 ui.colored_label(if *ok { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, message);
             }
-            ui.weak("Use saved CAD, timeline, applied simulation settings and sensor setup with --training-episode to replay in a terminal without opening the GUI.");
+            ui.weak("Original solver only: use saved CAD, timeline, applied settings and sensor setup with --training-episode for terminal replay.");
             let stale_now = self.scene.as_ref().and_then(|s| s.source).is_some_and(|source| source != current);
             let enabled = !stale_now && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
             let can_review = enabled && self.last.is_none() && self.scene.as_ref().is_some_and(|s|
@@ -2372,6 +2313,59 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&out).unwrap(), csv);
         assert!(panel.save_settings_to_path(&out, source).is_err());
         std::fs::remove_file(out).unwrap();
+        // Save actual applied assumptions, not draft mass or friction changes.
+        let settings_path =
+            std::env::temp_dir().join(format!("mecha-art-settings-{}.json", Uuid::new_v4()));
+        panel.pending_masses[2] = Some(0.4);
+        panel.friction = 1.2;
+        panel.save_settings_to_path(&settings_path, source).unwrap();
+        let saved = SolverSettings::load(&settings_path).unwrap();
+        assert_eq!(saved.profile(), SolverProfile::ArticulatedFloorMotors);
+        assert_eq!(saved.assumptions().friction, settings.friction);
+        assert_eq!(
+            saved.apply_to(&input).unwrap().bodies[2].input.mass_kg,
+            input.bodies[2].input.mass_kg
+        );
+        panel.discard_mass_draft();
+        panel.friction = settings.friction;
+        // Reject a mismatched CAD fingerprint without replacing the live run.
+        let invalid_path = settings_path.with_extension("invalid.json");
+        let mut invalid: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+        invalid["assumptions"]["source_sha256"] = serde_json::json!("0".repeat(64));
+        std::fs::write(&invalid_path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        panel.request_settings_load(invalid_path.clone(), &session, Some(&path));
+        wait_for_worker(&mut panel, source, &path);
+        assert!(panel.error.is_some());
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, csv);
+        // Switch away, then reload from disk; starting recipe has no live commands.
+        panel.request_solver_profile(source, Some(&path), SolverProfile::Legacy);
+        wait_for_worker(&mut panel, source, &path);
+        panel.request_settings_load(settings_path.clone(), &session, Some(&path));
+        wait_for_worker(&mut panel, source, &path);
+        assert_eq!(
+            panel.scene.as_ref().unwrap().profile,
+            SolverProfile::ArticulatedFloorMotors
+        );
+        assert_eq!(panel.scene.as_ref().unwrap().world.ticks(), 0);
+        assert!(panel.position_draft.iter().all(Option::is_none));
+        for _ in 0..240 {
+            panel.step();
+        }
+        panel.position_draft[1] = Some(PositionDrive {
+            target: 0.4,
+            stiffness: 100.,
+            damping: 0.01,
+            max_effort: 1.5,
+        });
+        panel.apply_position_draft();
+        for _ in 0..60 {
+            panel.step();
+        }
+        assert!(panel.error.is_none());
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, csv);
+        std::fs::remove_file(settings_path).unwrap();
+        std::fs::remove_file(invalid_path).unwrap();
         // Reset keeps the chosen solver, exact settings and fresh disarmed state.
         panel.reset_scene(&session, Some(&path));
         assert_eq!(
@@ -2410,6 +2404,15 @@ mod tests {
                 assert_eq!(scene.floor, profile.floor());
                 assert!(panel.position_draft.iter().all(Option::is_none));
             }
+            let profile_path =
+                std::env::temp_dir().join(format!("mecha-profile-{}.json", Uuid::new_v4()));
+            panel.save_settings_to_path(&profile_path, source).unwrap();
+            panel.request_settings_load(profile_path.clone(), &session, Some(&path));
+            wait_for_worker(&mut panel, source, &path);
+            assert_eq!(panel.scene.as_ref().unwrap().profile, profile);
+            assert!(panel.error.is_none());
+            assert_eq!(panel.scene.as_ref().unwrap().world.ticks(), 0);
+            std::fs::remove_file(profile_path).unwrap();
             let mut output = ctx.run_ui(egui::RawInput::default(), |root| {
                 panel.draw(root.ctx(), &session, Some(&path))
             });

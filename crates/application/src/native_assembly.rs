@@ -261,6 +261,78 @@ impl AssemblySnapshot {
     }
 }
 
+/// Explicit engine selection shared by desktop and future headless replay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SolverProfile {
+    #[default]
+    #[serde(rename = "rapier3d-f64")]
+    Legacy,
+    #[serde(rename = "rapier3d-f64-articulated-passive-v1")]
+    ArticulatedPassive,
+    #[serde(rename = "rapier3d-f64-articulated-motors-v1")]
+    ArticulatedMotors,
+    #[serde(rename = "rapier3d-f64-articulated-floor-v1")]
+    ArticulatedFloor,
+    #[serde(rename = "rapier3d-f64-articulated-floor-motors-v1")]
+    ArticulatedFloorMotors,
+}
+
+impl SolverProfile {
+    pub fn is_legacy(self) -> bool {
+        self == Self::Legacy
+    }
+    pub fn motors(self) -> bool {
+        matches!(
+            self,
+            Self::Legacy | Self::ArticulatedMotors | Self::ArticulatedFloorMotors
+        )
+    }
+    pub fn floor(self) -> bool {
+        matches!(self, Self::ArticulatedFloor | Self::ArticulatedFloorMotors)
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Legacy => "Original rigid-body solver",
+            Self::ArticulatedPassive => "Articulated passive",
+            Self::ArticulatedMotors => "Articulated motors",
+            Self::ArticulatedFloor => "Articulated floor",
+            Self::ArticulatedFloorMotors => "Articulated floor + motors",
+        }
+    }
+    pub fn engine(self) -> &'static str {
+        match self {
+            Self::Legacy => "rapier3d-f64",
+            Self::ArticulatedPassive => "rapier3d-f64-articulated-passive-v1",
+            Self::ArticulatedMotors => "rapier3d-f64-articulated-motors-v1",
+            Self::ArticulatedFloor => "rapier3d-f64-articulated-floor-v1",
+            Self::ArticulatedFloorMotors => "rapier3d-f64-articulated-floor-motors-v1",
+        }
+    }
+    pub fn start(
+        self,
+        input: &AssemblySnapshot,
+        floor: bool,
+        friction: f64,
+    ) -> Result<AssemblyWorld, String> {
+        if !self.is_legacy()
+            && (input.saved_sha256.is_none()
+                || input.collision_mode() != CollisionMode::Boxes
+                || floor != self.floor())
+        {
+            return Err("Articulated profiles require a saved CAD box-proxy assembly and their specified floor setting.".into());
+        }
+        let mut world = input.start(floor, friction)?;
+        match self {
+            Self::Legacy => {}
+            Self::ArticulatedPassive => world.enable_passive_articulated_tree()?,
+            Self::ArticulatedMotors => world.enable_articulated_motor_tree()?,
+            Self::ArticulatedFloor => world.enable_articulated_floor_tree()?,
+            Self::ArticulatedFloorMotors => world.enable_articulated_floor_motor_tree()?,
+        }
+        Ok(world)
+    }
+}
+
 /// Separate, versioned simulation settings for an exact saved CAD snapshot.
 /// Does not contain geometry, live state, or motor commands.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -482,6 +554,137 @@ impl AssemblySettings {
             .create_new(true)
             .open(path)
             .map_err(|e| format!("Cannot create settings file: {e}"))?;
+        file.write_all(&bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())
+    }
+}
+
+/// Versioned envelope for non-legacy engines. The original flat settings
+/// format remains unchanged and always selects the original rigid-body solver.
+/// Older readers reject the envelope rather than silently using the wrong solver.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolverSettingsEnvelope {
+    solver_settings_version: u32,
+    solver_profile: SolverProfile,
+    assumptions: AssemblySettings,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SolverSettings {
+    profile: SolverProfile,
+    assumptions: AssemblySettings,
+}
+
+impl SolverSettings {
+    pub fn from_snapshot(
+        snapshot: &AssemblySnapshot,
+        floor: bool,
+        friction: f64,
+        profile: SolverProfile,
+    ) -> Result<Self, String> {
+        let result = Self {
+            profile,
+            assumptions: AssemblySettings::from_snapshot(snapshot, floor, friction)?,
+        };
+        result.validate()?;
+        Ok(result)
+    }
+
+    pub fn profile(&self) -> SolverProfile {
+        self.profile
+    }
+
+    pub fn assumptions(&self) -> &AssemblySettings {
+        &self.assumptions
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        self.assumptions.validate()?;
+        if !self.profile.is_legacy()
+            && (self.assumptions.version != 1 || self.assumptions.floor != self.profile.floor())
+        {
+            return Err(
+                "Articulated settings require box proxies and the selected solver's floor setting."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn apply_to(&self, snapshot: &AssemblySnapshot) -> Result<AssemblySnapshot, String> {
+        self.validate()?;
+        self.assumptions.apply_to(snapshot)
+    }
+
+    fn envelope(&self) -> SolverSettingsEnvelope {
+        SolverSettingsEnvelope {
+            solver_settings_version: 1,
+            solver_profile: self.profile,
+            assumptions: self.assumptions.clone(),
+        }
+    }
+
+    /// Exact engine and normalized assumptions. Rebuild from the applied
+    /// snapshot to normalize saved CAD body order before binding a recording.
+    pub fn binding_json(&self) -> Result<String, String> {
+        self.validate()?;
+        if self.profile.is_legacy() {
+            self.assumptions.binding_json()
+        } else {
+            serde_json::to_string(&self.envelope()).map_err(|e| e.to_string())
+        }
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(|e| e.to_string())?
+            .take(MAX_SETTINGS_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_SETTINGS_BYTES {
+            return Err("Assembly settings file exceeds 64 KiB.".into());
+        }
+        // Parse directly into strict structs (including duplicate field
+        // rejection), not a permissive JSON object that could hide duplicates.
+        let result = match serde_json::from_slice::<AssemblySettings>(&bytes) {
+            Ok(assumptions) => Self {
+                profile: SolverProfile::Legacy,
+                assumptions,
+            },
+            Err(legacy_error) => {
+                let envelope: SolverSettingsEnvelope =
+                    serde_json::from_slice(&bytes).map_err(|e| {
+                        format!("Invalid solver settings: {e}; original settings: {legacy_error}")
+                    })?;
+                if envelope.solver_settings_version != 1 || envelope.solver_profile.is_legacy() {
+                    return Err("Unsupported solver settings envelope.".into());
+                }
+                Self {
+                    profile: envelope.solver_profile,
+                    assumptions: envelope.assumptions,
+                }
+            }
+        };
+        result.validate()?;
+        Ok(result)
+    }
+
+    pub fn save_new(&self, path: &Path) -> Result<(), String> {
+        self.validate()?;
+        if self.profile.is_legacy() {
+            return self.assumptions.save_new(path);
+        }
+        let bytes = serde_json::to_vec_pretty(&self.envelope()).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_SETTINGS_BYTES {
+            return Err("Assembly settings file exceeds 64 KiB.".into());
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|e| format!("Cannot create solver settings file: {e}"))?;
         file.write_all(&bytes).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())
     }
@@ -1262,6 +1465,96 @@ mod tests {
         assert_eq!(snapshot.bodies[3].input.mass_kg, Some(0.4));
         applied.start(loaded.floor, loaded.friction).unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn solver_settings_preserve_legacy_and_reject_ambiguous_envelopes() {
+        let snapshot = saved_settings_fixture();
+        let folder = std::env::temp_dir().join(format!("solver-settings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let old_path = folder.join("old.json");
+        let path = folder.join("profile.json");
+        let old = AssemblySettings::from_snapshot(&snapshot, true, 0.31).unwrap();
+        old.save_new(&old_path).unwrap();
+        let legacy = SolverSettings::load(&old_path).unwrap();
+        assert_eq!(legacy.profile(), SolverProfile::Legacy);
+        assert_eq!(legacy.assumptions(), &old);
+        legacy.save_new(&path).unwrap();
+        assert_eq!(
+            std::fs::read(&old_path).unwrap(),
+            std::fs::read(&path).unwrap()
+        );
+        std::fs::remove_file(&path).unwrap();
+
+        for profile in [
+            SolverProfile::ArticulatedPassive,
+            SolverProfile::ArticulatedMotors,
+            SolverProfile::ArticulatedFloor,
+            SolverProfile::ArticulatedFloorMotors,
+        ] {
+            let settings =
+                SolverSettings::from_snapshot(&snapshot, profile.floor(), 0.31, profile).unwrap();
+            assert!(
+                SolverSettings::from_snapshot(&snapshot, !profile.floor(), 0.31, profile).is_err()
+            );
+            settings.save_new(&path).unwrap();
+            assert!(settings.save_new(&path).is_err());
+            assert!(AssemblySettings::load(&path).is_err());
+            let restored = SolverSettings::load(&path).unwrap();
+            assert_eq!(restored, settings);
+            let mut json = serde_json::to_value(settings.envelope()).unwrap();
+            assert_eq!(json["solver_profile"], profile.engine());
+            json["assumptions"]["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .reverse();
+            std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+            let reordered = SolverSettings::load(&path).unwrap();
+            let normalized = SolverSettings::from_snapshot(
+                &reordered.apply_to(&snapshot).unwrap(),
+                profile.floor(),
+                0.31,
+                profile,
+            )
+            .unwrap();
+            assert_eq!(
+                normalized.binding_json().unwrap(),
+                settings.binding_json().unwrap()
+            );
+            let mut stale = snapshot.clone();
+            stale.saved_sha256 = Some("b".repeat(64));
+            assert!(restored.apply_to(&stale).is_err());
+
+            for (key, invalid) in [
+                ("solver_settings_version", serde_json::json!(2)),
+                ("solver_profile", serde_json::json!("future-unknown-engine")),
+                ("solver_profile", serde_json::json!("rapier3d-f64")),
+                ("unexpected", serde_json::json!(true)),
+            ] {
+                let mut bad = json.clone();
+                bad[key] = invalid;
+                std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+                assert!(SolverSettings::load(&path).is_err(), "{key}");
+            }
+            let mut bad = json.clone();
+            bad["assumptions"]["floor"] = serde_json::json!(!profile.floor());
+            std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(SolverSettings::load(&path).is_err());
+            let mut bad = json.clone();
+            bad["assumptions"]["version"] = serde_json::json!(2);
+            bad["assumptions"]["convex_hulls"] = serde_json::json!(true);
+            std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(SolverSettings::load(&path).is_err());
+            let duplicate = settings.binding_json().unwrap().replacen(
+                "{",
+                "{\"solver_settings_version\":1,",
+                1,
+            );
+            std::fs::write(&path, duplicate).unwrap();
+            assert!(SolverSettings::load(&path).is_err());
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

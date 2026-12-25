@@ -1287,3 +1287,25 @@ MECHALAB_DESKTOP_TRAINING_FIXTURE=/tmp/coupled-cad \
 MECHALAB_DESKTOP_TRAINING_BATCH_ROOT=/tmp/load-training \
 cargo test -p mechalab-desktop --bin mechalab motion_comparison_same_cad_mass_change_and_mismatch_guards -- --ignored --nocapture
 ```
+
+### Saving solver profiles
+
+**Save applied settings…** preserves the selected solver and applied
+mass, friction, floor and collision assumptions for the exact saved CAD
+fingerprint. **Load applied settings…** validates the source and builds
+the chosen engine before replacing the previous run. Loading starts at
+the authored zero pose with no live drive commands or recorded history.
+Invalid or incompatible files leave the existing simulation and trace
+intact. Existing settings versions 1–6 remain unchanged and explicitly
+select the original rigid-body solver.
+
+The articulated settings file is a separate versioned JSON envelope:
+`solver_settings_version: 1`, a versioned `solver_profile` engine ID,
+and nested version-1 box `assumptions`. Floor settings must agree with
+the chosen engine; unsupported versions, unknown engines, extra fields,
+missing masses and mismatching CAD fingerprints are rejected. The older
+flat settings reader intentionally rejects this envelope. Headless
+training, URDF settings inputs, and legacy timeline/sensor exports still
+require their original settings format until profile-aware replay and
+recording are qualified; do not strip the envelope to replay a different
+solver unintentionally.
