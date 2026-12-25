@@ -1,5 +1,6 @@
 //! Conservative, reviewed translations for one loose, root imported mesh.
-//! No contact solver, swept path, mating correction or fabrication approval.
+//! Conservative straight translation sweep only; no contact solver, mating
+//! correction or fabrication approval.
 use crate::{
     DocumentSession,
     clearance::{
@@ -28,12 +29,78 @@ pub struct Correction {
     pub checked_pairs: usize,
     pub closest_after_mm: f64,
     pub meshless_leaves: usize,
+    pub sweep: SweepReview,
+}
+
+/// The union of start/end AABBs encloses the entire single-axis translation.
+/// Existing warnings are retained; a new or worsened bound warning blocks
+/// a proposed path. This is not an exact collision test or a motion command.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SweepReview {
+    pub checked_pairs: usize,
+    pub start_warning_pairs: usize,
+    pub closest_swept_gap_mm: f64,
+    pub new_or_worsened_pairs: Vec<ClearancePair>,
+}
+
+fn review_sweep(
+    bounds: &[ComponentBounds],
+    moving_index: usize,
+    start: WorldAabb,
+    destination: WorldAabb,
+    pairs: &[ClearancePair],
+    baseline: &BroadPhaseClearanceReport,
+    tolerance: ClearanceTolerance,
+) -> Result<SweepReview, String> {
+    let mut swept = bounds.to_vec();
+    let union = WorldAabb::new(
+        std::array::from_fn(|i| start.min_m()[i].min(destination.min_m()[i])),
+        std::array::from_fn(|i| start.max_m()[i].max(destination.max_m()[i])),
+    )
+    .map_err(|e| e.to_string())?;
+    swept[moving_index].world_aabb = union;
+    let report =
+        assess_broad_phase_clearance(&swept, pairs, tolerance).map_err(|e| e.to_string())?;
+    let by_pair: std::collections::BTreeMap<_, _> =
+        baseline.findings.iter().map(|f| (f.pair, f)).collect();
+    let mut blocked = Vec::new();
+    for f in &report.findings {
+        let original = by_pair.get(&f.pair).ok_or("Sweep baseline pair missing.")?;
+        // A pair clear at the start must stay clear throughout. A previously
+        // disjoint but insufficient-margin pair must not get even closer.
+        // Starting touching/overlap remains explicitly unresolved.
+        if (original.status == BroadPhaseStatus::MinimumClearanceEstablished
+            && f.status != BroadPhaseStatus::MinimumClearanceEstablished)
+            || (original.status == BroadPhaseStatus::MinimumClearanceNotEstablished
+                && (f.status == BroadPhaseStatus::PossibleInterference
+                    || f.aabb_separation_m < original.aabb_separation_m))
+        {
+            blocked.push(f.pair);
+        }
+    }
+    Ok(SweepReview {
+        checked_pairs: report.findings.len(),
+        start_warning_pairs: baseline
+            .findings
+            .iter()
+            .filter(|f| f.status != BroadPhaseStatus::MinimumClearanceEstablished)
+            .count(),
+        closest_swept_gap_mm: report
+            .findings
+            .iter()
+            .map(|f| f.aabb_separation_m)
+            .reduce(f64::min)
+            .ok_or("No swept pairs.")?
+            * 1000.,
+        new_or_worsened_pairs: blocked,
+    })
 }
 
 /// Suggest the shortest of six single-axis separating translations that
 /// establishes the requested positive bound separation against all loaded
-/// mesh occurrences. Missing or stale meshes prevent suggestions. This checks
-/// the destination only, not the path or unstated fit requirements.
+/// mesh occurrences without introducing a new or worsened broad-phase warning
+/// on the straight translation. Missing or stale meshes prevent suggestions.
+/// Existing start overlaps remain unresolved, not certified clear.
 pub fn suggest_translation<'a>(
     session: &DocumentSession,
     moving: Uuid,
@@ -65,6 +132,9 @@ pub fn suggest_translation<'a>(
         return Err("The selected pair already establishes the requested gap.".into());
     }
     let pairs = destination_pairs(&bounds, moving)?;
+    let baseline =
+        assess_broad_phase_clearance(&bounds, &pairs, tolerance).map_err(|e| e.to_string())?;
+    let mut sweep_blocked = HashSet::new();
     // Numerical cushion only, not a prescribed engineering tolerance.
     let magnitude = a
         .min_m()
@@ -127,6 +197,15 @@ pub fn suggest_translation<'a>(
         {
             continue;
         }
+        let sweep = review_sweep(&bounds, index, a, proposed, &pairs, &baseline, tolerance)?;
+        if !sweep.new_or_worsened_pairs.is_empty() {
+            for pair in &sweep.new_or_worsened_pairs {
+                if let Some(id) = pair.ids().into_iter().find(|&id| id != moving) {
+                    sweep_blocked.insert(id);
+                }
+            }
+            continue;
+        }
         let after = reviewed
             .findings
             .iter()
@@ -148,7 +227,29 @@ pub fn suggest_translation<'a>(
             checked_pairs: pairs.len(),
             closest_after_mm: closest * 1000.0,
             meshless_leaves,
+            sweep,
         });
+    }
+    if !sweep_blocked.is_empty() {
+        let mut blockers: Vec<_> = session
+            .document()
+            .components
+            .iter()
+            .filter(|c| sweep_blocked.contains(&c.id))
+            .map(|c| format!("{} ({})", c.name, &c.id.to_string()[..8]))
+            .collect();
+        blockers.sort();
+        let total = blockers.len();
+        blockers.truncate(4);
+        return Err(format!(
+            "Destination candidates introduce or worsen swept bound warnings at {}{}; review placement manually.",
+            blockers.join(", "),
+            if total > 4 {
+                format!(" and {} more", total - 4)
+            } else {
+                String::new()
+            }
+        ));
     }
     Err("No single-axis move within 1000 mm establishes the requested gap to every mesh. Review placement manually.".into())
 }
@@ -374,6 +475,107 @@ mod tests {
                 Some(mesh(&free))
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    fn sweep_rejects_intervening_obstacle_despite_clear_destination() {
+        let (mut doc, [a, b, c]) = fixture();
+        doc.components[0].transform.position_m = [0.020, 0.090, 0.090];
+        doc.components[1].transform.scale = [10., 20., 20.];
+        doc.components[2].transform.position_m = [0.005, 0.090, 0.090];
+        let session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let tolerance = ClearanceTolerance::new(0.002).unwrap();
+        let review = collect_bounds(&session, a, |_| Some(mesh(&doc))).unwrap();
+        let start = review.bounds[0].world_aabb;
+        let pairs = destination_pairs(&review.bounds, a).unwrap();
+        let baseline = assess_broad_phase_clearance(&review.bounds, &pairs, tolerance).unwrap();
+        let rejected = WorldAabb::new([-0.012001, 0.09, 0.09], [-0.002001, 0.10, 0.10]).unwrap();
+        let mut destination = review.bounds.clone();
+        destination[0].world_aabb = rejected;
+        assert!(
+            assess_broad_phase_clearance(&destination, &pairs, tolerance)
+                .unwrap()
+                .findings
+                .iter()
+                .all(|f| f.status == BroadPhaseStatus::MinimumClearanceEstablished)
+        );
+        let sweep = review_sweep(
+            &destination,
+            0,
+            start,
+            rejected,
+            &pairs,
+            &baseline,
+            tolerance,
+        )
+        .unwrap();
+        assert_eq!(
+            sweep.new_or_worsened_pairs,
+            vec![ClearancePair::new(a, c).unwrap()]
+        );
+        assert_eq!(sweep.start_warning_pairs, 1);
+        let correction =
+            suggest_translation(&session, a, b, tolerance, |_| Some(mesh(&doc))).unwrap();
+        assert!((correction.delta_mm[0] - 82.).abs() < 1e-5);
+        assert_eq!(correction.sweep.checked_pairs, 2);
+        assert_eq!(correction.sweep.start_warning_pairs, 1);
+        assert!(correction.sweep.new_or_worsened_pairs.is_empty());
+        assert_eq!(session.document(), &doc);
+    }
+
+    #[test]
+    fn no_eligible_straight_escape_names_intervening_mesh() {
+        let (mut doc, [a, b, _]) = fixture();
+        doc.components[0].transform.position_m = [0.020, 1.10, 1.10];
+        doc.components[1].transform.scale = [200., 220., 220.];
+        doc.components[2].transform.position_m = [0.005, 1.10, 1.10];
+        let session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let err = suggest_translation(
+            &session,
+            a,
+            b,
+            ClearanceTolerance::new(0.002).unwrap(),
+            |_| Some(mesh(&doc)),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("swept bound warnings") && err.contains("Obstacle"),
+            "{err}"
+        );
+        assert_eq!(session.document(), &doc);
+    }
+
+    #[test]
+    fn sweep_rejects_margin_loss_without_touching_and_retains_start_overlap() {
+        let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let make = |id, min, max| ComponentBounds {
+            component_id: id,
+            world_aabb: WorldAabb::new(min, max).unwrap(),
+        };
+        let bounds = vec![
+            make(ids[0], [0., 0., 0.], [0.01, 0.01, 0.01]),
+            make(ids[1], [0.02, 0.011, 0.], [0.03, 0.021, 0.01]),
+            make(ids[2], [0., 0., 0.], [0.01, 0.01, 0.01]),
+        ];
+        let pairs = destination_pairs(&bounds, ids[0]).unwrap();
+        let tolerance = ClearanceTolerance::new(0.002).unwrap();
+        let baseline = assess_broad_phase_clearance(&bounds, &pairs, tolerance).unwrap();
+        let end = WorldAabb::new([0.04, 0., 0.], [0.05, 0.01, 0.01]).unwrap();
+        let sweep = review_sweep(
+            &bounds,
+            0,
+            bounds[0].world_aabb,
+            end,
+            &pairs,
+            &baseline,
+            tolerance,
+        )
+        .unwrap();
+        assert_eq!(sweep.start_warning_pairs, 1);
+        assert_eq!(
+            sweep.new_or_worsened_pairs,
+            vec![ClearancePair::new(ids[0], ids[1]).unwrap()]
         );
     }
 

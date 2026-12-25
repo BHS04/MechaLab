@@ -6839,6 +6839,9 @@ mod coworker_desktop_tests{
         assert_eq!(std::fs::read(&path).unwrap(),before_file);
         let correction=mecha_application::clearance_correction::suggest_translation(&app.session,a,b,ClearanceTolerance::new(0.002).unwrap(),|id|app.viewport_mesh_cache.get(&id).map(viewport::ViewportMesh::measurement_bounds)).unwrap();
         assert_eq!(correction.checked_pairs,2);
+        assert_eq!(correction.sweep.checked_pairs,2);
+        assert_eq!(correction.sweep.start_warning_pairs,1);
+        assert!(correction.sweep.new_or_worsened_pairs.is_empty());
         assert!(correction.closest_after_mm>=2.);
         assert!(mecha_application::clearance_correction::suggest_translation(&app.session,a,b,ClearanceTolerance::new(0.002).unwrap(),|_|None).is_err());
         // Actual existing placement command on the independent temporary copy, followed by

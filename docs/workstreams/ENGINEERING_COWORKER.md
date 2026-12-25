@@ -344,3 +344,25 @@ This is evidence for the current in-memory authored revision, not a
 saved project review, exact CAD collision or physical safety check.
 No automatic save is performed. The user can explicitly save and then
 rerun the complete saved fit audit.
+
+## Implemented: conservative translation sweep
+
+A clear final position is not necessarily reachable by a straight
+translation. Each destination candidate now also encloses the
+continuous straight, single-axis translation in its start/end AABB
+union. Every moving-to-other verified mesh pair is checked against
+the user-requested margin over that union. A pair with established
+gap at the start must retain it; a disjoint pair with an unestablished
+margin must not get closer or become touching/overlapping. Candidates
+that create or worsen such warnings are skipped, even if the final
+destination was clear. If all destination candidates fail the sweep,
+the message identifies up to four implicated parts. Existing start
+overlaps are unresolved, not certified safe, and are counted in the
+preview; changes in pre-existing overlap depth are not assessed. The sweep's closest bound gap includes the starting pose.
+
+For a pure single-axis translation this union is the complete swept
+AABB envelope, not a time-sampled animation or an exact geometry
+collision test. It does not analyze rotating parts, deformation,
+wiring, or actual assembly motion. Meshless leaves remain unevaluated;
+manual changes to the draft invalidate the suggested path evidence.
+The post-apply live review still checks actual destination only.

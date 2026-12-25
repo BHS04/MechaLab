@@ -202,7 +202,9 @@ impl PlacementEditor {
                             ui.label(format!("Pair lower bound: {:.3} → {:.3} mm (requested {:.3} mm)", correction.pair_before_mm, correction.pair_after_mm, correction.required_gap_mm));
                             ui.label(format!("{} destination mesh pairs checked; closest lower bound {:.3} mm.", correction.checked_pairs, correction.closest_after_mm));
                             ui.label(format!("Δ X/Y/Z: {:.3} / {:.3} / {:.3} mm", correction.delta_mm[0], correction.delta_mm[1], correction.delta_mm[2]));
-                            ui.weak(format!("{} meshless leaves not evaluated; no swept path, mating, wiring, or exact CAD clearance check.", correction.meshless_leaves));
+                            ui.label(format!("Straight translation: {} swept mesh pairs; no new gap warnings or worsening of already-insufficient disjoint gaps.",correction.sweep.checked_pairs));
+                            ui.colored_label(egui::Color32::YELLOW,format!("{} starting bound warning(s) remain unresolved (closest {:.3} mm). Existing overlap depth not checked.",correction.sweep.start_warning_pairs,correction.sweep.closest_swept_gap_mm));
+                            ui.weak(format!("{} meshless leaves not evaluated. Swept AABBs are not exact collisions, physical motion, mating or wiring checks.", correction.meshless_leaves));
                         } else {
                             ui.colored_label(egui::Color32::YELLOW, "Draft edited: coworker clearance review no longer applies. Rerun checks after applying.");
                         }
