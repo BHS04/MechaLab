@@ -493,3 +493,76 @@ Each fixture is replayed twice and checked byte-for-byte. The old
 `check_mujoco_qualification.sh` command still reports the legacy five-second
 failure rather than masking it. This is a scoped native dynamics improvement,
 not a complete new general solver or a live ROS validation.
+
+### Opt-in articulated position motors (no contacts)
+
+A separate reduced-coordinate profile now supports ideal, bounded position
+drives in the validated grounded open tree. It is distinct from both the
+passive articulated profile and the original impulse-joint motor path.
+
+```sh
+target/debug/examples/native_sim_stream --fast --body-poses --urdf-joints \
+  --articulated-motors --exercise --settings SETTINGS.json PROJECT.json > /tmp/articulated-motion.ndjson
+python3 examples/ros2-native/bridge.py --check --pose-tolerances .001 .03 \
+  --urdf /path/to/model.urdf < /tmp/articulated-motion.ndjson
+# With the optional pinned MuJoCo 3.3.7 environment:
+bash scripts/check_native_articulated_motors.sh target/debug/examples
+```
+
+The API is `enable_articulated_motor_tree` followed by
+`configure_articulated_position_drives`. It verifies the whole command
+table, then writes each ideal position target to the saved joint's
+multibody handle, converting targets on reversed rooted edges each time.
+The native solver reports authored A-to-B radians/meters, not internal
+root traversal coordinates. This is a small single-turn rehearsal: the
+internal position target is absolute from the authored zero, while native
+rotary display coordinates wrap. Multirevolution tracking or shortest-path
+wrap-aware control is not qualified. The command cap is in N·m or N; configured
+stiffness and damping use the existing SI units. This profile removes
+Rapier's implicit generalized-coordinate viscous damping so the explicit
+motor damping is the only modeled drive damping; disabling the drive
+coasts in the ideal unloaded fixture. The original passive profile's
+behavior and original impulse-joint motor telemetry are unchanged.
+
+The native stream identifies the engine as
+`rapier3d-f64-articulated-motors-v1`. Each sample includes the ideal motor
+commands separate from measured coordinates. The header explicitly says
+`motor_effort_measurement: "unavailable"`: pinned Rapier 0.26.1 does not
+write back the internal multibody motor constraint impulse, so the
+configured cap **is not a measured effort or saturation indicator**.
+Existing `Frame.position_drives` remains absent in this profile; the
+separate `articulated_position_commands` API exposes commands only.
+The bridge requires matching saved box settings, body poses, no floor,
+no reported contacts, and well-formed command metadata.
+
+Run the independent cap test with:
+
+```sh
+cargo test -p mecha-simulation --features physics-3d --lib articulated_motor_caps -- --nocapture
+```
+
+The source-level cap test uses a 0.20 kg horizontal slider with 0.08 N
+and a vertical-axis hinge with known uniform-box pivot inertia and
+0.002 N·m torque. Each runs both command directions and both authored
+endpoint orders. The saturated 250 ms slider reached 12.552 mm and
+0.099583 m/s (continuous ideal 12.5 mm / 0.100 m/s). The hinge reached
+0.064728 rad and 0.513528 rad/s (continuous ideal approximately
+0.06446 rad / 0.51568 rad/s). The test checks per-tick measured
+acceleration against the analytic cap with explicit integration
+tolerance, reversal, disabling, coasting and re-enabling. It allows
+a one-step velocity observation tolerance at command transitions,
+since the rigid-body velocity readout can lag the final generalized
+velocity by a solver substep. This is qualification for these
+contact-free fixtures, not a measurement of physical motor effort.
+
+A saved reversed hinge/slider assembly also passes two byte-identical
+five-second runs per mass variant, including the heavier 0.125/0.7 kg
+case that previously exceeded rigid URDF pose tolerances in legacy
+impulse mode. Native measured FK agrees with actual MuJoCo import;
+maximum tracking error was 0.02512 rad and 1.935 mm for the base fixture,
+0.02201 rad and 1.935 mm for the heavier fixture. Those are command
+tracking errors, distinct from articulated pose agreement. The test
+does not independently integrate driven MuJoCo motion or establish
+external motor equivalence. Contacts, floating/loop mechanisms,
+electrical DC coupling, physical control, effort measurement and desktop
+integration are not enabled in this profile.

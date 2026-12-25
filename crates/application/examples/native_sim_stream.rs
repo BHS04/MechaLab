@@ -14,7 +14,7 @@ use std::{
 
 const STEPS_PER_SAMPLE: u32 = 12;
 const SAMPLE_COUNT: u32 = 100;
-const USAGE: &str = "usage: native_sim_stream [--fast] [--body-poses] [--urdf-joints] [--exercise] [--passive-articulated] [--settings SETTINGS.json] [SAVED_PROJECT.json]";
+const USAGE: &str = "usage: native_sim_stream [--fast] [--body-poses] [--urdf-joints] [--exercise] [--passive-articulated|--articulated-motors] [--settings SETTINGS.json] [SAVED_PROJECT.json]";
 
 fn write_record(out: &mut impl Write, record: &serde_json::Value) -> io::Result<()> {
     serde_json::to_writer(&mut *out, record)?;
@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut urdf_joints = false;
     let mut exercise = false;
     let mut passive_articulated = false;
+    let mut articulated_motors = false;
     let mut settings_path = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -42,6 +43,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             exercise = true;
         } else if arg == "--passive-articulated" && !passive_articulated {
             passive_articulated = true;
+        } else if arg == "--articulated-motors" && !articulated_motors {
+            articulated_motors = true;
         } else if arg == "--settings" && settings_path.is_none() {
             settings_path = Some(PathBuf::from(args.next().ok_or(USAGE)?));
         } else if arg == "--help" && path.is_none() {
@@ -58,6 +61,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--urdf-joints and --settings need a saved project; --exercise is only for its simulation test."
                 .into(),
         );
+    }
+    if articulated_motors
+        && (passive_articulated
+            || !urdf_joints
+            || !body_poses
+            || !exercise
+            || settings_path.is_none())
+    {
+        return Err("--articulated-motors requires saved settings, --urdf-joints, --body-poses and --exercise; not --passive-articulated".into());
     }
     if passive_articulated && (!urdf_joints || !body_poses || exercise || settings_path.is_none()) {
         return Err("--passive-articulated requires saved settings, --urdf-joints and --body-poses, without --exercise".into());
@@ -118,16 +130,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Use 1 or more movable joints with unique, nonempty names (maximum 160 bytes).".into(),
         );
     }
-    if passive_articulated
+    if (passive_articulated || articulated_motors)
         && (floor
             || input.collision_mode() != mecha_application::native_assembly::CollisionMode::Boxes)
     {
-        return Err(
-            "passive articulated mode supports saved box settings without a floor only".into(),
-        );
+        return Err("articulated mode supports saved box settings without a floor only".into());
     }
     let mut world = input.start(floor, friction)?;
-    if passive_articulated {
+    if articulated_motors {
+        world.enable_articulated_motor_tree()?;
+    } else if passive_articulated {
         world.enable_passive_articulated_tree()?;
     }
     if input.saved_sha256.is_none() {
@@ -151,19 +163,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect()
     };
     if exercise {
-        world.configure_position_drives(&drives(0.0)?)?;
+        if articulated_motors {
+            world.configure_articulated_position_drives(&drives(0.0)?)?;
+        } else {
+            world.configure_position_drives(&drives(0.0)?)?;
+        }
     }
     let mut out = BufWriter::new(io::stdout().lock());
     let mut header = json!({
             "type": "header",
             "schema": "mechalab.native-sim-stream.v1",
-            "engine": if passive_articulated { "rapier3d-f64-articulated-passive-v1" } else { "rapier3d-f64" },
+            "engine": if articulated_motors { "rapier3d-f64-articulated-motors-v1" } else if passive_articulated { "rapier3d-f64-articulated-passive-v1" } else { "rapier3d-f64" },
             "manifest_sha256": input.saved_sha256,
             "step_ns": (STEP_S * 1_000_000_000.0).round() as u64,
             "sample_period_ns": (f64::from(STEPS_PER_SAMPLE) * STEP_S * 1_000_000_000.0).round() as u64,
             "sample_count": SAMPLE_COUNT,
             "joints": moving.iter().map(|(_, name, unit)| json!({"name": name, "unit": unit})).collect::<Vec<_>>(),
     });
+    if articulated_motors {
+        header["motor_effort_measurement"] = json!("unavailable");
+    }
     if let Some(settings_json) = binding {
         header["physics_settings_sha256"] =
             json!(mecha_project::sha256_hex(settings_json.as_bytes()));
@@ -201,7 +220,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if exercise {
             let phase =
                 (std::f64::consts::TAU * f64::from(number + 1) / f64::from(SAMPLE_COUNT)).sin();
-            world.configure_position_drives(&drives(phase)?)?;
+            if articulated_motors {
+                world.configure_articulated_position_drives(&drives(phase)?)?;
+            } else {
+                world.configure_position_drives(&drives(phase)?)?;
+            }
         }
         for _ in 0..STEPS_PER_SAMPLE {
             world.step()?;
@@ -225,6 +248,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "position": position,
                 "active_contact_pairs": frame.active_contacts,
         });
+        if let Some(commands) = world.articulated_position_commands() {
+            sample["motor_commands"] = json!(moving.iter().map(|(index, _, _)| {
+                commands[*index].map(|d| json!({"target":d.target,"stiffness":d.stiffness,"damping":d.damping,"max_effort":d.max_effort}))
+            }).collect::<Vec<_>>());
+        }
         if body_poses {
             if frame.bodies.iter().any(|p| {
                 p.position_m

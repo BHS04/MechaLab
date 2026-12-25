@@ -265,11 +265,16 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
         raise ValueError("CAD visual export does not match the simulated saved revision")
     settings_digest, actual_settings = stream_settings(header)
     identity = header.get("joint_identity")
-    articulated = header.get("engine") == "rapier3d-f64-articulated-passive-v1"
+    motors = header.get("engine") == "rapier3d-f64-articulated-motors-v1"
+    articulated = motors or header.get("engine") == "rapier3d-f64-articulated-passive-v1"
+    if motors and header.get("motor_effort_measurement") != "unavailable":
+        raise ValueError("articulated motor effort measurement must be unavailable")
+    if not motors and "motor_effort_measurement" in header:
+        raise ValueError("unexpected articulated motor measurement metadata")
     if articulated and (urdf_binding is None or urdf_binding.settings_sha256 is None
                         or actual_settings is None or actual_settings[0] != 1
                         or json.loads(header["physics_settings_json"])["floor"]):
-        raise ValueError("passive articulated stream needs matching box physics settings without a floor")
+        raise ValueError("articulated stream needs matching box physics settings without a floor")
     if urdf_binding is not None:
         revision, expected_units, required_settings, expected_masses, expected_bodies, _ = urdf_binding
         if identity != "urdf_uuid_v1" or header.get("manifest_sha256") != revision:
@@ -287,7 +292,7 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
         raise ValueError("UUID joint stream requires --urdf with a matching CLI export")
     joints = header.get("joints")
     if (header.get("type") != "header" or header.get("schema") != SCHEMA
-            or header.get("engine") not in ("rapier3d-f64", "rapier3d-f64-articulated-passive-v1")
+            or header.get("engine") not in ("rapier3d-f64", "rapier3d-f64-articulated-passive-v1", "rapier3d-f64-articulated-motors-v1")
             or header.get("step_ns") != 4_166_667
             or header.get("sample_period_ns") != PERIOD_NS
             or header.get("sample_count") != SAMPLES
@@ -323,6 +328,24 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
                 or not 0 <= item["active_contact_pairs"] <= 300
                 or (articulated and item["active_contact_pairs"] != 0)):
             raise ValueError(f"invalid simulation sample at index {number}")
+        if motors:
+            commands = item.get("motor_commands")
+            if (not isinstance(commands,list) or len(commands) != len(names)
+                    or not 1 <= sum(c is not None for c in commands) <= 8):
+                raise ValueError("invalid articulated motor commands")
+            for command, joint in zip(commands,joints):
+                if command is None:
+                    continue
+                maxima = (math.pi, 1000., 200., 100.) if joint["unit"] == "rad" else (10., 10000., 1000., 1000.)
+                keys = ("target","stiffness","damping","max_effort")
+                if (not isinstance(command,dict) or set(command) != set(keys)
+                        or any(type(command[k]) not in (int,float) or not math.isfinite(command[k])
+                               for k in keys)
+                        or abs(command["target"]) > maxima[0]
+                        or any(not .001 <= command[k] <= maximum for k,maximum in zip(keys[1:],maxima[1:]))):
+                    raise ValueError("invalid articulated motor command limits")
+        elif "motor_commands" in item:
+            raise ValueError("unexpected articulated motor commands")
         yield names, item["sim_time_ns"], [float(p) for p in position], frames, validated_poses(item, frames)
     if stream.read(1):
         raise ValueError("unexpected trailing stream data")

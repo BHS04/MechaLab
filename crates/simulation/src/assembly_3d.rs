@@ -211,6 +211,9 @@ pub struct AssemblyWorld {
     joints: ImpulseJointSet,
     multibody: MultibodyJointSet,
     passive_articulated: bool,
+    articulated_motor_profile: bool,
+    articulated_handles: Vec<(MultibodyJointHandle, bool)>,
+    articulated_commands: Vec<Option<PositionDrive>>,
     ccd: CCDSolver,
     handles: Vec<RigidBodyHandle>,
     relations: Vec<JointRelation>,
@@ -1256,6 +1259,9 @@ impl AssemblyWorld {
             joints,
             multibody: MultibodyJointSet::new(),
             passive_articulated: false,
+            articulated_motor_profile: false,
+            articulated_handles: Vec::new(),
+            articulated_commands: vec![None; links.len()],
             ccd: CCDSolver::new(),
             handles,
             relations,
@@ -1312,6 +1318,7 @@ impl AssemblyWorld {
             }
         }
         let mut tree = MultibodyJointSet::new();
+        let mut handles = vec![None; self.relations.len()];
         let mut seen = vec![false; n];
         let mut used = vec![false; self.relations.len()];
         let mut queue = std::collections::VecDeque::from([roots[0]]);
@@ -1339,8 +1346,10 @@ impl AssemblyWorld {
                 if reverse {
                     joint.flip();
                 }
-                tree.insert(self.handles[parent], self.handles[child], joint, true)
+                let handle = tree
+                    .insert(self.handles[parent], self.handles[child], joint, true)
                     .ok_or("reduced-coordinate joint insertion failed")?;
+                handles[i] = Some((handle, reverse));
                 used[i] = true;
                 seen[child] = true;
                 queue.push_back(child);
@@ -1349,10 +1358,100 @@ impl AssemblyWorld {
         if seen.iter().any(|s| !s) || used.iter().any(|u| !u) {
             return Err("passive articulated mode requires a connected tree".into());
         }
+        self.articulated_handles = handles
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or("incomplete articulated joint map")?;
         self.joints = ImpulseJointSet::new();
         self.multibody = tree;
         self.passive_articulated = true;
         Ok(())
+    }
+
+    /// Separate opt-in motion profile. Uses the same validated reduced
+    /// coordinate tree; motors are ideal simulation-only position drives.
+    /// Contact, impulses, DC motors and hardware remain unsupported.
+    pub fn enable_articulated_motor_tree(&mut self) -> Result<(), String> {
+        self.enable_passive_articulated_tree()?;
+        // This separate ideal-drive profile has no implicit joint friction.
+        // Rapier otherwise initializes angular DOFs with damping; use only
+        // the explicitly supplied motor damping, so disabling a motor
+        // really means coasting. The passive profile remains unchanged.
+        let (first, _) = self.articulated_handles[0];
+        let (tree, _) = self
+            .multibody
+            .get_mut(first)
+            .expect("validated articulated tree");
+        tree.damping_mut().fill(0.0);
+        self.articulated_motor_profile = true;
+        Ok(())
+    }
+
+    /// Apply targets in the authored A-to-B joint coordinates, atomically.
+    /// Rapier does not write back internal multibody motor impulses in the
+    /// pinned version, so this API deliberately reports commands only.
+    pub fn configure_articulated_position_drives(
+        &mut self,
+        commands: &[Option<PositionDrive>],
+    ) -> Result<(), &'static str> {
+        if !self.articulated_motor_profile || self.faulted || self.ticks >= EPISODE_STEPS {
+            return Err("start a fresh articulated motor profile");
+        }
+        if commands.len() != self.relations.len()
+            || commands.iter().filter(|d| d.is_some()).count() > MAX_POSITION_DRIVES
+        {
+            return Err("articulated targets do not match the assembly or exceed motor count");
+        }
+        for (i, command) in commands.iter().enumerate() {
+            if command.is_some_and(|d| !d.is_valid_for(self.relations[i].2)) {
+                return Err("invalid articulated target, limit or motor parameter");
+            }
+            let (handle, _) = self.articulated_handles[i];
+            if self
+                .multibody
+                .get(handle)
+                .and_then(|(mb, id)| mb.link(id))
+                .is_none()
+            {
+                return Err("articulated joint is missing");
+            }
+        }
+        for (i, command) in commands.iter().copied().enumerate() {
+            if self.articulated_commands[i] == command {
+                continue;
+            }
+            let Some(axis) = position_axis(self.relations[i].2) else {
+                continue;
+            };
+            let (handle, reverse) = self.articulated_handles[i];
+            let (mb, id) = self
+                .multibody
+                .get_mut(handle)
+                .expect("validated articulated handle");
+            let data = &mut mb
+                .link_mut(id)
+                .expect("validated articulated link")
+                .joint
+                .data;
+            // Internal root traversal may reverse a joint. Every new target
+            // must therefore be converted, not the measured authored pose.
+            data.motors[axis as usize] = JointMotor::default();
+            if let Some(drive) = command {
+                let target = if reverse { -drive.target } else { drive.target };
+                data.set_motor_model(axis, MotorModel::ForceBased)
+                    .set_motor_position(axis, target, drive.stiffness, drive.damping)
+                    .set_motor_max_force(axis, drive.max_effort);
+            } else {
+                data.motor_axes.remove(axis.into());
+            }
+        }
+        self.articulated_commands.copy_from_slice(commands);
+        Ok(())
+    }
+
+    pub fn articulated_position_commands(&self) -> Option<&[Option<PositionDrive>]> {
+        self.articulated_motor_profile
+            .then_some(&self.articulated_commands)
     }
 
     /// A bounded educational test impulse applied to a selected simulated body.
@@ -1809,6 +1908,180 @@ mod tests {
         world.enable_passive_articulated_tree().unwrap();
         assert_eq!(world.step().unwrap_err(), "passive articulated mode stopped at an unqualified contact");
         assert!(world.step().is_err());
+    }
+
+    fn motor_fixture(reversed: bool, rotary: bool) -> ([Body; 2], Joint) {
+        let (mut parts, mut joint) = passive_fixture();
+        parts[1].mass_kg = Some(0.2);
+        if rotary {
+            joint.kind = JointKind::Revolute {
+                radians: Some([-0.6, 0.6]),
+            };
+        } else {
+            joint.kind = JointKind::Prismatic {
+                metres: Some([-0.5, 0.5]),
+            };
+            for frame in &mut joint.frames {
+                frame.rotation_xyzw = [
+                    0.,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    0.,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                ];
+            }
+        }
+        if !reversed {
+            joint.endpoints.swap(0, 1);
+            joint.frames.swap(0, 1);
+        }
+        (parts, joint)
+    }
+
+    #[test]
+    fn articulated_motor_caps_match_analytic_motion_in_both_authored_directions() {
+        for rotary in [false, true] {
+            for reversed in [false, true] {
+                for sign in [-1., 1.] {
+                    let (parts, joint) = motor_fixture(reversed, rotary);
+                    let mut world = AssemblyWorld::new(&parts, &[joint], false, 0.4).unwrap();
+                    world.enable_articulated_motor_tree().unwrap();
+                    let inertia =
+                        0.2 * ((0.12_f64.powi(2) + 0.024_f64.powi(2)) / 12. + 0.06_f64.powi(2));
+                    let (cap, acceleration) = if rotary {
+                        (0.002, 0.002 / inertia)
+                    } else {
+                        (0.08, 0.08 / 0.2)
+                    };
+                    let drive = PositionDrive {
+                        target: sign * 0.3,
+                        stiffness: 10.,
+                        damping: 0.01,
+                        max_effort: cap,
+                    };
+                    world
+                        .configure_articulated_position_drives(&[Some(drive)])
+                        .unwrap();
+                    assert_eq!(
+                        world.articulated_position_commands().unwrap(),
+                        &[Some(drive)]
+                    );
+                    assert!(
+                        world
+                            .configure_articulated_position_drives(&[Some(PositionDrive {
+                                max_effort: f64::NAN,
+                                ..drive
+                            })])
+                            .is_err()
+                    );
+                    assert_eq!(
+                        world.articulated_position_commands().unwrap(),
+                        &[Some(drive)]
+                    );
+                    let authored_speed = |frame: &Frame| {
+                        let speed = if rotary {
+                            frame.body_velocity[1].angular_rad_s[2]
+                        } else {
+                            frame.body_velocity[1].linear_com_m_s[0]
+                        };
+                        if reversed { -speed } else { speed }
+                    };
+                    let mut prior = 0.;
+                    for _ in 0..60 {
+                        world.step().unwrap();
+                        let speed = authored_speed(&world.frame());
+                        assert!(
+                            (speed - prior).abs() <= acceleration * STEP_S + 1e-8,
+                            "observed per-tick acceleration exceeded analytic cap"
+                        );
+                        prior = speed;
+                    }
+                    let frame = world.frame();
+                    let expected = acceleration * 0.25;
+                    let physical_velocity = if rotary {
+                        frame.body_velocity[1].angular_rad_s[2]
+                    } else {
+                        frame.body_velocity[1].linear_com_m_s[0]
+                    };
+                    let authored_velocity = if reversed {
+                        -physical_velocity
+                    } else {
+                        physical_velocity
+                    };
+                    let measured = frame.joint_coordinate[0];
+                    let continuous = acceleration * 0.25_f64.powi(2) / 2.;
+                    // The fixture stays away from limits and contacts and
+                    // saturates throughout the 250 ms observation.
+                    assert!(
+                        (authored_velocity - sign * expected).abs() < acceleration * STEP_S + 1e-6,
+                        "rotary={rotary} reversed={reversed} sign={sign}: measured v={authored_velocity}, expected {}",
+                        sign * expected
+                    );
+                    assert!(
+                        (measured - sign * continuous).abs() < 0.001,
+                        "rotary={rotary} reversed={reversed} sign={sign}: measured q={measured}, expected {}",
+                        sign * continuous
+                    );
+                    assert!(frame.position_drives.iter().all(Option::is_none));
+                    assert_eq!(frame.active_contacts, 0);
+                    println!(
+                        "rotary={rotary} reversed={reversed} sign={sign}: q={measured:.9}, v={authored_velocity:.9}"
+                    );
+                    // Recommand in the opposite direction at the same cap:
+                    // after 120 more ticks, motion should reverse.
+                    world
+                        .configure_articulated_position_drives(&[Some(PositionDrive {
+                            target: -sign * 0.3,
+                            ..drive
+                        })])
+                        .unwrap();
+                    for _ in 0..120 {
+                        world.step().unwrap();
+                    }
+                    let frame = world.frame();
+                    let v = if rotary {
+                        frame.body_velocity[1].angular_rad_s[2]
+                    } else {
+                        frame.body_velocity[1].linear_com_m_s[0]
+                    };
+                    let v = if reversed { -v } else { v };
+                    assert!(v * sign < -0.01, "opposite command did not reverse motion");
+                    world
+                        .configure_articulated_position_drives(&[None])
+                        .unwrap();
+                    assert_eq!(world.articulated_position_commands().unwrap(), &[None]);
+                    // The reported rigid-body velocity can be one solver
+                    // substep behind the final generalized velocity when
+                    // changing commands. After the first unpowered tick,
+                    // measure the coast independently of that transition.
+                    world.step().unwrap();
+                    let coast_start = authored_speed(&world.frame());
+                    assert!((coast_start - v).abs() <= acceleration * STEP_S + 1e-8);
+                    for _ in 0..11 {
+                        world.step().unwrap();
+                    }
+                    let frame = world.frame();
+                    let v2 = if rotary {
+                        frame.body_velocity[1].angular_rad_s[2]
+                    } else {
+                        frame.body_velocity[1].linear_com_m_s[0]
+                    };
+                    let v2 = if reversed { -v2 } else { v2 };
+                    assert!(
+                        (coast_start - v2).abs() < 1e-8,
+                        "disabled motor changed coast velocity: {coast_start} -> {v2}"
+                    );
+                    world
+                        .configure_articulated_position_drives(&[Some(drive)])
+                        .unwrap();
+                    world.step().unwrap();
+                    let v3 = authored_speed(&world.frame());
+                    assert!(
+                        (v3 - v2) * sign > 0. && (v3 - v2).abs() <= acceleration * STEP_S + 1e-8,
+                        "re-enabled motor direction or cap differs"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

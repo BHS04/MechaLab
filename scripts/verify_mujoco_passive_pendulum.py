@@ -83,6 +83,7 @@ def run(project, settings, bundle, trace, max_error):
         require(not source.read(1), "Oversized passive trace")
     rows = raw.splitlines()
     engine = json.loads(rows[0]).get("engine") if rows else None
+    require(engine in ("rapier3d-f64", "rapier3d-f64-articulated-passive-v1"), "Expected a passive engine profile")
     require(len(rows) == 101 and all(json.loads(row).get("active_contact_pairs") == 0
                                     for row in rows[1:]), "Passive trace contains contacts or missing samples")
     with io.BytesIO(raw) as source:

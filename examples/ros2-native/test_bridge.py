@@ -201,6 +201,18 @@ class BridgeTest(unittest.TestCase):
             list(telemetry(stream(header, lambda row: dict(mutate(row),active_contact_pairs=1)), urdf_binding=binding))
         with self.assertRaisesRegex(ValueError, "no valid body frame"):
             list(telemetry(stream(dict(header,body_frames=[]), mutate), urdf_binding=binding))
+        motor_header = dict(header, engine="rapier3d-f64-articulated-motors-v1",
+                            motor_effort_measurement="unavailable")
+        command = {"target":.1,"stiffness":10.,"damping":.1,"max_effort":.08}
+        motor_sample = lambda row: dict(mutate(row),motor_commands=[command,None])
+        self.assertEqual(len(list(telemetry(stream(motor_header,motor_sample), urdf_binding=binding))),SAMPLES)
+        with self.assertRaisesRegex(ValueError, "effort measurement must be unavailable"):
+            list(telemetry(stream(dict(motor_header,motor_effort_measurement="measured"),motor_sample),urdf_binding=binding))
+        for bad in ([dict(command,max_effort=-1.),None], [dict(command,impulse=0.),None], [], [None,None]):
+            with self.subTest(commands=bad), self.assertRaisesRegex(ValueError,"motor command"):
+                list(telemetry(stream(motor_header,lambda row: dict(mutate(row),motor_commands=bad)),urdf_binding=binding))
+        with self.assertRaisesRegex(ValueError, "unexpected articulated motor commands"):
+            list(telemetry(stream(header,motor_sample),urdf_binding=binding))
 
     def test_preflight_rejects_flipped_axis_and_wrong_body_frames(self):
         sha = "a" * 64
