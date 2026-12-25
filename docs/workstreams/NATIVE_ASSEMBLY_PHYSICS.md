@@ -1304,9 +1304,8 @@ The articulated settings file is a separate versioned JSON envelope:
 and nested version-1 box `assumptions`. Floor settings must agree with
 the chosen engine; unsupported versions, unknown engines, extra fields,
 missing masses and mismatching CAD fingerprints are rejected. The older
-flat settings reader intentionally rejects this envelope. Headless
-training and URDF settings inputs still require their original settings
-format until their articulated variants are independently qualified; do not strip the envelope to replay a different
+flat settings reader intentionally rejects this envelope. Legacy headless training and URDF settings inputs still require their
+original settings format; the articulated training entry point is separate; do not strip the envelope to replay a different
 solver unintentionally.
 
 ### Articulated joint-motion timeline replay
@@ -1334,9 +1333,9 @@ or completed playback is marked `timeline_sample_applied=false`.
 The file reports configured effort caps, not measured motor effort.
 An incompatible file, disabled motor profile, failed step, or existing
 output path is rejected, without emitting a successful episode.
-Training exports and existing headless training remain
-original-solver-only. Articulated sensors use the separate recording
-schema described below.
+Articulated sensors and training transitions use the separate
+version-2 schemas described below. The original CPU learner still
+requires version-1 datasets.
 
 Reproduce the saved-CAD desktop/headless qualification (without external
 physics or a graphical display) using the generated friction fixture:
@@ -1384,8 +1383,9 @@ The output contains run.csv, imu.csv and encoders.csv, with compatible
 row identities; the directory must not exist. The headless runner
 only creates the directory once the entire simulation and both sensors
 succeed. It rejects passive/legacy settings for this motor replay,
-and does not export ML training transitions. Legacy training refuses
-any articulated sensor stream. Sensor noise, bias, fusion and hardware
+and exports raw recordings rather than ML transitions. The separate
+articulated training entry point validates and converts complete motor
+replays. Legacy training refuses any articulated sensor stream. Sensor noise, bias, fusion and hardware
 remain out of scope.
 
 In the saved friction qualification, the first integrated tick has a
@@ -1394,3 +1394,33 @@ accelerometer is checked against the measured velocity difference,
 not forced to zero. Ticks 2–10 of free fall read near zero; settled
 floor support reads +9.81 m/s². This is simulated sensor data, not
 calibration of a physical IMU.
+
+### Articulated ML transition datasets (schema version 2)
+
+Once a motor timeline has finished with the IMU and encoders attached
+from tick zero, choose **Export training transitions CSV…**. For
+headless generation:
+
+~~~sh
+mechalab --solver-training-episode assembly.json solver-settings.json position-timeline.json episode-sensors.json OUTPUT.csv
+~~~
+
+This is a distinct dataset format. It requires the complete saved
+recipe, exact CAD and effective solver settings, and identical per-tick
+sample identities across all three streams. It independently recomputes
+the run digest chain, checks every configured command against the
+timeline and validates joint count/position quantization against the
+recorded motion. It rejects changed or mixed profiles, altered rows,
+incomplete/stopped/extended replays and unknown or missing observations.
+Tick-zero acceleration is deliberately unknown; observations begin at
+tick 1. For t→t+1, the action is copied from row t+1, not row t.
+Articulated action columns carry SI target, gain and configured effort
+cap, with coordinate units in metadata. No ground-truth pose,
+contact impulses, or imaginary measured motor effort are training
+features. Observation/next-sample hashes are provenance, not inputs
+for a learner.
+
+The existing CPU trainer, model format, batch design and prediction
+review remain schema-version-1 only and do not silently load version-2
+data. Training and held-out evaluation for the new engine are a
+subsequent qualification step. No physical motor control is involved.

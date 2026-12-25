@@ -31,7 +31,7 @@ use super::{
     native_3d_workbench::rotate,
     prediction_review::{Action as PredictionAction, PredictionPanel},
     recording_binding::SampleBinding,
-    training_dataset::TrainingDataset,
+    training_dataset::{ArticulatedContract, TrainingDataset},
 };
 
 #[derive(Default)]
@@ -451,38 +451,8 @@ pub fn export_articulated_sensor_replay(
         settings.assumptions().floor,
         settings.assumptions().friction,
     );
-    let (mut world, mut trace) =
-        prepare_articulated_replay(&input, floor, friction, profile, &timeline)?;
-    let initial = world.frame();
-    let mut imu = ImuRecording::new_bound(
-        &input,
-        mount,
-        &initial,
-        floor,
-        friction,
-        trace.sample_binding.as_ref(),
-    )?;
-    let mut enc = EncoderRecording::new_bound(
-        &input,
-        mounts,
-        &initial,
-        floor,
-        friction,
-        trace.sample_binding.as_ref(),
-    )?;
-    for tick in 1..=timeline.last_tick() {
-        configure_profile_drives(profile, &mut world, &timeline.sample_at(&input, tick)?)?;
-        world
-            .step()
-            .map_err(|error| format!("Physics failed at tick {tick}: {error}"))?;
-        let frame = world.frame();
-        trace.append_world(&world, &frame, None, true);
-        imu.observe_bound(&frame, trace.sample_binding.as_ref());
-        enc.observe_bound(&frame, trace.sample_binding.as_ref());
-        if let Some(error) = imu.error.as_ref().or(enc.error.as_ref()) {
-            return Err(format!("Sensor failed at tick {tick}: {error}"));
-        }
-    }
+    let (trace, imu, enc) =
+        simulate_articulated_recording(&input, floor, friction, profile, &timeline, mount, mounts)?;
     std::fs::create_dir(output).map_err(|e| format!("Cannot create recording directory: {e}"))?;
     let paths = [
         output.join("run.csv"),
@@ -501,6 +471,93 @@ pub fn export_articulated_sensor_replay(
         return Err(format!("Recording not exported: {error}"));
     }
     Ok(trace.samples)
+}
+
+fn simulate_articulated_recording(
+    input: &AssemblySnapshot,
+    floor: bool,
+    friction: f64,
+    profile: SolverProfile,
+    timeline: &PositionTimeline,
+    mount: ImuMount,
+    mounts: Vec<EncoderMount>,
+) -> Result<(RunTrace, ImuRecording, EncoderRecording), String> {
+    let (mut world, mut trace) =
+        prepare_articulated_replay(input, floor, friction, profile, timeline)?;
+    let initial = world.frame();
+    let mut imu = ImuRecording::new_bound(
+        input,
+        mount,
+        &initial,
+        floor,
+        friction,
+        trace.sample_binding.as_ref(),
+    )?;
+    let mut enc = EncoderRecording::new_bound(
+        input,
+        mounts,
+        &initial,
+        floor,
+        friction,
+        trace.sample_binding.as_ref(),
+    )?;
+    for tick in 1..=timeline.last_tick() {
+        configure_profile_drives(profile, &mut world, &timeline.sample_at(input, tick)?)?;
+        world
+            .step()
+            .map_err(|error| format!("Physics failed at tick {tick}: {error}"))?;
+        let frame = world.frame();
+        trace.append_world(&world, &frame, None, true);
+        imu.observe_bound(&frame, trace.sample_binding.as_ref());
+        enc.observe_bound(&frame, trace.sample_binding.as_ref());
+        if let Some(error) = imu.error.as_ref().or(enc.error.as_ref()) {
+            return Err(format!("Sensor failed at tick {tick}: {error}"));
+        }
+    }
+    Ok((trace, imu, enc))
+}
+
+/// Generate a version-2 dataset from a completed, validated articulated
+/// motor replay. The legacy CPU trainer never silently consumes this schema.
+pub fn export_articulated_training_episode(
+    project: &Path,
+    settings_path: &Path,
+    timeline_path: &Path,
+    sensors_path: &Path,
+    output: &Path,
+) -> Result<usize, String> {
+    if output.exists() {
+        return Err("Choose a new training dataset filename.".into());
+    }
+    let settings = SolverSettings::load(settings_path)?;
+    let input = settings.apply_to(&read_saved(project, None, 1.0)?)?;
+    let timeline = PositionTimeline::load(&input, timeline_path)?;
+    let sensors = EpisodeSensors::load(&input, sensors_path)?;
+    let (mount, mounts) = sensors.mounts(&input)?;
+    let (floor, friction, profile) = (
+        settings.assumptions().floor,
+        settings.assumptions().friction,
+        settings.profile(),
+    );
+    let (trace, imu, enc) =
+        simulate_articulated_recording(&input, floor, friction, profile, &timeline, mount, mounts)?;
+    let dataset = TrainingDataset::build_articulated(
+        &trace.csv,
+        imu.csv(),
+        enc.csv(),
+        enc.mounts().len(),
+        ArticulatedContract {
+            input: &input,
+            floor,
+            friction,
+            profile,
+            timeline: &timeline,
+        },
+    )?;
+    dataset
+        .save_new(output)
+        .map_err(|e| format!("Could not save articulated training episode: {e}"))?;
+    Ok(dataset.transitions)
 }
 
 /// Replay a validated timeline from authored state without initializing a desktop
@@ -1215,7 +1272,6 @@ impl AssemblyPhysicsWorkbench {
 
     fn training_dataset(&self) -> Result<TrainingDataset, String> {
         let scene = self.scene.as_ref().ok_or("No assembly simulation")?;
-        if !scene.profile.is_legacy() { return Err("Training exports are not yet qualified for articulated solver profiles.".into()); }
         let imu = scene
             .imu
             .as_ref()
@@ -1229,13 +1285,39 @@ impl AssemblyPhysicsWorkbench {
                 "A solver or sensor error occurred; reset and replay before exporting.".into(),
             );
         }
-        TrainingDataset::build(
-            &scene.trace.csv,
-            imu.csv(),
-            enc.csv(),
-            enc.mounts().len(),
-            scene.nudged,
-        )
+        if scene.profile.is_legacy() {
+            TrainingDataset::build(
+                &scene.trace.csv,
+                imu.csv(),
+                enc.csv(),
+                enc.mounts().len(),
+                scene.nudged,
+            )
+        } else {
+            if self.timeline_active || scene.nudged {
+                return Err(
+                    "Complete the articulated motor timeline before exporting training data."
+                        .into(),
+                );
+            }
+            let timeline = self
+                .timeline
+                .as_ref()
+                .ok_or("Replay a saved articulated motion timeline first.")?;
+            TrainingDataset::build_articulated(
+                &scene.trace.csv,
+                imu.csv(),
+                enc.csv(),
+                enc.mounts().len(),
+                ArticulatedContract {
+                    input: &scene.inputs,
+                    floor: scene.floor,
+                    friction: scene.friction,
+                    profile: scene.profile,
+                    timeline,
+                },
+            )
+        }
     }
 
     fn save_episode_sensors(&mut self) {
@@ -1420,7 +1502,13 @@ impl AssemblyPhysicsWorkbench {
         };
         let Some(path) = rfd::FileDialog::new()
             .add_filter("CSV", &["csv"])
-            .set_file_name("mechalab-training-transitions.csv")
+            .set_file_name(
+                if self.scene.as_ref().is_some_and(|s| !s.profile.is_legacy()) {
+                    "mechalab-articulated-transitions-v2.csv"
+                } else {
+                    "mechalab-training-transitions.csv"
+                },
+            )
             .save_file()
         else {
             return;
@@ -1886,7 +1974,7 @@ impl AssemblyPhysicsWorkbench {
                         }
                     });
                     if !profile.is_legacy() {
-                        ui.weak("Articulated: grounded, exactly aligned open-tree box assemblies only. New mode controls and labelled run CSV are available; profile settings, motor timelines and synchronized sensor recordings can be saved; training exports are not yet qualified.");
+                        ui.weak("Articulated: grounded, exactly aligned open-tree box assemblies only. New mode controls and labelled run CSV are available; profile settings, motor timelines and synchronized sensor recordings can be saved. Completed motor replay supports version-2 ML datasets; the original CPU trainer is still version-1 only.");
                     } else {
                         ui.weak("Articulated profiles require a current saved CAD box assembly. Demos, closed loops and other collision modes use the original solver.");
                     }
@@ -1927,7 +2015,7 @@ impl AssemblyPhysicsWorkbench {
                 self.pause();
                 self.export_run();
             }
-            if ui.add_enabled(self.scene.as_ref().is_some_and(|s|s.profile.is_legacy() && s.trace.samples>=3 && s.imu.is_some() && s.encoders.is_some()),egui::Button::new("Export training transitions CSV…")).clicked(){
+            if ui.add_enabled(self.scene.as_ref().is_some_and(|s|s.profile.motors() && s.trace.samples>=3 && s.imu.is_some() && s.encoders.is_some()),egui::Button::new("Export training transitions CSV…")).clicked(){
                 self.export_training();
             }
             ui.weak("Training CSV: observation at tick t, command applied over the next tick, then next observation. Attach IMU/encoders before reset or replay; no nudges. Ground-truth poses and contact labels are excluded.");
@@ -1946,7 +2034,7 @@ impl AssemblyPhysicsWorkbench {
             if let Some((ok,message)) = &self.sensor_setup_status {
                 ui.colored_label(if *ok { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, message);
             }
-            ui.weak("Original solver: --training-episode. Articulated motor profiles: --solver-sensor-replay for synchronized run, IMU and encoder CSVs (not training transitions).");
+            ui.weak("Original solver: --training-episode. Articulated motor profiles: --solver-sensor-replay for raw synchronized CSVs, or --solver-training-episode for validated version-2 transitions.");
             let stale_now = self.scene.as_ref().and_then(|s| s.source).is_some_and(|source| source != current);
             let enabled = !stale_now && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
             let can_review = enabled && self.last.is_none() && self.scene.as_ref().is_some_and(|s|
@@ -2538,6 +2626,7 @@ mod tests {
             )
             .unwrap();
         let mut digests = Vec::new();
+        let mut previous_imu: Option<String> = None;
         for profile in [
             SolverProfile::ArticulatedFloorMotors,
             SolverProfile::ArticulatedMotors,
@@ -2758,6 +2847,164 @@ mod tests {
             }
             assert_ne!(rows[242][target], rows[243][target]);
             assert!((rows[301][measured].parse::<f64>().unwrap() - 0.4).abs() > 0.001);
+            // Train on *post-step* observations and the actual command
+            // for the next integration interval, not the present one.
+            let dataset = panel.training_dataset().unwrap();
+            assert_eq!(dataset.transitions, 359);
+            let training_path = temp.join(format!("{stem}-training-v2.csv"));
+            assert_eq!(
+                export_articulated_training_episode(
+                    &project,
+                    &settings_path,
+                    &timeline_path,
+                    &sensor_path,
+                    &training_path
+                )
+                .unwrap(),
+                359
+            );
+            assert_eq!(
+                std::fs::read_to_string(&training_path).unwrap(),
+                dataset.csv()
+            );
+            assert!(
+                export_articulated_training_episode(
+                    &project,
+                    &settings_path,
+                    &timeline_path,
+                    &sensor_path,
+                    &training_path
+                )
+                .is_err()
+            );
+            let training: Vec<Vec<&str>> = dataset
+                .csv()
+                .lines()
+                .map(|l| l.split(',').collect())
+                .collect();
+            let tc = |name: &str| training[0].iter().position(|v| *v == name).unwrap();
+            let action = tc("action_articulated_joint_02_target_si");
+            assert!(
+                !training[0]
+                    .iter()
+                    .any(|v| v.contains("last_impulse") || v.contains("action_position_joint_"))
+            );
+            for tick in 1..360 {
+                let row = &training[tick];
+                assert_eq!(row[tc("schema_version")], "2");
+                assert_eq!(row[tc("meta_action_joint_02_position_unit")], "m");
+                assert_eq!(row[tc("tick")].parse::<usize>().unwrap(), tick);
+                assert_eq!(row[tc("next_tick")].parse::<usize>().unwrap(), tick + 1);
+                assert_eq!(row[action], rows[tick + 2][target]);
+                assert_eq!(
+                    row[tc("meta_observation_sample_sha256")],
+                    rows[tick + 1][sample_hash]
+                );
+                assert_eq!(
+                    row[tc("meta_next_sample_sha256")],
+                    rows[tick + 2][sample_hash]
+                );
+            }
+            // Tick 240 crosses from hold to ramp; using row t rather
+            // than t+1 would silently choose the wrong action here.
+            assert_ne!(training[240][action], rows[241][target]);
+            let contract = || ArticulatedContract {
+                input: &input,
+                floor: profile.floor(),
+                friction: settings.friction,
+                profile,
+                timeline: &timeline,
+            };
+            assert!(TrainingDataset::build(&csv, &imu_csv, &enc_csv, 2, false).is_err());
+            if let Some(wrong_imu) = &previous_imu {
+                assert!(
+                    TrainingDataset::build_articulated(&csv, wrong_imu, &enc_csv, 2, contract())
+                        .is_err()
+                );
+            }
+            previous_imu = Some(imu_csv.clone());
+            if profile.floor() {
+                // Same CAD, solver, duration and mounts, but a different
+                // command history must not be accepted as this episode.
+                let mut alternative =
+                    PositionTimeline::new(&input, &timeline.sample_at(&input, 0).unwrap()).unwrap();
+                for tick in [240, 300, 360] {
+                    let mut commands = timeline.sample_at(&input, tick).unwrap();
+                    if tick == 300 {
+                        commands[1].as_mut().unwrap().target = 0.35;
+                    }
+                    alternative.append(&input, tick, &commands).unwrap();
+                }
+                let alternative_path = temp.join("different-history-timeline.json");
+                alternative.save_new(&input, &alternative_path).unwrap();
+                let alternate_recording = temp.join("different-history-recording");
+                export_articulated_sensor_replay(
+                    &project,
+                    &settings_path,
+                    &alternative_path,
+                    &sensor_path,
+                    &alternate_recording,
+                )
+                .unwrap();
+                let alternative_enc =
+                    std::fs::read_to_string(alternate_recording.join("encoders.csv")).unwrap();
+                assert!(
+                    TrainingDataset::build_articulated(
+                        &csv,
+                        &imu_csv,
+                        &alternative_enc,
+                        2,
+                        contract()
+                    )
+                    .is_err()
+                );
+            }
+            let truncate =
+                |text: &str, n: usize| text.lines().take(n).collect::<Vec<_>>().join("\n");
+            assert!(
+                TrainingDataset::build_articulated(
+                    &truncate(&csv, 361),
+                    &truncate(&imu_csv, 361),
+                    &truncate(&enc_csv, 721),
+                    2,
+                    contract()
+                )
+                .is_err()
+            );
+            let edit = |text: &str, index: usize, column: usize, value: &str| {
+                let mut owned: Vec<String> = text.lines().map(str::to_owned).collect();
+                let mut row: Vec<&str> = owned[index].split(',').collect();
+                row[column] = value;
+                owned[index] = row.join(",");
+                owned.join("\n")
+            };
+            let changed = edit(&csv, 242, target, "0.123456789000");
+            assert!(
+                TrainingDataset::build_articulated(&changed, &imu_csv, &enc_csv, 2, contract())
+                    .err()
+                    .unwrap()
+                    .contains("hash mismatch")
+            );
+            let wrong_hash = edit(
+                &imu_csv,
+                242,
+                ic("simulation_sample_sha256"),
+                &"0".repeat(64),
+            );
+            assert!(
+                TrainingDataset::build_articulated(&csv, &wrong_hash, &enc_csv, 2, contract())
+                    .is_err()
+            );
+            let fake_initial = edit(&imu_csv, 1, az, "0.000000000");
+            assert!(
+                TrainingDataset::build_articulated(&csv, &fake_initial, &enc_csv, 2, contract())
+                    .is_err()
+            );
+            let wrong_count = edit(&enc_csv, 242, ec("count"), "99999");
+            assert!(
+                TrainingDataset::build_articulated(&csv, &imu_csv, &wrong_count, 2, contract())
+                    .is_err()
+            );
             // Beyond the planned timeline, held targets are still real motor
             // commands, but must not be labelled as applied recipe samples.
             panel.step();
