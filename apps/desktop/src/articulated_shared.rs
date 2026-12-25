@@ -2,13 +2,50 @@
 //! Deliberately separate from exact-context V2 inference.
 use super::*;
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Grid {
-    version: u32,
-    mass_body_uuid: uuid::Uuid,
-    heavy_percent: u32,
-    lower_friction: f64,
+pub(crate) struct SharedStudyGrid {
+    pub version: u32,
+    pub mass_body_uuid: uuid::Uuid,
+    pub heavy_percent: u32,
+    pub lower_friction: f64,
+}
+impl SharedStudyGrid {
+    pub(crate) fn load(path: &Path) -> Result<Self, String> {
+        serde_json::from_slice(&read_bounded(path, 64 * 1024)?).map_err(|e| e.to_string())
+    }
+    pub(crate) fn save(&self, path: &Path) -> Result<(), String> {
+        save_output(
+            path,
+            &serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?,
+        )
+    }
+    pub(crate) fn valid_for(&self, info: &ArticulatedSetupInfo, cases: usize) -> bool {
+        self.version == 1
+            && (3..=24).contains(&cases)
+            && info.floor
+            && (101..=200).contains(&self.heavy_percent)
+            && (0.0..info.friction).contains(&self.lower_friction)
+            && info
+                .moving_bodies
+                .iter()
+                .any(|b| b.0 == self.mass_body_uuid)
+    }
+}
+
+pub(crate) struct SharedStudyResult {
+    pub report: serde_json::Value,
+}
+impl SharedStudyResult {
+    pub(crate) fn save_report(&self, path: &Path) -> Result<(), String> {
+        save_output(
+            path,
+            &serde_json::to_vec_pretty(&self.report).map_err(|e| e.to_string())?,
+        )
+    }
+    pub(crate) fn save_model(&self, path: &Path) -> Result<(), String> {
+        save_output(path, &shared_forecast::shared_model_bytes(&self.report)?)
+    }
 }
 
 struct Cell {
@@ -152,17 +189,43 @@ pub fn train_shared_context_study(
         sensors: sensors.into(),
     };
     let (cases, plan_sha) = load_articulated_plan(plan)?;
-    let spec: Grid =
-        serde_json::from_slice(&read_bounded(grid, 64 * 1024)?).map_err(|e| e.to_string())?;
-    let base = load_setup(&paths)?;
-    if spec.version != 1
-        || cases.len() * 4 > 96
-        || !base.floor
-        || !(101..=200).contains(&spec.heavy_percent)
-        || !spec.lower_friction.is_finite()
-        || !(0.0..base.friction).contains(&spec.lower_friction)
-    {
-        return Err("Require floor motor settings, heavier mass 101–200%, lower friction, and at most 96 episodes.".into());
+    let spec = SharedStudyGrid::load(grid)?;
+    let result = run_shared_context_study(
+        &paths,
+        cases,
+        Some(plan_sha),
+        &spec,
+        joint,
+        None,
+        &TrainingControl::default(),
+    )?;
+    result.save_report(output)?;
+    Ok(result.report)
+}
+
+/// The desktop and CLI share this in-memory implementation. Snapshot the
+/// validated setup and recipes before simulating; only the caller saves.
+pub(crate) fn run_shared_context_study(
+    paths: &ArticulatedInputs,
+    cases: Vec<ArticulatedCase>,
+    plan_sha: Option<String>,
+    spec: &SharedStudyGrid,
+    joint: usize,
+    expected: Option<&ArticulatedSetupInfo>,
+    control: &TrainingControl,
+) -> Result<SharedStudyResult, String> {
+    control.check()?;
+    let base = load_setup(paths)?;
+    if expected.is_some_and(|s| {
+        s.source != base.info.source
+            || s.engine != base.info.engine
+            || s.settings_sha != base.info.settings_sha
+            || s.sensor_sha != base.info.sensor_sha
+    }) {
+        return Err("CAD, solver or sensor setup changed after review".into());
+    }
+    if !spec.valid_for(&base.info, cases.len()) {
+        return Err("Require floor motor settings, a moving body, heavier mass 101–200%, lower friction, and 3–24 authored cases.".into());
     }
     let idx = joint.checked_sub(1).ok_or("Joint indices start at one")?;
     let coordinate = base
@@ -172,8 +235,11 @@ pub fn train_shared_context_study(
         .find(|j| j.index == joint)
         .ok_or("Select an encoder-equipped joint")?
         .coordinate;
-    let control = TrainingControl::default();
-    let (prepared, families) = prepare_cases(&base.input, cases, idx, &control)?;
+    control.begin(1, cases.len());
+    let (prepared, families) = prepare_cases(&base.input, cases, idx, control)?;
+    let plan_sha = plan_sha.unwrap_or_else(|| prepared_plan_hash(&prepared));
+    control.check()?;
+    control.begin(5, 4 * prepared.len());
     let mut seen_settings = BTreeSet::new();
     let mut common_mount = None;
     let mut cells = Vec::new();
@@ -183,14 +249,8 @@ pub fn train_shared_context_study(
         ("smooth", 100, spec.lower_friction),
         ("heavy_smooth", spec.heavy_percent, spec.lower_friction),
     ] {
-        let mut setup = load_setup(&paths)?;
-        if setup.info.source != base.info.source
-            || setup.info.engine != base.info.engine
-            || setup.info.settings_sha != base.info.settings_sha
-            || setup.info.sensor_sha != base.info.sensor_sha
-        {
-            return Err("Base setup changed during shared study".into());
-        }
+        control.check()?;
+        let mut setup = base.clone();
         let effective = apply_context(
             &mut setup,
             &ArticulatedContextVariant {
@@ -213,6 +273,7 @@ pub fn train_shared_context_study(
         let mut episodes = Vec::new();
         let mut inputs = Vec::new();
         for (case, timeline, recipe, authored) in &prepared {
+            control.check()?;
             if hash(timeline.binding_json(&setup.input)?.as_bytes()) != *recipe {
                 return Err("Frozen motion recipe changed across contexts".into());
             }
@@ -224,8 +285,9 @@ pub fn train_shared_context_study(
                 timeline,
                 setup.mount,
                 setup.mounts.clone(),
-                &|| false,
+                &|| control.is_cancelled(),
             )?;
+            control.check()?;
             let mut rows = read_v2(
                 data.csv(),
                 &setup.info.source,
@@ -249,6 +311,7 @@ pub fn train_shared_context_study(
             });
             inputs.push(json!({"id":case.id,"family":case.family,"split":case.split,"recipe_sha256":recipe,
                 "authored_sha256":authored,"dataset_sha256":hash(data.csv().as_bytes()),"transitions":data.transitions}));
+            control.advance();
         }
         let sensors = contract.ok_or("Missing sensor channels")?;
         compare_sensor_mount(&mut common_mount, &sensors, spec.mass_body_uuid, mass)?;
@@ -264,12 +327,24 @@ pub fn train_shared_context_study(
             inputs,
         });
     }
+    control.check()?;
+    control.begin(2, 4);
     let known = fit_width(samples(&cells, false), N + 2)?;
+    control.advance();
+    control.check()?;
     let known_blind = fit(samples(&cells, false), false)?;
+    control.advance();
+    control.check()?;
     let transfer = fit_width(samples(&cells, true), N + 2)?;
+    control.advance();
+    control.check()?;
     let transfer_blind = fit(samples(&cells, true), false)?;
+    control.advance();
+    control.check()?;
+    control.begin(3, cells.len());
     let mut results = Vec::new();
     for c in &cells {
+        control.check()?;
         let exact = fit(
             c.episodes
                 .iter()
@@ -277,6 +352,7 @@ pub fn train_shared_context_study(
                 .flat_map(|e| e.samples.iter().cloned()),
             false,
         )?;
+        control.check()?;
         results.push(json!({"id":c.id,"mass_kg":c.mass,"friction":c.friction,"settings_sha256":c.settings_sha,
             "effective_settings":c.settings,"sensor_contract":c.sensors,"episodes":c.inputs,
             "known_context_test":{"aware":evaluate(c,&known,coordinate,"test")?,
@@ -287,7 +363,10 @@ pub fn train_shared_context_study(
                 "aware":evaluate(c,&transfer,coordinate,"test")?,"blind":evaluate(c,&transfer_blind,coordinate,"test")?
             })} else {serde_json::Value::Null}
         }));
+        control.advance();
     }
+    control.check()?;
+    control.begin(4, 1);
     let report = json!({"format":"mechalab_articulated_shared_study_v1","source_sha256":base.info.source,
         "engine":base.info.engine,"base_settings_sha256":base.info.settings_sha,"sensor_setup_sha256":base.info.sensor_sha,
         "mass_body_uuid":spec.mass_body_uuid,"joint_index":joint,"position_unit":coordinate.unit(),"horizon_ticks":1,"sample_rate_hz":240,
@@ -298,11 +377,9 @@ pub fn train_shared_context_study(
         "known_training_contexts":["nominal","heavy","smooth","heavy_smooth"],"transfer_training_contexts":["nominal","heavy","smooth"],
         "guard":"Training-feature marginal envelope and previous-delta fallback, not joint context coverage.",
         "qualification":"Experimental one-step offline simulated encoder forecast. Not accepted by the exact-settings V2 loader. Unseen corner is inside marginal ranges; no arbitrary-context or hardware qualification. No hyperparameters selected from held-out samples."});
-    save_output(
-        output,
-        &serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
-    )?;
-    Ok(report)
+    control.check()?;
+    control.advance();
+    Ok(SharedStudyResult { report })
 }
 
 #[cfg(test)]

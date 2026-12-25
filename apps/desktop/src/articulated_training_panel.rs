@@ -1,7 +1,8 @@
 //! Desktop V2 training on a worker. No files are written by training itself.
 use crate::training_baseline::{
     ArticulatedCase, ArticulatedContextVariant, ArticulatedInputs, ArticulatedSetupInfo,
-    ArticulatedTrainingResult, TrainingControl, inspect_articulated_setup, load_articulated_plan,
+    ArticulatedTrainingResult, SharedStudyGrid, SharedStudyResult, TrainingControl,
+    inspect_articulated_setup, load_articulated_plan, run_shared_context_study,
     train_articulated_cases_variant,
 };
 use eframe::egui::{self, Color32};
@@ -16,6 +17,7 @@ use std::{
 enum Outcome {
     Setup(Result<ArticulatedSetupInfo, String>),
     Training(Result<ArticulatedTrainingResult, String>),
+    Shared(Result<SharedStudyResult, String>),
 }
 struct Job {
     receiver: Receiver<Outcome>,
@@ -29,12 +31,14 @@ pub(crate) struct ArticulatedTrainingPanel {
     sensors: Option<PathBuf>,
     setup: Option<ArticulatedSetupInfo>,
     context: ArticulatedContextVariant,
+    shared_grid: Option<SharedStudyGrid>,
     target: usize,
     cases: Vec<ArticulatedCase>,
     plan_sha: Option<String>,
     next_id: usize,
     job: Option<Job>,
     result: Option<ArticulatedTrainingResult>,
+    shared_result: Option<SharedStudyResult>,
     status: Option<(bool, String)>,
 }
 impl Drop for ArticulatedTrainingPanel {
@@ -258,6 +262,82 @@ impl ArticulatedTrainingPanel {
         ));
         Ok(())
     }
+    fn can_start_shared(&self) -> bool {
+        self.can_train()
+            && self
+                .setup
+                .as_ref()
+                .zip(self.shared_grid.as_ref())
+                .is_some_and(|(info, grid)| grid.valid_for(info, self.cases.len()))
+    }
+
+    fn start_shared(&mut self) -> Result<(), String> {
+        if self.busy() {
+            return Err("A worker is already active.".into());
+        }
+        if !self.can_start_shared() {
+            return Err("Check a floor-motor setup, select a moving body, lower friction, and 3–24 split motion cases.".into());
+        }
+        let paths = self.inputs()?;
+        let cases = self.cases.clone();
+        let plan = self.plan_sha.clone();
+        let setup = self.setup.clone().unwrap();
+        let spec = self.shared_grid.clone().unwrap();
+        let joint = self.target;
+        let control = Arc::new(TrainingControl::default());
+        let worker = control.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("mechalab-shared-study".into())
+            .spawn(move || {
+                let result = run_shared_context_study(
+                    &paths,
+                    cases,
+                    plan,
+                    &spec,
+                    joint,
+                    Some(&setup),
+                    &worker,
+                );
+                let _ = tx.send(Outcome::Shared(result));
+            })
+            .map_err(|e| format!("Could not start shared study: {e}"))?;
+        self.job = Some(Job {
+            receiver: rx,
+            control,
+            setup: false,
+        });
+        self.status = Some((
+            true,
+            "Shared study started. Nothing is saved automatically.".into(),
+        ));
+        Ok(())
+    }
+
+    fn save_shared(&mut self, path: &Path, model: bool) -> Result<(), String> {
+        let result = self
+            .shared_result
+            .as_ref()
+            .ok_or("Complete a shared study first.")?;
+        let saved = if model {
+            result.save_model(path)
+        } else {
+            result.save_report(path)
+        };
+        self.status = Some(match &saved {
+            Ok(()) => (
+                true,
+                if model {
+                    "Shared four-context model saved. Load it in Movement prediction.".into()
+                } else {
+                    "Shared study report saved.".into()
+                },
+            ),
+            Err(e) => (false, format!("Nothing overwritten: {e}")),
+        });
+        saved
+    }
+
     fn cancel(&mut self) {
         if let Some(job) = &self.job {
             job.control.cancel();
@@ -288,6 +368,16 @@ impl ArticulatedTrainingPanel {
         match received {
             Some(Outcome::Setup(Ok(info))) => {
                 self.target = info.choices[0].index;
+                self.shared_grid = info
+                    .moving_bodies
+                    .first()
+                    .filter(|_| info.floor && info.friction > 0.)
+                    .map(|b| SharedStudyGrid {
+                        version: 1,
+                        mass_body_uuid: b.0,
+                        heavy_percent: 125,
+                        lower_friction: info.friction * 0.5,
+                    });
                 self.setup = Some(info);
                 self.context = ArticulatedContextVariant::default();
                 self.status = Some((
@@ -302,7 +392,17 @@ impl ArticulatedTrainingPanel {
                     "Training and held-out evaluation complete. Save model and report.".into(),
                 ));
             }
-            Some(Outcome::Setup(Err(error))) | Some(Outcome::Training(Err(error))) => {
+            Some(Outcome::Shared(Ok(result))) => {
+                self.shared_result = Some(result);
+                self.status = Some((
+                    true,
+                    "Four-context study complete. Save the report or all-four-context forecast."
+                        .into(),
+                ));
+            }
+            Some(Outcome::Setup(Err(error)))
+            | Some(Outcome::Training(Err(error)))
+            | Some(Outcome::Shared(Err(error))) => {
                 self.status = Some((
                     false,
                     format!("{error}. Previous completed result retained."),
@@ -441,6 +541,10 @@ impl ArticulatedTrainingPanel {
                     if ui.add_enabled(self.can_train(),egui::Button::new("3. Train & evaluate on CPU")).clicked(){
                         if let Err(e)=self.start(){self.status=Some((false,e));}
                     }
+                    ui.separator();
+                    ui.collapsing("Shared four-context training study", |ui| {
+                        self.draw_shared_controls(ui);
+                    });
                 });
                 if let Some(job)=&self.job{
                     let (stage,done,total)=job.control.progress();
@@ -461,8 +565,202 @@ impl ArticulatedTrainingPanel {
                         }
                     });
                 }
+                if self.shared_result.is_some(){
+                    ui.separator();
+                    self.draw_shared_result(ui);
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.button("Save shared forecast model…").clicked()&&let Some(p)=rfd::FileDialog::new().add_filter("JSON",&["json"]).set_file_name("shared-model.json").save_file(){let _=self.save_shared(&p,true);}
+                        if ui.button("Save shared study report…").clicked()&&let Some(p)=rfd::FileDialog::new().add_filter("JSON",&["json"]).set_file_name("shared-study.json").save_file(){let _=self.save_shared(&p,false);}
+                    });
+                }
             });
     }
+
+    fn draw_shared_controls(&mut self, ui: &mut egui::Ui) {
+        let Some(info) = self.setup.as_ref() else {
+            ui.weak("Check a saved setup first.");
+            return;
+        };
+        if !info.floor || info.friction <= 0.0 {
+            ui.weak("A shared study needs an articulated floor-motor solver with positive nominal friction.");
+            return;
+        }
+        let total = self.cases.len() * 4;
+        ui.label(format!(
+            "4 contexts × {} cases = {total} episodes (maximum 96).",
+            self.cases.len()
+        ));
+        let worst_ticks = total * mecha_simulation::native_3d::EPISODE_STEPS as usize;
+        ui.weak(format!("Upper bound: {worst_ticks} simulated ticks ({:.1} simulated seconds). Runs sequentially in one worker. This is not a wall-clock estimate.",worst_ticks as f64/240.));
+        ui.weak("Uses the checked base settings, rather than the single-context overrides above. Whole motion families keep their splits in all four cells.");
+        if let Some(grid) = self.shared_grid.as_mut() {
+            let body = info
+                .moving_bodies
+                .iter()
+                .find(|b| b.0 == grid.mass_body_uuid);
+            let label = body.map_or("Choose moving body".into(), |b| {
+                format!("{} ({:.3} kg)", b.1, b.2)
+            });
+            egui::ComboBox::from_id_salt("shared_mass_target")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    for (id, name, mass) in &info.moving_bodies {
+                        ui.selectable_value(
+                            &mut grid.mass_body_uuid,
+                            *id,
+                            format!("{name} ({mass:.3} kg)"),
+                        );
+                    }
+                });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Heavier mass");
+                ui.add(
+                    egui::DragValue::new(&mut grid.heavy_percent)
+                        .range(101..=200)
+                        .suffix("%"),
+                );
+                ui.label(format!(
+                    "Lower floor friction (nominal {:.3})",
+                    info.friction
+                ));
+                ui.add(
+                    egui::DragValue::new(&mut grid.lower_friction)
+                        .range(0.0..=info.friction)
+                        .speed(0.01),
+                );
+            });
+            if let Some(b) = info
+                .moving_bodies
+                .iter()
+                .find(|b| b.0 == grid.mass_body_uuid)
+            {
+                ui.label(format!(
+                    "Grid: {:.3}/{:.3} kg × {:.3}/{:.3} friction",
+                    b.2,
+                    b.2 * grid.heavy_percent as f64 / 100.,
+                    info.friction,
+                    grid.lower_friction
+                ));
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Open shared grid…").clicked()
+                && let Some(p) = rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .pick_file()
+            {
+                match SharedStudyGrid::load(&p) {
+                    Ok(grid) if grid.valid_for(info, self.cases.len()) => {
+                        self.shared_grid = Some(grid);
+                        self.status = Some((true, "Grid loaded.".into()));
+                    }
+                    Ok(_) => {
+                        self.status = Some((
+                            false,
+                            "Grid incompatible with checked setup or case count.".into(),
+                        ))
+                    }
+                    Err(e) => self.status = Some((false, e)),
+                }
+            }
+            if ui
+                .add_enabled(
+                    self.shared_grid
+                        .as_ref()
+                        .is_some_and(|g| g.valid_for(info, self.cases.len())),
+                    egui::Button::new("Save shared grid…"),
+                )
+                .clicked()
+                && let Some(p) = rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .set_file_name("shared-grid.json")
+                    .save_file()
+            {
+                let res = self.shared_grid.as_ref().unwrap().save(&p);
+                self.status = Some(match res {
+                    Ok(()) => (true, "Shared grid saved.".into()),
+                    Err(e) => (false, format!("Nothing overwritten: {e}")),
+                });
+            }
+        });
+        if ui
+            .add_enabled(
+                self.can_start_shared(),
+                egui::Button::new("Run shared study on CPU"),
+            )
+            .clicked()
+        {
+            if let Err(e) = self.start_shared() {
+                self.status = Some((false, e));
+            }
+        }
+    }
+
+    fn draw_shared_result(&self, ui: &mut egui::Ui) {
+        let Some(result) = &self.shared_result else {
+            return;
+        };
+        let r = &result.report;
+        let (factor, unit, key) = if r["position_unit"] == "rad" {
+            (180. / std::f64::consts::PI, "°", "rad")
+        } else {
+            (1000., " mm", "m")
+        };
+        let score = |v: &serde_json::Value, k: &str| {
+            v[format!("{k}_rmse_{key}")]
+                .as_f64()
+                .map_or("—".into(), |x| format!("{:.4}{unit}", x * factor))
+        };
+        ui.strong("Latest completed shared study • All four trained settings (exportable model)");
+        ui.weak(format!(
+            "Joint {} • CAD {} • held-out motion, 4.17 ms",
+            r["joint_index"], r["source_sha256"]
+        ));
+        egui::Grid::new("shared_training_scores")
+            .striped(true)
+            .show(ui, |ui| {
+                for h in [
+                    "Context",
+                    "Mass / friction",
+                    "Moving",
+                    "Shared",
+                    "Blind pooled",
+                    "Exact",
+                    "Velocity",
+                    "Fallbacks",
+                ] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for c in r["contexts"].as_array().into_iter().flatten() {
+                    let a = &c["known_context_test"]["aware"]["metrics"]["moving"];
+                    let b = &c["known_context_test"]["blind"]["metrics"]["moving"];
+                    let exact = &c["known_context_test"]["exact"]["metrics"]["moving"];
+                    ui.label(c["id"].as_str().unwrap_or("?"));
+                    ui.label(format!(
+                        "{:.3} kg / {:.3}",
+                        c["mass_kg"].as_f64().unwrap_or(0.),
+                        c["friction"].as_f64().unwrap_or(0.)
+                    ));
+                    ui.label(a["samples"].to_string());
+                    ui.label(score(a, "guarded"));
+                    ui.label(score(b, "guarded"));
+                    ui.label(score(exact, "guarded"));
+                    ui.label(score(a, "constant_velocity"));
+                    ui.label(a["fallback_samples"].to_string());
+                    ui.end_row();
+                }
+            });
+        ui.collapsing("Excluded heavy + smooth combination (research only)",|ui|{
+            if let Some(c)=r["contexts"].as_array().and_then(|cs|cs.iter().find(|c|c["id"]=="heavy_smooth")){
+                let a=&c["excluded_corner_test"]["aware"]["metrics"]["moving"];
+                let b=&c["excluded_corner_test"]["blind"]["metrics"]["moving"];
+                ui.label(format!("{} moving samples • shared {} • blind {} • velocity {} • {} fallbacks",a["samples"],score(a,"guarded"),score(b,"guarded"),score(a,"constant_velocity"),a["fallback_samples"]));
+            }
+            ui.weak("This separate fit excludes the entire corner, including scaling. It is never exported as the loadable model.");
+        });
+    }
+
     fn draw_result(&self, ui: &mut egui::Ui) {
         let Some(result) = &self.result else {
             return;
@@ -702,4 +1000,145 @@ pub(crate) fn check_desktop_articulated_context(
             std::fs::read(expected.join(name)).unwrap()
         );
     }
+}
+
+#[cfg(test)]
+pub(crate) fn check_desktop_shared_study(
+    paths: &ArticulatedInputs,
+    plan: &Path,
+    grid: &Path,
+    expected_report: &Path,
+    temp: &Path,
+) {
+    let mut panel = ArticulatedTrainingPanel::default();
+    panel.project = Some(paths.project.clone());
+    panel.settings = Some(paths.settings.clone());
+    panel.sensors = Some(paths.sensors.clone());
+    panel.load_plan(plan).unwrap();
+    panel.inspect().unwrap();
+    let ctx = egui::Context::default();
+    let wait = |panel: &mut ArticulatedTrainingPanel| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while panel.busy() {
+            panel.poll();
+            let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| panel.draw(ui, true));
+            });
+            frame.textures_delta.clear();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "shared study worker timeout"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    wait(&mut panel);
+    panel.target = 2;
+    panel.shared_grid = Some(SharedStudyGrid::load(grid).unwrap());
+    let grid_copy = temp.join("desktop-grid.json");
+    panel
+        .shared_grid
+        .as_ref()
+        .unwrap()
+        .save(&grid_copy)
+        .unwrap();
+    assert!(
+        panel
+            .shared_grid
+            .as_ref()
+            .unwrap()
+            .save(&grid_copy)
+            .is_err()
+    );
+    let copy = SharedStudyGrid::load(&grid_copy).unwrap();
+    assert_eq!(
+        copy.mass_body_uuid,
+        panel.shared_grid.as_ref().unwrap().mass_body_uuid
+    );
+    assert!(panel.can_start_shared());
+    let files = || {
+        std::fs::read_dir(temp)
+            .unwrap()
+            .map(|f| f.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = files();
+    panel.start_shared().unwrap();
+    assert!(panel.start_shared().is_err());
+    assert!(panel.start().is_err());
+    wait(&mut panel);
+    assert!(panel.status.as_ref().unwrap().0, "{:?}", panel.status);
+    assert_eq!(files(), before);
+    let model = temp.join("ui-shared-study-model.json");
+    let report = temp.join("ui-shared-study-report.json");
+    panel.save_shared(&model, true).unwrap();
+    panel.save_shared(&report, false).unwrap();
+    assert_eq!(
+        std::fs::read(&report).unwrap(),
+        std::fs::read(expected_report).unwrap()
+    );
+    let cli_model = temp.join("cli-shared-study-model.json");
+    crate::training_baseline::export_shared_forecast(expected_report, &cli_model).unwrap();
+    assert_eq!(
+        std::fs::read(&model).unwrap(),
+        std::fs::read(&cli_model).unwrap()
+    );
+    assert!(panel.save_shared(&model, true).is_err());
+    assert!(crate::training_baseline::SavedSharedForecast::load(&model).is_ok());
+    let previous = panel.shared_result.as_ref().unwrap().report.clone();
+    let after = files();
+    // A checked setup cannot be used after its saved identity changes.
+    let mut stale = panel.setup.clone().unwrap();
+    stale.settings_sha = "0".repeat(64);
+    assert!(
+        run_shared_context_study(
+            paths,
+            panel.cases.clone(),
+            panel.plan_sha.clone(),
+            panel.shared_grid.as_ref().unwrap(),
+            2,
+            Some(&stale),
+            &TrainingControl::default()
+        )
+        .is_err()
+    );
+    assert_eq!(files(), after);
+    // Cancel after one complete cell, during the next real cell's simulation.
+    panel.start_shared().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        let (stage, done, _) = panel.job.as_ref().unwrap().control.progress();
+        if stage == "Simulating four physical contexts" && done >= panel.cases.len() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "worker never reached second cell"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panel.cancel();
+    wait(&mut panel);
+    assert_eq!(panel.shared_result.as_ref().unwrap().report, previous);
+    assert_eq!(files(), after);
+    // A result queued immediately before Cancel must also be discarded.
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut late = previous.clone();
+    late["plan_sha256"] = serde_json::json!("late_result");
+    assert!(
+        tx.send(Outcome::Shared(Ok(SharedStudyResult { report: late })))
+            .is_ok()
+    );
+    panel.job = Some(Job {
+        receiver: rx,
+        control: Arc::new(TrainingControl::default()),
+        setup: false,
+    });
+    panel.cancel();
+    panel.poll();
+    assert_eq!(panel.shared_result.as_ref().unwrap().report, previous);
+    assert_eq!(files(), after);
+    println!(
+        "SHARED_DESKTOP parity, cancel after completed cell, late result discarded; explicit saves only"
+    );
 }

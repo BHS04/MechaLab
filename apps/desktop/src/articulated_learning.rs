@@ -696,6 +696,7 @@ pub(crate) struct ArticulatedSetupInfo {
     pub friction: f64,
 }
 
+#[derive(Clone)]
 struct ArticulatedSetup {
     info: ArticulatedSetupInfo,
     input: AssemblySnapshot,
@@ -941,6 +942,11 @@ fn prepare_cases(
     Ok((prepared, families))
 }
 
+fn prepared_plan_hash(prepared: &[PreparedCase]) -> String {
+        let identity=prepared.iter().map(|(c,_,recipe,authored)|json!({"id":c.id,"family":c.family,"split":c.split,"timeline_sha256":recipe,"authored_sha256":authored,"tempo_percent":c.tempo_percent})).collect::<Vec<_>>();
+        hash(identity.as_slice().iter().map(|v|v.to_string()).collect::<Vec<_>>().join("\n").as_bytes())
+}
+
 #[path = "articulated_shared_forecast.rs"]
 mod shared_forecast;
 pub(crate) use shared_forecast::SavedSharedForecast;
@@ -949,6 +955,7 @@ pub use shared_forecast::{export_shared_forecast, predict_shared_forecast};
 #[path = "articulated_shared.rs"]
 mod shared;
 pub use shared::train_shared_context_study;
+pub(crate) use shared::{SharedStudyGrid, SharedStudyResult, run_shared_context_study};
 
 pub(crate) fn train_articulated_cases(
     paths: &ArticulatedInputs,
@@ -1016,10 +1023,7 @@ pub(crate) fn train_articulated_cases_variant(
         .coordinate;
     control.begin(1, cases.len() * 2);
     let (prepared, families) = prepare_cases(&input, cases, idx, control)?;
-    let plan_sha=plan_sha.unwrap_or_else(||{
-        let identity=prepared.iter().map(|(c,_,recipe,authored)|json!({"id":c.id,"family":c.family,"split":c.split,"timeline_sha256":recipe,"authored_sha256":authored,"tempo_percent":c.tempo_percent})).collect::<Vec<_>>();
-        hash(identity.as_slice().iter().map(|v|v.to_string()).collect::<Vec<_>>().join("\n").as_bytes())
-    });
+    let plan_sha = plan_sha.unwrap_or_else(|| prepared_plan_hash(&prepared));
     let mut sensor_contract = None;
     let mut episodes = Vec::new();
     let mut per_input = BTreeMap::new();
@@ -1586,6 +1590,10 @@ mod tests {
             &report_file,
         )
         .unwrap();
+        crate::articulated_training_panel::check_desktop_shared_study(
+            &ArticulatedInputs { project:project.clone(),settings:settings_path.clone(),sensors:sensors_path.clone() },
+            &plan,&grid,&report_file,&temp,
+        );
         let cells = report["contexts"].as_array().unwrap();
         assert_eq!(cells.len(), 4);
         assert_eq!(

@@ -1749,3 +1749,36 @@ mass/friction or encoder metadata, duplicate/mismatched settings bindings,
 malformed coefficients, and labeled input to origin-only inference.
 The desktop review chart is exercised headlessly; native onscreen rendering
 and physical hardware are not qualified by this test.
+
+#### Run a shared study without a terminal
+
+In **Movement Training → Articulated training (V2)**, choose the saved CAD,
+articulated floor-motor settings and episode sensor setup, then **Check setup**.
+Add motion timelines (or open an existing plan), select the encoder joint
+and assign disjoint train, validation and test families. Open **Shared
+four-context training study** beneath the plan. Choose a moving body, a
+heavier mass percentage and a lower friction coefficient. The four cells
+use the checked base settings, not the individual model's context overrides.
+Open or save the grid independently if it is needed for reuse in the CLI.
+
+The UI displays the episode count and a conservative upper bound on
+simulated ticks and seconds (not wall-clock time). The maximum is 24
+authored cases × four contexts = 96 episodes / 691,200 simulated ticks.
+**Run shared study on CPU** uses the same in-memory worker as the CLI
+and the same global family preflight. The checked CAD, sensor configuration,
+solver settings and motion recipes are frozen for the worker. The setup
+identity is checked at launch. Nothing is saved automatically; the
+single-context worker and other training jobs remain mutually exclusive.
+Progress separates validation, simulation episode counts, pooled fits,
+per-context scoring, and report preparation. Cancellation checks occur
+inside each replay, between episodes/cells and fitting/scoring phases;
+closing the panel alone does not cancel. A cancelled or failed study
+does not replace the previous complete result.
+
+The results show metrics for the all-four-context fit, context-blind
+control, exact-setting controls and constant velocity. The excluded-cell
+research result is labeled separately and is never exported as an
+eligible model. **Save shared forecast model** creates the same guarded
+four-context artifact as the CLI exporter, while **Save shared study report**
+writes the reusable evaluation record. Both require a new file. Use the
+saved model in the Assembly Physics prediction panel.

@@ -357,6 +357,10 @@ pub fn export_shared_forecast(study: &Path, output: &Path) -> Result<(), String>
     }
     let v: serde_json::Value = serde_json::from_slice(&read_bounded(study, 8 * 1024 * 1024)?)
         .map_err(|e| e.to_string())?;
+    save_output(output, &shared_model_bytes(&v)?)
+}
+
+pub(super) fn shared_model_bytes(v: &serde_json::Value) -> Result<Vec<u8>, String> {
     if v["format"] != "mechalab_articulated_shared_study_v1"
         || v["known_training_contexts"] != json!(IDS)
     {
@@ -382,7 +386,7 @@ pub fn export_shared_forecast(study: &Path, output: &Path) -> Result<(), String>
         "features":v["known_context_model"]["features"],"model":v["known_context_model"]["model"],"contexts":contexts});
     let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
     SavedSharedForecast::parse(&bytes)?;
-    save_output(output, &bytes)
+    Ok(bytes)
 }
 
 pub fn predict_shared_forecast(model: &Path, input: &Path, output: &Path) -> Result<usize, String> {
