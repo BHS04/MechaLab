@@ -71,3 +71,53 @@ API, GPU or large model for basic CAD completion.
 Implementation order: finish and freeze the age-aware movement estimator;
 then implement the first catalog-backed completion model and its
 held-out workflow benchmark before adding broader coworker automation.
+
+## Implemented: first command-completion model
+
+Open **Engineering coworker • command autocomplete** in the main
+toolbar and start typing a workbench name or a short English task
+description. The local ranker returns up to three valid existing
+workbench names with descriptions. **Complete** fills the text box;
+**Open** explicitly opens the selected workbench. The selection/context
+is checked again before opening. No document command, save, geometry
+creation, training run, external operation or hardware action is
+performed by the suggestion. A locked document or unavailable
+workbench abstains. The built-in model loads on first expansion and
+is dropped when the panel collapses.
+
+The first learned model is a supervised sparse class-centroid ranker
+over word, prefix and character-trigram features with inverse class
+frequency weighting and a bounded exact-prefix bonus. It learns from
+60 hand-authored command examples for 12 existing workbench actions;
+there is no API, language model or GPU. Eligibility is governed by
+the current document prerequisites, saved state and
+compiled physics support, rather than a prediction score alone.
+Scores are similarities, not calibrated probabilities. The fixed
+threshold can abstain. The supported vocabulary is deliberately
+limited to the available workbench-opening actions.
+
+Rebuild the trained artifact and benchmark offline:
+
+```sh
+mechalab --train-cad-completion NEW_MODEL.json NEW_REPORT.json
+```
+
+The serialized trained model is 79,846 bytes (about 78 KiB).
+In 36 independently written synthetic held-out English queries,
+the correct workbench ranked first 35 times and in the top three
+all 36 times; the literal catalog prefix baseline found 12.
+Seven of eight unrelated queries abstained. “Play a song” was an
+out-of-domain false suggestion for Motion Rehearsal; “is the assembly
+structurally connected” ranked Assembly above Validation. Neither
+case automatically opens a workbench or edits geometry. These are
+small authored benchmarks, not a claim of broad natural-language or
+real-user accuracy. The default panel deterministically trains the
+same model from the embedded examples; external model loading and
+opt-in feedback learning are later features.
+
+Tests establish identical repeated model bytes, artifact/report
+roundtrip, no overwrite, unavailable-action filtering, and that
+opening a valid workbench changes no document revision or contents.
+CPU latency and resident-memory benchmarks on the user's laptop
+remain unmeasured. Next expand the catalog's evaluation coverage and
+add typed parameter completion and preview-only workflow sequences.

@@ -1,3 +1,4 @@
+mod coworker_completion;
 mod clearance_workbench;
 mod measurement_workbench;
 mod component_inspector;
@@ -260,6 +261,7 @@ enum SketchViewportTool {
 }
 
 struct MechaLabApp {
+    completion: coworker_completion::CompletionPanel,
     session: DocumentSession,
     project_name_input: String,
     current_file: Option<PathBuf>,
@@ -430,6 +432,7 @@ impl Default for MechaLabApp {
         let (task_tx, task_rx) = mpsc::channel();
 
         Self {
+            completion:coworker_completion::CompletionPanel::default(),
             project_name_input: project.name.clone(),
             session,
             current_file: None,
@@ -553,6 +556,42 @@ impl Default for MechaLabApp {
 }
 
 impl MechaLabApp {
+    fn completion_context(&self)->coworker_completion::Context{
+        coworker_completion::Context{
+            locked:self.busy||self.pending_reconciliation.is_some(),
+            saved:self.current_file.is_some(),
+            components:!self.session.document().components.is_empty(),
+            sketches:!self.session.document().sketches.is_empty(),
+            physics:cfg!(feature="physics-3d"),
+        }
+    }
+
+    fn open_coworker_command(&mut self,command:coworker_completion::Command)->bool{
+        use coworker_completion::Command as C;
+        if !command.eligible(self.completion_context()){return false;}
+        match command{
+            C::Measure=>self.measurement.open=true,
+            C::Clearance=>self.clearance.open=true,
+            C::Validation=>self.engineering_validation.open=true,
+            C::Assembly=>self.show_assembly_workbench=true,
+            C::Sketch=>self.show_sketch_workbench=true,
+            C::Extrude=>self.show_extrude_workbench=true,
+            C::Urdf=>self.urdf_workbench.open=true,
+            C::MotionRehearsal=>self.motion_rehearsal.open=true,
+            C::Kinematics=>self.show_kinematics_workbench=true,
+            C::SavedMotion=>self.saved_motion.open=true,
+            C::AssemblyPhysics=>{
+                #[cfg(feature="physics-3d")] self.assembly_physics.open();
+                #[cfg(not(feature="physics-3d"))] return false;
+            }
+            C::MovementTraining=>{
+                #[cfg(feature="physics-3d")] {self.movement_training.open=true;}
+                #[cfg(not(feature="physics-3d"))] return false;
+            }
+        }
+        true
+    }
+
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let has_wgpu_render_state = cc.wgpu_render_state.is_some();
@@ -5482,6 +5521,10 @@ impl eframe::App for MechaLabApp {
                 }
             });
 
+            let context=self.completion_context();
+            if let Some(command)=self.completion.draw(ui,context){
+                if !self.open_coworker_command(command){self.status="Coworker suggestion no longer available.".into();}
+            }
             ui.horizontal(|ui| {
                 ui.label("Project file");
                 if let Some(path) = &self.current_file {
@@ -6002,6 +6045,18 @@ fn main() -> std::process::ExitCode {
             Err(e) => { eprintln!("MECHALAB_IMU_PREDICT result=error {e}"); std::process::ExitCode::FAILURE }
         };
     }
+    if args.peek().is_some_and(|arg| arg == "--train-cad-completion") {
+        args.next();
+        let paths=args.map(PathBuf::from).collect::<Vec<_>>();
+        let [model,report]=paths.as_slice() else {
+            eprintln!("usage: mechalab --train-cad-completion NEW_MODEL.json NEW_REPORT.json");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match coworker_completion::train_completion(model,report) {
+            Ok(report)=>{println!("MECHALAB_CAD_COMPLETION result=ok top1={} top3={} model_bytes={}",report["top1"],report["top3"],report["model_bytes"]);std::process::ExitCode::SUCCESS}
+            Err(e)=>{eprintln!("MECHALAB_CAD_COMPLETION result=error {e}");std::process::ExitCode::FAILURE}
+        };
+    }
     #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--train-age-aware") {
         args.next();
@@ -6468,6 +6523,28 @@ mod feature_worker_desktop_tests {
         );
         app.schedule_feature_recompute(&ctx);
         assert!(app.pending_feature_recompute.is_none());
+    }
+}
+
+#[cfg(test)]
+mod coworker_desktop_tests{
+    use super::*;
+    use coworker_completion::Command;
+    #[test]
+    fn autocomplete_opens_existing_workbench_without_document_edit(){
+        let mut app=MechaLabApp::default();
+        let before=app.session.document().clone();
+        let rev=app.session.revision();
+        assert!(!app.open_coworker_command(Command::Measure));
+        assert!(!app.open_coworker_command(Command::Urdf));
+        assert!(app.open_coworker_command(Command::Sketch));
+        assert!(app.show_sketch_workbench);
+        assert_eq!(app.session.revision(),rev);
+        assert_eq!(app.session.document(),&before);
+        app.busy=true;
+        assert!(!app.open_coworker_command(Command::Kinematics));
+        assert!(!app.show_kinematics_workbench);
+        assert_eq!(app.session.document(),&before);
     }
 }
 
