@@ -3,8 +3,8 @@ use std::{error::Error, fmt::Write as _, fs, path::PathBuf};
 
 use mecha_application::native_assembly::{AssemblySettings, read_saved};
 use mecha_domain::{
-    AssemblyBody, AssemblyJoint, Component, ComponentKind, GeometryAsset, JointType, LengthUnit,
-    ProjectDocument, ReferenceFrame, Transform, UpAxis,
+    AssemblyBody, AssemblyJoint, Component, ComponentKind, GeometryAsset, JointLimits, JointType,
+    LengthUnit, ProjectDocument, ReferenceFrame, Transform, UpAxis,
 };
 use mecha_import::{ImportOptions, import_file};
 use mecha_project::{AssetObject, ManifestExpectation, save_project_with_assets_from_checked};
@@ -123,18 +123,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1);
     let dir = PathBuf::from(
         args.next()
-            .ok_or("usage: rotary_training_fixture NEW_DIRECTORY [--coupled]")?,
+            .ok_or("usage: rotary_training_fixture NEW_DIRECTORY [--coupled|--urdf-mixed]")?,
     );
-    let coupled = match args.next() {
-        None => false,
-        Some(v) if v == "--coupled" => true,
-        _ => return Err("Expected optional --coupled".into()),
+    let (coupled, mixed) = match args.next() {
+        None => (false, false),
+        Some(v) if v == "--coupled" => (true, false),
+        Some(v) if v == "--urdf-mixed" => (true, true),
+        _ => return Err("Expected optional --coupled or --urdf-mixed".into()),
     };
     if args.next().is_some() {
         return Err("Unexpected arguments".into());
     }
     fs::create_dir(&dir)?;
-    let mut project = ProjectDocument::new(if coupled {
+    let mut project = ProjectDocument::new(if mixed {
+        "Benchtop reversed hinge and slide fixture"
+    } else if coupled {
         "Benchtop coupled rotary training arm"
     } else {
         "Benchtop rotary training hinge"
@@ -223,6 +226,28 @@ fn main() -> Result<(), Box<dyn Error>> {
             b.id,
         ));
         project.reference_frames.extend([a, b]);
+    }
+    if mixed {
+        // Distal carriage slides in the arm's local X direction, safely above
+        // the first arm. Reverse both authored edges to exercise URDF sign.
+        let rotation = [
+            0.,
+            std::f64::consts::FRAC_1_SQRT_2,
+            0.,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ];
+        project.reference_frames[2].transform.rotation_xyzw = rotation;
+        project.reference_frames[3].transform.rotation_xyzw = rotation;
+        project.joints[1].kind = JointType::Prismatic;
+        project.joints[1].name = "Distal slide".into();
+        project.joints[1].limits = Some(JointLimits {
+            minimum: -0.03,
+            maximum: 0.03,
+        });
+        for j in &mut project.joints {
+            std::mem::swap(&mut j.body_a_id, &mut j.body_b_id);
+            std::mem::swap(&mut j.frame_a_id, &mut j.frame_b_id);
+        }
     }
     let path = dir.join("assembly.json");
     save_project_with_assets_from_checked(

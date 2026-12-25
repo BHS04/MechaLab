@@ -3,9 +3,11 @@ import io
 import json
 import os
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
-from bridge import PERIOD_NS, SAMPLES, SCHEMA, check_environment, records, telemetry
+from bridge import PERIOD_NS, SAMPLES, SCHEMA, check_environment, load_urdf_binding, records, telemetry
 
 
 def stream(header=None, mutate=lambda item: item):
@@ -68,6 +70,38 @@ class BridgeTest(unittest.TestCase):
             list(telemetry(stream(header, lambda item: dict(item, body_poses=[pose]))))
         with self.assertRaisesRegex(ValueError, "no valid body frame"):
             list(telemetry(stream(), require_body_poses=True))
+
+    def test_urdf_binding_requires_revision_identity_and_matching_units(self):
+        sha = "a" * 64
+        hinge, slide = "joint_" + "1" * 32, "joint_" + "2" * 32
+        xml = (f"<!-- mechalab_manifest_sha256: {sha} -->"
+               f'<robot name="test"><joint name="{slide}" type="prismatic"/>'
+               f'<joint name="{hinge}" type="continuous"/>'
+               '<joint name="fixed_offset" type="fixed"/></robot>')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "test.urdf"
+            path.write_text(xml)
+            binding = load_urdf_binding(path)
+            self.assertEqual(binding, (sha, {hinge: "rad", slide: "m"}))
+            for malformed in (xml.replace(sha, "bad"), xml.replace(slide, hinge),
+                              xml.replace("prismatic", "floating"), "<broken",
+                              '<!DOCTYPE robot []>' + xml):
+                path.write_text(malformed)
+                with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                    load_urdf_binding(path)
+        header = json.loads(stream().readline())
+        header.update(joint_identity="urdf_uuid_v1", manifest_sha256=sha,
+                      joints=[{"name": hinge, "unit": "rad"}, {"name": slide, "unit": "m"}])
+        samples = list(telemetry(stream(header), urdf_binding=binding))
+        self.assertEqual(samples[0][:3], ([hinge, slide], PERIOD_NS, [0.5, 0.1]))
+        for change in ({"manifest_sha256": "b" * 64}, {"joint_identity": None},
+                       {"joints": [{"name": hinge, "unit": "m"}, {"name": slide, "unit": "rad"}]},
+                       {"joints": [{"name": "joint_" + "3" * 32, "unit": "rad"},
+                                   {"name": slide, "unit": "m"}]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                list(telemetry(stream(dict(header, **change)), urdf_binding=binding))
+        with self.assertRaises(ValueError):
+            list(telemetry(stream(header)))
 
     def test_refuses_default_or_remote_domain(self):
         valid = {"ROS_DOMAIN_ID": "73", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}

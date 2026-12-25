@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 MAX_LINE = 32_768
 SCHEMA = "mechalab.native-sim-stream.v1"
@@ -76,10 +77,48 @@ def validated_poses(item, frames):
     return result
 
 
-def telemetry(stream, require_body_poses=False, expected_manifest=None):
+def load_urdf_binding(path):
+    """Read a revision-annotated CLI export, without ROS or external resources."""
+    with open(path, "rb") as source:
+        data = source.read(1_048_577)
+    if len(data) > 1_048_576 or b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
+        raise ValueError("oversized or unsupported URDF")
+    digests = re.findall(rb"<!-- mechalab_manifest_sha256: ([0-9a-f]{64}) -->", data)
+    if len(digests) != 1:
+        raise ValueError("URDF needs the exact saved-revision annotation from the CLI exporter")
+    try:
+        robot = ET.fromstring(data)
+    except ET.ParseError as error:
+        raise ValueError("invalid URDF XML") from error
+    if robot.tag != "robot":
+        raise ValueError("invalid URDF root")
+    names, units = set(), {}
+    for joint in robot.findall("joint"):
+        name, kind = joint.get("name"), joint.get("type")
+        if not name or name in names:
+            raise ValueError("missing or duplicate URDF joint name")
+        names.add(name)
+        if kind == "fixed":
+            continue
+        if kind not in ("revolute", "continuous", "prismatic") or not re.fullmatch(r"joint_[0-9a-f]{32}", name):
+            raise ValueError("unsupported movable URDF joint identity or type")
+        units[name] = "m" if kind == "prismatic" else "rad"
+    if not 1 <= len(units) <= 48:
+        raise ValueError("URDF needs 1–48 movable joints")
+    return digests[0].decode("ascii"), units
+
+
+def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_binding=None):
     header = read_record(stream)
     if expected_manifest is not None and header.get("manifest_sha256") != expected_manifest:
         raise ValueError("CAD visual export does not match the simulated saved revision")
+    identity = header.get("joint_identity")
+    if urdf_binding is not None:
+        revision, expected_units = urdf_binding
+        if identity != "urdf_uuid_v1" or header.get("manifest_sha256") != revision:
+            raise ValueError("URDF and measured stream do not bind to the same saved revision and identity mode")
+    elif identity is not None:
+        raise ValueError("UUID joint stream requires --urdf with a matching CLI export")
     joints = header.get("joints")
     if (header.get("type") != "header" or header.get("schema") != SCHEMA
             or header.get("engine") != "rapier3d-f64"
@@ -98,6 +137,8 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None):
                 or joint.get("unit") not in ("rad", "m") or name in names):
             raise ValueError("invalid or duplicated joint name/unit")
         names.append(name)
+    if urdf_binding is not None and {j["name"]: j["unit"] for j in joints} != expected_units:
+        raise ValueError("URDF joint IDs or SI units do not match the measured stream")
     frames = body_frames(header, require_body_poses)
     for number in range(1, SAMPLES + 1):
         item = read_record(stream)
@@ -129,8 +170,10 @@ def check_environment():
         raise ValueError("set a dedicated non-default ROS_DOMAIN_ID and LOCALHOST discovery, without remote peers")
 
 
-def publish(stream, wait_for_subscriber=False, publish_tf=False, visuals=None):
+def publish(stream, wait_for_subscriber=False, publish_tf=False, visuals=None, urdf_binding=None):
     check_environment()
+    if urdf_binding is not None and (publish_tf or visuals is not None):
+        raise ValueError("URDF mode must not publish native TF or CAD markers")
     import rclpy
     from rclpy.node import Node
     from rosgraph_msgs.msg import Clock
@@ -165,7 +208,7 @@ def publish(stream, wait_for_subscriber=False, publish_tf=False, visuals=None):
                     raise ValueError("no subscribers discovered for every required simulation topic")
                 rclpy.spin_once(node, timeout_sec=0.10)
             print("MECHALAB_ROS_READY", flush=True)
-        for names, sim_ns, position, frames, poses in telemetry(stream, publish_tf, revision):
+        for names, sim_ns, position, frames, poses in telemetry(stream, publish_tf, revision, urdf_binding):
             if mesh_pub is not None and not {m["frame"] for m in meshes}.issubset(
                     {frame["frame"] for frame in frames}):
                 raise ValueError("a CAD mesh refers to an absent simulated body frame")
@@ -223,16 +266,20 @@ def main():
     cli.add_argument("--publish-tf", action="store_true",
                      help="publish native body transforms on the isolated simulation TF topic")
     cli.add_argument("--visuals", help="serve the exported local CAD meshes as ROS markers (requires --publish-tf)")
+    cli.add_argument("--urdf", help="bind UUID JointState names to an exact-revision CLI URDF")
     opts = cli.parse_args()
+    if opts.urdf and (opts.publish_tf or opts.visuals):
+        cli.error("--urdf is separate from native TF and markers")
     if opts.visuals and (not opts.publish_tf or opts.check):
         cli.error("--visuals requires --publish-tf and is a ROS publisher option")
     try:
+        binding = load_urdf_binding(opts.urdf) if opts.urdf else None
         if opts.check:
-            for count, _ in enumerate(telemetry(sys.stdin.buffer, opts.publish_tf), 1):
+            for count, _ in enumerate(telemetry(sys.stdin.buffer, opts.publish_tf, urdf_binding=binding), 1):
                 pass
             print(f"Validated {count} native physics samples.")
         else:
-            publish(sys.stdin.buffer, opts.wait_for_subscriber, opts.publish_tf, opts.visuals)
+            publish(sys.stdin.buffer, opts.wait_for_subscriber, opts.publish_tf, opts.visuals, binding)
     except (ImportError, ValueError, OSError, OverflowError, KeyboardInterrupt) as error:
         print(f"MechaLab ROS 2 bridge: {error}", file=sys.stderr)
         return 2

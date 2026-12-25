@@ -120,3 +120,76 @@ To verify the marker stream independently, add `--visuals /tmp/mechalab-live-vis
 to the automated `--tf --assert-rover --project` subscriber check above. It
 matches each marker path and body frame at the same timestamps as the native
 state. There are no hardware interfaces or command topics.
+
+## Revision-bound URDF JointState mode (kinematics only)
+
+The CLI URDF exporter embeds the exact saved manifest's SHA-256 in an XML
+comment. Use its **unmodified** output with the same project revision. The
+optional UUID stream uses `joint_<UUID without hyphens>` rather than editable
+labels. The bridge checks the digest, exact movable joint set and SI units
+before publishing any samples. Native A-to-B radians/meters are passed through
+unchanged: a reversed URDF edge already has a reversed axis. Fixed joints
+need no JointState entry. The desktop's ordinary static export is not a
+revision-bound CLI export. The digest detects stale project revisions; it
+is not a signature of the XML.
+
+Build the examples (not a distribution package) and run a local smoke test:
+
+```sh
+cargo build -p mecha-application --features physics-3d \
+  --example rotary_training_fixture --example export_kinematic_urdf --example native_sim_stream
+bash scripts/check_urdf_motion.sh target/debug/examples
+```
+
+The smoke test creates a generic saved assembly with a reversed hinge and
+reversed horizontal slider. It exercises both with bounded simulated position
+targets and compares 100 post-step **measured** joint coordinates and body
+poses at matching timestamps with independently calculated URDF FK. The
+fixture-specific residual limits are 1 mm and 0.03 rad, allowing numerical
+constraint compliance; they are not general accuracy specifications. It
+also rejects deliberately flipped axes. The optional exercise drives up to
+eight joints using ideal simulated motors, not electrical or hardware
+ratings. It is not a trajectory command interface.
+
+For a compatible, grounded saved joint tree, export to a new path:
+
+```sh
+target/debug/examples/export_kinematic_urdf PROJECT.json /tmp/mecha_tree.urdf 1 2 3 .1
+target/debug/examples/native_sim_stream --fast --urdf-joints --body-poses PROJECT.json \
+  | python3 examples/ros2-native/bridge.py --check --urdf /tmp/mecha_tree.urdf
+```
+
+The example effort and velocity numbers are explicit illustrative metadata,
+not inferred ratings. The native stream does not excite the saved project
+unless `--exercise` is requested.
+
+For a local ROS 2 Jazzy preview, use a separate dedicated ROS domain and run
+robot_state_publisher as the sole publisher of the URDF tree:
+
+```sh
+export ROS_DOMAIN_ID=73 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 run robot_state_publisher robot_state_publisher /tmp/mecha_tree.urdf --ros-args \
+  -r joint_states:=/mechalab_sim/joint_states \
+  -r /clock:=/mechalab_sim/clock \
+  -r /tf:=/mechalab_sim/urdf_tf -r /tf_static:=/mechalab_sim/urdf_tf_static \
+  -p use_sim_time:=true
+```
+
+In another terminal with the same isolated environment (no remote peers):
+
+```sh
+export ROS_DOMAIN_ID=73 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+set -o pipefail
+target/debug/examples/native_sim_stream --urdf-joints --body-poses --exercise PROJECT.json \
+  | python3 examples/ros2-native/bridge.py --wait-for-subscriber --urdf /tmp/mecha_tree.urdf
+```
+
+Use the exercise flag only for a reviewed simulation fixture. Remap a
+time-aware observer's absolute clock and TF topics to the same names.
+Wait for subscriptions before starting the paced stream. Check that its
+simulation clock advances and compare timestamp-matched TF with native
+poses; the local FK smoke test is **not** a DDS/robot_state_publisher
+runtime qualification. URDF mode disallows native TF and mesh-marker
+publication to prevent competing frame trees. Moving-base, disconnected and
+closed-loop exports remain unsupported. The native solver and default
+display-label stream remain usable without ROS.

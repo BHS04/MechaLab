@@ -1,6 +1,9 @@
 //! Emit an opt-in, bounded live stream from MechaLab's bundled Rapier solver.
 use mecha_application::native_assembly::{demo, read_saved};
-use mecha_simulation::{assembly_3d::JointKind, native_3d::STEP_S};
+use mecha_simulation::{
+    assembly_3d::{JointKind, PositionDrive},
+    native_3d::STEP_S,
+};
 use serde_json::json;
 use std::{
     io::{self, BufWriter, Write},
@@ -11,7 +14,7 @@ use std::{
 
 const STEPS_PER_SAMPLE: u32 = 12;
 const SAMPLE_COUNT: u32 = 100;
-const USAGE: &str = "usage: native_sim_stream [--fast] [--body-poses] [SAVED_PROJECT.json]";
+const USAGE: &str = "usage: native_sim_stream [--fast] [--body-poses] [--urdf-joints] [--exercise] [SAVED_PROJECT.json]";
 
 fn write_record(out: &mut impl Write, record: &serde_json::Value) -> io::Result<()> {
     serde_json::to_writer(&mut *out, record)?;
@@ -23,11 +26,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut fast = false;
     let mut body_poses = false;
     let mut path = None;
+    let mut urdf_joints = false;
+    let mut exercise = false;
     for arg in std::env::args_os().skip(1) {
         if arg == "--fast" && !fast {
             fast = true;
         } else if arg == "--body-poses" && !body_poses {
             body_poses = true;
+        } else if arg == "--urdf-joints" && !urdf_joints {
+            urdf_joints = true;
+        } else if arg == "--exercise" && !exercise {
+            exercise = true;
         } else if arg == "--help" && path.is_none() {
             println!("{USAGE}");
             return Ok(());
@@ -37,7 +46,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(USAGE.into());
         }
     }
+    if (urdf_joints && path.is_none()) || (exercise && !urdf_joints) {
+        return Err(
+            "--urdf-joints needs a saved project; --exercise is only for its simulation test."
+                .into(),
+        );
+    }
+    let mut ids = Vec::new();
     let input = match path {
+        Some(path) if urdf_joints => {
+            let (doc, sha) = mecha_project::load_project_with_fingerprint(&path)?;
+            let snapshot = read_saved(&path, Some(&doc), 1.0)?;
+            if snapshot.saved_sha256.as_deref() != Some(sha.as_str()) {
+                return Err("Saved revision changed while binding joint identities.".into());
+            }
+            // read_saved preserves doc.joints order. Never resolve via display labels.
+            ids = doc
+                .joints
+                .iter()
+                .map(|j| format!("joint_{}", j.id.simple()))
+                .collect();
+            snapshot
+        }
         Some(path) => read_saved(&path, None, 1.0)?,
         None => demo(),
     };
@@ -47,8 +77,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enumerate()
         .filter_map(|(index, (name, joint))| match joint.kind {
             JointKind::Fixed => None,
-            JointKind::Revolute { .. } => Some((index, name, "rad")),
-            JointKind::Prismatic { .. } => Some((index, name, "m")),
+            JointKind::Revolute { .. } => {
+                Some((index, if urdf_joints { &ids[index] } else { name }, "rad"))
+            }
+            JointKind::Prismatic { .. } => {
+                Some((index, if urdf_joints { &ids[index] } else { name }, "m"))
+            }
         })
         .collect();
     let mut names = std::collections::BTreeSet::new();
@@ -68,6 +102,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if input.saved_sha256.is_none() {
         world.impulse(3, [0.7, 0.0, 0.0])?;
     }
+    // A bounded, synthetic position rehearsal; only actual measured coordinates are emitted.
+    let drives = |phase: f64| -> Result<Vec<Option<PositionDrive>>, Box<dyn std::error::Error>> {
+        input
+            .joints
+            .iter()
+            .map(|(_, joint)| {
+                let magnitude = match joint.kind {
+                    JointKind::Fixed => return Ok(None),
+                    JointKind::Revolute { .. } => 0.25,
+                    JointKind::Prismatic { .. } => 0.02,
+                };
+                PositionDrive::defaults(joint.kind, phase * magnitude)
+                    .map(Some)
+                    .ok_or_else(|| "Joint has unsupported position motor limits.".into())
+            })
+            .collect()
+    };
+    if exercise {
+        world.configure_position_drives(&drives(0.0)?)?;
+    }
     let mut out = BufWriter::new(io::stdout().lock());
     let mut header = json!({
             "type": "header",
@@ -79,6 +133,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "sample_count": SAMPLE_COUNT,
             "joints": moving.iter().map(|(_, name, unit)| json!({"name": name, "unit": unit})).collect::<Vec<_>>(),
     });
+    if urdf_joints {
+        header["joint_identity"] = json!("urdf_uuid_v1");
+    }
     if body_poses {
         if input
             .bodies
@@ -104,7 +161,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     write_record(&mut out, &header)?;
     let start = Instant::now();
-    for _ in 0..SAMPLE_COUNT {
+    for number in 0..SAMPLE_COUNT {
+        if exercise {
+            let phase =
+                (std::f64::consts::TAU * f64::from(number + 1) / f64::from(SAMPLE_COUNT)).sin();
+            world.configure_position_drives(&drives(phase)?)?;
+        }
         for _ in 0..STEPS_PER_SAMPLE {
             world.step()?;
         }
