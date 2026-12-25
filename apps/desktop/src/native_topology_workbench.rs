@@ -50,6 +50,208 @@ pub(crate) struct TopologyOverlay {
     pub label: String,
 }
 
+const MAX_PICK_PRIMITIVES: usize = 32_768;
+const PICK_RADIUS_PX: f32 = 8.0;
+const AMBIGUITY_MARGIN_PX: f32 = 1.0;
+pub(crate) const PICK_HOVER_COLOR: egui::Color32 = egui::Color32::from_rgb(117, 245, 244);
+
+#[derive(Clone, Copy, Debug)]
+struct PickPrimitive {
+    address: TopologyAddress,
+    endpoints: [[f64; 3]; 2],
+}
+
+#[derive(Clone, Debug)]
+struct PickGeometry {
+    primitives: Arc<[PickPrimitive]>,
+    omitted: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PickOutcome {
+    Hit(TopologyAddress),
+    Ambiguous,
+    Miss,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PickScene {
+    key: Key,
+    pub component_id: Uuid,
+    pub asset_id: Uuid,
+    pub kind: TopologyKind,
+    geometry: PickGeometry,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PickEvent {
+    key: Key,
+    component_id: Uuid,
+    kind: TopologyKind,
+    outcome: PickOutcome,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PickResult {
+    pub outcome: PickOutcome,
+    pub nearest: Option<egui::Pos2>,
+}
+
+impl PickScene {
+    /// Screen-space X-ray selection. Repeated samples of one native edge are
+    /// ONE candidate; different addresses within the ambiguity margin are
+    /// intentionally not resolved by arbitrary index or mesh triangle order.
+    pub fn pick(
+        &self,
+        pointer: egui::Pos2,
+        project: impl Fn([f64; 3]) -> Option<egui::Pos2>,
+    ) -> PickResult {
+        pick_primitives(&self.geometry.primitives, pointer, project)
+    }
+    pub fn event(&self, result: PickResult) -> PickEvent {
+        PickEvent {
+            key: self.key,
+            component_id: self.component_id,
+            kind: self.kind,
+            outcome: result.outcome,
+        }
+    }
+    pub fn omitted(&self) -> usize {
+        self.geometry.omitted
+    }
+}
+
+fn pick_primitives(
+    primitives: &[PickPrimitive],
+    pointer: egui::Pos2,
+    project: impl Fn([f64; 3]) -> Option<egui::Pos2>,
+) -> PickResult {
+    let mut hits = std::collections::HashMap::<TopologyAddress, (f32, egui::Pos2)>::new();
+    for primitive in primitives {
+        let (Some(a), Some(b)) = (
+            project(primitive.endpoints[0]),
+            project(primitive.endpoints[1]),
+        ) else {
+            continue;
+        };
+        let ab = b - a;
+        let denominator = ab.length_sq();
+        let t = if denominator > 0.0 {
+            ((pointer - a).dot(ab) / denominator).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let nearest = a + ab * t;
+        let distance = pointer.distance(nearest);
+        if !distance.is_finite() || distance > PICK_RADIUS_PX {
+            continue;
+        }
+        let prior = hits.entry(primitive.address).or_insert((distance, nearest));
+        if distance < prior.0 {
+            *prior = (distance, nearest);
+        }
+    }
+    let Some((&address, &(distance, nearest))) = hits.iter().min_by(|a, b| a.1.0.total_cmp(&b.1.0))
+    else {
+        return PickResult {
+            outcome: PickOutcome::Miss,
+            nearest: None,
+        };
+    };
+    if hits
+        .iter()
+        .any(|(&other, (d, _))| other != address && *d - distance <= AMBIGUITY_MARGIN_PX)
+    {
+        return PickResult {
+            outcome: PickOutcome::Ambiguous,
+            nearest: None,
+        };
+    }
+    PickResult {
+        outcome: PickOutcome::Hit(address),
+        nearest: Some(nearest),
+    }
+}
+
+fn build_pick_geometry(
+    review: &NativeTopologyReview,
+    kind: TopologyKind,
+) -> Result<PickGeometry, String> {
+    let mut primitives = Vec::new();
+    let mut omitted = 0;
+    for (shell_index, shell) in review.catalog().shells.iter().enumerate() {
+        let shell_index = u32::try_from(shell_index).map_err(|_| "Shell index overflow.")?;
+        match kind {
+            TopologyKind::Vertex => {
+                if shell.vertices_m.len() > MAX_PICK_PRIMITIVES.saturating_sub(primitives.len()) {
+                    return Err("Vertex picking budget exceeded. Use catalog selection.".into());
+                }
+                for (index, &point) in shell.vertices_m.iter().enumerate() {
+                    primitives.push(PickPrimitive {
+                        address: topo_address(shell_index, kind, index)?,
+                        endpoints: [point, point],
+                    });
+                }
+            }
+            TopologyKind::Edge => {
+                for (index, edge) in shell.edges.iter().enumerate() {
+                    let address = topo_address(shell_index, kind, index)?;
+                    if edge.curve == CurveKind::Line {
+                        if primitives.len() >= MAX_PICK_PRIMITIVES {
+                            return Err(
+                                "Edge picking budget exceeded. Use catalog selection.".into()
+                            );
+                        }
+                        primitives.push(PickPrimitive {
+                            address,
+                            endpoints: [
+                                *shell
+                                    .vertices_m
+                                    .get(edge.vertices[0] as usize)
+                                    .ok_or("Invalid edge vertex.")?,
+                                *shell
+                                    .vertices_m
+                                    .get(edge.vertices[1] as usize)
+                                    .ok_or("Invalid edge vertex.")?,
+                            ],
+                        });
+                    } else if let Some(samples) = &edge.display_samples_m {
+                        if samples.len().saturating_sub(1)
+                            > MAX_PICK_PRIMITIVES.saturating_sub(primitives.len())
+                        {
+                            return Err(
+                                "Edge picking budget exceeded. Use catalog selection.".into()
+                            );
+                        }
+                        primitives.extend(samples.windows(2).map(|p| PickPrimitive {
+                            address,
+                            endpoints: [p[0], p[1]],
+                        }));
+                    } else {
+                        omitted += 1;
+                    }
+                }
+            }
+            TopologyKind::Face => return Err("Face picking is not yet implemented.".into()),
+        }
+    }
+    if primitives.is_empty() {
+        return Err("No supported native pick primitives. Use catalog selection.".into());
+    }
+    Ok(PickGeometry {
+        primitives: Arc::from(primitives),
+        omitted,
+    })
+}
+
+fn topo_address(shell: u32, kind: TopologyKind, index: usize) -> Result<TopologyAddress, String> {
+    Ok(TopologyAddress {
+        shell,
+        kind,
+        index: u32::try_from(index).map_err(|_| "Topology index overflow.")?,
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct NativeTopologyWorkbench {
     open: bool,
@@ -58,6 +260,9 @@ pub(crate) struct NativeTopologyWorkbench {
     error: Option<String>,
     address: Option<TopologyAddress>,
     occurrence: Option<Uuid>,
+    pick_enabled: bool,
+    pick_cache: Option<(Key, TopologyKind, PickGeometry)>,
+    pick_notice: Option<String>,
 }
 
 impl Key {
@@ -165,6 +370,9 @@ impl NativeTopologyWorkbench {
         self.ready = None;
         self.error = None;
         self.address = None;
+        self.pick_enabled = false;
+        self.pick_cache = None;
+        self.pick_notice = None;
         let mut candidates = occurrences(session.document(), key.asset);
         self.occurrence = selected_component
             .filter(|id| occurrences(session.document(), key.asset).any(|c| c.id == *id))
@@ -179,6 +387,9 @@ impl NativeTopologyWorkbench {
         if self.ready.as_ref().is_some_and(|r| !r.key.current(session)) {
             self.ready = None;
             self.address = None;
+            self.pick_enabled = false;
+            self.pick_cache = None;
+            self.pick_notice = None;
             self.error = Some("Document changed. Inspect the current feature result again.".into());
         }
         if let Some(pending) = self.pending.as_ref() {
@@ -242,6 +453,15 @@ impl NativeTopologyWorkbench {
                 ui.selectable_value(&mut address.kind, TopologyKind::Vertex, "Vertex");
             });
             if old_kind != address.kind { address.index = 0; }
+            if address.kind == TopologyKind::Face { self.pick_enabled = false; }
+            ui.add_enabled_ui(address.kind != TopologyKind::Face && self.occurrence.is_some(), |ui| {
+                ui.checkbox(&mut self.pick_enabled, "Pick in viewport (X-ray)");
+            });
+            if self.pick_enabled {
+                ui.weak("Click near a native edge or vertex. Overlapping candidates are refused; rotate or zoom to separate them. Curved edge picking uses display samples.");
+            }
+            if let Some(notice) = &self.pick_notice { ui.weak(notice); }
+
             let count = match address.kind { TopologyKind::Face => shell.faces.len(), TopologyKind::Edge => shell.edges.len(), TopologyKind::Vertex => shell.vertices_m.len() };
             address.index = address.index.min(count.saturating_sub(1) as u32);
             ui.horizontal(|ui| {
@@ -275,6 +495,76 @@ impl NativeTopologyWorkbench {
             ui.weak("References are bound to this exact native result; recompute requires reinspection.");
         });
         self.open = open;
+    }
+
+    pub fn pick_scene(&mut self, session: &DocumentSession) -> Option<PickScene> {
+        if !self.open || !self.pick_enabled {
+            return None;
+        }
+        let ready = self.ready.as_ref().filter(|r| r.key.current(session))?;
+        let component_id = self
+            .occurrence
+            .filter(|id| occurrences(session.document(), ready.key.asset).any(|c| c.id == *id))?;
+        let kind = self.address?.kind;
+        if kind == TopologyKind::Face {
+            return None;
+        }
+        if self
+            .pick_cache
+            .as_ref()
+            .is_none_or(|(key, k, _)| *key != ready.key || *k != kind)
+        {
+            match build_pick_geometry(&ready.review, kind) {
+                Ok(geometry) => self.pick_cache = Some((ready.key, kind, geometry)),
+                Err(error) => {
+                    self.pick_enabled = false;
+                    self.pick_notice = Some(error);
+                    return None;
+                }
+            }
+        }
+        let (_, _, geometry) = self.pick_cache.as_ref()?;
+        Some(PickScene {
+            key: ready.key,
+            component_id,
+            asset_id: ready.key.asset,
+            kind,
+            geometry: geometry.clone(),
+        })
+    }
+
+    pub fn accept_pick(&mut self, session: &DocumentSession, event: PickEvent) {
+        // A viewport event is valid only for the same exact review, selected
+        // occurrence, active category and currently enabled interaction.
+        if !self.open
+            || !self.pick_enabled
+            || !event.key.current(session)
+            || self.occurrence != Some(event.component_id)
+            || self.address.is_none_or(|a| a.kind != event.kind)
+        {
+            return;
+        }
+        let Some(ready) = self.ready.as_ref().filter(|r| r.key == event.key) else {
+            return;
+        };
+        match event.outcome {
+            PickOutcome::Hit(address)
+                if address.kind == event.kind
+                    && ready.review.reference(session.document(), address).is_ok() =>
+            {
+                self.address = Some(address);
+                self.pick_notice = None;
+            }
+            PickOutcome::Ambiguous => {
+                self.pick_notice = Some(
+                    "Overlapping native candidates: rotate/zoom or select from the catalog.".into(),
+                )
+            }
+            PickOutcome::Miss => {
+                self.pick_notice = Some("No supported native element within 8 pixels.".into())
+            }
+            _ => {}
+        }
     }
 
     pub fn overlay(&self, session: &DocumentSession) -> Option<TopologyOverlay> {
@@ -367,11 +657,77 @@ mod tests {
     }
 
     #[test]
+    fn pick_distinguishes_native_addresses_and_refuses_ambiguous_projection() {
+        let a = TopologyAddress {
+            shell: 0,
+            kind: TopologyKind::Edge,
+            index: 2,
+        };
+        let b = TopologyAddress {
+            shell: 0,
+            kind: TopologyKind::Edge,
+            index: 3,
+        };
+        let vertex = TopologyAddress {
+            kind: TopologyKind::Vertex,
+            index: 0,
+            ..a
+        };
+        let p = |x, y| [x, y, 0.];
+        let mut primitives = vec![
+            PickPrimitive {
+                address: a,
+                endpoints: [p(0., 0.), p(20., 0.)],
+            },
+            PickPrimitive {
+                address: a,
+                endpoints: [p(20., 0.), p(40., 0.)],
+            },
+        ];
+        let project = |p: [f64; 3]| Some(egui::pos2(p[0] as f32, p[1] as f32));
+        let pointer = egui::pos2(20., 0.);
+        // Two segments of one curve are a single address, not an ambiguity.
+        assert_eq!(
+            pick_primitives(&primitives, pointer, project).outcome,
+            PickOutcome::Hit(a)
+        );
+        primitives.push(PickPrimitive {
+            address: b,
+            endpoints: [p(0., 0.5), p(40., 0.5)],
+        });
+        assert_eq!(
+            pick_primitives(&primitives, pointer, project).outcome,
+            PickOutcome::Ambiguous
+        );
+        primitives.reverse();
+        assert_eq!(
+            pick_primitives(&primitives, pointer, project).outcome,
+            PickOutcome::Ambiguous
+        );
+        assert_eq!(
+            pick_primitives(&primitives, egui::pos2(20., 30.), project).outcome,
+            PickOutcome::Miss
+        );
+        let points = [PickPrimitive {
+            address: vertex,
+            endpoints: [p(3., 4.), p(3., 4.)],
+        }];
+        assert_eq!(
+            pick_primitives(&points, egui::pos2(4., 5.), project).outcome,
+            PickOutcome::Hit(vertex)
+        );
+        assert_eq!(
+            pick_primitives(&points, egui::pos2(20., 20.), project).outcome,
+            PickOutcome::Miss
+        );
+    }
+
+    #[test]
     fn native_workbench_draws_verified_topology_and_discards_stale_worker_results() {
         let mut app = MechaLabApp::default();
         let ctx = egui::Context::default();
         let mut sketch = Sketch::new("Native outline rectangle", None);
-        let points = [[0., 0.], [0.1, 0.], [0.1, 0.1], [0., 0.1], [0., 0.]];
+        let points = [[0., 0.], [0.1, 0.], [0.1, 0.07], [0., 0.07], [0., 0.]];
         sketch.entities.extend(points.windows(2).map(|p| {
             SketchEntity::new(SketchGeometry::LineSegment {
                 start_m: p[0],
@@ -474,12 +830,133 @@ mod tests {
             index: 0,
         });
         assert_eq!(panel.overlay(&app.session).unwrap().lines.len(), 1);
+        // Drive a genuine viewport pointer press/release at the projected
+        // native edge, not a fabricated triangle or picked list index.
+        let edge_zero = panel.address.unwrap();
+        panel.pick_enabled = true;
+        scratch.native_topology_overlay = panel.overlay(&app.session);
+        scratch.native_topology_pick_scene = panel.pick_scene(&app.session);
+        let mut frame = |events: Vec<egui::Event>,
+                         scratch: &mut viewport::ViewportScratch,
+                         selection: &mut Option<Uuid>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        viewport::draw_with_scratch(
+                            ui,
+                            &doc,
+                            &cache,
+                            &mut camera,
+                            selection,
+                            scratch,
+                        );
+                    });
+                },
+            )
+        };
+        let mut output = frame(vec![], &mut scratch, &mut selection);
+        let point = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == HIGHLIGHT_COLOR => {
+                    Some(points[0].lerp(points[1], 0.5))
+                }
+                _ => None,
+            })
+            .expect("projected edge outline");
+        output.textures_delta.clear();
+        panel.address = Some(TopologyAddress {
+            index: 1,
+            ..edge_zero
+        });
+        // Start with no component selection: a native click must not
+        // silently trigger the ordinary component picker.
+        selection = None;
+        for pressed in [true, false] {
+            let mut output = frame(
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                &mut scratch,
+                &mut selection,
+            );
+            output.textures_delta.clear();
+        }
+        let event = scratch
+            .native_topology_pick_event
+            .take()
+            .expect("native viewport click event");
+        assert_eq!(event.outcome, PickOutcome::Hit(edge_zero));
+        panel.accept_pick(&app.session, event);
+        assert_eq!(panel.address, Some(edge_zero));
+        assert_eq!(selection, None);
+        let old_event = event;
         panel.address = Some(TopologyAddress {
             shell: 0,
             kind: TopologyKind::Vertex,
             index: 0,
         });
         assert_eq!(panel.overlay(&app.session).unwrap().points.len(), 1);
+        let vertex_address = panel.address;
+        panel.accept_pick(&app.session, old_event);
+        assert_eq!(panel.address, vertex_address); // Old pick category is rejected.
+        scratch.native_topology_overlay = panel.overlay(&app.session);
+        scratch.native_topology_pick_scene = panel.pick_scene(&app.session);
+        let mut output = frame(vec![], &mut scratch, &mut selection);
+        let point = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) if circle.fill == HIGHLIGHT_COLOR => {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+            .expect("projected native vertex");
+        output.textures_delta.clear();
+        panel.address = Some(TopologyAddress {
+            index: 1,
+            ..vertex_address.unwrap()
+        });
+        for pressed in [true, false] {
+            let mut output = frame(
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                &mut scratch,
+                &mut selection,
+            );
+            output.textures_delta.clear();
+        }
+        let event = scratch
+            .native_topology_pick_event
+            .take()
+            .expect("native vertex click event");
+        assert_eq!(event.outcome, PickOutcome::Hit(vertex_address.unwrap()));
+        panel.accept_pick(&app.session, event);
+        assert_eq!(panel.address, vertex_address);
+        assert_eq!(selection, None);
         assert_eq!(app.session.document(), &doc);
         assert_eq!(app.session.revision(), revision);
 
@@ -500,6 +977,15 @@ mod tests {
             .unwrap();
         wait_for_review(&mut panel, &reopened, &ctx);
         assert_eq!(panel.overlay(&reopened).unwrap().lines.len(), 4);
+        panel.address = Some(TopologyAddress {
+            kind: TopologyKind::Edge,
+            index: 1,
+            shell: 0,
+        });
+        panel.pick_enabled = true;
+        panel.accept_pick(&reopened, old_event);
+        assert_eq!(panel.address.unwrap().index, 1); // Old session is rejected.
+
         assert_eq!(reopened.document(), &doc);
         let mut edited = reopened.document().extrude_features[0].clone();
         edited.distance_m = 0.15;

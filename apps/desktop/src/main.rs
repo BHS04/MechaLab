@@ -5283,6 +5283,7 @@ impl MechaLabApp {
         {
             self.native_topology.poll(&self.session, ui.ctx());
             self.viewport_scratch.native_topology_overlay = self.native_topology.overlay(&self.session);
+            self.viewport_scratch.native_topology_pick_scene = self.native_topology.pick_scene(&self.session);
         }
         if let Some(gpu) = &self.viewport_gpu {
             viewport::draw_gpu_with_scratch(
@@ -5303,6 +5304,12 @@ impl MechaLabApp {
                 &mut self.selected_component,
                 &mut self.viewport_scratch,
             );
+        }
+
+        #[cfg(feature = "truck-kernel")]
+        if let Some(event) = self.viewport_scratch.native_topology_pick_event.take() {
+            self.native_topology.accept_pick(&self.session, event);
+            ui.ctx().request_repaint();
         }
 
         if let Some(action) = self.viewport_scratch.pointer_sketch_radial_action.take() {

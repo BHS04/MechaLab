@@ -104,8 +104,8 @@ cargo run -p mecha-application --features truck-kernel --example inspect_native_
 ```
 Use `truck-boolean` instead of `truck-kernel` when inspecting a project whose
 payload was produced by the Boolean-enabled kernel. This command lists
-native face references and shell counts. Direct viewport face/edge picking
-and persistent feature references across recompute are not yet implemented.
+native face references and shell counts. Direct face picking and persistent feature references across recompute
+are not yet implemented.
 
 ### Desktop native topology workbench
 
@@ -120,5 +120,13 @@ native vertices, and curved edges use up to 33 native parametric samples
 (display only, global sample budget). If curve sampling is unavailable,
 only endpoints are shown and the outline is explicitly marked partial.
 Upstream hidden solid results remain catalog-only. The overlay does not
-replace display meshes or determine dimensions. Direct click picking and
-occlusion-aware selection remain separate work.
+replace display meshes or determine dimensions. For direct edge or vertex selection, choose that category, choose a visible
+occurrence, and enable **Pick in viewport (X-ray)** (close Sketch Workbench
+first). The picker uses projected vertices/straight edges and sampled native
+curves, not display triangle IDs. It is bounded to 32,768 pick primitives and
+an eight-logical-pixel search radius. Multiple different addresses within one
+pixel of the nearest candidate are deliberately refused; rotate/zoom or use the
+catalog. Multiple segments of one curve count as one edge. Unavailable curved
+edges are excluded and counted. Native picking supersedes ordinary component
+picking, and stale session/result/category/occurrence events are rejected.
+Face picking and depth-occlusion-aware selection remain separate work.

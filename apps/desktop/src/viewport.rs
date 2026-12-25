@@ -1101,6 +1101,10 @@ pub struct ViewportScratch {
     pub pattern_preview: Option<mecha_application::component_placement::PlacementPreview>,
     #[cfg(feature = "truck-kernel")]
     pub(crate) native_topology_overlay: Option<crate::native_topology_workbench::TopologyOverlay>,
+    #[cfg(feature = "truck-kernel")]
+    pub(crate) native_topology_pick_scene: Option<crate::native_topology_workbench::PickScene>,
+    #[cfg(feature = "truck-kernel")]
+    pub(crate) native_topology_pick_event: Option<crate::native_topology_workbench::PickEvent>,
     pub pattern_warning_ids: std::collections::HashSet<Uuid>,
     pub fit_warning_pair: Option<[Uuid;2]>,
     /// Monotonic token used to reject late geometry-worker preview results.
@@ -1282,6 +1286,8 @@ impl ViewportScratch {
         self.cpu_render_targets.clear();
         self.cpu_pick_targets.clear();
         self.snap_targets.clear();
+        #[cfg(feature = "truck-kernel")]
+        { self.native_topology_pick_event = None; }
         self.pointer_workplane_click = None;
         self.pointer_geometry_snap_click = None;
         self.pointer_workplane_drag_update = None;
@@ -2044,9 +2050,19 @@ fn draw_internal(
         scratch.sketch_drag_preview = None;
     }
 
+    #[cfg(feature = "truck-kernel")]
+    let native_pick_active = scratch.native_topology_pick_scene.is_some()
+        && !camera.sketch_editing && !scratch.sketch_radial_menu_enabled;
+    #[cfg(not(feature = "truck-kernel"))]
+    let native_pick_active = false;
+    #[cfg(feature = "truck-kernel")]
+    let mut native_pick_target_visible = false;
+    // Entering X-ray pick mode supersedes all ordinary component pick intents.
+    if native_pick_active && let Some(renderer) = gpu { renderer.begin_pick_request(); }
+
     let frame_started = camera.show_performance_overlay.then(Instant::now);
 
-    if let Some(renderer) = gpu
+    if !native_pick_active && let Some(renderer) = gpu
         && let Some(picked_component) = renderer.take_pick_result()
     {
         // A click result can arrive one frame later. Never restore a selection
@@ -2217,7 +2233,7 @@ fn draw_internal(
             camera.zoom = (camera.zoom * f64::from(scroll * 0.001).exp()).clamp(0.05, 60.0);
         }
     }
-    if response.double_clicked() {
+    if !native_pick_active && response.double_clicked() {
         camera.set_preset(CameraPreset::Isometric);
     }
 
@@ -2253,7 +2269,7 @@ fn draw_internal(
 
     let triangles = &mut scratch.projected_triangles;
     let retain_cpu_triangles = gpu.is_none();
-    let cpu_pick_pointer = if retain_cpu_triangles && response.clicked_by(PointerButton::Primary) {
+    let cpu_pick_pointer = if retain_cpu_triangles && (!native_pick_active && response.clicked_by(PointerButton::Primary)) {
         response.interact_pointer_pos()
     } else {
         None
@@ -2375,7 +2391,7 @@ fn draw_internal(
     } else {
         !gpu_instances.is_empty()
     };
-    if response.clicked_by(PointerButton::Primary)
+    if !native_pick_active && response.clicked_by(PointerButton::Primary)
         && (!has_geometry || !bounds_min[0].is_finite() || !bounds_max[0].is_finite())
     {
         *selected_component = None;
@@ -2392,7 +2408,7 @@ fn draw_internal(
         || !bounds_max[0].is_finite()
     {
         scratch.trim_empty_cpu_paint_meshes();
-        if response.clicked_by(PointerButton::Primary)
+        if !native_pick_active && response.clicked_by(PointerButton::Primary)
             && let Some(renderer) = gpu
             && renderer.supports_gpu_picking()
         {
@@ -2522,7 +2538,7 @@ fn draw_internal(
         scratch.active_workplane_drag_start = None;
     }
 
-    if response.clicked_by(PointerButton::Primary)
+    if !native_pick_active && response.clicked_by(PointerButton::Primary)
         && let Some(pointer) = response.interact_pointer_pos()
         && scratch.sketch_radial_menu.is_none()
     {
@@ -2536,7 +2552,7 @@ fn draw_internal(
         );
     }
     if scratch.sketch_radial_menu.is_some()
-        && response.clicked_by(PointerButton::Primary)
+        && (!native_pick_active && response.clicked_by(PointerButton::Primary))
         && let Some(pointer) = response.interact_pointer_pos()
         && let Some(menu) = scratch.sketch_radial_menu
         && pointer.distance_sq(menu.anchor) > 145.0_f32.powi(2)
@@ -2937,6 +2953,10 @@ fn draw_internal(
                 });
                 rendered_triangle_count += 1;
             }
+            #[cfg(feature = "truck-kernel")]
+            if rendered_triangle_count > 0 && scratch.native_topology_pick_scene.as_ref().is_some_and(|s| s.component_id == component.id && s.asset_id == target.asset_id) {
+                native_pick_target_visible = true;
+            }
             remaining_cpu_budget = remaining_cpu_budget.saturating_sub(rendered_triangle_count);
         }
     }
@@ -2949,7 +2969,7 @@ fn draw_internal(
             last_bvh_stats = BvhTraversalStats::default();
             last_cpu_pick_ms =
                 pick_started.map(|started_at| started_at.elapsed().as_secs_f64() * 1_000.0);
-        } else if response.clicked_by(PointerButton::Primary) {
+        } else if !native_pick_active && response.clicked_by(PointerButton::Primary) {
             *selected_component = None;
         }
         painter.text(
@@ -3094,13 +3114,17 @@ fn draw_internal(
                     .and_then(|component| component.geometry_asset_id)
             {
                 scratch.visible_asset_ids.push(asset_id);
+                #[cfg(feature = "truck-kernel")]
+                if scratch.native_topology_pick_scene.as_ref().is_some_and(|s| s.component_id == instance.component_id && s.asset_id == asset_id) {
+                    native_pick_target_visible = true;
+                }
             }
         }
 
         // GPU-capable adapters resolve the actual visible pixel asynchronously.
         // Only adapters without an integer render target use the CPU triangle picker.
         let pick_request =
-            if gpu.supports_gpu_picking() && response.clicked_by(PointerButton::Primary) {
+            if gpu.supports_gpu_picking() && (!native_pick_active && response.clicked_by(PointerButton::Primary)) {
                 let generation = gpu.begin_pick_request();
                 response
                     .interact_pointer_pos()
@@ -3110,7 +3134,7 @@ fn draw_internal(
             };
 
         if !gpu.supports_gpu_picking()
-            && response.clicked_by(PointerButton::Primary)
+            && (!native_pick_active && response.clicked_by(PointerButton::Primary))
             && let Some(pointer) = response.interact_pointer_pos()
         {
             let pick_started = camera.show_performance_overlay.then(Instant::now);
@@ -3183,7 +3207,7 @@ fn draw_internal(
         }
 
         if visible_instances.is_empty() {
-            if response.clicked_by(PointerButton::Primary) {
+            if !native_pick_active && response.clicked_by(PointerButton::Primary) {
                 *selected_component = None;
                 // Invalidate any earlier asynchronous hit; this click has no
                 // visible geometry to select in the current camera view.
@@ -3459,6 +3483,40 @@ fn draw_internal(
         }
         overlay_painter.text(rect.left_bottom()+Vec2::new(12.,-12.),Align2::LEFT_BOTTOM,
             &overlay.label,FontId::monospace(12.),color);
+    }
+
+    #[cfg(feature = "truck-kernel")]
+    if native_pick_active && let Some(scene) = &scratch.native_topology_pick_scene {
+        use crate::native_topology_workbench::{PickOutcome, PickResult, PICK_HOVER_COLOR};
+        let pick_painter = painter.with_clip_rect(rect);
+        let click = response.clicked_by(PointerButton::Primary);
+        let pointer = if click { response.interact_pointer_pos() } else { response.hover_pos() };
+        let mut result = PickResult { outcome: PickOutcome::Miss, nearest: None };
+        if native_pick_target_visible
+            && let Some(pointer) = pointer.filter(|p| rect.contains(*p))
+            && let Some(world)=scratch.world_transform_cache.get(&scene.component_id).copied()
+        {
+            result = scene.pick(pointer, |point| {
+                let view = project_camera_point(world.transform_point(point)?, basis);
+                let pos = project_screen(egui::pos2(view[0] as f32, view[1] as f32));
+                (pos.x.is_finite() && pos.y.is_finite()).then_some(pos)
+            });
+        }
+        let info = match result.outcome {
+            PickOutcome::Hit(a) => format!("Click native {:?} {}:{}",a.kind,a.shell,a.index),
+            PickOutcome::Ambiguous => "Overlapping candidates · rotate or zoom".into(),
+            PickOutcome::Miss if !native_pick_target_visible => "Native pick: occurrence not visible".into(),
+            PickOutcome::Miss => format!("X-ray {:?} pick · move near an element",scene.kind),
+        };
+        if let Some(point)=result.nearest {
+            pick_painter.circle_stroke(point,6.,Stroke::new(2.,PICK_HOVER_COLOR));
+        }
+        pick_painter.text(rect.right_bottom()+Vec2::new(-12.,-12.),Align2::RIGHT_BOTTOM,
+            if scene.omitted() > 0 {format!("{info} · {} curves unavailable",scene.omitted())} else {info},
+            FontId::monospace(11.),PICK_HOVER_COLOR);
+        if click {
+            scratch.native_topology_pick_event = Some(scene.event(result));
+        }
     }
 
     if let Some(pair)=scratch.fit_warning_pair {
