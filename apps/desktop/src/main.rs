@@ -5956,6 +5956,32 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--articulated-origin-trace") {
+        args.next();
+        let paths = args.map(PathBuf::from).collect::<Vec<_>>();
+        let [input, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --articulated-origin-trace DATASET.csv ORIGINS.csv");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::origin_articulated(input,output) {
+            Ok(rows)=>{println!("MECHALAB_ARTICULATED_ORIGIN result=ok rows={rows}");std::process::ExitCode::SUCCESS}
+            Err(error)=>{eprintln!("MECHALAB_ARTICULATED_ORIGIN result=error {error}");std::process::ExitCode::FAILURE}
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--predict-articulated") {
+        args.next();
+        let paths=args.map(PathBuf::from).collect::<Vec<_>>();
+        let [model,input,output]=paths.as_slice() else {
+            eprintln!("usage: mechalab --predict-articulated MODEL.json ORIGINS.csv OUTPUT.csv");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::predict_articulated(model,input,output) {
+            Ok(rows)=>{println!("MECHALAB_ARTICULATED_PREDICT result=ok rows={rows}");std::process::ExitCode::SUCCESS}
+            Err(error)=>{eprintln!("MECHALAB_ARTICULATED_PREDICT result=error {error}");std::process::ExitCode::FAILURE}
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--train-articulated") {
         args.next();
         let values = args.collect::<Vec<_>>();

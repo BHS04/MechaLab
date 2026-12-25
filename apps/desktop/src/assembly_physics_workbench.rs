@@ -1988,7 +1988,7 @@ impl AssemblyPhysicsWorkbench {
                         }
                     });
                     if !profile.is_legacy() {
-                        ui.weak("Articulated: grounded, exactly aligned open-tree box assemblies only. New mode controls and labelled run CSV are available; profile settings, motor timelines and synchronized sensor recordings can be saved. Completed motor replay supports version-2 ML datasets; the original CPU trainer is still version-1 only.");
+                        ui.weak("Articulated: grounded, exactly aligned open-tree box assemblies only. New mode controls and labelled run CSV are available; profile settings, motor timelines and synchronized sensor recordings can be saved. Completed motor replay supports version-2 ML datasets; the saved forecast panel supports exact profile-bound models.");
                     } else {
                         ui.weak("Articulated profiles require a current saved CAD box assembly. Demos, closed loops and other collision modes use the original solver.");
                     }
@@ -2052,9 +2052,10 @@ impl AssemblyPhysicsWorkbench {
             let stale_now = self.scene.as_ref().and_then(|s| s.source).is_some_and(|source| source != current);
             let enabled = !stale_now && !self.mass_draft_changed() && self.error.is_none() && self.scene.is_some();
             let can_review = enabled && self.last.is_none() && self.scene.as_ref().is_some_and(|s|
-                s.profile.is_legacy() && s.inputs.saved_sha256.is_some() && s.trace.samples >= 4 && s.imu.is_some() && s.encoders.is_some() && !s.nudged);
+                s.profile.motors() && (s.profile.is_legacy() || !self.timeline_active) && s.inputs.saved_sha256.is_some() && s.trace.samples >= 4 && s.imu.is_some() && s.encoders.is_some() && !s.nudged);
             let source = self.scene.as_ref().and_then(|s| s.inputs.saved_sha256.as_deref());
-            match self.prediction.draw(ui, can_review, source) {
+            let engine = self.scene.as_ref().and_then(|s| (!s.profile.is_legacy()).then_some(s.profile.engine()));
+            match self.prediction.draw(ui, can_review, source, engine) {
                 PredictionAction::Load => {
                     self.pause();
                     if let Some(path) = rfd::FileDialog::new().add_filter("Saved forecast model",&["json"]).pick_file() {

@@ -45,8 +45,10 @@ PY
 if [[ ${2:-} == --desktop-tests ]]; then
     # Generate the exact saved CAD for the desktop replay qualification.
     # No MuJoCo, ROS, display, or package build is needed.
+    "$bin/rotary_training_fixture" "$tmp/rotary"
     cd "$root"
     MECHALAB_DESKTOP_ARTICULATED_FIXTURE="$tmp/fixture" \
+    MECHALAB_DESKTOP_ARTICULATED_ROTARY_FIXTURE="$tmp/rotary" \
         cargo test --locked -p mechalab-desktop --bin mechalab desktop_articulated_ -- --ignored --nocapture --test-threads=1
     exit
 fi

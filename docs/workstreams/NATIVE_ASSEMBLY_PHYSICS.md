@@ -1468,8 +1468,8 @@ immediate next encoder observation supplies the supervised displacement,
 never an input feature. All hashes are provenance. The output contains
 a separate \`mechalab_articulated_forecast_v2\` model.json and report.json;
 the original frozen-model loader intentionally rejects it. The model
-currently supports offline one-step evaluation, not live inference,
-multi-step forecasting, autonomous control, or physical validation.
+supports offline one-step inference and read-only recorded-motion review,
+not multi-step forecasting, autonomous control, or physical validation.
 
 Saved friction fixture qualification: 4 training, 2 validation and 2
 held-out test families (540 simulation ticks per family). On the 880
@@ -1479,5 +1479,46 @@ carry-last-position. Across all 1,076 held-out samples the guarded RMSE
 was 0.02030 mm; six samples used the fallback. Worst moving test family
 was 0.02300 mm. This first benchmark is for a linear encoder on a
 simulated articulated floor/motor slider, not a general robot movement
-accuracy guarantee. Rotation and transfer to different physical
-settings still need separate qualification.
+accuracy guarantee. Rotary qualification is reported below; transfer to different physical
+settings still needs separate qualification.
+
+### Reloading articulated forecasts
+
+A version-2 model.json can be opened in the Assembly Physics
+**Movement prediction (saved model)** panel. Select the same saved CAD
+and articulated motor profile, apply matching settings, attach the
+matching IMU/encoders, replay a complete timeline and pause. Choose
+**Evaluate recorded trace** for a read-only plot of predicted versus
+measured displacement and fallback status. The panel does not modify
+the simulated world or actuate joints. Original models and articulated
+models are never interchanged; a different solver, CAD revision,
+effective settings, sensor identity/units or feature layout is
+rejected. Coefficient dimensions, intercept unit, finite bounds and
+trained feature ranges are validated on load.
+
+The equivalent offline inference path explicitly removes labels:
+
+~~~sh
+mechalab --articulated-origin-trace articulated-transitions-v2.csv origins.csv
+mechalab --predict-articulated model.json origins.csv predictions.csv
+~~~
+
+The origin trace excludes all next-observation fields, next timestamp
+and the next-sample digest. The predictor rejects input that still has
+future columns. Only the same origin features as training are used.
+The first origin supplies history, forecasts begin at tick 2 and
+estimate one 240 Hz interval. Rotary endpoints are wrapped to one turn
+and angular displacements are shortest arcs. The recorded-motion
+review joins actual future labels only after computing forecasts.
+This is neither live control nor evidence of calibrated real-world
+accuracy. Model contracts validate compatibility and coefficient
+structure, not authenticity of arbitrary untrusted JSON.
+
+Rotary qualification uses a generated CAD hinge with a 65,536-count
+encoder and no floor, 4 train / 2 validation / 2 test motion families.
+The two held-out families supplied 954 moving one-step observations.
+Guarded RMSE was 0.00009681 rad (0.00555°), versus 0.00023682 rad
+(0.01357°) constant velocity. The 64 fallback samples are included
+in the score. The reload test reproduces the original held-out metric
+and observes crossing the wrapped zero-angle boundary. These are
+fixture-specific simulation results, not hardware accuracy.

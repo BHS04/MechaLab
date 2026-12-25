@@ -2,15 +2,54 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use std::path::Path;
 
-use crate::training_baseline::{ForecastReview, SavedForecast};
+use crate::training_baseline::{ForecastReview, SavedArticulatedForecast, SavedForecast};
 
 #[derive(Default)]
 pub(crate) struct PredictionPanel {
-    model: Option<SavedForecast>,
+    model: Option<LoadedForecast>,
     name: String,
     pub(crate) review: Option<ForecastReview>,
     selected: usize,
     status: Option<(bool, String)>,
+}
+
+enum LoadedForecast {
+    Original(SavedForecast),
+    Articulated(SavedArticulatedForecast),
+}
+impl LoadedForecast {
+    fn load(path: &Path) -> Result<Self, String> {
+        match SavedForecast::load(path) {
+            Ok(model) => Ok(Self::Original(model)),
+            Err(original) => SavedArticulatedForecast::load(path)
+                .map(Self::Articulated)
+                .map_err(|articulated| format!("Original: {original}; articulated: {articulated}")),
+        }
+    }
+    fn source(&self) -> &str {
+        match self {
+            Self::Original(m) => m.source(),
+            Self::Articulated(m) => m.source(),
+        }
+    }
+    fn engine(&self) -> Option<&str> {
+        match self {
+            Self::Original(_) => None,
+            Self::Articulated(m) => Some(m.engine()),
+        }
+    }
+    fn describe(&self) -> String {
+        match self {
+            Self::Original(m) => m.describe(),
+            Self::Articulated(m) => m.describe(),
+        }
+    }
+    fn review(&self, trace: &str) -> Result<ForecastReview, String> {
+        match self {
+            Self::Original(m) => m.review(trace),
+            Self::Articulated(m) => m.review(trace),
+        }
+    }
 }
 
 pub(crate) enum Action {
@@ -29,7 +68,7 @@ impl PredictionPanel {
         self.invalidate();
         self.model = None;
         self.name.clear();
-        let result = SavedForecast::load(path);
+        let result = LoadedForecast::load(path);
         match result {
             Ok(model) => {
                 self.name = path
@@ -78,11 +117,12 @@ impl PredictionPanel {
         ui: &mut egui::Ui,
         can_evaluate: bool,
         source: Option<&str>,
+        engine: Option<&str>,
     ) -> Action {
         let mut action = Action::None;
         ui.collapsing("Movement prediction (saved model)", |ui| {
             ui.weak("Read-only review of a paused simulation recording. Predictions never drive motors. Attach the model's IMU and encoders before replay.");
-            let compatible = self.model.as_ref().is_some_and(|m| Some(m.source()) == source);
+            let compatible = self.model.as_ref().is_some_and(|m| Some(m.source()) == source && m.engine()==engine);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Load forecast model…").clicked() { action = Action::Load; }
                 if ui.add_enabled(self.model.is_some(), egui::Button::new("Unload")).clicked() {
@@ -96,7 +136,7 @@ impl PredictionPanel {
             if let Some(model) = &self.model {
                 ui.strong(&self.name);
                 ui.label(model.describe());
-                if !compatible { ui.colored_label(Color32::YELLOW, "Load the exact saved CAD source used to train this model."); }
+                if !compatible { ui.colored_label(Color32::YELLOW, "Load the exact saved CAD and solver profile used to train this model."); }
                 else if !can_evaluate { ui.weak("Pause and record a complete compatible sensor trace from reset."); }
             }
             if let Some((ok,msg)) = &self.status {

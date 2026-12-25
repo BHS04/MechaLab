@@ -76,6 +76,31 @@ fn read_v2(
     expected: usize,
     sensor_contract: &mut Option<Vec<(String, String)>>,
 ) -> Result<Vec<Sample>, String> {
+    read_v2_samples(
+        csv,
+        source,
+        profile,
+        settings,
+        timeline,
+        joint,
+        coordinate,
+        Some(expected),
+        sensor_contract,
+    )
+}
+
+fn read_v2_samples(
+    csv: &str,
+    source: &str,
+    profile: &str,
+    settings: &str,
+    timeline: &str,
+    joint: usize,
+    coordinate: Coordinate,
+    expected: Option<usize>,
+    sensor_contract: &mut Option<Vec<(String, String)>>,
+) -> Result<Vec<Sample>, String> {
+    let labeled = expected.is_some();
     let mut lines = csv.lines();
     let header: Vec<_> = lines
         .next()
@@ -96,20 +121,40 @@ fn read_v2(
             .position(|x| *x == n)
             .ok_or_else(|| format!("Missing V2 column {n}"))
     };
+    if !labeled
+        && header
+            .iter()
+            .any(|h| h.starts_with("next_") || h.starts_with("meta_next_"))
+    {
+        return Err("Articulated inference requires a label-free origin trace.".into());
+    }
     let v = col("schema_version")?;
     let tick = col("tick")?;
-    let ntick = col("next_tick")?;
+    let ntick = labeled.then(|| col("next_tick")).transpose()?;
     let time = col("time_s")?;
-    let nexttime = col("next_time_s")?;
+    let nexttime = labeled.then(|| col("next_time_s")).transpose()?;
     let src = col("meta_source_sha256")?;
     let engine = col("meta_articulated_solver_profile")?;
     let config = col("meta_effective_solver_settings_sha256")?;
     let recipe = col("meta_replay_timeline_sha256")?;
     let obs_hash = col("meta_observation_sample_sha256")?;
-    let next_hash = col("meta_next_sample_sha256")?;
+    let next_hash = labeled
+        .then(|| col("meta_next_sample_sha256"))
+        .transpose()?;
     let tag = format!("{joint:02}");
     let qcol = col(&format!("obs_encoder_{tag}_position"))?;
-    let ncol = col(&format!("next_obs_encoder_{tag}_position"))?;
+    let qcount = col(&format!("obs_encoder_{tag}_count"))?;
+    let resolution = col(&format!(
+        "meta_encoder_{tag}_{}",
+        if coordinate == Coordinate::Rotary {
+            "counts_per_turn"
+        } else {
+            "metres_per_count"
+        }
+    ))?;
+    let ncol = labeled
+        .then(|| col(&format!("next_obs_encoder_{tag}_position")))
+        .transpose()?;
     let unit = col(&format!("meta_encoder_{tag}_position_unit"))?;
     let mode = col(&format!("meta_encoder_{tag}_encoder_mode"))?;
     let action_unit = col(&format!("meta_action_joint_{tag}_position_unit"))?;
@@ -138,7 +183,7 @@ fn read_v2(
         })
         .collect::<Vec<_>>();
     let valid_sha = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    let mut prior: Option<(f64, f64, f64, String)> = None;
+    let mut prior: Option<(f64, Option<f64>, f64, Option<String>)> = None;
     let mut result = Vec::new();
     let mut rows = 0;
     for line in lines {
@@ -155,11 +200,14 @@ fn read_v2(
             || r[action_unit] != coordinate.unit()
             || r[mode] != coordinate.mode()
             || r[tick].parse::<usize>().ok() != Some(rows)
-            || r[ntick].parse::<usize>().ok() != Some(rows + 1)
+            || ntick.is_some_and(|i| r[i].parse::<usize>().ok() != Some(rows + 1))
             || (number(r[time])? - rows as f64 / 240.).abs() > 1e-10
-            || (number(r[nexttime])? - (rows + 1) as f64 / 240.).abs() > 1e-10
+            || nexttime
+                .map(|i| number(r[i]))
+                .transpose()?
+                .is_some_and(|t| (t - (rows + 1) as f64 / 240.).abs() > 1e-10)
             || !valid_sha(r[obs_hash])
-            || !valid_sha(r[next_hash])
+            || next_hash.is_some_and(|i| !valid_sha(r[i]))
         {
             return Err("V2 dataset identity, units, or tick contract mismatch".into());
         }
@@ -174,14 +222,40 @@ fn read_v2(
             *sensor_contract = Some(metadata);
         }
         let q = number(r[qcol])?;
-        let qn = number(r[ncol])?;
+        let count = r[qcount]
+            .parse::<i64>()
+            .map_err(|_| "Invalid origin encoder count")?;
+        let step = if coordinate == Coordinate::Rotary {
+            let counts = r[resolution]
+                .parse::<i64>()
+                .map_err(|_| "Invalid counts per turn")?;
+            if !(2..=1_048_576).contains(&counts)
+                || !(0..counts).contains(&count)
+                || !(0.0..std::f64::consts::TAU).contains(&q)
+            {
+                return Err("Invalid rotary origin count/position".into());
+            }
+            std::f64::consts::TAU / counts as f64
+        } else {
+            let step = number(r[resolution])?;
+            if !(0.000001..=0.1).contains(&step) {
+                return Err("Invalid linear origin resolution".into());
+            }
+            step
+        };
+        if (q - count as f64 * step).abs() > 1e-9 {
+            return Err("Origin encoder count and position disagree".into());
+        }
+        let qn = ncol.map(|i| number(r[i])).transpose()?;
         let command = number(r[target])?;
         let gains = [number(r[k])?, number(r[d])?, number(r[cap])?];
         if gains[0] <= 0. || gains[1] < 0. || gains[2] <= 0. {
             return Err("Invalid motor command".into());
         }
         if let Some((prev_q, prev_next, prev_command, prev_hash)) = &prior {
-            if (*prev_next - q).abs() > 1e-10 || prev_hash != r[obs_hash] {
+            if prev_next.is_some_and(|v| (v - q).abs() > 1e-10)
+                || prev_hash.as_deref().is_some_and(|h| h != r[obs_hash])
+            {
                 return Err("V2 sensor/recording continuity mismatch".into());
             }
             let velocity = coordinate.diff(q, *prev_q);
@@ -211,17 +285,365 @@ fn read_v2(
                 companion: [0.; 7],
                 intermediate_motion: false,
                 position: q,
-                next_position: qn,
-                delta: coordinate.diff(qn, q),
+                next_position: qn.unwrap_or(q),
+                delta: qn.map_or(0., |v| coordinate.diff(v, q)),
                 previous_delta: velocity,
             });
         }
-        prior = Some((q, qn, command, r[next_hash].into()));
+        prior = Some((q, qn, command, next_hash.map(|i| r[i].to_owned())));
     }
-    if rows != expected || result.is_empty() {
+    if expected.is_some_and(|n| rows != n) || result.is_empty() {
         return Err("V2 episode length mismatch".into());
     }
     Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArticulatedCoefficients {
+    feature_mean: Vec<f64>,
+    feature_scale: Vec<f64>,
+    feature_min: Vec<f64>,
+    feature_max: Vec<f64>,
+    weights: Vec<f64>,
+    intercept_m: Option<f64>,
+    intercept_rad: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArticulatedRecord {
+    format: String,
+    schema_version: u32,
+    sample_rate_hz: u32,
+    engine: String,
+    source_sha256: String,
+    effective_solver_settings_sha256: String,
+    sensor_contract: Vec<(String, String)>,
+    joint_index: usize,
+    coordinate_unit: String,
+    horizon_ticks: usize,
+    features: Vec<String>,
+    ridge: f64,
+    guard: String,
+    model: ArticulatedCoefficients,
+}
+
+const ART_GUARD: &str = "train envelope +/- 5 percent plus 1e-8; previous delta fallback";
+fn valid_hash(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(crate) struct SavedArticulatedForecast {
+    record: ArticulatedRecord,
+    coordinate: Coordinate,
+    model: Model,
+}
+
+impl SavedArticulatedForecast {
+    pub(crate) fn load(path: &Path) -> Result<Self, String> {
+        let bytes = read_bounded(path, 128 * 1024)?;
+        let record: ArticulatedRecord =
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let coordinate = match record.coordinate_unit.as_str() {
+            "m" => Coordinate::Linear,
+            "rad" => Coordinate::Rotary,
+            _ => return Err("Unknown articulated forecast unit".into()),
+        };
+        use mecha_application::native_assembly::SolverProfile;
+        if record.format != "mechalab_articulated_forecast_v2"
+            || record.schema_version != 2
+            || record.sample_rate_hz != 240
+            || record.horizon_ticks != 1
+            || ![
+                SolverProfile::ArticulatedMotors.engine(),
+                SolverProfile::ArticulatedFloorMotors.engine(),
+            ]
+            .contains(&record.engine.as_str())
+            || !valid_hash(&record.source_sha256)
+            || !valid_hash(&record.effective_solver_settings_sha256)
+            || !(1..=mecha_simulation::assembly_3d::MAX_JOINTS).contains(&record.joint_index)
+            || record
+                .features
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                != coordinate.features().as_slice()
+            || record.ridge != RIDGE
+            || record.guard != ART_GUARD
+            || record.sensor_contract.is_empty()
+            || record.sensor_contract.len() > 128
+        {
+            return Err("Invalid articulated model contract".into());
+        }
+        let mut names = BTreeSet::new();
+        if record.sensor_contract.iter().any(|(k, v)| {
+            !(k.starts_with("meta_encoder_") || k.starts_with("meta_imu_"))
+                || k.len() > 128
+                || v.len() > 128
+                || !names.insert(k)
+        }) {
+            return Err("Invalid articulated sensor metadata".into());
+        }
+        let key = |name: &str| {
+            record
+                .sensor_contract
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        let tag = format!("{:02}", record.joint_index);
+        if key(&format!("meta_encoder_{tag}_position_unit")) != Some(coordinate.unit())
+            || key(&format!("meta_encoder_{tag}_encoder_mode")) != Some(coordinate.mode())
+            || key("meta_imu_body_uuid").is_none()
+        {
+            return Err("Model lacks its target encoder or IMU binding".into());
+        }
+        let c = &record.model;
+        let intercept = match (coordinate, c.intercept_m, c.intercept_rad) {
+            (Coordinate::Linear, Some(v), None) | (Coordinate::Rotary, None, Some(v)) => v,
+            _ => return Err("Intercept unit mismatch".into()),
+        };
+        let bounded = |v: f64| v.is_finite() && v.abs() <= 1e9;
+        if !bounded(intercept)
+            || [
+                &c.feature_mean,
+                &c.feature_scale,
+                &c.feature_min,
+                &c.feature_max,
+                &c.weights,
+            ]
+            .iter()
+            .any(|v| v.len() != N || !v.iter().copied().all(bounded))
+        {
+            return Err("Invalid articulated coefficients".into());
+        }
+        for i in 0..N {
+            let tol = c.feature_min[i].abs().max(c.feature_max[i].abs()) * 1e-9 + 1e-9;
+            if c.feature_scale[i] < 1e-9
+                || c.feature_min[i] > c.feature_max[i]
+                || c.feature_mean[i] < c.feature_min[i] - tol
+                || c.feature_mean[i] > c.feature_max[i] + tol
+            {
+                return Err("Invalid articulated model feature ranges".into());
+            }
+        }
+        let model = Model {
+            feature_mean: c.feature_mean.clone(),
+            feature_scale: c.feature_scale.clone(),
+            feature_min: c.feature_min.clone(),
+            feature_max: c.feature_max.clone(),
+            weights: c.weights.clone(),
+            intercept_m: intercept,
+        };
+        Ok(Self {
+            record,
+            coordinate,
+            model,
+        })
+    }
+    pub(crate) fn source(&self) -> &str {
+        &self.record.source_sha256
+    }
+    pub(crate) fn engine(&self) -> &str {
+        &self.record.engine
+    }
+    pub(crate) fn describe(&self) -> String {
+        format!(
+            "Articulated joint {} • 4.2 ms • {} • {}",
+            self.record.joint_index, self.record.coordinate_unit, self.record.engine
+        )
+    }
+    fn timeline(csv: &str) -> Result<&str, String> {
+        let mut lines = csv.lines();
+        let header = lines
+            .next()
+            .ok_or("Missing articulated input header")?
+            .split(',')
+            .collect::<Vec<_>>();
+        let col = header
+            .iter()
+            .position(|v| *v == "meta_replay_timeline_sha256")
+            .ok_or("Missing replay identity")?;
+        let hash = lines
+            .next()
+            .and_then(|r| r.split(',').nth(col))
+            .ok_or("Missing replay identity row")?;
+        if !valid_hash(hash) {
+            return Err("Invalid replay identity".into());
+        }
+        Ok(hash)
+    }
+    fn samples(&self, csv: &str, labeled: Option<usize>) -> Result<Vec<Sample>, String> {
+        let mut sensors = Some(self.record.sensor_contract.clone());
+        read_v2_samples(
+            csv,
+            self.source(),
+            self.engine(),
+            &self.record.effective_solver_settings_sha256,
+            Self::timeline(csv)?,
+            self.record.joint_index,
+            self.coordinate,
+            labeled,
+            &mut sensors,
+        )
+    }
+    fn compute(&self, csv: &str) -> Result<Vec<(Sample, f64, f64, bool)>, String> {
+        self.samples(csv, None)?
+            .into_iter()
+            .map(|s| {
+                let raw = self.model.predict(&s);
+                if !raw.is_finite() {
+                    return Err("Nonfinite articulated prediction".into());
+                }
+                let (guarded, fallback) = self.model.guarded(&s, raw);
+                Ok((s, raw, guarded, fallback))
+            })
+            .collect()
+    }
+    pub(crate) fn review(&self, labeled: &str) -> Result<ForecastReview, String> {
+        // Strip all future columns before computing any predictions. Join
+        // labels only after the origin-only path has completed.
+        let (origins, n) = articulated_origin_csv(labeled)?;
+        let points = self.compute(&origins)?;
+        let labels = self.samples(labeled, Some(n))?;
+        if points.len() != labels.len() {
+            return Err("Articulated prediction/label counts differ".into());
+        }
+        let mut moving = 0;
+        let mut sq = 0.;
+        let mut fallback_count = 0;
+        let c = self.coordinate;
+        let points = points
+            .into_iter()
+            .zip(labels)
+            .enumerate()
+            .map(|(i, ((s, raw, guarded, fallback), label))| {
+                let error = c.diff(guarded, label.delta);
+                if label.delta.abs() > 1e-12 {
+                    moving += 1;
+                    sq += error * error;
+                }
+                fallback_count += usize::from(fallback);
+                frozen::ForecastPoint {
+                    origin_tick: i + 2,
+                    endpoint_tick: i + 3,
+                    origin: s.position,
+                    raw_delta: c.diff(raw, 0.),
+                    guarded_delta: c.diff(guarded, 0.),
+                    actual_delta: Some(label.delta),
+                    error: Some(error),
+                    fallback,
+                }
+            })
+            .collect::<Vec<_>>();
+        Ok(ForecastReview {
+            scored: points.len(),
+            points,
+            position_unit: c.unit(),
+            horizon_ticks: 1,
+            target_joint: self.record.joint_index,
+            companion_joint: None,
+            moving_scored: moving,
+            moving_rmse: (moving > 0).then(|| (sq / moving as f64).sqrt()),
+            fallback_count,
+        })
+    }
+}
+
+fn articulated_origin_csv(text: &str) -> Result<(String, usize), String> {
+    let mut lines = text.lines();
+    let header = lines
+        .next()
+        .ok_or("Missing dataset header")?
+        .split(',')
+        .collect::<Vec<_>>();
+    if header.len() > 1024
+        || header
+            .iter()
+            .enumerate()
+            .any(|(i, c)| c.is_empty() || header[..i].contains(c))
+        || !header.contains(&"next_tick")
+        || !header.contains(&"meta_next_sample_sha256")
+    {
+        return Err("Expected a labeled V2 episode".into());
+    }
+    let version = header
+        .iter()
+        .position(|c| *c == "schema_version")
+        .ok_or("Missing schema version")?;
+    let keep = header
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (!c.starts_with("next_") && !c.starts_with("meta_next_")).then_some(i))
+        .collect::<Vec<_>>();
+    let mut csv = keep
+        .iter()
+        .map(|&i| header[i])
+        .collect::<Vec<_>>()
+        .join(",");
+    csv.push('\n');
+    let mut n = 0;
+    for line in lines {
+        n += 1;
+        let row = line.split(',').collect::<Vec<_>>();
+        if n > MAX_ROWS || row.len() != header.len() || row[version] != "2" {
+            return Err("Malformed or wrong-version articulated episode".into());
+        }
+        csv.push_str(&keep.iter().map(|&i| row[i]).collect::<Vec<_>>().join(","));
+        csv.push('\n');
+    }
+    if n < 2 {
+        return Err("Need origin observations and history".into());
+    }
+    Ok((csv, n))
+}
+
+fn save_output(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| e.to_string())
+}
+
+pub fn origin_articulated(input: &Path, output: &Path) -> Result<usize, String> {
+    let bytes = read_bounded(input, 64 * 1024 * 1024)?;
+    let (csv, n) =
+        articulated_origin_csv(std::str::from_utf8(&bytes).map_err(|_| "Dataset is not UTF-8")?)?;
+    save_output(output, csv.as_bytes())?;
+    Ok(n)
+}
+
+pub fn predict_articulated(
+    model_path: &Path,
+    input: &Path,
+    output: &Path,
+) -> Result<usize, String> {
+    let model = SavedArticulatedForecast::load(model_path)?;
+    let bytes = read_bounded(input, 64 * 1024 * 1024)?;
+    let points = model.compute(std::str::from_utf8(&bytes).map_err(|_| "Trace is not UTF-8")?)?;
+    let mut csv = String::from(
+        "origin_tick,endpoint_tick,position_unit,origin_position,raw_delta,guarded_delta,guarded_endpoint,fallback_reason\n",
+    );
+    for (i, (s, raw, guarded, fallback)) in points.iter().enumerate() {
+        csv.push_str(&frozen::prediction_row(
+            i + 2,
+            1,
+            model.coordinate,
+            s,
+            *raw,
+            *guarded,
+            *fallback,
+        ));
+    }
+    save_output(output, csv.as_bytes())?;
+    Ok(points.len())
 }
 
 pub fn train_articulated(
@@ -442,6 +864,104 @@ mod tests {
         virtual_imu::ImuMount,
     };
     #[test]
+    #[ignore = "Requires generated saved articulated rotary CAD fixture"]
+    fn desktop_articulated_rotary_train_and_reload() {
+        let folder = std::path::PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_ARTICULATED_ROTARY_FIXTURE").unwrap(),
+        );
+        let project = folder.join("assembly.json");
+        let input = read_saved(&project, None, 1.).unwrap();
+        let (friction, profile) = (0.4, SolverProfile::ArticulatedMotors);
+        let temp = std::env::temp_dir().join(format!("mecha-art-rotary-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&temp).unwrap();
+        let settings = temp.join("settings.json");
+        SolverSettings::from_snapshot(&input, false, friction, profile)
+            .unwrap()
+            .save_new(&settings)
+            .unwrap();
+        let sensors = temp.join("sensors.json");
+        let mount = ImuMount::from_euler_degrees(1, [0.01, 0., 0.], [0.; 3]).unwrap();
+        let encoders = vec![EncoderMount {
+            joint_index: 0,
+            resolution: Resolution::Rotary {
+                counts_per_turn: 65536,
+            },
+        }];
+        EpisodeSensors::new(&input, mount, &encoders)
+            .unwrap()
+            .save_new(&sensors)
+            .unwrap();
+        let commands = |q: f64| {
+            vec![Some(PositionDrive {
+                target: q,
+                stiffness: 1.0,
+                damping: 0.025,
+                max_effort: 0.08,
+            })]
+        };
+        let schedules = [
+            ("train_a", "train", [0.6, -0.35, 0.2, 0.0]),
+            ("train_b", "train", [-0.7, 0.45, -0.1, 0.3]),
+            ("train_c", "train", [0.35, 0.9, -0.5, -0.3]),
+            ("train_d", "train", [-0.45, -0.8, 0.7, 0.25]),
+            ("val_a", "validation", [0.55, -0.4, 0.35, -0.1]),
+            ("val_b", "validation", [-0.62, 0.4, 0.68, -0.22]),
+            ("test_a", "test", [0.68, 0.22, -0.45, 0.12]),
+            ("test_b", "test", [-0.51, 0.79, -0.2, -0.38]),
+        ];
+        let mut cases = Vec::new();
+        for (id, split, targets) in schedules {
+            let mut t = PositionTimeline::new(&input, &commands(0.)).unwrap();
+            for (tick, target) in [120, 240, 360, 480].into_iter().zip(targets) {
+                t.append(&input, tick, &commands(target)).unwrap();
+            }
+            let name = format!("{id}.json");
+            t.save_new(&input, &temp.join(&name)).unwrap();
+            cases.push(json!({"id":id,"family":id,"split":split,"timeline":name}));
+        }
+        let plan = temp.join("plan.json");
+        std::fs::write(
+            &plan,
+            serde_json::to_vec(&json!({"version":1,"episodes":cases})).unwrap(),
+        )
+        .unwrap();
+        let output = temp.join("trained");
+        let report = train_articulated(&project, &settings, &sensors, &plan, 1, &output).unwrap();
+        println!("ARTICULATED_ROTARY_TEST {}", report["scores"]["test"]);
+        assert_eq!(
+            report["families"],
+            json!({"train":4,"validation":2,"test":2})
+        );
+        let model = SavedArticulatedForecast::load(&output.join("model.json")).unwrap();
+        let t = PositionTimeline::load(&input, &temp.join("test_b.json")).unwrap();
+        let data = simulate_articulated_training_episode(
+            &input, false, friction, profile, &t, mount, encoders,
+        )
+        .unwrap();
+        let review = model.review(data.csv()).unwrap();
+        assert_eq!(review.position_unit, "rad");
+        assert_eq!(review.points.len(), 478);
+        let expected = report["per_episode"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "test_b")
+            .unwrap()["metrics"]["moving"]["guarded_rmse_rad"]
+            .as_f64()
+            .unwrap();
+        assert!((review.moving_rmse.unwrap() - expected).abs() < 1e-12);
+        assert!(
+            review
+                .points
+                .iter()
+                .all(|p| p.guarded_delta.abs() <= std::f64::consts::PI)
+        );
+        assert!(review.points.iter().any(|p| p.origin > 6.0));
+        assert!(review.points.iter().any(|p| p.origin < 0.1));
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
     #[ignore = "Requires generated saved articulated friction CAD fixture"]
     fn desktop_articulated_train_independent_motion_families() {
         let folder = std::path::PathBuf::from(
@@ -542,6 +1062,98 @@ mod tests {
                 .any(|v| v.as_f64().unwrap().abs() > 1e-12)
         );
         assert!(SavedForecast::load(&output.join("model.json")).is_err());
+        let model_path = output.join("model.json");
+        let loaded = SavedArticulatedForecast::load(&model_path).unwrap();
+        // Independent held-out trace: reload without fitting, strip the true
+        // labels, then compare with the original evaluation report.
+        let test_timeline = PositionTimeline::load(&input, &temp.join("test_a.json")).unwrap();
+        let test_data = simulate_articulated_training_episode(
+            &input,
+            true,
+            friction,
+            profile,
+            &test_timeline,
+            mount,
+            encoders.clone(),
+        )
+        .unwrap();
+        let review = loaded.review(test_data.csv()).unwrap();
+        assert_eq!(review.points.len(), 538);
+        let expected = report["per_episode"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "test_a")
+            .unwrap()["metrics"]["moving"]["guarded_rmse_m"]
+            .as_f64()
+            .unwrap();
+        assert!((review.moving_rmse.unwrap() - expected).abs() < 1e-12);
+        let data_file = temp.join("heldout.csv");
+        let origins = temp.join("heldout-origins.csv");
+        let predictions = temp.join("predictions.csv");
+        test_data.save_new(&data_file).unwrap();
+        assert_eq!(origin_articulated(&data_file, &origins).unwrap(), 539);
+        assert_eq!(
+            predict_articulated(&model_path, &origins, &predictions).unwrap(),
+            538
+        );
+        let origins_text = std::fs::read_to_string(&origins).unwrap();
+        assert!(
+            !origins_text
+                .lines()
+                .next()
+                .unwrap()
+                .split(',')
+                .any(|h| h.starts_with("next_") || h.starts_with("meta_next_"))
+        );
+        let predicted = std::fs::read_to_string(&predictions).unwrap();
+        for (row, point) in predicted.lines().skip(1).zip(&review.points) {
+            let r = row.split(',').collect::<Vec<_>>();
+            assert_eq!(r[0].parse::<usize>().unwrap(), point.origin_tick);
+            assert_eq!(r[1].parse::<usize>().unwrap(), point.endpoint_tick);
+            assert!((r[5].parse::<f64>().unwrap() - point.guarded_delta).abs() < 1e-9);
+        }
+        assert!(loaded.compute(test_data.csv()).is_err());
+        assert!(predict_articulated(&model_path, &origins, &predictions).is_err());
+        for (old, new) in [
+            (
+                loaded.engine().to_owned(),
+                "rapier3d-f64-articulated-motors-v1".to_owned(),
+            ),
+            (
+                loaded.record.effective_solver_settings_sha256.clone(),
+                "0".repeat(64),
+            ),
+            (loaded.source().to_owned(), "1".repeat(64)),
+        ] {
+            assert!(loaded.compute(&origins_text.replace(&old, &new)).is_err());
+        }
+        let wrong_sensor = origins_text.replace(",0.000010000000,", ",0.000020000000,");
+        assert_ne!(wrong_sensor, origins_text);
+        assert!(loaded.compute(&wrong_sensor).is_err());
+        let mut wrong_rows: Vec<String> = origins_text.lines().map(str::to_owned).collect();
+        let count_col = wrong_rows[0]
+            .split(',')
+            .position(|v| v == "obs_encoder_02_count")
+            .unwrap();
+        let mut wrong_row = wrong_rows[1].split(',').collect::<Vec<_>>();
+        wrong_row[count_col] = "99999";
+        wrong_rows[1] = wrong_row.join(",");
+        assert!(loaded.compute(&wrong_rows.join("\n")).is_err());
+        let invalid_model = temp.join("invalid-model.json");
+        let mut bad = record.clone();
+        bad["model"]["weights"].as_array_mut().unwrap().pop();
+        std::fs::write(&invalid_model, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(SavedArticulatedForecast::load(&invalid_model).is_err());
+        let mut panel = crate::prediction_review::PredictionPanel::default();
+        panel.load(&model_path).unwrap();
+        panel.evaluate(Ok(test_data.csv())).unwrap();
+        assert_eq!(panel.review.as_ref().unwrap().scored, 538);
+        let ctx = eframe::egui::Context::default();
+        let mut draw = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            eframe::egui::CentralPanel::default().show(ui, |ui| panel.draw_review(ui));
+        });
+        draw.textures_delta.clear();
         assert!(train_articulated(&project, &settings, &sensors, &plan, 2, &output).is_err());
         // A renamed retimed train episode cannot leak into test.
         let mut leak = cases.clone();
