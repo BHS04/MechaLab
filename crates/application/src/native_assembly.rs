@@ -466,6 +466,14 @@ impl AssemblySettings {
         Ok(settings)
     }
 
+    /// Canonical versioned settings representation used for interoperability
+    /// binding. Rebuild from the applied snapshot before calling this method,
+    /// so body rows follow saved CAD order and optional flags are normalized.
+    pub fn binding_json(&self) -> Result<String, String> {
+        self.validate()?;
+        serde_json::to_string(self).map_err(|e| e.to_string())
+    }
+
     pub fn save_new(&self, path: &Path) -> Result<(), String> {
         self.validate()?;
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;

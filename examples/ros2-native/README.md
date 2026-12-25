@@ -291,3 +291,46 @@ inertia independently, then repeats with unequal masses. It checks that
 inertia changes proportionally without changing geometry, and rejects
 stale settings, non-box mode, and overwrite. Live ROS/RViz and external
 dynamics-engine testing remain distinct qualification steps.
+
+### Replay using the exact saved physics settings
+
+A box-physics URDF now includes a second revision binding for its normalized
+saved simulation settings. Re-export older box-physics URDFs with this
+version before using the bridge. Visual-only URDFs and the legacy default
+stream retain their existing behavior.
+
+Use the **same** settings file for export and native measured replay:
+
+```sh
+target/debug/examples/export_box_physics_urdf PROJECT.json SETTINGS.json /tmp/mecha-physics 1 2 3 .1
+# Use the actual model.urdf path printed by the exporter.
+target/debug/examples/native_sim_stream --fast --body-poses --urdf-joints --exercise \
+  --settings SETTINGS.json PROJECT.json > /tmp/mecha-physics.ndjson
+python3 examples/ros2-native/bridge.py --check --urdf /path/to/model.urdf < /tmp/mecha-physics.ndjson
+```
+
+Without `--fast`, the stream is paced for the existing isolated ROS
+publisher. `--settings` applies the saved body masses by UUID, collision mode,
+floor and friction to the actual native world; it does not just label the
+trace. The settings digest is computed from the normalized applied settings
+in saved CAD body order, so a reformatted file or reordered mass rows do not
+change its binding. The native header carries those normalized JSON bytes
+and digest. The physics URDF annotates the same digest, and the completion
+manifest contains both forms. The bridge checks the header digest, source
+revision, exact settings match and body-mass table before yielding any
+samples. Settings-less streams, changed mass/floor/friction/collision mode,
+stale CAD, and old unbound physics exports fail closed in physics URDF mode.
+This detects accidental mismatches, not maliciously forged traces or XML;
+it does not establish external-engine trajectory equivalence.
+
+```sh
+cargo build -p mecha-application --features physics-3d \
+ --example rotary_training_fixture --example export_box_physics_urdf --example native_sim_stream
+bash scripts/check_settings_bound_stream.sh target/debug/examples
+```
+
+The local test exercises 100 measured pose samples, checks byte-identical
+replay after settings row reordering, verifies changed mass actually changes
+the simulated trace, and rejects mismatched settings. It needs neither ROS
+nor hardware. Use the bounded test exercise only on a reviewed simulated
+fixture. Native physics remains the source of measured positions.

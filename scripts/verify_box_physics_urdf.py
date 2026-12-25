@@ -30,12 +30,20 @@ def verify_physics(project, settings_path, folder):
     manifest = json.loads((folder / "visual-urdf.json").read_bytes())
     physics = manifest["physics"]
     expected_settings = {k: v for k, v in settings.items() if v is not None}
+    mass_by_id = {b["body_id"]: b for b in settings["bodies"]}
+    expected_settings["bodies"] = [mass_by_id[b["id"]] for b in doc["bodies"]]
+    canonical_json = physics["settings_json"]
+    digest = sha(canonical_json.encode())
+    require(json.loads(canonical_json) == physics["settings"] and physics["settings_sha256"] == digest,
+            "Settings binding digest mismatch")
     require(settings["version"] == 1 and physics["model"] == "native_uniform_box_proxy_v1"
             and physics["settings"] == expected_settings and physics["external_solver_equivalence"] is False
             and settings["source_sha256"] == sha(project.read_bytes()), "Incorrect settings binding")
     masses = {entry["body_id"]: entry["mass_kg"] for entry in settings["bodies"]}
     require(len(masses) == len(settings["bodies"]) and set(masses) == {b["id"] for b in doc["bodies"]}, "Mass table identity mismatch")
     urdf = folder / "share" / manifest["package"] / "model.urdf"
+    require(f"<!-- mechalab_physics_settings_sha256: {digest} -->".encode() in urdf.read_bytes(),
+            "URDF settings marker mismatch")
     links = {link.attrib["name"]: link for link in ET.parse(urdf).getroot().findall("link")}
     components = {c["id"]: c for c in doc["components"]}
     assets = {a["id"]: a for a in doc["geometry_assets"] + doc.get("generated_geometry_assets", [])}

@@ -219,6 +219,13 @@ pub fn review_saved_box_physics_urdf(
     if snapshot.collision_mode() != CollisionMode::Boxes {
         return Err("Physics URDF export currently supports saved box-proxy settings only.".into());
     }
+    let canonical = crate::native_assembly::AssemblySettings::from_snapshot(
+        &snapshot,
+        settings.floor,
+        settings.friction,
+    )?;
+    let settings_json = canonical.binding_json()?;
+    let settings_sha256 = mecha_project::sha256_hex(settings_json.as_bytes());
     let world = snapshot.start(settings.floor, settings.friction)?;
     let mut entries = Vec::new();
     for (index, body) in snapshot.bodies.iter().enumerate() {
@@ -299,8 +306,17 @@ pub fn review_saved_box_physics_urdf(
     );
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&bundle.manifest).map_err(|e| e.to_string())?;
+    let revision_marker = format!("<!-- mechalab_manifest_sha256: {} -->", bundle.revision);
+    if bundle.xml.matches(&revision_marker).count() != 1 {
+        return Err("Missing visual URDF revision marker.".into());
+    }
+    bundle.xml = bundle.xml.replacen(
+        &revision_marker,
+        &format!("{revision_marker}\n<!-- mechalab_physics_settings_sha256: {settings_sha256} -->"),
+        1,
+    );
     manifest["urdf_sha256"] = json!(mecha_project::sha256_hex(bundle.xml.as_bytes()));
-    manifest["physics"] = json!({"model": "native_uniform_box_proxy_v1", "settings": settings,
+    manifest["physics"] = json!({"model": "native_uniform_box_proxy_v1", "settings": canonical, "settings_sha256": settings_sha256, "settings_json": settings_json,
         "bodies": entries, "external_solver_equivalence": false});
     bundle.manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     Ok(bundle)

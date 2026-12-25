@@ -1,5 +1,5 @@
 //! Emit an opt-in, bounded live stream from MechaLab's bundled Rapier solver.
-use mecha_application::native_assembly::{demo, read_saved};
+use mecha_application::native_assembly::{AssemblySettings, demo, read_saved};
 use mecha_simulation::{
     assembly_3d::{JointKind, PositionDrive},
     native_3d::STEP_S,
@@ -14,7 +14,7 @@ use std::{
 
 const STEPS_PER_SAMPLE: u32 = 12;
 const SAMPLE_COUNT: u32 = 100;
-const USAGE: &str = "usage: native_sim_stream [--fast] [--body-poses] [--urdf-joints] [--exercise] [SAVED_PROJECT.json]";
+const USAGE: &str = "usage: native_sim_stream [--fast] [--body-poses] [--urdf-joints] [--exercise] [--settings SETTINGS.json] [SAVED_PROJECT.json]";
 
 fn write_record(out: &mut impl Write, record: &serde_json::Value) -> io::Result<()> {
     serde_json::to_writer(&mut *out, record)?;
@@ -28,7 +28,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut path = None;
     let mut urdf_joints = false;
     let mut exercise = false;
-    for arg in std::env::args_os().skip(1) {
+    let mut settings_path = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
         if arg == "--fast" && !fast {
             fast = true;
         } else if arg == "--body-poses" && !body_poses {
@@ -37,6 +39,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             urdf_joints = true;
         } else if arg == "--exercise" && !exercise {
             exercise = true;
+        } else if arg == "--settings" && settings_path.is_none() {
+            settings_path = Some(PathBuf::from(args.next().ok_or(USAGE)?));
         } else if arg == "--help" && path.is_none() {
             println!("{USAGE}");
             return Ok(());
@@ -46,14 +50,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(USAGE.into());
         }
     }
-    if (urdf_joints && path.is_none()) || (exercise && !urdf_joints) {
+    if ((urdf_joints || settings_path.is_some()) && path.is_none()) || (exercise && !urdf_joints) {
         return Err(
-            "--urdf-joints needs a saved project; --exercise is only for its simulation test."
+            "--urdf-joints and --settings need a saved project; --exercise is only for its simulation test."
                 .into(),
         );
     }
     let mut ids = Vec::new();
-    let input = match path {
+    let original = match path {
         Some(path) if urdf_joints => {
             let (doc, sha) = mecha_project::load_project_with_fingerprint(&path)?;
             let snapshot = read_saved(&path, Some(&doc), 1.0)?;
@@ -70,6 +74,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(path) => read_saved(&path, None, 1.0)?,
         None => demo(),
+    };
+    let (input, floor, friction, binding) = if let Some(path) = settings_path {
+        let settings = AssemblySettings::load(&path)?;
+        let applied = settings.apply_to(&original)?;
+        let canonical =
+            AssemblySettings::from_snapshot(&applied, settings.floor, settings.friction)?;
+        let json = canonical.binding_json()?;
+        (applied, settings.floor, settings.friction, Some(json))
+    } else {
+        (original, true, 0.6, None)
     };
     let moving: Vec<_> = input
         .joints
@@ -98,7 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Use 1 or more movable joints with unique, nonempty names (maximum 160 bytes).".into(),
         );
     }
-    let mut world = input.start(true, 0.6)?;
+    let mut world = input.start(floor, friction)?;
     if input.saved_sha256.is_none() {
         world.impulse(3, [0.7, 0.0, 0.0])?;
     }
@@ -133,6 +147,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "sample_count": SAMPLE_COUNT,
             "joints": moving.iter().map(|(_, name, unit)| json!({"name": name, "unit": unit})).collect::<Vec<_>>(),
     });
+    if let Some(settings_json) = binding {
+        header["physics_settings_sha256"] =
+            json!(mecha_project::sha256_hex(settings_json.as_bytes()));
+        header["physics_settings_json"] = json!(settings_json);
+    }
     if urdf_joints {
         header["joint_identity"] = json!("urdf_uuid_v1");
     }

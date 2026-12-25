@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Publish a bounded MechaLab Rapier stream to local, simulation-only ROS 2 topics."""
 import argparse
+import hashlib
 import json
 import math
 import os
 import re
 import sys
 import time
+import uuid
+from typing import NamedTuple
 import xml.etree.ElementTree as ET
 
 MAX_LINE = 32_768
@@ -77,6 +80,13 @@ def validated_poses(item, frames):
     return result
 
 
+class UrdfBinding(NamedTuple):
+    revision: str
+    units: dict
+    settings_sha256: str | None
+    masses: dict | None
+
+
 def load_urdf_binding(path):
     """Read a revision-annotated CLI export, without ROS or external resources."""
     with open(path, "rb") as source:
@@ -105,18 +115,105 @@ def load_urdf_binding(path):
         units[name] = "m" if kind == "prismatic" else "rad"
     if not 1 <= len(units) <= 48:
         raise ValueError("URDF needs 1–48 movable joints")
-    return digests[0].decode("ascii"), units
+    settings_digests = re.findall(rb"<!-- mechalab_physics_settings_sha256: ([0-9a-f]{64}) -->", data)
+    physics = bool(robot.findall(".//collision") or robot.findall(".//inertial"))
+    if not physics:
+        if settings_digests:
+            raise ValueError("settings marker on a non-physics URDF")
+        return UrdfBinding(digests[0].decode("ascii"), units, None, None)
+    if len(settings_digests) != 1:
+        raise ValueError("physics URDF needs its saved settings binding; re-export with the current MechaLab")
+    masses = {}
+    for link in robot.findall("link"):
+        name = link.get("name", "")
+        inertials = link.findall("inertial")
+        match = re.fullmatch(r"body_([0-9a-f]{32})", name)
+        if not match:
+            if inertials:
+                raise ValueError("inertia on an intermediate URDF link")
+            continue
+        body_id = str(uuid.UUID(hex=match.group(1)))
+        if body_id in masses or len(inertials) > 1:
+            raise ValueError("duplicate URDF body or inertial")
+        mass = None
+        if inertials:
+            element = inertials[0].find("mass")
+            if element is None or not link.findall("collision"):
+                raise ValueError("moving URDF body needs a mass and collision")
+            try:
+                mass = float(element.get("value", ""))
+            except ValueError as error:
+                raise ValueError("invalid URDF mass") from error
+            if not .025 <= mass <= 250:
+                raise ValueError("unsupported URDF moving mass")
+        masses[body_id] = mass
+    if not 1 <= len(masses) <= 24 or not any(m is not None for m in masses.values()):
+        raise ValueError("invalid physics URDF body table")
+    return UrdfBinding(digests[0].decode("ascii"), units, settings_digests[0].decode("ascii"), masses)
+
+
+def stream_settings(header):
+    """Check the actual normalized settings bytes, not just an asserted hash."""
+    has_hash = "physics_settings_sha256" in header
+    has_json = "physics_settings_json" in header
+    if not has_hash and not has_json:
+        return None, None
+    digest, encoded = header.get("physics_settings_sha256"), header.get("physics_settings_json")
+    if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or not isinstance(encoded, str) or len(encoded.encode("utf-8")) > 16_384
+            or hashlib.sha256(encoded.encode("utf-8")).hexdigest() != digest):
+        raise ValueError("native physics settings digest mismatch")
+    settings = json.loads(encoded)
+    flags = ("convex_hulls", "fixed_mesh_contacts", "moving_compounds", "approximate_decomposition", "orthogonal_cells")
+    versions = {1: (), 2: flags[:1], 3: flags[:2], 4: flags[:3],
+                5: flags[:4], 6: flags[:3] + (flags[4],)}
+    if (not isinstance(settings, dict) or type(settings.get("version")) is not int
+            or settings["version"] not in versions
+            or settings.get("source_sha256") != header.get("manifest_sha256")
+            or not isinstance(settings.get("source_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", settings["source_sha256"])
+            or type(settings.get("floor")) is not bool
+            or type(settings.get("friction")) not in (int, float)
+            or not 0 <= settings["friction"] <= 2
+            or not isinstance(settings.get("bodies"), list)
+            or not 1 <= len(settings["bodies"]) <= 24):
+        raise ValueError("invalid native physics settings")
+    active = versions[settings["version"]]
+    if set(settings) != {"version", "source_sha256", "floor", "friction", "bodies"} | set(active) or any(settings[f] is not True for f in active):
+        raise ValueError("invalid native collision mode")
+    masses = {}
+    for row in settings["bodies"]:
+        if not isinstance(row, dict) or set(row) != {"body_id", "mass_kg"}:
+            raise ValueError("invalid native body mass row")
+        key, mass = row["body_id"], row["mass_kg"]
+        if (not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", key)
+                or key in masses or (mass is not None and (type(mass) not in (int,float) or not .025 <= mass <= 250))):
+            raise ValueError("invalid native body identity or mass")
+        masses[key] = mass
+    if not any(m is not None for m in masses.values()):
+        raise ValueError("native settings have no moving body")
+    return digest, (settings["version"], masses)
 
 
 def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_binding=None):
     header = read_record(stream)
     if expected_manifest is not None and header.get("manifest_sha256") != expected_manifest:
         raise ValueError("CAD visual export does not match the simulated saved revision")
+    settings_digest, actual_settings = stream_settings(header)
     identity = header.get("joint_identity")
     if urdf_binding is not None:
-        revision, expected_units = urdf_binding
+        revision, expected_units, required_settings, expected_masses = urdf_binding
         if identity != "urdf_uuid_v1" or header.get("manifest_sha256") != revision:
             raise ValueError("URDF and measured stream do not bind to the same saved revision and identity mode")
+        if required_settings is not None:
+            if settings_digest != required_settings or actual_settings is None or actual_settings[0] != 1:
+                raise ValueError("physics URDF and stream do not match the same saved simulation settings")
+            actual_masses = actual_settings[1]
+            if actual_masses.keys() != expected_masses.keys() or any(
+                    (mass is None) != (expected_masses[key] is None)
+                    or (mass is not None and not math.isclose(mass, expected_masses[key], rel_tol=1e-9, abs_tol=1e-12))
+                    for key, mass in actual_masses.items()):
+                raise ValueError("physics URDF and stream do not match the same saved simulation settings")
     elif identity is not None:
         raise ValueError("UUID joint stream requires --urdf with a matching CLI export")
     joints = header.get("joints")
@@ -140,6 +237,8 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
     if urdf_binding is not None and {j["name"]: j["unit"] for j in joints} != expected_units:
         raise ValueError("URDF joint IDs or SI units do not match the measured stream")
     frames = body_frames(header, require_body_poses)
+    if actual_settings is not None and frames and {f["body_id"] for f in frames} != set(actual_settings[1]):
+        raise ValueError("body frames do not match saved physics settings")
     for number in range(1, SAMPLES + 1):
         item = read_record(stream)
         position = item.get("position")

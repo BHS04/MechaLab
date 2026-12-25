@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import io
 import json
 import os
@@ -82,7 +83,7 @@ class BridgeTest(unittest.TestCase):
             path = Path(directory) / "test.urdf"
             path.write_text(xml)
             binding = load_urdf_binding(path)
-            self.assertEqual(binding, (sha, {hinge: "rad", slide: "m"}))
+            self.assertEqual(binding, (sha, {hinge: "rad", slide: "m"}, None, None))
             for malformed in (xml.replace(sha, "bad"), xml.replace(slide, hinge),
                               xml.replace("prismatic", "floating"), "<broken",
                               '<!DOCTYPE robot []>' + xml):
@@ -102,6 +103,47 @@ class BridgeTest(unittest.TestCase):
                 list(telemetry(stream(dict(header, **change)), urdf_binding=binding))
         with self.assertRaises(ValueError):
             list(telemetry(stream(header)))
+
+    def test_physics_urdf_requires_matching_settings_and_masses(self):
+        revision = "a" * 64
+        name = "joint_" + "1" * 32
+        other = "joint_" + "2" * 32
+        body_id = "12345678-1234-1234-1234-123456789abc"
+        settings = {"version": 1, "source_sha256": revision, "floor": False,
+                    "friction": .4, "bodies": [{"body_id": body_id, "mass_kg": .125}]}
+        def binding_fields(settings):
+            encoded = json.dumps(settings, separators=(",", ":"))
+            return {"physics_settings_json": encoded,
+                    "physics_settings_sha256": hashlib.sha256(encoded.encode()).hexdigest()}
+        fields = binding_fields(settings)
+        xml = (f"<!-- mechalab_manifest_sha256: {revision} -->"
+               f"<!-- mechalab_physics_settings_sha256: {fields['physics_settings_sha256']} -->"
+               f'<robot name="test"><joint name="{name}" type="continuous"/>'
+               f'<joint name="{other}" type="prismatic"/>'
+               f'<link name="body_{body_id.replace("-", "")}"><collision/>'
+               '<inertial><mass value=".125"/></inertial></link></robot>')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "test.urdf"
+            path.write_text(xml)
+            binding = load_urdf_binding(path)
+            path.write_text(xml.replace('value=".125"', 'value=".250"'))
+            wrong_mass_binding = load_urdf_binding(path)
+            path.write_text(xml.replace(f"<!-- mechalab_physics_settings_sha256: {fields['physics_settings_sha256']} -->", ""))
+            with self.assertRaisesRegex(ValueError, "re-export"):
+                load_urdf_binding(path)
+        header = json.loads(stream().readline())
+        header.update(joint_identity="urdf_uuid_v1", manifest_sha256=revision,
+                      joints=[{"name": name, "unit": "rad"}, {"name": other, "unit": "m"}])
+        self.assertEqual(len(list(telemetry(stream(dict(header, **fields)), urdf_binding=binding))), SAMPLES)
+        for change in ({}, binding_fields(dict(settings, floor=True)),
+                       binding_fields(dict(settings, friction=.6)),
+                       binding_fields(dict(settings, bodies=[{"body_id": body_id, "mass_kg": .25}])),
+                       dict(fields, physics_settings_sha256="b" * 64),
+                       binding_fields(dict(settings, bodies=[{"body_id": body_id, "mass_kg": True}]))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                next(telemetry(stream(dict(header, **change)), urdf_binding=binding))
+        with self.assertRaisesRegex(ValueError, "same saved simulation settings"):
+            next(telemetry(stream(dict(header, **fields)), urdf_binding=wrong_mass_binding))
 
     def test_refuses_default_or_remote_domain(self):
         valid = {"ROS_DOMAIN_ID": "73", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
