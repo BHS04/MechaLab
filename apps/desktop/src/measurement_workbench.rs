@@ -17,6 +17,18 @@ pub struct MeasurementWorkbench {
 }
 
 impl MeasurementWorkbench {
+    pub(crate) fn prefill(&mut self, session: &DocumentSession, parts: [Option<Uuid>; 2]) {
+        self.synchronize(session);
+        self.selections = parts;
+        self.result = None;
+        self.open = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draft_parts(&self) -> [Option<Uuid>; 2] {
+        self.selections
+    }
+
     fn synchronize(&mut self, session: &DocumentSession) {
         if self.session_id != Some(session.session_id()) {
             self.session_id = Some(session.session_id());

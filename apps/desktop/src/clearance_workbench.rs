@@ -51,6 +51,23 @@ impl Default for ClearanceWorkbench {
 }
 
 impl ClearanceWorkbench {
+    pub(crate) fn prefill(&mut self, session: &DocumentSession, parts: [Option<Uuid>; 2]) -> bool {
+        self.poll();
+        if self.pending.is_some() {
+            return false;
+        }
+        self.session_id = Some(session.session_id());
+        self.selected = parts;
+        self.result = None;
+        self.open = true;
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draft_parts(&self) -> [Option<Uuid>; 2] {
+        self.selected
+    }
+
     fn poll(&mut self) {
         if let Some((_, channel)) = &self.pending {
             let result = match channel.try_recv() {

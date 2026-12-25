@@ -121,3 +121,29 @@ opening a valid workbench changes no document revision or contents.
 CPU latency and resident-memory benchmarks on the user's laptop
 remain unmeasured. Next expand the catalog's evaluation coverage and
 add typed parameter completion and preview-only workflow sequences.
+
+## Implemented: live component parameter completion
+
+After entering Measure or Clearance, choose **Suggest parts**. Type a
+component name or UUID into Part A or Part B, or choose the currently
+selected viewport occurrence. Exact matches rank before prefixes and
+substring matches (up to eight per input). Duplicate names stay
+distinct with their full occurrence UUIDs; nothing is selected on
+the user's behalf. Changing a search clears that slot's selection.
+Measure permits one part; Clearance requires two distinct parts and
+a saved, clean document. The draft binds to the document session
+and revision and is discarded when either changes.
+
+**Open with these parts** fills the existing workbench selection,
+clears its old result and opens its window. It never invokes Measure
+or Check clearance; review the existing gap setting and press the
+workbench's own analysis button. Clearance refuses to replace a
+selection while its background worker is running. Existing mesh and
+group validation remains in the workbench; matching a component name
+does not establish clearance or even confirm that a mesh exists.
+
+This typed parameter layer is deterministic, not a second trained
+model. It complements the local command ranker and requires no
+additional model weights, credentials or external service. Tests
+cover ambiguous names, exact UUIDs, missing/duplicate/stale selections,
+unsaved Clearance and document-preserving workbench prefill.

@@ -1,4 +1,5 @@
 mod coworker_completion;
+mod coworker_parameters;
 mod clearance_workbench;
 mod measurement_workbench;
 mod component_inspector;
@@ -590,6 +591,19 @@ impl MechaLabApp {
             }
         }
         true
+    }
+
+    fn apply_coworker_pair(&mut self, draft:coworker_parameters::PairDraft)->bool{
+        let saved_clean=self.current_file.is_some()&&self.current_file_sha256.is_some()&&!self.session.is_dirty();
+        if !draft.valid(&self.session,self.completion_context(),saved_clean){return false;}
+        match draft.command{
+            coworker_completion::Command::Measure=>{
+                self.measurement.prefill(&self.session,draft.parts);
+                true
+            }
+            coworker_completion::Command::Clearance=>self.clearance.prefill(&self.session,draft.parts),
+            _=>false,
+        }
     }
 
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -5522,8 +5536,13 @@ impl eframe::App for MechaLabApp {
             });
 
             let context=self.completion_context();
-            if let Some(command)=self.completion.draw(ui,context){
-                if !self.open_coworker_command(command){self.status="Coworker suggestion no longer available.".into();}
+            let saved_clean=self.current_file.is_some()&&self.current_file_sha256.is_some()&&!self.session.is_dirty();
+            if let Some(action)=self.completion.draw(ui,context,&self.session,self.selected_component,saved_clean){
+                let ok=match action{
+                    coworker_completion::CompletionAction::Open(command)=>self.open_coworker_command(command),
+                    coworker_completion::CompletionAction::Pair(draft)=>self.apply_coworker_pair(draft),
+                };
+                if !ok{self.status="Coworker suggestion no longer available.".into();}
             }
             ui.horizontal(|ui| {
                 ui.label("Project file");
@@ -6530,6 +6549,35 @@ mod feature_worker_desktop_tests {
 mod coworker_desktop_tests{
     use super::*;
     use coworker_completion::Command;
+    #[test]
+    fn typed_pair_prefill_preserves_document_and_rejects_stale_or_unsaved_clearance(){
+        let mut app=MechaLabApp::default();
+        let mut doc=mecha_domain::ProjectDocument::new("Parts");
+        doc.components=vec![mecha_domain::Component::placeholder("A"),mecha_domain::Component::placeholder("B")];
+        app.session=DocumentSession::new_clean(doc.clone()).unwrap();
+        let draft=coworker_parameters::PairDraft{
+            command:Command::Measure,session:app.session.session_id(),revision:app.session.revision(),
+            parts:[Some(doc.components[0].id),Some(doc.components[1].id)]
+        };
+        assert!(app.apply_coworker_pair(draft));
+        assert!(app.measurement.open);
+        assert_eq!(app.measurement.draft_parts(),draft.parts);
+        let clearance=coworker_parameters::PairDraft{command:Command::Clearance,..draft};
+        assert!(!app.apply_coworker_pair(clearance));
+        assert_eq!(app.clearance.draft_parts(),[None,None]);
+        app.current_file=Some(std::path::PathBuf::from("fixture.json"));
+        app.current_file_sha256=Some("test-fingerprint".into());
+        assert!(app.apply_coworker_pair(clearance));
+        assert!(app.clearance.open);
+        assert_eq!(app.clearance.draft_parts(),draft.parts);
+        assert_eq!(app.session.document(),&doc);
+        assert_eq!(app.session.revision(),draft.revision);
+        assert!(!app.session.is_dirty());
+        app.session=DocumentSession::new_clean(doc.clone()).unwrap();
+        assert!(!app.apply_coworker_pair(draft));
+        app.busy=true;
+        assert!(!app.apply_coworker_pair(coworker_parameters::PairDraft{session:app.session.session_id(),..draft}));
+    }
     #[test]
     fn autocomplete_opens_existing_workbench_without_document_edit(){
         let mut app=MechaLabApp::default();

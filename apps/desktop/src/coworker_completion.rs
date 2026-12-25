@@ -458,9 +458,21 @@ pub(crate) fn train_completion(model: &Path, report: &Path) -> Result<serde_json
 pub(crate) struct CompletionPanel {
     query: String,
     model: Option<CompletionModel>,
+    parameters: crate::coworker_parameters::ParameterPanel,
+}
+pub(crate) enum CompletionAction {
+    Open(Command),
+    Pair(crate::coworker_parameters::PairDraft),
 }
 impl CompletionPanel {
-    pub(crate) fn draw(&mut self, ui: &mut eframe::egui::Ui, context: Context) -> Option<Command> {
+    pub(crate) fn draw(
+        &mut self,
+        ui: &mut eframe::egui::Ui,
+        context: Context,
+        session: &mecha_application::DocumentSession,
+        selected: Option<uuid::Uuid>,
+        saved_clean: bool,
+    ) -> Option<CompletionAction> {
         let mut chosen = None;
         let response=ui.collapsing("Engineering coworker • command autocomplete",|ui|{
             ui.weak("Small local classifier. Suggestions open existing workbenches; no document edits or automatic tool execution.");
@@ -472,16 +484,25 @@ impl CompletionPanel {
                 ui.horizontal_wrapped(|ui|{
                     ui.strong(s.command.label());
                     if ui.small_button("Complete").clicked(){self.query=s.command.label().into();}
-                    if ui.small_button("Open").clicked(){chosen=Some(s.command);}
+                    if ui.small_button("Open").clicked(){chosen=Some(CompletionAction::Open(s.command));}
+                    if matches!(s.command, Command::Measure | Command::Clearance)
+                        && ui.small_button("Suggest parts").clicked(){
+                        self.parameters.begin(s.command,session);
+                    }
                     ui.weak(s.command.detail());
                 });
+            }
+            if chosen.is_none() && let Some(draft)=self.parameters.draw(ui,session,context,selected,saved_clean){
+                chosen=Some(CompletionAction::Pair(draft));
             }
         });
         if response.body_returned.is_none() {
             self.model = None;
+            self.parameters.clear();
         }
         if chosen.is_some() {
             self.query.clear();
+            self.parameters.clear();
         }
         chosen
     }
