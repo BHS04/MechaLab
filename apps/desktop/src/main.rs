@@ -3434,6 +3434,9 @@ impl MechaLabApp {
                             entity_id: second.id,
                             anchor: self.sketch_second_anchor,
                         };
+                        if let Some(constraint)=self.sketch_constraint_review.draw_pair(ui,&self.session,sketch.id,[first_ref,second_ref],self.busy||self.pending_reconciliation.is_some()){
+                            add_constraint=Some((sketch.id,constraint));
+                        }
                         ui.horizontal(|ui| {
                             if ui.button("Coincident A/B").clicked() {
                                 add_constraint = Some((

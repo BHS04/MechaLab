@@ -507,3 +507,26 @@ Undo expire them. Drag ghosts omit the old group markers. Unsupported
 numerical cases or sketches beyond the existing dense budget are not
 marked as solved. Larger sketches, pair suggestions and per-entity
 mobility within groups are still open.
+
+## Implemented: reviewed pair constraints
+
+In Sketch Workbench choose entities A and B, and their exact point
+anchors, then use **Constraint coworker → Preview pair constraints**.
+For lines already satisfying the relation the coworker considers
+parallel, perpendicular and equal length; it also offers the measured
+unsigned included angle away from singular 0°/180° orientations. For
+valid selected point anchors it considers coincidence, measured distance,
+and signed horizontal/vertical offsets. Invalid point anchors never
+invent a location, though line orientation may still be reviewed.
+No geometry is moved to make a candidate satisfied.
+
+When two independent groups are joined, the before-DOF is the sum
+of the two groups; when they are already connected it is counted
+once. Each candidate is evaluated in a temporary copy at the current
+authored geometry. Only a satisfied candidate lowering affected group
+DOF without introducing dependent equations or changing unrelated
+group diagnostics is offered. Existing violated groups are excluded,
+and explicit Add uses the existing revision-checked undoable constraint
+command. Changing A/B anchor, selected entity, sketch or revision
+invalidates a candidate. This does not solve conflicting geometry or
+infer desired manufacturing dimensions.

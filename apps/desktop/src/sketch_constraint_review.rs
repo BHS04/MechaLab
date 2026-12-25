@@ -4,7 +4,7 @@ use mecha_application::{
     DocumentSession, SketchSolveSettings,
     sketch_solver::{
         SketchConstraintGroupReview, SketchConstraintState, SketchConstraintSuggestion,
-        diagnose_sketch_constraints, suggest_sketch_constraints,
+        diagnose_sketch_constraints, suggest_sketch_constraints, suggest_sketch_pair_constraints,
     },
 };
 use std::collections::HashMap;
@@ -21,6 +21,10 @@ pub(crate) struct ConstraintReview {
     key: Option<Key>,
     groups: Option<Result<Vec<SketchConstraintGroupReview>, String>>,
     suggestions: Option<(Uuid, Result<Vec<SketchConstraintSuggestion>, String>)>,
+    pair_suggestions: Option<(
+        [mecha_domain::SketchPointReference; 2],
+        Result<Vec<SketchConstraintSuggestion>, String>,
+    )>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Mark {
@@ -42,6 +46,7 @@ impl ConstraintReview {
         }
         self.key = Some(key);
         self.suggestions = None;
+        self.pair_suggestions = None;
         self.groups = Some(
             session
                 .document()
@@ -113,6 +118,83 @@ impl ConstraintReview {
             })
             .unwrap_or_default()
     }
+    fn pair_choices(
+        &self,
+        session: &DocumentSession,
+        sketch: Uuid,
+        refs: [mecha_domain::SketchPointReference; 2],
+    ) -> Option<&Result<Vec<SketchConstraintSuggestion>, String>> {
+        if self.key != Some(Self::key(session, sketch)) {
+            return None;
+        }
+        self.pair_suggestions
+            .as_ref()
+            .filter(|(r, _)| *r == refs)
+            .map(|(_, choices)| choices)
+    }
+    fn prepare_pair(
+        &mut self,
+        session: &DocumentSession,
+        sketch: Uuid,
+        refs: [mecha_domain::SketchPointReference; 2],
+    ) {
+        self.refresh(session, sketch);
+        self.pair_suggestions = Some((
+            refs,
+            session
+                .document()
+                .sketches
+                .iter()
+                .find(|s| s.id == sketch)
+                .ok_or("Sketch missing.".into())
+                .and_then(|s| {
+                    suggest_sketch_pair_constraints(
+                        s,
+                        refs[0],
+                        refs[1],
+                        SketchSolveSettings::default(),
+                    )
+                    .map_err(|e| e.to_string())
+                }),
+        ));
+    }
+
+    pub(crate) fn draw_pair(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &DocumentSession,
+        sketch: Uuid,
+        refs: [mecha_domain::SketchPointReference; 2],
+        locked: bool,
+    ) -> Option<mecha_domain::SketchConstraint> {
+        self.refresh(session, sketch);
+        ui.collapsing("Constraint coworker • pair suggestions",|ui|{
+            ui.weak("Use the selected A/B entities and anchors. Suggestions preserve current geometry; group DOF is summed when two groups join.");
+            if refs[0].entity_id==refs[1].entity_id{ui.weak("Choose two distinct entities.");return None;}
+            let groups=self.group(session,sketch,refs[0].entity_id).zip(self.group(session,sketch,refs[1].entity_id));
+            let blocked=groups.is_none_or(|(a,b)|a.state==SketchConstraintState::Violated||b.state==SketchConstraintState::Violated||(a.remaining_dof==0&&b.remaining_dof==0));
+            if blocked{ui.weak("Pair is not evaluated, violated, or already locally fully constrained. Inspect the existing groups first.");return None;}
+            if ui.add_enabled(!locked,egui::Button::new("Preview pair constraints")).clicked(){self.prepare_pair(session,sketch,refs);}
+            let mut output=None;
+            if let Some(result)=self.pair_choices(session,sketch,refs){
+                match result{
+                    Ok(choices)=>{
+                        if choices.is_empty(){ui.weak("No compatible independent pair constraint. Choose different anchors or inspect existing relations.");}
+                        for(i,choice)in choices.iter().enumerate(){
+                            ui.push_id(i,|ui|{ui.horizontal_wrapped(|ui|{
+                                ui.label(format!("{} · affected DOF {} → {}",choice.label,choice.before_dof,choice.after_dof));
+                                if ui.add_enabled(!locked,egui::Button::new("Add pair constraint")).clicked(){output=Some(choice.constraint.clone());}
+                            });});
+                        }
+                    },
+                    Err(e)=>{ui.colored_label(egui::Color32::YELLOW,e);}
+                }
+            }
+            ui.weak("Anchor changes expire displayed choices; choose valid anchors for distance/coincidence. Existing line orientation can be reviewed even without compatible point anchors.");
+            output
+        }).body_returned.flatten()
+    }
+
     pub(crate) fn draw(
         &mut self,
         ui: &mut egui::Ui,
@@ -212,6 +294,85 @@ impl ConstraintReview {
 mod tests {
     use super::*;
     use mecha_domain::{ProjectDocument, Sketch, SketchEntity, SketchGeometry};
+    #[test]
+    fn pair_preview_is_bound_to_both_anchors_and_reversible_edit() {
+        use mecha_domain::{SketchConstraintKind, SketchPointAnchor, SketchPointReference};
+        let mut doc = ProjectDocument::new("Pair marks");
+        let mut sketch = Sketch::new("Lines", None);
+        let a = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0., 0.],
+            end_m: [0.02, 0.],
+        });
+        let b = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0.02, 0.],
+            end_m: [0.04, 0.],
+        });
+        let refs = [
+            SketchPointReference {
+                entity_id: a.id,
+                anchor: SketchPointAnchor::End,
+            },
+            SketchPointReference {
+                entity_id: b.id,
+                anchor: SketchPointAnchor::Start,
+            },
+        ];
+        let id = sketch.id;
+        sketch.entities = vec![a, b];
+        doc.sketches.push(sketch);
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let mut review = ConstraintReview::default();
+        review.prepare_pair(&session, id, refs);
+        let constraint = review
+            .pair_choices(&session, id, refs)
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|s| {
+                matches!(
+                    s.constraint.definition,
+                    SketchConstraintKind::Coincident { .. }
+                )
+            })
+            .unwrap()
+            .constraint
+            .clone();
+        assert_eq!(session.document(), &doc);
+        let changed = [
+            SketchPointReference {
+                anchor: SketchPointAnchor::Start,
+                ..refs[0]
+            },
+            refs[1],
+        ];
+        assert!(review.pair_choices(&session, id, changed).is_none());
+        assert!(
+            review
+                .pair_choices(&DocumentSession::new_clean(doc.clone()).unwrap(), id, refs)
+                .is_none()
+        );
+        session
+            .execute(
+                mecha_application::DocumentCommand::AddSketchConstraint {
+                    sketch_id: id,
+                    constraint: Box::new(constraint),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .unwrap();
+        assert!(review.pair_choices(&session, id, refs).is_none());
+        review.refresh(&session, id);
+        assert_eq!(
+            review.marks(&session, id)[&refs[0].entity_id].label,
+            "DOF 6"
+        );
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(), &doc);
+        assert!(review.pair_choices(&session, id, refs).is_none());
+    }
+
     #[test]
     fn markers_are_revision_and_session_bound() {
         let mut doc = ProjectDocument::new("Marks");

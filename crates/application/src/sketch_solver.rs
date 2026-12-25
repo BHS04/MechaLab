@@ -604,6 +604,192 @@ pub fn suggest_sketch_constraints(
     Ok(result)
 }
 
+/// Suggest pair relations for explicitly selected entities and anchors. Keep
+/// current authored geometry; no snapping or guessed design dimensions. For
+/// a relation joining two previously separate groups compare the merged
+/// group's DOF with the sum of both original groups (counting a shared group
+/// once). Reject new dependent equations and incidental changes elsewhere.
+pub fn suggest_sketch_pair_constraints(
+    sketch: &Sketch,
+    first: mecha_domain::SketchPointReference,
+    second: mecha_domain::SketchPointReference,
+    settings: SketchSolveSettings,
+) -> Result<Vec<SketchConstraintSuggestion>, SketchSolveError> {
+    if first.entity_id == second.entity_id {
+        return Ok(vec![]);
+    }
+    let baseline = diagnose_sketch_constraints(sketch, settings)?;
+    let groups = baseline
+        .iter()
+        .filter(|g| {
+            g.entity_ids.contains(&first.entity_id) || g.entity_ids.contains(&second.entity_id)
+        })
+        .collect::<Vec<_>>();
+    let members: HashSet<_> = groups
+        .iter()
+        .flat_map(|g| g.entity_ids.iter().copied())
+        .collect();
+    if !members.contains(&first.entity_id)
+        || !members.contains(&second.entity_id)
+        || groups
+            .iter()
+            .any(|g| g.state == SketchConstraintState::Violated)
+    {
+        return Ok(vec![]);
+    }
+    let before_dof: usize = groups.iter().map(|g| g.remaining_dof).sum();
+    let before_dependent: usize = groups.iter().map(|g| g.dependent_equations).sum();
+    if before_dof == 0 {
+        return Ok(vec![]);
+    }
+    let a = first.entity_id;
+    let b = second.entity_id;
+    let mut candidates = Vec::<(String, SketchConstraintKind)>::new();
+    if let (Ok(dir_a), Ok(dir_b)) = (
+        normalized_direction(sketch, a),
+        normalized_direction(sketch, b),
+    ) {
+        candidates.push((
+            "Keep parallel directions".into(),
+            SketchConstraintKind::Parallel {
+                first_entity_id: a,
+                second_entity_id: b,
+            },
+        ));
+        candidates.push((
+            "Keep perpendicular directions".into(),
+            SketchConstraintKind::Perpendicular {
+                first_entity_id: a,
+                second_entity_id: b,
+            },
+        ));
+        candidates.push((
+            "Keep equal line lengths".into(),
+            SketchConstraintKind::Equal {
+                first_entity_id: a,
+                second_entity_id: b,
+            },
+        ));
+        let angle = cross(dir_a, dir_b).abs().atan2(dot(dir_a, dir_b));
+        // Near 0/pi the unsigned-angle derivative is singular; parallel is the
+        // appropriate relation. Perpendicular remains available separately.
+        if angle.is_finite() && angle > 1e-6 && angle < std::f64::consts::PI - 1e-6 {
+            candidates.push((
+                format!("Keep current angle: {:.3}°", angle.to_degrees()),
+                SketchConstraintKind::Angle {
+                    first_entity_id: a,
+                    second_entity_id: b,
+                    angle_rad: angle,
+                },
+            ));
+        }
+    }
+    if let (Ok(p), Ok(q)) = (
+        resolve_sketch_point_reference(sketch, first),
+        resolve_sketch_point_reference(sketch, second),
+    ) {
+        candidates.push((
+            "Keep coincident selected anchors".into(),
+            SketchConstraintKind::Coincident { first, second },
+        ));
+        let len = distance(p, q);
+        // Same representable dimensional range as project sketch validation.
+        if len > 0. && len <= 1e12 {
+            candidates.push((
+                format!("Keep anchor distance: {:.3} mm", len * 1000.),
+                SketchConstraintKind::Distance {
+                    first,
+                    second,
+                    distance_m: len,
+                },
+            ));
+        }
+        let dx = q[0] - p[0];
+        let dy = q[1] - p[1];
+        if dx.abs() <= 1e12 {
+            candidates.push((
+                format!("Keep signed horizontal offset: {:.3} mm", dx * 1000.),
+                SketchConstraintKind::HorizontalDistance {
+                    first,
+                    second,
+                    distance_m: dx,
+                },
+            ));
+        }
+        if dy.abs() <= 1e12 {
+            candidates.push((
+                format!("Keep signed vertical offset: {:.3} mm", dy * 1000.),
+                SketchConstraintKind::VerticalDistance {
+                    first,
+                    second,
+                    distance_m: dy,
+                },
+            ));
+        }
+    }
+    let mut result = Vec::new();
+    for (label, definition) in candidates {
+        if sketch
+            .constraints
+            .iter()
+            .any(|c| c.definition == definition)
+        {
+            continue;
+        }
+        let constraint = SketchConstraint::new(definition);
+        // Fast authored-residual gate before constructing a dense Jacobian.
+        let Ok(raw) = constraint_residuals(sketch, &constraint) else {
+            continue;
+        };
+        if raw
+            .iter()
+            .enumerate()
+            .any(|(component_index, &(value, unit))| {
+                !value.is_finite()
+                    || !residual_satisfied(
+                        RawResidual {
+                            constraint_id: constraint.id,
+                            component_index,
+                            value,
+                            unit,
+                        },
+                        settings,
+                    )
+            })
+        {
+            continue;
+        }
+        let mut copy = sketch.clone();
+        copy.constraints.push(constraint.clone());
+        let Ok(review) = diagnose_sketch_constraints(&copy, settings) else {
+            continue;
+        };
+        let Some(after) = review.iter().find(|g| {
+            g.entity_ids.len() == members.len()
+                && g.entity_ids.iter().all(|id| members.contains(id))
+        }) else {
+            continue;
+        };
+        let unrelated_unchanged = baseline
+            .iter()
+            .filter(|g| !g.entity_ids.iter().any(|id| members.contains(id)))
+            .all(|old| review.iter().find(|new| new.entity_ids == old.entity_ids) == Some(old));
+        if unrelated_unchanged
+            && after.state != SketchConstraintState::Violated
+            && after.remaining_dof < before_dof
+            && after.dependent_equations <= before_dependent
+        {
+            result.push(SketchConstraintSuggestion {
+                label,
+                constraint,
+                before_dof,
+                after_dof: after.remaining_dof,
+            });
+        }
+    }
+    Ok(result)
+}
+
 /// Solve the sketch from its current geometry using damped Gauss–Newton
 /// (Levenberg–Marquardt), central finite differences, and a pivoted dense
 /// linear solve. This implementation targets small-to-medium planar sketches;
@@ -2223,6 +2409,187 @@ mod tests {
         assert_eq!(groups[0].dependent_equations, 2);
         let dense = solve_sketch(&sketch, SketchSolveSettings::default()).unwrap();
         assert_eq!(groups[0].remaining_dof, dense.remaining_degrees_of_freedom);
+    }
+
+    #[test]
+    fn pair_suggestions_merge_groups_and_reject_duplicate_or_violated_relations() {
+        use mecha_domain::{SketchPointAnchor, SketchPointReference};
+        let settings = SketchSolveSettings::default();
+        let mut sketch = Sketch::new("Pair constraints", None);
+        let a = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0., 0.],
+            end_m: [0.02, 0.],
+        });
+        let b = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0.02, 0.],
+            end_m: [0.04, 0.],
+        });
+        let refs = [
+            SketchPointReference {
+                entity_id: a.id,
+                anchor: SketchPointAnchor::End,
+            },
+            SketchPointReference {
+                entity_id: b.id,
+                anchor: SketchPointAnchor::Start,
+            },
+        ];
+        sketch.entities = vec![a, b];
+        let before = sketch.clone();
+        let choices = suggest_sketch_pair_constraints(&sketch, refs[0], refs[1], settings).unwrap();
+        assert!(choices.iter().any(|s| matches!(
+            s.constraint.definition,
+            SketchConstraintKind::Parallel { .. }
+        ) && s.before_dof == 8
+            && s.after_dof == 7));
+        assert!(
+            choices
+                .iter()
+                .any(|s| matches!(s.constraint.definition, SketchConstraintKind::Equal { .. }))
+        );
+        assert!(!choices.iter().any(|s| matches!(
+            s.constraint.definition,
+            SketchConstraintKind::Perpendicular { .. }
+        )));
+        let coincidence = choices
+            .iter()
+            .find(|s| {
+                matches!(
+                    s.constraint.definition,
+                    SketchConstraintKind::Coincident { .. }
+                )
+            })
+            .unwrap();
+        assert_eq!((coincidence.before_dof, coincidence.after_dof), (8, 6));
+        assert_eq!(sketch, before);
+        sketch.constraints.push(coincidence.constraint.clone());
+        let group = diagnose_sketch_constraints(&sketch, settings).unwrap();
+        assert_eq!(group.len(), 1);
+        assert_eq!(group[0].remaining_dof, 6);
+        let choices = suggest_sketch_pair_constraints(&sketch, refs[1], refs[0], settings).unwrap();
+        assert!(choices.iter().all(|s| s.before_dof == 6 && s.after_dof < 6));
+        assert!(!choices.iter().any(|s| matches!(
+            s.constraint.definition,
+            SketchConstraintKind::Coincident { .. }
+                | SketchConstraintKind::HorizontalDistance { .. }
+                | SketchConstraintKind::VerticalDistance { .. }
+        )));
+        // The source is now inconsistent at the same endpoints: do not offer
+        // additional "fixes" to either affected group.
+        if let SketchGeometry::LineSegment { start_m, .. } = &mut sketch.entities[1].geometry {
+            start_m[1] = 0.001;
+        }
+        assert!(
+            suggest_sketch_pair_constraints(&sketch, refs[0], refs[1], settings)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[test]
+    fn pair_suggestions_use_signed_anchor_offsets_and_fixed_reference() {
+        use mecha_domain::{SketchPointAnchor, SketchPointReference};
+        let settings = SketchSolveSettings::default();
+        let mut sketch = Sketch::new("Reference and movable point", None);
+        let a = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.03, 0.],
+        });
+        let b = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0.01, 0.01],
+        });
+        let refs = [
+            SketchPointReference {
+                entity_id: a.id,
+                anchor: SketchPointAnchor::Point,
+            },
+            SketchPointReference {
+                entity_id: b.id,
+                anchor: SketchPointAnchor::Point,
+            },
+        ];
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Fixed {
+                entity_id: a.id,
+                reference_geometry: a.geometry.clone(),
+            }));
+        sketch.entities = vec![a, b];
+        let choices = suggest_sketch_pair_constraints(&sketch, refs[0], refs[1], settings).unwrap();
+        assert!(choices.iter().any(|s|matches!(s.constraint.definition,SketchConstraintKind::HorizontalDistance{distance_m,..} if (distance_m+0.02).abs()<1e-12)&&s.before_dof==2&&s.after_dof==1));
+        assert!(choices.iter().any(|s|matches!(s.constraint.definition,SketchConstraintKind::VerticalDistance{distance_m,..} if (distance_m-0.01).abs()<1e-12)));
+        assert!(choices.iter().any(|s| matches!(
+            s.constraint.definition,
+            SketchConstraintKind::Distance { .. }
+        )));
+        assert!(!choices.iter().any(|s| matches!(
+            s.constraint.definition,
+            SketchConstraintKind::Coincident { .. }
+        )));
+        assert!(
+            suggest_sketch_pair_constraints(&sketch, refs[0], refs[0], settings)
+                .unwrap()
+                .is_empty()
+        );
+        let invalid = SketchPointReference {
+            anchor: SketchPointAnchor::Center,
+            ..refs[1]
+        };
+        assert!(
+            suggest_sketch_pair_constraints(&sketch, refs[0], invalid, settings)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[test]
+    fn non_orthogonal_pair_angle_uses_current_geometry_and_perpendicular_is_offered_when_satisfied()
+    {
+        use mecha_domain::{SketchPointAnchor, SketchPointReference};
+        let mut sketch = Sketch::new("Angle", None);
+        let a = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0., 0.],
+            end_m: [0.02, 0.],
+        });
+        let b = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0., 0.],
+            end_m: [0.01, 0.01],
+        });
+        let refs = [
+            SketchPointReference {
+                entity_id: a.id,
+                anchor: SketchPointAnchor::Start,
+            },
+            SketchPointReference {
+                entity_id: b.id,
+                anchor: SketchPointAnchor::Start,
+            },
+        ];
+        sketch.entities = vec![a, b];
+        let choices = suggest_sketch_pair_constraints(
+            &sketch,
+            refs[0],
+            refs[1],
+            SketchSolveSettings::default(),
+        )
+        .unwrap();
+        assert!(choices.iter().any(|s|matches!(s.constraint.definition,SketchConstraintKind::Angle{angle_rad,..} if (angle_rad-std::f64::consts::FRAC_PI_4).abs()<1e-9)));
+        assert!(!choices.iter().any(|s| matches!(
+            s.constraint.definition,
+            SketchConstraintKind::Parallel { .. } | SketchConstraintKind::Perpendicular { .. }
+        )));
+        sketch.entities[1].geometry = SketchGeometry::LineSegment {
+            start_m: [0., 0.],
+            end_m: [0., 0.02],
+        };
+        let choices = suggest_sketch_pair_constraints(
+            &sketch,
+            refs[0],
+            refs[1],
+            SketchSolveSettings::default(),
+        )
+        .unwrap();
+        assert!(choices.iter().any(|s| matches!(
+            s.constraint.definition,
+            SketchConstraintKind::Perpendicular { .. }
+        )));
     }
 
     #[test]
