@@ -85,8 +85,8 @@ const RIDGE: f64 = 0.001;
 const MAX_ROWS: usize = 7200;
 #[path = "articulated_learning.rs"]
 mod articulated;
-pub use articulated::{train_articulated,origin_articulated,predict_articulated};
-pub(crate) use articulated::{SavedArticulatedForecast,ArticulatedInputs,ArticulatedCase,ArticulatedSetupInfo,ArticulatedTrainingResult,inspect_articulated_setup,load_articulated_plan,train_articulated_cases};
+pub use articulated::{train_articulated,origin_articulated,predict_articulated,train_articulated_study};
+pub(crate) use articulated::{SavedArticulatedForecast,ArticulatedInputs,ArticulatedCase,ArticulatedSetupInfo,ArticulatedTrainingResult,inspect_articulated_setup,load_articulated_plan,train_articulated_cases,train_articulated_cases_variant,ArticulatedContextVariant};
 #[path = "training_frozen.rs"]
 mod frozen;
 pub(crate) use frozen::{ForecastReview, SavedForecast};

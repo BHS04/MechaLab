@@ -1,7 +1,8 @@
 //! Desktop V2 training on a worker. No files are written by training itself.
 use crate::training_baseline::{
-    ArticulatedCase, ArticulatedInputs, ArticulatedSetupInfo, ArticulatedTrainingResult,
-    TrainingControl, inspect_articulated_setup, load_articulated_plan, train_articulated_cases,
+    ArticulatedCase, ArticulatedContextVariant, ArticulatedInputs, ArticulatedSetupInfo,
+    ArticulatedTrainingResult, TrainingControl, inspect_articulated_setup, load_articulated_plan,
+    train_articulated_cases_variant,
 };
 use eframe::egui::{self, Color32};
 use std::{
@@ -27,6 +28,7 @@ pub(crate) struct ArticulatedTrainingPanel {
     settings: Option<PathBuf>,
     sensors: Option<PathBuf>,
     setup: Option<ArticulatedSetupInfo>,
+    context: ArticulatedContextVariant,
     target: usize,
     cases: Vec<ArticulatedCase>,
     plan_sha: Option<String>,
@@ -126,7 +128,7 @@ impl ArticulatedTrainingPanel {
                 );
             }
             cases.push(
-                serde_json::json!({"id":c.id,"family":c.family,"split":c.split,"timeline":name}),
+                serde_json::json!({"id":c.id,"family":c.family,"split":c.split,"timeline":name,"tempo_percent":c.tempo_percent}),
             );
         }
         if !(3..=32).contains(&cases.len()) {
@@ -168,11 +170,41 @@ impl ArticulatedTrainingPanel {
                 family: id,
                 split: "train".into(),
                 timeline: path,
+                tempo_percent: 100,
             });
             break;
         }
         self.plan_sha = None;
         Ok(())
+    }
+    fn add_tempos(&mut self, index: usize) {
+        let Some(base) = self.cases.get(index).cloned() else {
+            return;
+        };
+        for tempo in [75, 125] {
+            if self.cases.len() >= 32 {
+                break;
+            }
+            if self
+                .cases
+                .iter()
+                .any(|c| c.timeline == base.timeline && c.tempo_percent == tempo)
+            {
+                continue;
+            }
+            let mut variant = base.clone();
+            loop {
+                self.next_id += 1;
+                let id = format!("motion_{:02}", self.next_id);
+                if !self.cases.iter().any(|c| c.id == id) {
+                    variant.id = id;
+                    break;
+                }
+            }
+            variant.tempo_percent = tempo;
+            self.cases.push(variant);
+            self.plan_sha = None;
+        }
     }
     fn can_train(&self) -> bool {
         self.setup
@@ -196,18 +228,20 @@ impl ArticulatedTrainingPanel {
         let joint = self.target;
         let setup = self.setup.clone().unwrap();
         let plan = self.plan_sha.clone();
+        let context = self.context.clone();
         let control = Arc::new(TrainingControl::default());
         let worker_control = control.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("mechalab-articulated-training".into())
             .spawn(move || {
-                let result = train_articulated_cases(
+                let result = train_articulated_cases_variant(
                     &paths,
                     cases,
                     joint,
                     Some(&setup),
                     plan,
+                    &context,
                     &worker_control,
                 );
                 let _ = tx.send(Outcome::Training(result));
@@ -255,6 +289,7 @@ impl ArticulatedTrainingPanel {
             Some(Outcome::Setup(Ok(info))) => {
                 self.target = info.choices[0].index;
                 self.setup = Some(info);
+                self.context = ArticulatedContextVariant::default();
                 self.status = Some((
                     true,
                     "Setup checked. Choose the encoder joint and motion families.".into(),
@@ -337,6 +372,26 @@ impl ArticulatedTrainingPanel {
                         egui::ComboBox::from_id_salt("articulated_training_target").selected_text(label).show_ui(ui,|ui|{
                             for c in &s.choices{ui.selectable_value(&mut self.target,c.index,format!("{}: {} ({})",c.index,c.name,c.coordinate.unit()));}
                         });
+                        ui.collapsing("Physical context (fixed geometry)",|ui|{
+                            let body_label=s.moving_bodies.iter().find(|b|Some(b.0)==self.context.mass_body_uuid).map_or("Nominal masses".into(),|b|format!("{} ({:.3} kg)",b.1,b.2));
+                            egui::ComboBox::from_id_salt("articulated_mass_target").selected_text(body_label).show_ui(ui,|ui|{
+                                ui.selectable_value(&mut self.context.mass_body_uuid,None,"Nominal masses");
+                                for (id,name,mass) in &s.moving_bodies{ui.selectable_value(&mut self.context.mass_body_uuid,Some(*id),format!("{name} ({mass:.3} kg)"));}
+                            });
+                            if self.context.mass_body_uuid.is_none(){self.context.mass_percent=100;}
+                            ui.horizontal(|ui|{
+                                ui.label("Mass scale");
+                                ui.add_enabled(self.context.mass_body_uuid.is_some(),egui::DragValue::new(&mut self.context.mass_percent).range(50..=200).suffix("%"));
+                            });
+                            if s.floor{
+                                let mut use_variant=self.context.friction.is_some();
+                                if ui.checkbox(&mut use_variant,"Override floor friction").changed(){
+                                    self.context.friction=use_variant.then_some(s.friction);
+                                }
+                                if let Some(mu)=&mut self.context.friction{ui.add(egui::DragValue::new(mu).range(0.0..=2.0).speed(0.01));}
+                            }
+                            ui.weak("A separate model is fitted for these exact effective settings. Save its matching settings for later inference.");
+                        });
                     }
                     ui.separator();
                     ui.label("2. Motion families");
@@ -356,10 +411,11 @@ impl ArticulatedTrainingPanel {
                     });
                     ui.weak("Use distinct captured motions. Related targets with different tempo or gains must use the same family name and split.");
                     let mut remove=None;
+                    let mut tempos=None;
                     let mut changed=false;
                     egui::ScrollArea::vertical().max_height(235.).show(ui,|ui|{
                         egui::Grid::new("articulated_case_grid").striped(true).show(ui,|ui|{
-                            for label in ["Timeline","Family","Split",""]{ui.strong(label);}ui.end_row();
+                            for label in ["Timeline","Family","Split","Tempo",""]{ui.strong(label);}ui.end_row();
                             for (i,c) in self.cases.iter_mut().enumerate(){
                                 ui.label(c.timeline.file_name().unwrap_or_default().to_string_lossy()).on_hover_text(c.timeline.display().to_string());
                                 changed|=ui.add(egui::TextEdit::singleline(&mut c.family).desired_width(125.)).changed();
@@ -368,12 +424,17 @@ impl ArticulatedTrainingPanel {
                                     for s in ["train","validation","test"]{ui.selectable_value(&mut c.split,s.into(),s);}
                                 });
                                 changed|=previous!=c.split;
-                                if ui.small_button("Remove").clicked(){remove=Some(i);}
+                                changed|=ui.add(egui::DragValue::new(&mut c.tempo_percent).range(50..=200).suffix("%")).changed();
+                                ui.horizontal(|ui|{
+                                    if ui.small_button("+75/125%").clicked(){tempos=Some(i);}
+                                    if ui.small_button("Remove").clicked(){remove=Some(i);}
+                                });
                                 ui.end_row();
                             }
                         });
                     });
                     if let Some(i)=remove{self.cases.remove(i);changed=true;}
+                    else if let Some(i)=tempos{self.add_tempos(i);}
                     if changed{self.plan_sha=None;}
                     let n=|s:&str|self.cases.iter().filter(|c|c.split==s).count();
                     ui.label(format!("{} train • {} validation • {} test",n("train"),n("validation"),n("test")));
@@ -394,6 +455,10 @@ impl ArticulatedTrainingPanel {
                     ui.horizontal_wrapped(|ui|{
                         if ui.button("Save V2 model…").clicked()&&let Some(p)=rfd::FileDialog::new().add_filter("JSON",&["json"]).set_file_name("articulated-model.json").save_file(){let _=self.save(&p,true);}
                         if ui.button("Save evaluation report…").clicked()&&let Some(p)=rfd::FileDialog::new().add_filter("JSON",&["json"]).set_file_name("articulated-report.json").save_file(){let _=self.save(&p,false);}
+                        if ui.button("Save matching solver settings…").clicked()&&let Some(p)=rfd::FileDialog::new().add_filter("JSON",&["json"]).set_file_name("articulated-trained-settings.json").save_file(){
+                            let result=self.result.as_ref().unwrap().save_settings(&p);
+                            self.status=Some(match result{Ok(())=>(true,"Saved effective model settings.".into()),Err(e)=>(false,format!("Nothing overwritten: {e}"))});
+                        }
                     });
                 }
             });
@@ -540,7 +605,7 @@ pub(crate) fn check_articulated_desktop_training(
     let mut wrong_setup = panel.setup.clone().unwrap();
     wrong_setup.settings_sha = "0".repeat(64);
     assert!(
-        train_articulated_cases(
+        crate::training_baseline::train_articulated_cases(
             &paths,
             panel.cases.clone(),
             joint,
@@ -554,4 +619,87 @@ pub(crate) fn check_articulated_desktop_training(
     panel.cancel();
     wait(&mut panel, &ctx);
     assert_eq!(panel.result.as_ref().unwrap().report, previous);
+}
+
+#[cfg(test)]
+#[test]
+fn articulated_tempo_presets_keep_family_and_split() {
+    let mut panel = ArticulatedTrainingPanel::default();
+    panel.add_timeline("motion.json".into()).unwrap();
+    panel.cases[0].family = "held_out".into();
+    panel.cases[0].split = "test".into();
+    panel.add_tempos(0);
+    panel.add_tempos(0);
+    assert_eq!(panel.cases.len(), 3);
+    assert_eq!(
+        panel
+            .cases
+            .iter()
+            .map(|c| c.tempo_percent)
+            .collect::<Vec<_>>(),
+        vec![100, 75, 125]
+    );
+    assert!(
+        panel
+            .cases
+            .iter()
+            .all(|c| c.family == "held_out" && c.split == "test")
+    );
+    assert!(panel.plan_sha.is_none());
+}
+
+#[cfg(test)]
+pub(crate) fn check_desktop_articulated_context(
+    paths: &ArticulatedInputs,
+    plan: &Path,
+    variant: ArticulatedContextVariant,
+    expected: &Path,
+    temp: &Path,
+) {
+    let mut panel = ArticulatedTrainingPanel::default();
+    panel.project = Some(paths.project.clone());
+    panel.settings = Some(paths.settings.clone());
+    panel.sensors = Some(paths.sensors.clone());
+    panel.load_plan(plan).unwrap();
+    panel.inspect().unwrap();
+    let ctx = egui::Context::default();
+    let wait = |p: &mut ArticulatedTrainingPanel| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while p.busy() {
+            p.poll();
+            let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| p.draw(ui, true));
+            });
+            frame.textures_delta.clear();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    wait(&mut panel);
+    panel.target = 2;
+    panel.context = variant;
+    panel.start().unwrap();
+    wait(&mut panel);
+    assert!(panel.status.as_ref().unwrap().0, "{:?}", panel.status);
+    let model = temp.join("desktop-variant-model.json");
+    let report = temp.join("desktop-variant-report.json");
+    let settings = temp.join("desktop-variant-settings.json");
+    panel.save(&model, true).unwrap();
+    panel.save(&report, false).unwrap();
+    panel
+        .result
+        .as_ref()
+        .unwrap()
+        .save_settings(&settings)
+        .unwrap();
+    for (actual, name) in [
+        (model, "model.json"),
+        (report, "report.json"),
+        (settings, "settings.json"),
+    ] {
+        assert_eq!(
+            std::fs::read(actual).unwrap(),
+            std::fs::read(expected.join(name)).unwrap()
+        );
+    }
 }

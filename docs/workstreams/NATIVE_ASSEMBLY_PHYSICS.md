@@ -1556,3 +1556,72 @@ batch/training workflow remains separate. Desktop tests exercise the
 egui panel and the actual background worker without requiring a
 display; native visual-host verification remains a separate release
 gate.
+
+### Articulated tempo and physical-context variants
+
+In the V2 training panel, edit each case's tempo (50–200%) or add
+75% and 125% variants. The original motion and tempo copies retain
+their family and split. Authored and effective timeline digests are
+reported separately. Timing changes cannot turn a related motion into
+independent held-out data, and collapsed/out-of-range keyframes or
+duplicate effective recipes are rejected.
+
+Under **Physical context (fixed geometry)**, optionally scale one
+moving body's original mass by 50–200% and, for a floor motor profile,
+override floor friction between 0 and 2. These are simulation
+assumptions, not CAD edits or geometry changes. The model is fitted
+to the selected exact effective settings. Save those settings alongside
+the model and evaluation report and load them for compatible inference.
+The base CAD, settings and sensors are left untouched.
+
+For a reproducible multi-context comparison, use the same plan and
+provide a study file. Replace the illustrative mass body UUID with
+the selected moving CAD body's actual UUID.
+
+~~~json
+{
+  "version": 1,
+  "contexts": [
+    {"id":"nominal","variant":{}},
+    {"id":"heavier","variant":{"mass_body_uuid":"00000000-0000-0000-0000-000000000001","mass_percent":125}},
+    {"id":"smooth","variant":{"friction":0.2}}
+  ]
+}
+~~~
+
+~~~sh
+mechalab --articulated-context-study assembly.json solver-settings.json episode-sensors.json plan.json study.json 2 NEW_DIRECTORY
+~~~
+
+Each of 2–8 distinct physical contexts fits **its own** model on the
+same training families and evaluates on the same independent held-out
+families. At most 96 episode simulations per study. The output contains
+one directory per context with model.json, report.json and exact
+settings.json, plus study.json summarizing the comparable errors.
+The study does not overwrite files or publish a partially completed
+simulation study. Duplicate effective contexts, grounded mass edits,
+no-floor friction overrides, incompatible settings and cross-split
+tempo leakage are rejected.
+
+This is a set of context-specific models, not an unseen-mass or
+cross-friction generalization claim. The existing strict saved model
+settings gate is intentionally retained; a context-conditioned model
+trained across different physical settings is a separate future
+qualification.
+
+Saved friction-fixture qualification used six episodes (two train
+families, one validation family, two test families, and a 125% tempo
+copy of a train family), repeated at three physical contexts. Moving
+held-out guarded RMSE versus constant velocity was:
+
+| Context (independent model) | Moving samples | Guarded RMSE | Constant velocity RMSE |
+| --- | ---: | ---: | ---: |
+| Nominal, friction 0.4 | 479 | 0.04764 mm | 0.08587 mm |
+| Carriage mass 125%, friction 0.4 | 479 | 0.04155 mm | 0.05610 mm |
+| Nominal mass, friction 0.2 | 480 | 0.02260 mm | 0.12031 mm |
+
+The 125% mass desktop fit matched the corresponding study model and
+report exactly, including saved effective settings. The nominal model
+rejected both changed-context replays; the matching models accepted
+them. These are separate trained models on a simulated fixture, not
+proof of transfer between contexts.

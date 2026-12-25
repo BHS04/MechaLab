@@ -5984,6 +5984,25 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--articulated-context-study") {
+        args.next();
+        let values=args.collect::<Vec<_>>();
+        let [project,settings,sensors,plan,study,joint,output]=values.as_slice() else {
+            eprintln!("usage: mechalab --articulated-context-study PROJECT.json SETTINGS.json SENSORS.json PLAN.json STUDY.json JOINT_INDEX NEW_DIRECTORY");
+            return std::process::ExitCode::FAILURE;
+        };
+        let Some(joint)=joint.to_str().and_then(|s|s.parse::<usize>().ok()) else {
+            eprintln!("Invalid joint index");return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::train_articulated_study(
+            std::path::Path::new(project),std::path::Path::new(settings),std::path::Path::new(sensors),
+            std::path::Path::new(plan),std::path::Path::new(study),joint,std::path::Path::new(output)
+        ){
+            Ok(report)=>{println!("MECHALAB_ARTICULATED_STUDY result=ok contexts={}",report["contexts"].as_array().map_or(0,Vec::len));std::process::ExitCode::SUCCESS}
+            Err(error)=>{eprintln!("MECHALAB_ARTICULATED_STUDY result=error {error}");std::process::ExitCode::FAILURE}
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--train-articulated") {
         args.next();
         let values = args.collect::<Vec<_>>();

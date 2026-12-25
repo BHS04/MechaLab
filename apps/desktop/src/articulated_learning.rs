@@ -27,6 +27,11 @@ struct Case {
     family: String,
     split: String,
     timeline: String,
+    #[serde(default = "nominal_percent")]
+    tempo_percent: u32,
+}
+fn nominal_percent() -> u32 {
+    100
 }
 
 fn valid_name(s: &str) -> bool {
@@ -661,6 +666,7 @@ pub(crate) struct ArticulatedCase {
     pub family: String,
     pub split: String,
     pub timeline: std::path::PathBuf,
+    pub tempo_percent: u32,
 }
 
 #[derive(Clone)]
@@ -670,6 +676,9 @@ pub(crate) struct ArticulatedSetupInfo {
     pub settings_sha: String,
     pub sensor_sha: String,
     pub choices: Vec<JointChoice>,
+    pub moving_bodies: Vec<(uuid::Uuid, String, f64)>,
+    pub floor: bool,
+    pub friction: f64,
 }
 
 struct ArticulatedSetup {
@@ -723,12 +732,20 @@ fn load_setup(paths: &ArticulatedInputs) -> Result<ArticulatedSetup, String> {
     if choices.is_empty() {
         return Err("Attach an encoder before training.".into());
     }
+    let moving_bodies = input
+        .bodies
+        .iter()
+        .filter_map(|b| Some((b.id?, b.name.clone(), b.input.mass_kg?)))
+        .collect();
     let info = ArticulatedSetupInfo {
         source,
         engine: profile.engine().into(),
         settings_sha,
         sensor_sha,
         choices,
+        moving_bodies,
+        floor,
+        friction,
     };
     Ok(ArticulatedSetup {
         info,
@@ -766,6 +783,7 @@ pub(crate) fn load_articulated_plan(path: &Path) -> Result<(Vec<ArticulatedCase>
                 family: c.family,
                 split: c.split,
                 timeline: parent.join(c.timeline),
+                tempo_percent: c.tempo_percent,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -775,6 +793,7 @@ pub(crate) fn load_articulated_plan(path: &Path) -> Result<(Vec<ArticulatedCase>
 pub(crate) struct ArticulatedTrainingResult {
     pub report: serde_json::Value,
     model: serde_json::Value,
+    pub(crate) effective_settings: SolverSettings,
 }
 impl ArticulatedTrainingResult {
     pub(crate) fn save_report(&self, path: &Path) -> Result<(), String> {
@@ -789,6 +808,64 @@ impl ArticulatedTrainingResult {
             &serde_json::to_vec_pretty(&self.model).map_err(|e| e.to_string())?,
         )
     }
+    pub(crate) fn save_settings(&self, path: &Path) -> Result<(), String> {
+        self.effective_settings.save_new(path)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ArticulatedContextVariant {
+    #[serde(default)]
+    pub mass_body_uuid: Option<uuid::Uuid>,
+    #[serde(default = "nominal_percent")]
+    pub mass_percent: u32,
+    #[serde(default)]
+    pub friction: Option<f64>,
+}
+impl Default for ArticulatedContextVariant {
+    fn default() -> Self {
+        Self {
+            mass_body_uuid: None,
+            mass_percent: 100,
+            friction: None,
+        }
+    }
+}
+
+fn apply_context(
+    setup: &mut ArticulatedSetup,
+    variant: &ArticulatedContextVariant,
+) -> Result<SolverSettings, String> {
+    if !(50..=200).contains(&variant.mass_percent)
+        || (variant.mass_body_uuid.is_none() && variant.mass_percent != 100)
+    {
+        return Err("Select a moving body and a mass scale from 50–200%.".into());
+    }
+    if let Some(id) = variant.mass_body_uuid {
+        let base = SolverSettings::from_snapshot(
+            &setup.input,
+            setup.floor,
+            setup.friction,
+            setup.profile,
+        )?;
+        let changed = base
+            .assumptions()
+            .with_mass_scale(&setup.input, id, variant.mass_percent)?;
+        setup.input = changed.apply_to(&setup.input)?;
+    }
+    if let Some(friction) = variant.friction {
+        if !setup.floor || !(0.0..=2.0).contains(&friction) {
+            return Err(
+                "Friction variants require a floor motor profile and coefficient 0–2.".into(),
+            );
+        }
+        setup.friction = friction;
+    }
+    let effective =
+        SolverSettings::from_snapshot(&setup.input, setup.floor, setup.friction, setup.profile)?;
+    setup.info.settings_sha = hash(effective.binding_json()?.as_bytes());
+    Ok(effective)
 }
 
 pub(crate) fn train_articulated_cases(
@@ -799,11 +876,31 @@ pub(crate) fn train_articulated_cases(
     plan_sha: Option<String>,
     control: &TrainingControl,
 ) -> Result<ArticulatedTrainingResult, String> {
+    train_articulated_cases_variant(
+        paths,
+        cases,
+        joint,
+        expected_setup,
+        plan_sha,
+        &ArticulatedContextVariant::default(),
+        control,
+    )
+}
+
+pub(crate) fn train_articulated_cases_variant(
+    paths: &ArticulatedInputs,
+    cases: Vec<ArticulatedCase>,
+    joint: usize,
+    expected_setup: Option<&ArticulatedSetupInfo>,
+    plan_sha: Option<String>,
+    variant: &ArticulatedContextVariant,
+    control: &TrainingControl,
+) -> Result<ArticulatedTrainingResult, String> {
     control.check()?;
     if !(3..=32).contains(&cases.len()) {
         return Err("Training plan needs 3 to 32 episodes".into());
     }
-    let setup = load_setup(paths)?;
+    let mut setup = load_setup(paths)?;
     if expected_setup.is_some_and(|s| {
         s.source != setup.info.source
             || s.engine != setup.info.engine
@@ -815,6 +912,8 @@ pub(crate) fn train_articulated_cases(
                 .into(),
         );
     }
+    let base_settings_sha = setup.info.settings_sha.clone();
+    let effective_settings = apply_context(&mut setup, variant)?;
     let ArticulatedSetup {
         info,
         input,
@@ -850,13 +949,19 @@ pub(crate) fn train_articulated_cases(
         {
             return Err("Invalid plan case or timeline filename".into());
         }
-        let timeline = PositionTimeline::load(&input, &c.timeline)?;
+        let authored = PositionTimeline::load(&input, &c.timeline)?;
+        let authored_sha = hash(authored.binding_json(&input)?.as_bytes());
+        let shape = recipe_family(&input, &authored)?;
+        let timeline = if c.tempo_percent == 100 {
+            authored
+        } else {
+            authored.retimed(&input, c.tempo_percent)?
+        };
         if timeline.last_tick() < 34 || timeline.sample_at(&input, 0)?[idx].is_none() {
             return Err("Each episode must drive the selected joint for at least 34 ticks".into());
         }
         let recipe = hash(timeline.binding_json(&input)?.as_bytes());
         same_group(&mut families, &c.family, &c.split)?;
-        let shape = recipe_family(&input, &timeline)?;
         same_group(&mut shapes, &shape, &c.split)?;
         if shape_families
             .insert(shape, c.family.clone())
@@ -867,22 +972,22 @@ pub(crate) fn train_articulated_cases(
         if !recipes.insert(recipe.clone()) {
             return Err("Duplicate exact timeline is not independent training data".into());
         }
-        prepared.push((c, timeline, recipe));
+        prepared.push((c, timeline, recipe, authored_sha));
         control.advance();
     }
     let plan_sha=plan_sha.unwrap_or_else(||{
-        let identity=prepared.iter().map(|(c,_,recipe)|json!({"id":c.id,"family":c.family,"split":c.split,"timeline_sha256":recipe})).collect::<Vec<_>>();
+        let identity=prepared.iter().map(|(c,_,recipe,authored)|json!({"id":c.id,"family":c.family,"split":c.split,"timeline_sha256":recipe,"authored_sha256":authored,"tempo_percent":c.tempo_percent})).collect::<Vec<_>>();
         hash(identity.as_slice().iter().map(|v|v.to_string()).collect::<Vec<_>>().join("\n").as_bytes())
     });
     for split in ["train", "validation", "test"] {
-        if !prepared.iter().any(|(c, _, _)| c.split == split) {
+        if !prepared.iter().any(|(c, _, _, _)| c.split == split) {
             return Err("Require separate train, validation and test families".into());
         }
     }
     let mut sensor_contract = None;
     let mut episodes = Vec::new();
     let mut per_input = BTreeMap::new();
-    for (case, timeline, recipe) in prepared {
+    for (case, timeline, recipe, authored_sha) in prepared {
         control.check()?;
         let data = simulate_articulated_training_episode_controlled(
             &input,
@@ -905,7 +1010,7 @@ pub(crate) fn train_articulated_cases(
             data.transitions,
             &mut sensor_contract,
         )?;
-        per_input.insert(case.id.clone(),json!({"timeline_sha256":recipe,"dataset_sha256":hash(data.csv().as_bytes()),"transitions":data.transitions}));
+        per_input.insert(case.id.clone(),json!({"timeline_sha256":recipe,"authored_timeline_sha256":authored_sha,"tempo_percent":case.tempo_percent,"dataset_sha256":hash(data.csv().as_bytes()),"transitions":data.transitions}));
         episodes.push(Episode {
             id: case.id,
             family: case.family,
@@ -986,7 +1091,7 @@ pub(crate) fn train_articulated_cases(
     });
     let report = json!({
         "format":"mechalab_articulated_training_report_v2","engine":profile.engine(),"source_sha256":source,
-        "effective_solver_settings_sha256":settings_sha,"plan_sha256":plan_sha,"joint_index":joint,
+        "effective_solver_settings_sha256":settings_sha,"base_settings_sha256":base_settings_sha,"context_variant":variant,"effective_friction":friction,"plan_sha256":plan_sha,"joint_index":joint,
         "position_unit":coordinate.unit(),"horizon_ticks":1,"families":family_counts,"scores":split_reports,
         "per_family":family_reports,"per_episode":episode_reports,"worst_test_family":worst,
         "qualification":"One-step simulated encoder forecast only. Features use current observations, previous delta and origin command; no future labels or provenance. No hardware or closed-loop qualification."
@@ -996,6 +1101,7 @@ pub(crate) fn train_articulated_cases(
     Ok(ArticulatedTrainingResult {
         report,
         model: model_record,
+        effective_settings,
     })
 }
 
@@ -1028,13 +1134,126 @@ pub fn train_articulated(
     if let Err(e) = result
         .save_model(&output.join("model.json"))
         .and_then(|_| result.save_report(&output.join("report.json")))
+        .and_then(|_| result.save_settings(&output.join("settings.json")))
     {
         let _ = std::fs::remove_file(output.join("model.json"));
         let _ = std::fs::remove_file(output.join("report.json"));
+        let _ = std::fs::remove_file(output.join("settings.json"));
         let _ = std::fs::remove_dir(output);
         return Err(e);
     }
     Ok(result.report)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContextStudy {
+    version: u32,
+    contexts: Vec<StudyContext>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StudyContext {
+    id: String,
+    variant: ArticulatedContextVariant,
+}
+
+/// Fit separate, exact-settings models across controlled physical contexts.
+/// The identical authored family split is reused; no mixed settings or
+/// cross-context inference is silently accepted.
+pub fn train_articulated_study(
+    project: &Path,
+    settings: &Path,
+    sensors: &Path,
+    plan: &Path,
+    study: &Path,
+    joint: usize,
+    output: &Path,
+) -> Result<serde_json::Value, String> {
+    if output.exists() {
+        return Err("Choose a new study output directory.".into());
+    }
+    let paths = ArticulatedInputs {
+        project: project.into(),
+        settings: settings.into(),
+        sensors: sensors.into(),
+    };
+    let (cases, plan_sha) = load_articulated_plan(plan)?;
+    let bytes = read_bounded(study, 64 * 1024)?;
+    let study: ContextStudy = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if study.version != 1
+        || !(2..=8).contains(&study.contexts.len())
+        || study.contexts.len() * cases.len() > 96
+    {
+        return Err("Study requires 2–8 contexts and at most 96 total episode simulations.".into());
+    }
+    let base = inspect_articulated_setup(&paths)?;
+    let mut ids = BTreeSet::new();
+    let mut settings_ids = BTreeSet::new();
+    for c in &study.contexts {
+        if !valid_name(&c.id) || !ids.insert(c.id.clone()) {
+            return Err("Invalid or duplicate study context ID".into());
+        }
+        let mut setup = load_setup(&paths)?;
+        if setup.info.source != base.source
+            || setup.info.settings_sha != base.settings_sha
+            || setup.info.sensor_sha != base.sensor_sha
+        {
+            return Err("Base setup changed during context review".into());
+        }
+        let effective = apply_context(&mut setup, &c.variant)?;
+        if !settings_ids.insert(hash(effective.binding_json()?.as_bytes())) {
+            return Err("Duplicate effective physical context".into());
+        }
+    }
+    let mut results = Vec::new();
+    for c in study.contexts {
+        let result = train_articulated_cases_variant(
+            &paths,
+            cases.clone(),
+            joint,
+            Some(&base),
+            Some(plan_sha.clone()),
+            &c.variant,
+            &TrainingControl::default(),
+        )?;
+        results.push((c.id, result));
+    }
+    let contexts=results.iter().map(|(id,r)|json!({
+        "id":id,"context_variant":r.report["context_variant"],"effective_settings_sha256":r.report["effective_solver_settings_sha256"],
+        "effective_friction":r.report["effective_friction"],"families":r.report["families"],"scores":r.report["scores"],
+        "model":format!("{id}/model.json"),"settings":format!("{id}/settings.json"),"report":format!("{id}/report.json")
+    })).collect::<Vec<_>>();
+    let summary = json!({"format":"mechalab_articulated_context_study_v1","source_sha256":base.source,"engine":base.engine,"plan_sha256":plan_sha,"joint_index":joint,"contexts":contexts,
+        "qualification":"Each physical context trains its own model on the same train families and scores the same independent held-out families within that context. This is not cross-context or unseen-mass transfer. Each model requires its exact effective settings."});
+    std::fs::create_dir(output).map_err(|e| e.to_string())?;
+    let mut created = Vec::new();
+    let result = (|| -> Result<(), String> {
+        for (id, r) in &results {
+            let dir = output.join(id);
+            std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+            created.push(dir.clone());
+            r.save_model(&dir.join("model.json"))?;
+            r.save_report(&dir.join("report.json"))?;
+            r.save_settings(&dir.join("settings.json"))?;
+        }
+        save_output(
+            &output.join("study.json"),
+            &serde_json::to_vec_pretty(&summary).map_err(|e| e.to_string())?,
+        )
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(output.join("study.json"));
+        for dir in created {
+            for name in ["model.json", "report.json", "settings.json"] {
+                let _ = std::fs::remove_file(dir.join(name));
+            }
+            let _ = std::fs::remove_dir(dir);
+        }
+        let _ = std::fs::remove_dir(output);
+        return Err(error);
+    }
+    Ok(summary)
 }
 
 #[cfg(test)]
@@ -1046,6 +1265,210 @@ mod tests {
         virtual_encoder::{EncoderMount, Resolution},
         virtual_imu::ImuMount,
     };
+    #[test]
+    #[ignore = "Requires generated saved articulated friction CAD fixture"]
+    fn desktop_articulated_context_study_and_tempo_variants() {
+        let folder = std::path::PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_ARTICULATED_FIXTURE").unwrap(),
+        );
+        let project = folder.join("assembly.json");
+        let input = read_saved(&project, None, 1.).unwrap();
+        let settings = AssemblySettings::load(&folder.join("settings.json")).unwrap();
+        let input = settings.apply_to(&input).unwrap();
+        let profile = SolverProfile::ArticulatedFloorMotors;
+        let temp =
+            std::env::temp_dir().join(format!("mecha-context-study-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&temp).unwrap();
+        let settings_path = temp.join("settings.json");
+        SolverSettings::from_snapshot(&input, true, settings.friction, profile)
+            .unwrap()
+            .save_new(&settings_path)
+            .unwrap();
+        let sensors_path = temp.join("sensors.json");
+        let mount = ImuMount::from_euler_degrees(2, [0.; 3], [0.; 3]).unwrap();
+        let mounts = vec![EncoderMount {
+            joint_index: 1,
+            resolution: Resolution::Linear {
+                metres_per_count: 0.00001,
+            },
+        }];
+        EpisodeSensors::new(&input, mount, &mounts)
+            .unwrap()
+            .save_new(&sensors_path)
+            .unwrap();
+        let commands = |q: f64| {
+            vec![
+                None,
+                Some(PositionDrive {
+                    target: q,
+                    stiffness: 100.,
+                    damping: 0.01,
+                    max_effort: 1.5,
+                }),
+            ]
+        };
+        let schedules = [
+            ("train_a", "train", [0.21, -0.13, 0.05]),
+            ("train_b", "train", [-0.19, 0.24, -0.08]),
+            ("val_a", "validation", [0.16, -0.1, 0.12]),
+            ("test_a", "test", [0.25, 0.03, -0.16]),
+            ("test_b", "test", [-0.23, 0.15, -0.09]),
+        ];
+        let mut cases = Vec::new();
+        for (id, split, targets) in schedules {
+            let mut t = PositionTimeline::new(&input, &commands(0.)).unwrap();
+            t.append(&input, 80, &commands(0.)).unwrap();
+            for (tick, target) in [160, 240, 320].into_iter().zip(targets) {
+                t.append(&input, tick, &commands(target)).unwrap();
+            }
+            let filename = format!("{id}.json");
+            t.save_new(&input, &temp.join(&filename)).unwrap();
+            cases.push(json!({"id":id,"family":id,"split":split,"timeline":filename}));
+        }
+        cases.push(json!({"id":"train_a_fast","family":"train_a","split":"train","timeline":"train_a.json","tempo_percent":125}));
+        let plan = temp.join("plan.json");
+        std::fs::write(
+            &plan,
+            serde_json::to_vec(&json!({"version":1,"episodes":cases})).unwrap(),
+        )
+        .unwrap();
+        let body = input.bodies[2].id.unwrap();
+        let study = temp.join("study.json");
+        let contexts = json!([
+            {"id":"nominal","variant":{}},
+            {"id":"heavier","variant":{"mass_body_uuid":body,"mass_percent":125}},
+            {"id":"smooth","variant":{"friction":0.2}}
+        ]);
+        std::fs::write(
+            &study,
+            serde_json::to_vec(&json!({"version":1,"contexts":contexts})).unwrap(),
+        )
+        .unwrap();
+        let out = temp.join("output");
+        let report = train_articulated_study(
+            &project,
+            &settings_path,
+            &sensors_path,
+            &plan,
+            &study,
+            2,
+            &out,
+        )
+        .unwrap();
+        let reports = report["contexts"].as_array().unwrap();
+        assert_eq!(reports.len(), 3);
+        crate::articulated_training_panel::check_desktop_articulated_context(
+            &ArticulatedInputs {
+                project: project.clone(),
+                settings: settings_path.clone(),
+                sensors: sensors_path.clone(),
+            },
+            &plan,
+            ArticulatedContextVariant {
+                mass_body_uuid: Some(body),
+                mass_percent: 125,
+                friction: None,
+            },
+            &out.join("heavier"),
+            &temp,
+        );
+        let hashes = reports
+            .iter()
+            .map(|r| r["effective_settings_sha256"].as_str().unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(hashes.len(), 3);
+        for id in ["nominal", "heavier", "smooth"] {
+            let dir = out.join(id);
+            let r: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(dir.join("report.json")).unwrap()).unwrap();
+            assert_eq!(r["families"], json!({"train":2,"validation":1,"test":2}));
+            let cases = r["per_episode"].as_array().unwrap();
+            let normal = cases.iter().find(|v| v["id"] == "train_a").unwrap();
+            let fast = cases.iter().find(|v| v["id"] == "train_a_fast").unwrap();
+            assert_eq!(normal["family"], fast["family"]);
+            assert_eq!(
+                normal["input"]["authored_timeline_sha256"],
+                fast["input"]["authored_timeline_sha256"]
+            );
+            assert_ne!(
+                normal["input"]["timeline_sha256"],
+                fast["input"]["timeline_sha256"]
+            );
+            assert_eq!(normal["input"]["transitions"], 319);
+            assert_eq!(fast["input"]["transitions"], 255);
+            let saved = SolverSettings::load(&dir.join("settings.json")).unwrap();
+            let effective = saved.apply_to(&input).unwrap();
+            let mass = effective.bodies[2].input.mass_kg.unwrap();
+            let expected_mass =
+                input.bodies[2].input.mass_kg.unwrap() * if id == "heavier" { 1.25 } else { 1. };
+            assert!((mass - expected_mass).abs() < 1e-12);
+            assert!(
+                (saved.assumptions().friction
+                    - if id == "smooth" {
+                        0.2
+                    } else {
+                        settings.friction
+                    })
+                .abs()
+                    < 1e-12
+            );
+            let model = SavedArticulatedForecast::load(&dir.join("model.json")).unwrap();
+            let t = PositionTimeline::load(&effective, &temp.join("test_a.json")).unwrap();
+            let data = simulate_articulated_training_episode(
+                &effective,
+                true,
+                saved.assumptions().friction,
+                profile,
+                &t,
+                mount,
+                mounts.clone(),
+            )
+            .unwrap();
+            let review = model.review(data.csv()).unwrap();
+            assert_eq!(review.points.len(), 318);
+            if id != "nominal" {
+                let nominal =
+                    SavedArticulatedForecast::load(&out.join("nominal/model.json")).unwrap();
+                assert!(nominal.review(data.csv()).is_err());
+            }
+            println!("ARTICULATED_CONTEXT {id} {}", r["scores"]["test"]);
+        }
+        // Splitting a retimed case away from its authored family fails even
+        // if its own effective recipe hash differs.
+        let mut leak = cases.clone();
+        leak.last_mut().unwrap()["split"] = json!("test");
+        leak.last_mut().unwrap()["family"] = json!("pretend_independent");
+        let bad = temp.join("bad-plan.json");
+        std::fs::write(
+            &bad,
+            serde_json::to_vec(&json!({"version":1,"episodes":leak})).unwrap(),
+        )
+        .unwrap();
+        let rejected = temp.join("rejected");
+        assert!(
+            train_articulated(&project, &settings_path, &sensors_path, &bad, 2, &rejected).is_err()
+        );
+        assert!(!rejected.exists());
+        let duplicate = temp.join("duplicate-contexts.json");
+        std::fs::write(&duplicate,serde_json::to_vec(&json!({"version":1,"contexts":[{"id":"base","variant":{}},{"id":"same","variant":{"mass_body_uuid":body,"mass_percent":100}}]})).unwrap()).unwrap();
+        assert!(
+            train_articulated_study(
+                &project,
+                &settings_path,
+                &sensors_path,
+                &plan,
+                &duplicate,
+                2,
+                &rejected
+            )
+            .err()
+            .unwrap()
+            .contains("Duplicate effective")
+        );
+        assert!(!rejected.exists());
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
     #[test]
     #[ignore = "Requires generated saved articulated rotary CAD fixture"]
     fn desktop_articulated_rotary_train_and_reload() {
