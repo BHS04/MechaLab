@@ -1305,7 +1305,49 @@ and nested version-1 box `assumptions`. Floor settings must agree with
 the chosen engine; unsupported versions, unknown engines, extra fields,
 missing masses and mismatching CAD fingerprints are rejected. The older
 flat settings reader intentionally rejects this envelope. Headless
-training, URDF settings inputs, and legacy timeline/sensor exports still
-require their original settings format until profile-aware replay and
-recording are qualified; do not strip the envelope to replay a different
+training, URDF settings inputs, and legacy sensor exports still
+require their original settings format until profile-aware recording
+is qualified; do not strip the envelope to replay a different
 solver unintentionally.
+
+### Articulated joint-motion timeline replay
+
+Select **Articulated motors** or **Articulated floor + motors**, set the
+draft joint targets, capture the initial pose and later keyframes, and
+choose **Play timeline from reset**. The selected solver is retained.
+Pause and step through the recipe at 240 Hz; passive profiles refuse
+motor playback. Timelines retain the original version-1 command format
+and exact CAD binding, so the same recipe may be deliberately compared
+across solver profiles. The recipe is not a recording of achieved poses.
+
+The new headless replay path takes the explicit solver settings envelope:
+
+```sh
+mechalab --solver-timeline assembly.json solver-settings.json position-timeline.json articulated-run.csv
+```
+
+This exports the same run CSV as the desktop replay, with an SHA-256
+of the normalized effective solver settings and canonical timeline.
+Tick zero reports the initial command (before integration). Each
+subsequent row reports the command applied **over the interval ending
+at that tick** and the resulting measured motion. A row beyond stopped
+or completed playback is marked `timeline_sample_applied=false`.
+The file reports configured effort caps, not measured motor effort.
+An incompatible file, disabled motor profile, failed step, or existing
+output path is rejected, without emitting a successful episode.
+Sensor streams, training exports and existing headless training
+remain original-solver-only until their synchronized recording schema
+is independently qualified.
+
+Reproduce the saved-CAD desktop/headless qualification (without external
+physics or a graphical display) using the generated friction fixture:
+
+```sh
+cargo build --locked -p mecha-application --features physics-3d --example rotary_training_fixture
+scripts/check_native_articulated_friction.sh target/debug/examples --desktop-tests
+```
+
+The tests require exact 361-row equality across desktop and two headless
+replays for each motor profile, validate changing targets at every
+post-step row, and distinguish solver-setting hashes for the same
+timeline. Passive and legacy envelopes are rejected by this new CLI.

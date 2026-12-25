@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Independent normal-load/friction audit on generated saved CAD; no hardware.
 set -euo pipefail
-[[ $# == 1 ]] || { echo "Usage: $0 EXAMPLE_BINARY_DIRECTORY" >&2; exit 2; }
+[[ $# == 1 || ( $# == 2 && "$2" == "--desktop-tests" ) ]] || {
+    echo "Usage: $0 EXAMPLE_BINARY_DIRECTORY [--desktop-tests]" >&2
+    exit 2
+}
 bin=$(realpath "$1")
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -39,6 +42,14 @@ s.write_text(json.dumps(v))
 (p/"zero.json").write_text(json.dumps(dict(v,friction=0.)))
 (p/"drive-id").write_text("joint_"+k["id"].replace("-",""))
 PY
+if [[ ${2:-} == --desktop-tests ]]; then
+    # Generate the exact saved CAD for the desktop replay qualification.
+    # No MuJoCo, ROS, display, or package build is needed.
+    cd "$root"
+    MECHALAB_DESKTOP_ARTICULATED_FIXTURE="$tmp/fixture" \
+        cargo test --locked -p mechalab-desktop --bin mechalab desktop_articulated_ -- --ignored --nocapture --test-threads=1
+    exit
+fi
 drive=$(cat "$tmp/fixture/drive-id")
 for variant in zero friction; do
     source="$settings"

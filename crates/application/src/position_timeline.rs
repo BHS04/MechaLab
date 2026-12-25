@@ -275,6 +275,16 @@ impl PositionTimeline {
             .collect())
     }
 
+    /// Canonical saved command recipe, independent of the selected solver.
+    /// Pair it with effective solver settings when identifying an actual replay.
+    pub fn binding_json(&self, input: &AssemblySnapshot) -> Result<String, String> {
+        self.validate_for(input)?;
+        if !self.source_sha256.as_deref().is_some_and(valid_sha) {
+            return Err("A reproducible replay requires a saved CAD fingerprint.".into());
+        }
+        serde_json::to_string(self).map_err(|e| e.to_string())
+    }
+
     pub fn save_new(&self, input: &AssemblySnapshot, path: &Path) -> Result<(), String> {
         self.validate_for(input)?;
         if !self.source_sha256.as_deref().is_some_and(valid_sha) {

@@ -5954,6 +5954,27 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--solver-timeline") {
+        args.next();
+        let paths = args.map(PathBuf::from).collect::<Vec<_>>();
+        let [project, settings, timeline, output] = paths.as_slice() else {
+            eprintln!("usage: mechalab --solver-timeline PROJECT.json SOLVER_SETTINGS.json TIMELINE.json OUTPUT.csv");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match assembly_physics_workbench::export_articulated_timeline(
+            project, settings, timeline, output,
+        ) {
+            Ok(rows) => {
+                println!("MECHALAB_SOLVER_TIMELINE result=ok samples={rows}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("MECHALAB_SOLVER_TIMELINE result=error {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--training-episode") {
         args.next();
         let paths = args.map(PathBuf::from).collect::<Vec<_>>();

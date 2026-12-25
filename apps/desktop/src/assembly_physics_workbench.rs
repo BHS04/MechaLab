@@ -20,6 +20,7 @@ use mecha_simulation::{
     virtual_encoder::{EncoderMount, Resolution},
     virtual_imu::ImuMount,
 };
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
@@ -42,6 +43,7 @@ struct RunTrace {
     tracking: TrackingReview,
     profile: SolverProfile,
     floor_columns: Vec<usize>,
+    replay_binding: Option<(String, String)>,
 }
 
 impl RunTrace {
@@ -141,6 +143,7 @@ impl RunTrace {
             tracking: TrackingReview::new(input),
             profile: SolverProfile::Legacy,
             floor_columns: Vec::new(),
+            replay_binding: None,
         }
     }
 
@@ -188,7 +191,38 @@ impl RunTrace {
         trace.csv.push('\n');
         trace
     }
-    fn append_world(&mut self, world: &AssemblyWorld, frame: &Frame, drive: Option<(usize, f64)>) {
+    fn bind_articulated_replay(
+        &mut self,
+        input: &AssemblySnapshot,
+        floor: bool,
+        friction: f64,
+        timeline: &PositionTimeline,
+    ) -> Result<(), String> {
+        if self.profile.is_legacy() || self.samples != 0 || self.replay_binding.is_some() {
+            return Err(
+                "Replay identity must be bound before the first articulated sample.".into(),
+            );
+        }
+        let settings = SolverSettings::from_snapshot(input, floor, friction, self.profile)?;
+        let settings_sha = format!("{:x}", Sha256::digest(settings.binding_json()?.as_bytes()));
+        let timeline_sha = format!(
+            "{:x}",
+            Sha256::digest(timeline.binding_json(input)?.as_bytes())
+        );
+        self.replay_binding = Some((settings_sha, timeline_sha));
+        self.csv.pop();
+        self.csv
+            .push_str(",replay_settings_sha256,replay_timeline_sha256,timeline_sample_applied\n");
+        Ok(())
+    }
+
+    fn append_world(
+        &mut self,
+        world: &AssemblyWorld,
+        frame: &Frame,
+        drive: Option<(usize, f64)>,
+        timeline_sample_applied: bool,
+    ) {
         self.append(frame, drive);
         if self.profile.is_legacy() {
             return;
@@ -227,6 +261,9 @@ impl RunTrace {
             } else {
                 self.csv.push_str(",,,,,,,");
             }
+        }
+        if let Some((settings, timeline)) = &self.replay_binding {
+            let _ = write!(self.csv, ",{settings},{timeline},{timeline_sample_applied}");
         }
         self.csv.push('\n');
     }
@@ -302,6 +339,75 @@ impl RunTrace {
             .open(path)?
             .write_all(self.csv.as_bytes())
     }
+}
+
+/// Apply a command recipe to the selected simulated motor interface.
+fn configure_profile_drives(
+    profile: SolverProfile,
+    world: &mut AssemblyWorld,
+    commands: &[Option<PositionDrive>],
+) -> Result<(), &'static str> {
+    if profile.is_legacy() {
+        world.configure_position_drives(commands)
+    } else if profile.motors() {
+        world.configure_articulated_position_drives(commands)
+    } else {
+        Err("Choose a motor-capable solver profile.")
+    }
+}
+
+fn prepare_articulated_replay(
+    input: &AssemblySnapshot,
+    floor: bool,
+    friction: f64,
+    profile: SolverProfile,
+    timeline: &PositionTimeline,
+) -> Result<(AssemblyWorld, RunTrace), String> {
+    if profile.is_legacy() || !profile.motors() || !timeline.can_play() {
+        return Err("Articulated replay needs a motor profile and at least two keyframes.".into());
+    }
+    timeline.validate_for(input)?;
+    let mut world = profile.start(input, floor, friction)?;
+    configure_profile_drives(profile, &mut world, &timeline.sample_at(input, 0)?)?;
+    let mut trace = RunTrace::new_profile(input, floor, friction, profile);
+    trace.bind_articulated_replay(input, floor, friction, timeline)?;
+    trace.append_world(&world, &world.frame(), None, true);
+    Ok((world, trace))
+}
+
+/// Headless replay intentionally exports only measured simulation state and
+/// labelled commands. It is not a qualified IMU/encoder training export.
+pub fn export_articulated_timeline(
+    project: &Path,
+    settings_path: &Path,
+    timeline_path: &Path,
+    output: &Path,
+) -> Result<usize, String> {
+    if output.exists() {
+        return Err("Choose a new output filename; existing files are not overwritten.".into());
+    }
+    let settings = SolverSettings::load(settings_path)?;
+    let input = settings.apply_to(&read_saved(project, None, 1.0)?)?;
+    let timeline = PositionTimeline::load(&input, timeline_path)?;
+    let profile = settings.profile();
+    let (mut world, mut trace) = prepare_articulated_replay(
+        &input,
+        settings.assumptions().floor,
+        settings.assumptions().friction,
+        profile,
+        &timeline,
+    )?;
+    for tick in 1..=timeline.last_tick() {
+        configure_profile_drives(profile, &mut world, &timeline.sample_at(&input, tick)?)?;
+        world
+            .step()
+            .map_err(|error| format!("Physics failed at tick {tick}: {error}"))?;
+        trace.append_world(&world, &world.frame(), None, true);
+    }
+    trace
+        .save(output)
+        .map_err(|error| format!("Could not save replay: {error}"))?;
+    Ok(trace.samples)
 }
 
 /// Replay a validated timeline from authored state without initializing a desktop
@@ -668,7 +774,7 @@ impl AssemblyPhysicsWorkbench {
             self.tracking_baseline = None;
         }
         let mut trace = RunTrace::new_profile(&inputs, floor, friction, profile);
-        trace.append_world(&world, &world.frame(), None);
+        trace.append_world(&world, &world.frame(), None, false);
         let scene = Scene {
             profile,
             inputs,
@@ -1204,8 +1310,11 @@ impl AssemblyPhysicsWorkbench {
         self.pause();
         if let Some(scene) = &mut self.scene {
             self.position_status = Some(
-                match if scene.profile.is_legacy() { scene.world.configure_position_drives(&self.position_draft) }
-                    else {scene.world.configure_articulated_position_drives(&self.position_draft)} {
+                match configure_profile_drives(
+                    scene.profile,
+                    &mut scene.world,
+                    &self.position_draft,
+                ) {
                     Ok(()) => format!(
                         "Applied {} simulated position targets.",
                         self.position_draft.iter().flatten().count()
@@ -1218,7 +1327,11 @@ impl AssemblyPhysicsWorkbench {
 
     fn discard_position_draft(&mut self) {
         if let Some(scene) = &self.scene {
-            self.position_draft = scene.world.articulated_position_commands().unwrap_or_else(||scene.world.position_drives()).to_vec();
+            self.position_draft = scene
+                .world
+                .articulated_position_commands()
+                .unwrap_or_else(|| scene.world.position_drives())
+                .to_vec();
         }
         self.position_status = None;
     }
@@ -1228,7 +1341,10 @@ impl AssemblyPhysicsWorkbench {
             return;
         }
         let Some(scene) = &self.scene else { return };
-        if !scene.profile.is_legacy() {self.timeline_status=Some("Timelines are not yet qualified for articulated profiles.".into());return;}
+        if !scene.profile.motors() {
+            self.timeline_status = Some("Choose a motor-capable solver for a timeline.".into());
+            return;
+        }
         let result = if let Some(timeline) = &mut self.timeline {
             if !self.next_keyframe_s.is_finite() || !(0.0..=30.0).contains(&self.next_keyframe_s) {
                 Err("Enter a keyframe time from 0 to 30 seconds.".into())
@@ -1263,7 +1379,10 @@ impl AssemblyPhysicsWorkbench {
             return;
         };
         let Some(scene) = &self.scene else { return };
-        if !scene.profile.is_legacy() {self.timeline_status=Some("Timelines are not yet qualified for articulated profiles.".into());return;}
+        if !scene.profile.motors() {
+            self.timeline_status = Some("Choose a motor-capable solver for a timeline.".into());
+            return;
+        }
         let imu_mount = scene.imu.as_ref().map(ImuRecording::mount);
         let imu_draft = (self.imu_body, self.imu_offset, self.imu_euler);
         let mounts = scene.encoders.as_ref().map(|e| e.mounts().to_vec());
@@ -1276,19 +1395,40 @@ impl AssemblyPhysicsWorkbench {
                 .iter()
                 .map(|b| b.input.mass_kg)
                 .collect::<Vec<_>>();
-            let mut world = scene.world.restart(&masses, scene.floor, scene.friction)?;
-            world.configure_position_drives(&timeline.sample_at(&scene.inputs, 0)?)?;
+            let (world, replay_trace) = if scene.profile.is_legacy() {
+                let mut world = scene.world.restart(&masses, scene.floor, scene.friction)?;
+                configure_profile_drives(
+                    scene.profile,
+                    &mut world,
+                    &timeline.sample_at(&scene.inputs, 0)?,
+                )?;
+                (world, None)
+            } else {
+                let (world, trace) = prepare_articulated_replay(
+                    &scene.inputs,
+                    scene.floor,
+                    scene.friction,
+                    scene.profile,
+                    &timeline,
+                )?;
+                (world, Some(trace))
+            };
             Ok::<_, String>((
                 scene.inputs.clone(),
                 scene.source,
                 world,
                 scene.floor,
                 scene.friction,
+                scene.profile,
+                replay_trace,
             ))
         })();
         match result {
-            Ok((input, source, world, floor, friction)) => {
-                self.commit_scene(input, source, world, floor, friction);
+            Ok((input, source, world, floor, friction, profile, replay_trace)) => {
+                self.commit_profile_scene(input, source, world, floor, friction, profile);
+                if let Some(trace) = replay_trace {
+                    self.scene.as_mut().unwrap().trace = trace;
+                }
                 if let Some(mount) = imu_mount {
                     self.restore_imu(mount);
                     (self.imu_body, self.imu_offset, self.imu_euler) = imu_draft;
@@ -1419,9 +1559,7 @@ impl AssemblyPhysicsWorkbench {
                 let result = timeline
                     .sample_at(&scene.inputs, next)
                     .and_then(|commands| {
-                        scene
-                            .world
-                            .configure_position_drives(&commands)
+                        configure_profile_drives(scene.profile, &mut scene.world, &commands)
                             .map_err(str::to_owned)?;
                         Ok(commands)
                     });
@@ -1440,7 +1578,7 @@ impl AssemblyPhysicsWorkbench {
                     let frame = scene.world.frame();
                     scene
                         .trace
-                        .append_world(&scene.world,&frame, self.drive_joint.map(|i| (i, self.drive_voltage)));
+                        .append_world(&scene.world,&frame, self.drive_joint.map(|i| (i, self.drive_voltage)),self.timeline_active);
                     if let Some(imu) = &mut scene.imu {
                         imu.observe(&frame);
                     }
@@ -1590,7 +1728,7 @@ impl AssemblyPhysicsWorkbench {
                         }
                     });
                     if !profile.is_legacy() {
-                        ui.weak("Articulated: grounded, exactly aligned open-tree box assemblies only. New mode controls and labelled run CSV are available; profile settings can be saved; training, timeline and sensor exports are not yet qualified.");
+                        ui.weak("Articulated: grounded, exactly aligned open-tree box assemblies only. New mode controls and labelled run CSV are available; profile settings and motor timelines can be saved; training and sensor exports are not yet qualified.");
                     } else {
                         ui.weak("Articulated profiles require a current saved CAD box assembly. Demos, closed loops and other collision modes use the original solver.");
                     }
@@ -1784,7 +1922,7 @@ impl AssemblyPhysicsWorkbench {
             let mut pose_to_draft=None;
             if let Some(scene)=&self.scene {
                 ui.collapsing("Joint-motion timeline",|ui|{
-                    if !scene.profile.is_legacy() { ui.weak("Timeline replay is currently qualified for the original solver only.");return; }
+                    if !scene.profile.motors() { ui.weak("Choose a motor-capable solver to capture and replay a timeline.");return; }
                     ui.weak("Set draft joint targets above, capture a pose at time zero, then add later keyframes. Keep the same enabled motors and gains. Targets interpolate at 240 Hz through real simulation, not by teleporting CAD.");
                     if scene.world.frame().closed_loop.is_some() {
                         ui.weak("Position timelines currently require an open-chain assembly.");
@@ -1834,7 +1972,7 @@ impl AssemblyPhysicsWorkbench {
                             if ui.add_enabled(saved,egui::Button::new("Load timeline…")).clicked(){load_timeline=true;}
                         });
                     });
-                    ui.weak("Playing replaces the run from its authored pose using applied collision, floor, friction and masses. Export any trace first. Timelines can be saved separately for an exact saved CAD revision; resetting/reloading normally clears the in-memory timeline.");
+                    ui.weak("Playing starts from the authored pose with the selected solver and applied assumptions. Export any trace first. Timeline files are reusable command recipes for the exact saved CAD; save the solver settings separately for reproducible replay. Resetting/reloading normally clears the in-memory timeline.");
                     if let Some(status)=&self.timeline_status {ui.label(status);}
                 });
             }
@@ -2217,6 +2355,184 @@ mod tests {
             assert!(Instant::now() < until, "background build did not finish");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    #[ignore = "Requires generated saved articulated friction CAD fixture"]
+    fn desktop_articulated_timeline_headless_replay_matches_changing_targets() {
+        let folder =
+            PathBuf::from(std::env::var_os("MECHALAB_DESKTOP_ARTICULATED_FIXTURE").unwrap());
+        let project = folder.join("assembly.json");
+        let (doc, _) = mecha_project::load_project_with_fingerprint(&project).unwrap();
+        let session = DocumentSession::new_clean(doc).unwrap();
+        let source = (session.document().project_id, session.revision());
+        let input = read_saved(&project, Some(session.document()), 1.).unwrap();
+        let settings = AssemblySettings::load(&folder.join("settings.json")).unwrap();
+        let input = settings.apply_to(&input).unwrap();
+        let temp = std::env::temp_dir().join(format!("articulated-timeline-{}", Uuid::new_v4()));
+        std::fs::create_dir(&temp).unwrap();
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.open();
+        panel
+            .install_scene(
+                input.clone(),
+                Some(source),
+                settings.floor,
+                settings.friction,
+            )
+            .unwrap();
+        let mut digests = Vec::new();
+        for profile in [
+            SolverProfile::ArticulatedFloorMotors,
+            SolverProfile::ArticulatedMotors,
+        ] {
+            panel.request_solver_profile(source, Some(&project), profile);
+            wait_for_worker(&mut panel, source, &project);
+            assert!(panel.error.is_none());
+            // Hold initial target through the settling period, then ramp
+            // to 0.4 m and reverse. Adjacent nonconstant command samples
+            // detect accidentally recording the previous tick's target.
+            panel.position_draft[1] = Some(PositionDrive {
+                target: 0.,
+                stiffness: 100.,
+                damping: 0.01,
+                max_effort: 1.5,
+            });
+            panel.capture_keyframe();
+            panel.next_keyframe_s = 1.;
+            panel.capture_keyframe();
+            panel.position_draft[1].as_mut().unwrap().target = 0.4;
+            panel.next_keyframe_s = 1.25;
+            panel.capture_keyframe();
+            panel.position_draft[1].as_mut().unwrap().target = 0.1;
+            panel.next_keyframe_s = 1.5;
+            panel.capture_keyframe();
+            let timeline = panel.timeline.clone().unwrap();
+            assert_eq!(timeline.last_tick(), 360);
+            let stem = profile.engine();
+            let settings_path = temp.join(format!("{stem}-settings.json"));
+            let timeline_path = temp.join(format!("{stem}-timeline.json"));
+            let output_path = temp.join(format!("{stem}-run.csv"));
+            let second_path = temp.join(format!("{stem}-repeat.csv"));
+            panel.save_settings_to_path(&settings_path, source).unwrap();
+            timeline.save_new(&input, &timeline_path).unwrap();
+            // Explicitly reload the reusable recipe before playback.
+            panel.timeline = Some(PositionTimeline::load(&input, &timeline_path).unwrap());
+            panel.start_timeline(Instant::now());
+            assert!(panel.timeline_active);
+            assert_eq!(panel.scene.as_ref().unwrap().profile, profile);
+            for _ in 0..243 {
+                panel.step();
+            }
+            panel.pause();
+            assert!(panel.timeline_active);
+            assert_eq!(panel.scene.as_ref().unwrap().world.ticks(), 243);
+            assert!(!panel.position_draft_changed());
+            for _ in 243..360 {
+                panel.step();
+            }
+            assert!(!panel.timeline_active);
+            assert!(panel.last.is_none());
+            assert!(panel.error.is_none());
+            let scene = panel.scene.as_ref().unwrap();
+            let csv = scene.trace.csv.clone();
+            assert_eq!(scene.trace.samples, 361);
+            assert_eq!(
+                export_articulated_timeline(&project, &settings_path, &timeline_path, &output_path)
+                    .unwrap(),
+                361
+            );
+            assert_eq!(
+                export_articulated_timeline(&project, &settings_path, &timeline_path, &second_path)
+                    .unwrap(),
+                361
+            );
+            assert_eq!(std::fs::read_to_string(&output_path).unwrap(), csv);
+            assert_eq!(std::fs::read_to_string(&second_path).unwrap(), csv);
+            assert!(
+                export_articulated_timeline(&project, &settings_path, &timeline_path, &output_path)
+                    .is_err()
+            );
+            let rows: Vec<Vec<&str>> = csv.lines().map(|l| l.split(',').collect()).collect();
+            let col = |name| rows[0].iter().position(|v| *v == name).unwrap();
+            let target = col("articulated_joint_02_target_si");
+            let measured = col("joint_02_m");
+            let settings_sha = col("replay_settings_sha256");
+            let timeline_sha = col("replay_timeline_sha256");
+            let applied = col("timeline_sample_applied");
+            let effort = col("position_joint_02_last_impulse_abs_ns");
+            let actual_effort = col("motor_effort_measurement");
+            digests.push((
+                rows[1][settings_sha].to_owned(),
+                rows[1][timeline_sha].to_owned(),
+            ));
+            for tick in 0..=360 {
+                let row = &rows[tick as usize + 1];
+                assert_eq!(row.len(), rows[0].len());
+                assert_eq!(row[0].parse::<u32>().unwrap(), tick);
+                let expected = timeline.sample_at(&input, tick).unwrap()[1].unwrap().target;
+                assert!((row[target].parse::<f64>().unwrap() - expected).abs() < 1e-11);
+                assert_eq!(row[applied], "true");
+                assert_eq!(row[settings_sha], rows[1][settings_sha]);
+                assert_eq!(row[timeline_sha], rows[1][timeline_sha]);
+                assert_eq!(row[actual_effort], "unavailable");
+                assert!(row[effort].is_empty());
+            }
+            assert_ne!(rows[242][target], rows[243][target]);
+            assert!((rows[301][measured].parse::<f64>().unwrap() - 0.4).abs() > 0.001);
+            // Beyond the planned timeline, held targets are still real motor
+            // commands, but must not be labelled as applied recipe samples.
+            panel.step();
+            assert_eq!(
+                panel
+                    .scene
+                    .as_ref()
+                    .unwrap()
+                    .trace
+                    .csv
+                    .lines()
+                    .last()
+                    .unwrap()
+                    .split(',')
+                    .last(),
+                Some("false")
+            );
+            assert!(panel.training_dataset().is_err());
+            // Legacy and passive settings cannot silently select a motor.
+            let passive = temp.join(format!("{stem}-passive.json"));
+            let passive_profile = if profile.floor() {
+                SolverProfile::ArticulatedFloor
+            } else {
+                SolverProfile::ArticulatedPassive
+            };
+            SolverSettings::from_snapshot(
+                &input,
+                profile.floor(),
+                settings.friction,
+                passive_profile,
+            )
+            .unwrap()
+            .save_new(&passive)
+            .unwrap();
+            let rejected = temp.join(format!("{stem}-rejected.csv"));
+            assert!(
+                export_articulated_timeline(&project, &passive, &timeline_path, &rejected).is_err()
+            );
+            assert!(!rejected.exists());
+            assert!(
+                export_articulated_timeline(
+                    &project,
+                    &folder.join("settings.json"),
+                    &timeline_path,
+                    &rejected
+                )
+                .is_err()
+            );
+            assert!(!rejected.exists());
+        }
+        assert_ne!(digests[0].0, digests[1].0);
+        assert_eq!(digests[0].1, digests[1].1);
+        std::fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]
