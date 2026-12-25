@@ -5620,7 +5620,7 @@ impl eframe::App for MechaLabApp {
         self.saved_motion
             .draw(&ctx, &self.session, &self.viewport_mesh_cache);
         self.engineering_validation.draw(&ctx, &self.session);
-        self.urdf_workbench.draw(&ctx, &self.session, document_locked);
+        self.urdf_workbench.draw(&ctx, &self.session, document_locked, self.current_file.as_deref());
         let clearance_saved = if document_locked {
             None
         } else {

@@ -2,7 +2,9 @@ use eframe::egui;
 use mecha_application::{
     DocumentSession,
     urdf_export::{KinematicUrdf, UrdfMotionLimits, export_kinematic_urdf, write_new_urdf},
+    urdf_visuals::{VisualUrdfBundle, review_saved_visual_urdf},
 };
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 #[derive(Default)]
 pub struct UrdfWorkbench {
@@ -10,9 +12,16 @@ pub struct UrdfWorkbench {
     limits: UrdfMotionLimits,
     review: Option<((Uuid, u64), Result<KinematicUrdf, String>)>,
     status: Option<String>,
+    visual_review: Option<((Uuid, u64), PathBuf, Result<VisualUrdfBundle, String>)>,
 }
 impl UrdfWorkbench {
-    pub fn draw(&mut self, ctx: &egui::Context, session: &DocumentSession, locked: bool) {
+    pub fn draw(
+        &mut self,
+        ctx: &egui::Context,
+        session: &DocumentSession,
+        locked: bool,
+        saved: Option<&Path>,
+    ) {
         if !self.open {
             return;
         }
@@ -21,15 +30,24 @@ impl UrdfWorkbench {
             self.review = None;
             self.status = None;
         }
+        if self
+            .visual_review
+            .as_ref()
+            .is_some_and(|(k, path, _)| *k != key || Some(path.as_path()) != saved)
+            || locked
+            || session.is_dirty()
+        {
+            self.visual_review = None;
+        }
         let mut open = self.open;
-        egui::Window::new("Export kinematic URDF").open(&mut open).default_width(420.).vscroll(true).show(ctx,|ui|{
-            ui.weak("Export the grounded rigid-body joint tree at its authored zero pose. No mesh, collision, inertia or controller data. Intended for offline kinematic interchange, not hardware control.");
+        egui::Window::new("Export URDF").open(&mut open).default_width(420.).vscroll(true).show(ctx,|ui|{
+            ui.weak("Export the grounded rigid-body joint tree at its authored zero pose. Choose frames only or a saved CAD visual bundle. Neither includes collision, inertia or controller data.");
             ui.label("Explicit simulation metadata (not physical motor ratings)");
             let mut changed=false;
             for (label,value) in [("Rotary effort (N·m)",&mut self.limits.rotary_effort_nm),("Rotary speed (rad/s)",&mut self.limits.rotary_velocity_rad_s),("Linear effort (N)",&mut self.limits.linear_effort_n),("Linear speed (m/s)",&mut self.limits.linear_velocity_m_s)]{
                 ui.horizontal(|ui|{ui.label(label);changed|=ui.add(egui::DragValue::new(value).range(0.0..=1.0e9).speed(0.1)).changed();});
             }
-            if changed{self.review=None;self.status=None;}
+            if changed{self.review=None;self.visual_review=None;self.status=None;}
             ui.weak("Only metadata for joint types actually present is required. Zero is not accepted for moving joints. Existing travel limits are retained.");
             if ui.add_enabled(!locked,egui::Button::new("Review export")).clicked(){
                 self.review=Some((key,export_kinematic_urdf(session.document(),self.limits)));self.status=None;
@@ -45,6 +63,31 @@ impl UrdfWorkbench {
                 }
                 Some(Err(error))=>{ui.colored_label(egui::Color32::YELLOW,error);}
                 None=>{}
+            }
+            ui.separator();
+            ui.label("Saved CAD visual bundle");
+            ui.weak("Exports complete body-local display triangles and colors with a relocatable resource folder. Save CAD first; this is not a collision model or ROS installation.");
+            if ui.add_enabled(!locked && !session.is_dirty() && saved.is_some(), egui::Button::new("Review visual bundle")).clicked()
+                && let Some(source) = saved {
+                    self.visual_review = Some((key, source.to_path_buf(), review_saved_visual_urdf(source, Some(session.document()), self.limits)));
+                    self.status = None;
+            }
+            if let Some((_, source, result)) = &self.visual_review {
+                match result {
+                    Ok(bundle) => {
+                        ui.label(format!("{} body visuals, {} unique OBJ meshes, {} triangles.", bundle.visual_count, bundle.unique_mesh_count, bundle.triangle_count));
+                        ui.weak("Select an existing parent directory. A new uniquely named export folder is created; existing data is never overwritten.");
+                        if ui.add_enabled(!locked, egui::Button::new("Save new visual folder")).clicked()
+                            && let Some(parent) = rfd::FileDialog::new().pick_folder() {
+                                let output = parent.join(format!("mechalab-visual-{}", &bundle.revision()[..16]));
+                                self.status = Some(match bundle.write_new_directory(source, &output) {
+                                    Ok(path) => format!("Visual URDF saved: {}", path.display()),
+                                    Err(e) => e,
+                                });
+                        }
+                    }
+                    Err(error) => { ui.colored_label(egui::Color32::YELLOW,error); }
+                }
             }
             if let Some(status)=&self.status{ui.label(status);}
         });
@@ -77,10 +120,11 @@ mod tests {
                 Ok(report.clone()),
             )),
             status: None,
+            visual_review: None,
         };
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            workbench.draw(ui.ctx(), &session, false)
+            workbench.draw(ui.ctx(), &session, false, Some(&path))
         });
         output.textures_delta.clear();
         assert_eq!(session.document(), &doc);
@@ -90,10 +134,29 @@ mod tests {
         assert!(write_new_urdf(&output, &report).is_err());
         assert_eq!(std::fs::read(&output).unwrap(), saved);
         std::fs::remove_file(output).unwrap();
+        let bundle = review_saved_visual_urdf(&path, Some(&doc), limits).unwrap();
+        assert_eq!(bundle.visual_count, 3);
+        let folder = std::env::temp_dir().join(format!("mecha-visual-{}", Uuid::new_v4()));
+        let urdf = bundle.write_new_directory(&path, &folder).unwrap();
+        let saved_visual = std::fs::read(&urdf).unwrap();
+        assert!(bundle.write_new_directory(&path, &folder).is_err());
+        assert_eq!(std::fs::read(&urdf).unwrap(), saved_visual);
+        std::fs::remove_dir_all(&folder).unwrap();
+        workbench.visual_review = Some((
+            (session.session_id(), session.revision()),
+            path.clone(),
+            Ok(bundle),
+        ));
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            workbench.draw(ui.ctx(), &session, true)
+            workbench.draw(ui.ctx(), &session, false, Some(&path))
+        });
+        output.textures_delta.clear();
+        assert!(workbench.visual_review.is_some());
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            workbench.draw(ui.ctx(), &session, true, Some(&path))
         });
         output.textures_delta.clear();
         assert!(workbench.review.is_none());
+        assert!(workbench.visual_review.is_none());
     }
 }

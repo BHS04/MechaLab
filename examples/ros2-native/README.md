@@ -193,3 +193,56 @@ runtime qualification. URDF mode disallows native TF and mesh-marker
 publication to prevent competing frame trees. Moving-base, disconnected and
 closed-loop exports remain unsupported. The native solver and default
 display-label stream remain usable without ROS.
+
+## Visual URDF bundle (saved CAD display geometry)
+
+In the desktop URDF panel select **Review visual bundle**, then choose a
+parent directory for **Save new visual folder**. Save the CAD first. For the
+same feature from the CLI:
+
+```sh
+cargo build -p mecha-application --features physics-3d --example export_visual_urdf
+target/debug/examples/export_visual_urdf PROJECT.json /tmp/mecha-visual 1 2 3 .1
+python3 scripts/verify_visual_urdf.py PROJECT.json /tmp/mecha-visual
+```
+
+The exported folder has a completion manifest (`visual-urdf.json`), a
+`share/mechalab_visual_<saved-manifest-sha256>/model.urdf` and its `meshes/`
+directory. Each distinct saved canonical mesh is exported once as a complete
+body-local OBJ, with per-occurrence uniform display color, unit mesh scale
+and an identity visual origin. Intermediate joint-frame links have no mesh.
+A meshless grounded datum is omitted from visuals; moving bodies missing
+direct geometry and body components with nested occurrences are explicitly
+rejected. No face textures, collision geometry, inertial properties, motor
+ratings or control configuration are inferred. Export bounds the total mesh
+and instance triangles (no silent downsampling). A new folder is required,
+and a changed saved revision invalidates review. A folder without its
+completion manifest is incomplete.
+
+The URDF uses revision-specific `package://` references and the folder
+contains the minimal ament resource marker under `share/ament_index/`.
+This is a **data-only export prefix**, not a Linux distribution package,
+ROS installation, or colcon build. Move the entire folder together; no
+absolute source paths are embedded. With an existing ROS 2 Jazzy
+installation, prepend the exported folder's **absolute** path to
+`AMENT_PREFIX_PATH` in each process that resolves meshes. For example:
+
+```sh
+export AMENT_PREFIX_PATH="/tmp/mecha-visual${AMENT_PREFIX_PATH:+:$AMENT_PREFIX_PATH}"
+find /tmp/mecha-visual/share -name model.urdf
+```
+
+Use that model with the isolated revision-bound URDF stream above; set
+RViz's RobotModel description source to the robot_state_publisher description,
+fixed frame to `mecha_world`, and remap clock/TF as in that section. The local
+smoke test checks the resource layout after moving the entire folder, exact
+canonical vertex/index equivalence, shared mesh instances and colors, and
+the same 100 measured hinge/slider timestamps. It rejects corrupt and stale
+files and overwrite attempts. It does not itself launch RViz or verify
+resource_retriever in a ROS runtime.
+
+```sh
+cargo build -p mecha-application --features physics-3d \
+  --example rotary_training_fixture --example export_visual_urdf --example native_sim_stream
+bash scripts/check_visual_urdf.sh target/debug/examples
+```
