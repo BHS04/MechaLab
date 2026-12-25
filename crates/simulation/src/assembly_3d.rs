@@ -85,8 +85,11 @@ pub struct FloorContactObservation {
     pub body_index: usize,
     pub gap_m: f64,
     pub vertical_com_velocity_m_s: f64,
+    pub horizontal_com_velocity_m_s: [f64; 2],
     pub active_pair: bool,
     pub solver_normal_impulse_n_s: f64,
+    /// Sum of pointwise tangential magnitudes, not the net vector or force.
+    pub solver_tangent_impulse_sum_n_s: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1405,6 +1408,19 @@ impl AssemblyWorld {
     /// Contact, impulses, DC motors and hardware remain unsupported.
     pub fn enable_articulated_motor_tree(&mut self) -> Result<(), String> {
         self.enable_passive_articulated_tree()?;
+        self.activate_articulated_motors();
+        Ok(())
+    }
+
+    /// Opt-in ideal joint position control with qualified floor contact only.
+    /// Keep other collisions and hardware/electrical controls unsupported.
+    pub fn enable_articulated_floor_motor_tree(&mut self) -> Result<(), String> {
+        self.enable_articulated_floor_tree()?;
+        self.activate_articulated_motors();
+        Ok(())
+    }
+
+    fn activate_articulated_motors(&mut self) {
         // This separate ideal-drive profile has no implicit joint friction.
         // Rapier otherwise initializes angular DOFs with damping; use only
         // the explicitly supplied motor damping, so disabling a motor
@@ -1416,7 +1432,6 @@ impl AssemblyWorld {
             .expect("validated articulated tree");
         tree.damping_mut().fill(0.0);
         self.articulated_motor_profile = true;
-        Ok(())
     }
 
     /// Apply targets in the authored A-to-B joint coordinates, atomically.
@@ -1511,15 +1526,24 @@ impl AssemblyWorld {
                 .contact_pair(floor, collider_handle)
                 .filter(|p| p.has_any_active_contact);
             let impulse = pair.map_or(0., |p| p.total_impulse_magnitude());
-            if !impulse.is_finite() || impulse < 0. {
+            let tangent = pair.map_or(0., |p| {
+                p.manifolds
+                    .iter()
+                    .flat_map(|m| m.points.iter())
+                    .map(|p| p.data.tangent_impulse.norm())
+                    .sum()
+            });
+            if !impulse.is_finite() || impulse < 0. || !tangent.is_finite() || tangent < 0. {
                 return None;
             }
             result.push(FloorContactObservation {
                 body_index: index,
                 gap_m,
                 vertical_com_velocity_m_s: body.linvel().z,
+                horizontal_com_velocity_m_s: [body.linvel().x, body.linvel().y],
                 active_pair: pair.is_some(),
                 solver_normal_impulse_n_s: impulse,
+                solver_tangent_impulse_sum_n_s: tangent,
             });
         }
         Some(result)
@@ -2307,6 +2331,128 @@ mod tests {
         );
         assert!(world.articulated_floor_observations().is_none());
         assert!(world.step().is_err());
+    }
+
+    fn articulated_friction_fixture() -> ([Body; 3], [Joint; 2]) {
+        let pose = |position_m| Pose {
+            position_m,
+            rotation_xyzw: [0., 0., 0., 1.],
+        };
+        let horizontal = |position_m| Pose {
+            position_m,
+            rotation_xyzw: [
+                0.,
+                std::f64::consts::FRAC_1_SQRT_2,
+                0.,
+                std::f64::consts::FRAC_1_SQRT_2,
+            ],
+        };
+        let parts = [
+            Body {
+                pose: pose([0.; 3]),
+                mass_kg: None,
+                collider: None,
+            },
+            Body {
+                pose: pose([0., 0., 0.15]),
+                mass_kg: Some(0.05),
+                collider: Some(BoxProxy {
+                    center_m: [0.; 3],
+                    half_m: [0.015; 3],
+                }),
+            },
+            Body {
+                pose: pose([0., 0., 0.04]),
+                mass_kg: Some(0.20),
+                collider: Some(BoxProxy {
+                    center_m: [0.; 3],
+                    half_m: [0.025, 0.025, 0.02],
+                }),
+            },
+        ];
+        let links = [
+            Joint {
+                endpoints: [0, 1],
+                frames: [pose([0., 0., 0.15]), pose([0.; 3])],
+                kind: JointKind::Prismatic {
+                    metres: Some([-0.4, 0.2]),
+                },
+            },
+            Joint {
+                endpoints: [1, 2],
+                frames: [horizontal([0., 0., -0.11]), horizontal([0.; 3])],
+                kind: JointKind::Prismatic {
+                    metres: Some([-0.5, 0.5]),
+                },
+            },
+        ];
+        (parts, links)
+    }
+
+    #[test]
+    fn articulated_driven_floor_friction_matches_measured_normal_load() {
+        let (parts, links) = articulated_friction_fixture();
+        let mut results = Vec::new();
+        for (mu, cap) in [(0., 1.5), (0.4, 1.5), (0.4, 0.5)] {
+            let mut world = AssemblyWorld::new(&parts, &links, true, mu).unwrap();
+            world.enable_articulated_floor_motor_tree().unwrap();
+            for _ in 0..480 {
+                world.step().unwrap();
+            }
+            let settled = world.frame();
+            assert!(settled.joint_coordinate[1].abs() < 1e-8);
+            let observations = world.articulated_floor_observations().unwrap();
+            assert!(!observations[0].active_pair && observations[1].active_pair);
+            assert!(observations[1].gap_m.abs() < 0.002);
+            let drive = PositionDrive {
+                target: 0.4,
+                stiffness: 100.,
+                damping: 0.01,
+                max_effort: cap,
+            };
+            world
+                .configure_articulated_position_drives(&[None, Some(drive)])
+                .unwrap();
+            let mut impulse = 0.;
+            let mut tangent = 0.;
+            let mut minimum_gap = 0_f64;
+            for _ in 0..60 {
+                world.step().unwrap();
+                let o = world.articulated_floor_observations().unwrap();
+                assert!(!o[0].active_pair && o[1].active_pair);
+                impulse += o[1].solver_normal_impulse_n_s;
+                tangent += o[1].solver_tangent_impulse_sum_n_s;
+                minimum_gap = minimum_gap.min(o[1].gap_m);
+            }
+            let frame = world.frame();
+            let speed = frame.body_velocity[2].linear_com_m_s[0];
+            let travel = frame.joint_coordinate[1];
+            let v_vertical = frame.body_velocity[2].linear_com_m_s[2];
+            println!(
+                "mu={mu}, cap={cap}, travel={travel:.9}, speed={speed:.9}, support={impulse:.9}, tangent={tangent:.9}, gap={minimum_gap:.9}, vz={v_vertical:.9}"
+            );
+            // Stage and carriage both load the floor through the free
+            // vertical slider. The carriage has 0.20 kg of horizontal inertia.
+            assert!((impulse - 0.25 * 9.81 * 0.25).abs() < 0.01);
+            assert!(minimum_gap > -0.002);
+            results.push((travel, speed, impulse, tangent));
+        }
+        let (travel_zero, v_zero, _, t_zero) = results[0];
+        let (travel_slide, v_slide, normal, t_slide) = results[1];
+        let (travel_static, v_static, _, t_static) = results[2];
+        assert!((v_zero - 1.5 / 0.2 * 0.25).abs() < 0.04);
+        assert!((travel_zero - 0.5 * 1.5 / 0.2 * 0.25_f64.powi(2)).abs() < 0.005);
+        assert!(v_slide > 0.1 && travel_slide > 0.01 && travel_slide < travel_zero);
+        let inferred_friction = 0.2 * (v_zero - v_slide);
+        assert!((inferred_friction - 0.4 * normal).abs() < 0.02);
+        println!(
+            "tangential solver writeback: zero={t_zero:.9}, sliding={t_slide:.9}, static={t_static:.9}, inferred={inferred_friction:.9}"
+        );
+        assert!(travel_static.abs() < 0.001 && v_static.abs() < 0.01);
+        assert!(t_zero.abs() < 1e-10);
+        assert!((t_slide - 0.4 * normal).abs() < 0.005);
+        assert!((t_slide - inferred_friction).abs() < 0.02);
+        assert!((t_static - 0.5 * 0.25).abs() < 0.005 && t_static < t_slide);
     }
 
     #[test]

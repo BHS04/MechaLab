@@ -14,7 +14,7 @@ use std::{
 
 const STEPS_PER_SAMPLE: u32 = 12;
 const SAMPLE_COUNT: u32 = 100;
-const USAGE: &str = "usage: native_sim_stream [--fast] [--body-poses] [--urdf-joints] [--exercise] [--passive-articulated|--articulated-motors|--articulated-floor] [--settings SETTINGS.json] [SAVED_PROJECT.json]";
+const USAGE: &str = "usage: native_sim_stream [--fast] [--body-poses] [--urdf-joints] [--exercise] [--passive-articulated|--articulated-motors|--articulated-floor|--articulated-floor-motors --drive-joint joint_UUID] [--settings SETTINGS.json] [SAVED_PROJECT.json]";
 
 fn write_record(out: &mut impl Write, record: &serde_json::Value) -> io::Result<()> {
     serde_json::to_writer(&mut *out, record)?;
@@ -31,6 +31,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut passive_articulated = false;
     let mut articulated_motors = false;
     let mut articulated_floor = false;
+    let mut floor_motors = false;
+    let mut drive_joint = None;
     let mut settings_path = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -48,6 +50,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             articulated_motors = true;
         } else if arg == "--articulated-floor" && !articulated_floor {
             articulated_floor = true;
+        } else if arg == "--articulated-floor-motors" && !floor_motors {
+            floor_motors = true;
+        } else if arg == "--drive-joint" && drive_joint.is_none() {
+            drive_joint = Some(
+                args.next()
+                    .ok_or(USAGE)?
+                    .into_string()
+                    .map_err(|_| "invalid joint ID")?,
+            );
         } else if arg == "--settings" && settings_path.is_none() {
             settings_path = Some(PathBuf::from(args.next().ok_or(USAGE)?));
         } else if arg == "--help" && path.is_none() {
@@ -65,6 +76,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     }
+    if floor_motors
+        && (passive_articulated
+            || articulated_motors
+            || articulated_floor
+            || !urdf_joints
+            || !body_poses
+            || !exercise
+            || settings_path.is_none()
+            || drive_joint.is_none())
+    {
+        return Err("--articulated-floor-motors requires saved floor settings, --body-poses, --urdf-joints, --exercise, and --drive-joint joint_UUID without other profiles".into());
+    }
+    if drive_joint.is_some() && !floor_motors {
+        return Err("--drive-joint is for --articulated-floor-motors only".into());
+    }
+    let floor_profile = articulated_floor || floor_motors;
+    let motor_profile = articulated_motors || floor_motors;
     if articulated_floor
         && (passive_articulated
             || articulated_motors
@@ -149,7 +177,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("articulated mode supports saved box settings without a floor only".into());
     }
-    if articulated_floor
+    if floor_profile
         && (!floor
             || input.collision_mode() != mecha_application::native_assembly::CollisionMode::Boxes)
     {
@@ -157,8 +185,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "articulated floor mode requires saved box settings with the floor enabled".into(),
         );
     }
+    let selected = if let Some(name) = &drive_joint {
+        let (index, _, unit) = moving
+            .iter()
+            .find(|(_, id, _)| *id == name)
+            .ok_or("selected drive joint does not exist in the saved movable joint table")?;
+        if *unit != "m" {
+            return Err("floor motor exercise requires a selected prismatic joint".into());
+        }
+        let JointKind::Prismatic {
+            metres: Some([lo, hi]),
+        } = input.joints[*index].1.kind
+        else {
+            return Err("selected drive requires explicit authored prismatic limits".into());
+        };
+        if lo > 0. || hi < 0.4 {
+            return Err("floor motor exercise requires authored travel from zero to +0.4 m".into());
+        }
+        Some(*index)
+    } else {
+        None
+    };
     let mut world = input.start(floor, friction)?;
-    if articulated_floor {
+    if floor_motors {
+        world.enable_articulated_floor_motor_tree()?;
+    } else if articulated_floor {
         world.enable_articulated_floor_tree()?;
     } else if articulated_motors {
         world.enable_articulated_motor_tree()?;
@@ -185,8 +236,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .collect()
     };
+    // A separate benchmark profile leaves the other joints free. Settle
+    // for one second, then apply the bounded horizontal-stage command.
+    let floor_commands = |moving: bool| -> Vec<Option<PositionDrive>> {
+        let mut commands = vec![None; input.joints.len()];
+        if moving {
+            if let Some(i) = selected {
+                commands[i] = Some(PositionDrive {
+                    target: 0.4,
+                    stiffness: 100.,
+                    damping: 0.01,
+                    max_effort: 1.5,
+                });
+            }
+        }
+        commands
+    };
     if exercise {
-        if articulated_motors {
+        if floor_motors {
+            world.configure_articulated_position_drives(&floor_commands(false))?;
+        } else if articulated_motors {
             world.configure_articulated_position_drives(&drives(0.0)?)?;
         } else {
             world.configure_position_drives(&drives(0.0)?)?;
@@ -196,15 +265,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut header = json!({
             "type": "header",
             "schema": "mechalab.native-sim-stream.v1",
-            "engine": if articulated_floor { "rapier3d-f64-articulated-floor-v1" } else if articulated_motors { "rapier3d-f64-articulated-motors-v1" } else if passive_articulated { "rapier3d-f64-articulated-passive-v1" } else { "rapier3d-f64" },
+            "engine": if floor_motors { "rapier3d-f64-articulated-floor-motors-v1" } else if articulated_floor { "rapier3d-f64-articulated-floor-v1" } else if articulated_motors { "rapier3d-f64-articulated-motors-v1" } else if passive_articulated { "rapier3d-f64-articulated-passive-v1" } else { "rapier3d-f64" },
             "manifest_sha256": input.saved_sha256,
             "step_ns": (STEP_S * 1_000_000_000.0).round() as u64,
             "sample_period_ns": (f64::from(STEPS_PER_SAMPLE) * STEP_S * 1_000_000_000.0).round() as u64,
             "sample_count": SAMPLE_COUNT,
             "joints": moving.iter().map(|(_, name, unit)| json!({"name": name, "unit": unit})).collect::<Vec<_>>(),
     });
-    if articulated_motors {
+    if motor_profile {
         header["motor_effort_measurement"] = json!("unavailable");
+    }
+    if floor_motors {
+        header["drive_joint"] = json!(drive_joint);
     }
     if let Some(settings_json) = binding {
         header["physics_settings_sha256"] =
@@ -243,25 +315,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if exercise {
             let phase =
                 (std::f64::consts::TAU * f64::from(number + 1) / f64::from(SAMPLE_COUNT)).sin();
-            if articulated_motors {
+            if floor_motors {
+                world.configure_articulated_position_drives(&floor_commands(number >= 20))?;
+            } else if articulated_motors {
                 world.configure_articulated_position_drives(&drives(phase)?)?;
             } else {
                 world.configure_position_drives(&drives(phase)?)?;
             }
         }
-        let mut floor_impulses = if articulated_floor {
+        let mut floor_impulses = if floor_profile {
+            vec![0.; input.bodies.len()]
+        } else {
+            Vec::new()
+        };
+        let mut tangent_impulses = if floor_motors {
             vec![0.; input.bodies.len()]
         } else {
             Vec::new()
         };
         for _ in 0..STEPS_PER_SAMPLE {
             world.step()?;
-            if articulated_floor {
+            if floor_profile {
                 for observation in world
                     .articulated_floor_observations()
                     .ok_or("invalid floor observation")?
                 {
                     floor_impulses[observation.body_index] += observation.solver_normal_impulse_n_s;
+                    if floor_motors {
+                        tangent_impulses[observation.body_index] +=
+                            observation.solver_tangent_impulse_sum_n_s;
+                    }
                 }
             }
         }
@@ -284,20 +367,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "position": position,
                 "active_contact_pairs": frame.active_contacts,
         });
-        if articulated_floor {
+        if floor_profile {
             let observations = world
                 .articulated_floor_observations()
                 .ok_or("invalid floor observation")?;
             sample["floor_contacts"] = json!(
                 observations
                     .iter()
-                    .map(|o| json!({
+                    .map(|o| {
+                        let mut row = json!({
                 "body_id":input.bodies[o.body_index].id,
                 "gap_m":o.gap_m,
                 "vertical_com_velocity_m_s":o.vertical_com_velocity_m_s,
                 "active_pair":o.active_pair,
                 "solver_normal_impulse_n_s":o.solver_normal_impulse_n_s,
-                "interval_normal_impulse_n_s":floor_impulses[o.body_index]}))
+                "interval_normal_impulse_n_s":floor_impulses[o.body_index]});
+                        if floor_motors {
+                            row["horizontal_com_velocity_m_s"] =
+                                json!(o.horizontal_com_velocity_m_s);
+                            row["solver_tangent_impulse_sum_n_s"] =
+                                json!(o.solver_tangent_impulse_sum_n_s);
+                            row["interval_tangent_impulse_sum_n_s"] =
+                                json!(tangent_impulses[o.body_index]);
+                        }
+                        row
+                    })
                     .collect::<Vec<_>>()
             );
         }

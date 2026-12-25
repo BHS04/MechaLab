@@ -624,3 +624,74 @@ large/high-speed collision robustness, self-contact beyond the guarded
 floor-only domain, and desktop/ROS runtime integration remain separate
 qualification tasks. This is a new guarded native mode, not a claim
 that all collision behavior matches MuJoCo.
+
+### Opt-in driven floor contact and friction qualification
+
+The floor-only and contact-free motor profiles remain separate and
+unchanged. A fourth articulated profile combines ideal position drives
+with the guarded floor-only box contact model. The API is
+`enable_articulated_floor_motor_tree` followed by
+`configure_articulated_position_drives`. It retains the same authored
+joint map (including reversed endpoints) and force-cap contract. No
+electrical coupling, actual hardware controls or non-floor contact
+is enabled. Motor effort measurement remains unavailable.
+
+The selected-joint CLI rehearsal leaves every other joint undriven and
+uses a one-second settle followed by a +0.4 m position step on a
+specific saved prismatic joint (1.5 N cap, 100 N/m stiffness,
+0.01 N·s/m damping). It requires an authored travel range including
+zero and +0.4 m. It is an explicit test motion, not a general timeline
+or a command for physical equipment.
+
+```sh
+target/debug/examples/native_sim_stream --fast --body-poses --urdf-joints \
+  --articulated-floor-motors --exercise --drive-joint joint_UUID_WITHOUT_HYPHENS \
+  --settings FLOOR_ON_SETTINGS.json PROJECT.json > /tmp/friction.ndjson
+python3 examples/ros2-native/bridge.py --check --pose-tolerances .001 .03 \
+  --urdf /path/to/model.urdf < /tmp/friction.ndjson
+cargo test -p mecha-simulation --features physics-3d --lib articulated_driven_floor -- --nocapture
+bash scripts/check_native_articulated_friction.sh target/debug/examples
+```
+
+The stream identifies `rapier3d-f64-articulated-floor-motors-v1` and
+binds the selected drive UUID, exact saved floor settings, commands,
+and measured body poses. Floor observations additionally carry
+horizontal COM velocity and **sum of magnitudes of pointwise solver
+tangential impulses** (latest tick and interval sum). This aggregate
+is not the net tangent impulse vector in a general multi-contact
+scene and is not a measured physical friction force. The original
+floor-only stream is unchanged. The bridge rejects unselected motor
+commands, premature commands during the settle interval, wrong floor
+settings, missing/invalid body observations and invalid impulse sums.
+It publishes joint state, not friction readings, to ROS.
+
+The independent test is a 0.05 kg vertical stage and 0.20 kg horizontal
+carriage, both freely supported by the carriage on the floor.
+The vertical joint is undriven, so horizontal-drive testing cannot
+hide the load in a height-locked joint. The direct joint/contact
+filters are preserved. Under total 0.25 kg gravity load the expected
+normal impulse for 0.25 s was 0.613125 N·s, and the actual solver
+reported that value in all three trials:
+
+| Friction | Configured drive cap | 0.25 s travel | Speed | Tangential impulse magnitude sum |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 1.5 N | 235.352 mm | 1.86719 m/s | 0 N·s |
+| 0.4 | 1.5 N | 81.488 mm | 0.64633 m/s | 0.24525 N·s |
+| 0.4 | 0.5 N | 0 mm | 0 m/s | 0.125 N·s |
+
+The zero-friction result is consistent with the analytic capped
+acceleration; the sliding impulse is 0.4 × normal impulse, and the
+independent loss of carriage momentum is 0.24417 N·s. The lower drive
+cap remains below the static-friction bound; the carriage stays at
+rest. These are simulated equal-coefficient fixture checks, not
+hardware friction calibration or motor impulse measurement.
+
+The saved reversed-joint CAD version reproduced the unloaded and
+sliding trajectories twice byte-for-byte, with the same first 0.25 s
+travel, velocity and contact impulse. Both also passed actual MuJoCo
+import and measured pose FK. The zero-friction step overshoots the
+target (final approximately 0.472 m, within the authored 0.5 m limit);
+this is explicitly not a tuned target-tracking demonstration.
+Independent external contact integration, arbitrary friction/impact
+models, other collision pairs and desktop integration are separate
+qualification tasks.

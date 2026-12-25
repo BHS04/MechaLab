@@ -265,8 +265,9 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
         raise ValueError("CAD visual export does not match the simulated saved revision")
     settings_digest, actual_settings = stream_settings(header)
     identity = header.get("joint_identity")
-    motors = header.get("engine") == "rapier3d-f64-articulated-motors-v1"
-    floor_profile = header.get("engine") == "rapier3d-f64-articulated-floor-v1"
+    floor_motors = header.get("engine") == "rapier3d-f64-articulated-floor-motors-v1"
+    motors = floor_motors or header.get("engine") == "rapier3d-f64-articulated-motors-v1"
+    floor_profile = floor_motors or header.get("engine") == "rapier3d-f64-articulated-floor-v1"
     articulated = floor_profile or motors or header.get("engine") == "rapier3d-f64-articulated-passive-v1"
     if motors and header.get("motor_effort_measurement") != "unavailable":
         raise ValueError("articulated motor effort measurement must be unavailable")
@@ -293,7 +294,7 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
         raise ValueError("UUID joint stream requires --urdf with a matching CLI export")
     joints = header.get("joints")
     if (header.get("type") != "header" or header.get("schema") != SCHEMA
-            or header.get("engine") not in ("rapier3d-f64", "rapier3d-f64-articulated-passive-v1", "rapier3d-f64-articulated-motors-v1", "rapier3d-f64-articulated-floor-v1")
+            or header.get("engine") not in ("rapier3d-f64", "rapier3d-f64-articulated-passive-v1", "rapier3d-f64-articulated-motors-v1", "rapier3d-f64-articulated-floor-v1", "rapier3d-f64-articulated-floor-motors-v1")
             or header.get("step_ns") != 4_166_667
             or header.get("sample_period_ns") != PERIOD_NS
             or header.get("sample_count") != SAMPLES
@@ -311,6 +312,12 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
         names.append(name)
     if urdf_binding is not None and {j["name"]: j["unit"] for j in joints} != expected_units:
         raise ValueError("URDF joint IDs or SI units do not match the measured stream")
+    drive_joint = header.get("drive_joint")
+    if floor_motors:
+        if not isinstance(drive_joint,str) or not any(j["name"] == drive_joint and j["unit"] == "m" for j in joints):
+            raise ValueError("invalid selected articulated floor motor joint")
+    elif "drive_joint" in header:
+        raise ValueError("unexpected articulated floor motor selection")
     frames = body_frames(header, require_body_poses or articulated)
     if urdf_binding is not None and frames and {f["body_id"] for f in frames} != expected_bodies:
         raise ValueError("URDF and measured stream body IDs do not match")
@@ -337,6 +344,8 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
             seen, active = set(), 0
             keys = {"body_id","gap_m","vertical_com_velocity_m_s","active_pair",
                     "solver_normal_impulse_n_s","interval_normal_impulse_n_s"}
+            if floor_motors:
+                keys |= {"horizontal_com_velocity_m_s","solver_tangent_impulse_sum_n_s","interval_tangent_impulse_sum_n_s"}
             for contact in contacts:
                 if not isinstance(contact,dict) or set(contact) != keys:
                     raise ValueError("invalid floor contact observation")
@@ -344,7 +353,11 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
                 if not isinstance(key,str) or key not in expected or key in seen:
                     raise ValueError("invalid floor contact body identity")
                 seen.add(key)
-                numeric = keys - {"body_id","active_pair"}
+                numeric = keys - {"body_id","active_pair","horizontal_com_velocity_m_s"}
+                if floor_motors:
+                    velocity = contact["horizontal_com_velocity_m_s"]
+                    if not isinstance(velocity,list) or len(velocity) != 2 or any(type(v) not in (int,float) or not math.isfinite(v) or abs(v)>60 for v in velocity):
+                        raise ValueError("invalid floor horizontal velocity")
                 if (type(contact["active_pair"]) is not bool
                         or any(type(contact[k]) not in (int,float) or not math.isfinite(contact[k]) for k in numeric)
                         or abs(contact["vertical_com_velocity_m_s"]) > 60
@@ -352,6 +365,10 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
                         or not 0 <= contact["solver_normal_impulse_n_s"] <= contact["interval_normal_impulse_n_s"] + 1e-12
                         or (not contact["active_pair"] and contact["solver_normal_impulse_n_s"] != 0)):
                     raise ValueError("invalid floor contact values")
+                if floor_motors and (contact["interval_tangent_impulse_sum_n_s"] < 0
+                        or not 0 <= contact["solver_tangent_impulse_sum_n_s"] <= contact["interval_tangent_impulse_sum_n_s"] + 1e-12
+                        or (not contact["active_pair"] and contact["solver_tangent_impulse_sum_n_s"] != 0)):
+                    raise ValueError("invalid floor tangent impulse observation")
                 active += contact["active_pair"]
             if active != item["active_contact_pairs"]:
                 raise ValueError("floor pair count differs from observations")
@@ -360,9 +377,11 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
         if motors:
             commands = item.get("motor_commands")
             if (not isinstance(commands,list) or len(commands) != len(names)
-                    or not 1 <= sum(c is not None for c in commands) <= 8):
+                    or not (0 if floor_motors else 1) <= sum(c is not None for c in commands) <= 8):
                 raise ValueError("invalid articulated motor commands")
             for command, joint in zip(commands,joints):
+                if floor_motors and (command is not None) != (number > 20 and joint["name"] == drive_joint):
+                    raise ValueError("wrong articulated floor motor command schedule")
                 if command is None:
                     continue
                 maxima = (math.pi, 1000., 200., 100.) if joint["unit"] == "rad" else (10., 10000., 1000., 1000.)

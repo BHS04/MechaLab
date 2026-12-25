@@ -254,6 +254,25 @@ class BridgeTest(unittest.TestCase):
                 list(telemetry(stream(header,lambda row:sample(row,bad)),urdf_binding=binding))
         with self.assertRaisesRegex(ValueError,"floor pair count"):
             list(telemetry(stream(header,lambda row:sample(row,count=0)),urdf_binding=binding))
+        driven = dict(header,engine="rapier3d-f64-articulated-floor-motors-v1",
+                      motor_effort_measurement="unavailable",drive_joint=slide)
+        command = {"target":.4,"stiffness":100.,"damping":.01,"max_effort":1.5}
+        tangent_active = dict(active,horizontal_com_velocity_m_s=[.2,0.],
+                              solver_tangent_impulse_sum_n_s=.002,interval_tangent_impulse_sum_n_s=.024)
+        tangent_inactive = dict(inactive,horizontal_com_velocity_m_s=[0.,0.],
+                                solver_tangent_impulse_sum_n_s=0.,interval_tangent_impulse_sum_n_s=0.)
+        def driven_sample(row):
+            return dict(sample(row,[tangent_active,tangent_inactive]),
+                        motor_commands=[None,command if row["tick"]>240 else None])
+        self.assertEqual(len(list(telemetry(stream(driven,driven_sample),urdf_binding=binding))),SAMPLES)
+        with self.assertRaisesRegex(ValueError,"selected articulated floor motor"):
+            list(telemetry(stream(dict(driven,drive_joint=hinge),driven_sample),urdf_binding=binding))
+        with self.assertRaisesRegex(ValueError,"command schedule"):
+            list(telemetry(stream(driven,lambda row:dict(driven_sample(row),motor_commands=[command,None])),urdf_binding=binding))
+        with self.assertRaisesRegex(ValueError,"floor tangent impulse"):
+            list(telemetry(stream(driven,lambda row:dict(driven_sample(row),floor_contacts=[dict(tangent_active,interval_tangent_impulse_sum_n_s=.001),tangent_inactive])),urdf_binding=binding))
+        with self.assertRaisesRegex(ValueError,"floor horizontal velocity"):
+            list(telemetry(stream(driven,lambda row:dict(driven_sample(row),floor_contacts=[dict(tangent_active,horizontal_com_velocity_m_s=[float("nan"),0.]),tangent_inactive])),urdf_binding=binding))
 
     def test_preflight_rejects_flipped_axis_and_wrong_body_frames(self):
         sha = "a" * 64
