@@ -334,3 +334,54 @@ replay after settings row reordering, verifies changed mass actually changes
 the simulated trace, and rejects mismatched settings. It needs neither ROS
 nor hardware. Use the bounded test exercise only on a reviewed simulated
 fixture. Native physics remains the source of measured positions.
+
+
+### Safer recorded URDF replay and external engine import
+
+The URDF bridge now rejects malformed body/carrier trees, invalid joint
+origins and limits, unknown/mismatched measured body UUIDs, and incorrect
+physics root mass bindings. Names and revision markers alone cannot prove
+that the exported axes and frames produce the measured motion. Use a
+complete recorded trace with explicit comparison tolerances to check that
+before it reaches a ROS graph:
+
+```sh
+python3 examples/ros2-native/bridge.py --check --urdf /path/to/model.urdf \
+  --pose-tolerances .001 .03 < /tmp/mecha-physics.ndjson
+# Existing isolated ROS 2 environment and robot_state_publisher started first:
+python3 examples/ros2-native/bridge.py --replay --wait-for-subscriber \
+  --urdf /path/to/model.urdf --pose-tolerances .001 .03 < /tmp/mecha-physics.ndjson
+```
+
+Replay buffers the bounded 100-sample trace, requires body poses, validates
+every sample and compares the rigid URDF FK against measured native poses
+**before importing ROS or publishing anything**. A successful replay then
+paces samples against monotonic time (20 Hz), even if the input was produced
+with `--fast`. Tolerances are explicitly chosen for the engineering review:
+the example values above are 1 mm and 0.03 rad, not universal tolerances.
+Larger real constraint compliance may legitimately fail a rigid URDF model;
+do not suppress a failed check by silently increasing the tolerance.
+The original live-stream mode remains available and validates records as
+they arrive; it cannot prevalidate future samples.
+
+Optional external-engine qualification uses the already pinned
+[MuJoCo 3.3.7 example dependency](../cad-circuit-3d/requirements.txt).
+In an environment with that dependency installed, run:
+
+```sh
+bash scripts/check_mujoco_urdf.sh target/debug/examples
+```
+
+The check uses a temporary in-memory derivative of the exported physics URDF
+with visual loading disabled and static fusion disabled. It preserves the
+original exported URDF, body frames, local collision boxes, moving-body
+mass/COM and inertia. MuJoCo may assign inertia to grounded static geometry;
+the root remains fixed and no dynamic mass is added to the joint carriers.
+It assigns each measured coordinate by UUID to MuJoCo's native qpos address
+and runs `mj_forward` (no integration). The mixed hinge/slider fixture
+passes with 0.1/0.1 kg and 0.105/0.125 kg moving bodies. Both flipped axes and
+a 0.125/0.7 kg high-compliance case fail the same reviewed tolerance.
+This demonstrates actual MuJoCo import, collision/inertia representation
+and measured-coordinate FK, not external controller, trajectory, contact,
+visual rendering, live DDS or RViz equivalence. ROS and MuJoCo remain
+optional; neither is required for the native CAD/physics application.

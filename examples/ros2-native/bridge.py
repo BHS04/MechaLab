@@ -85,6 +85,82 @@ class UrdfBinding(NamedTuple):
     units: dict
     settings_sha256: str | None
     masses: dict | None
+    body_ids: frozenset
+    edges: tuple
+
+
+def validate_urdf_tree(robot):
+    """Validate the exact MechaLab rooted body/carrier layout, not just joint names."""
+    links = [link.get("name") for link in robot.findall("link")]
+    body_names = {name for name in links if name and re.fullmatch(r"body_[0-9a-f]{32}", name)}
+    carriers = {name for name in links if name and re.fullmatch(r"joint_frame_[0-9a-f]{32}", name)}
+    if (len(set(links)) != len(links) or not 2 <= len(body_names) <= 24
+            or set(links) != body_names | carriers | {"mecha_world"}
+            or len(carriers) != len(body_names) - 1):
+        raise ValueError("invalid URDF body/carrier links")
+    trees, children, names, root = {}, set(), set(), None
+    units, edges = {}, []
+    for joint in robot.findall("joint"):
+        name, kind = joint.get("name"), joint.get("type")
+        def one(tag):
+            items = joint.findall(tag)
+            if len(items) != 1:
+                raise ValueError(f"URDF joint requires exactly one {tag}")
+            return items[0]
+        parent, child = one("parent").get("link"), one("child").get("link")
+        if (not name or name in names or parent not in links or child not in links
+                or child in children or parent == child or joint.find("mimic") is not None):
+            raise ValueError("invalid or duplicate URDF joint edge")
+        names.add(name)
+        children.add(child)
+        trees.setdefault(parent, []).append(child)
+        origin = one("origin")
+        xyz, rpy = ([float(v) for v in origin.get(key, "").split()] for key in ("xyz", "rpy"))
+        if len(xyz) != 3 or len(rpy) != 3 or not all(math.isfinite(v) for v in xyz + rpy):
+            raise ValueError("invalid URDF joint origin")
+        axis_sign = 0.
+        if name == "root_pose":
+            if kind != "fixed" or parent != "mecha_world" or child not in body_names:
+                raise ValueError("invalid URDF root pose")
+            root = child
+        elif re.fullmatch(r"body_offset_[0-9a-f]{32}", name):
+            if kind != "fixed" or parent != "joint_frame_" + name[12:] or child not in body_names:
+                raise ValueError("invalid URDF body offset")
+        elif re.fullmatch(r"joint_[0-9a-f]{32}", name):
+            if parent not in body_names or child != "joint_frame_" + name[6:]:
+                raise ValueError("invalid URDF joint carrier")
+            if kind not in ("fixed", "revolute", "continuous", "prismatic"):
+                raise ValueError("unsupported movable URDF joint type")
+            if kind != "fixed":
+                axis = [float(v) for v in one("axis").get("xyz", "").split()]
+                if axis not in ([0., 0., 1.], [0., 0., -1.]):
+                    raise ValueError("unsupported URDF joint axis")
+                limit = one("limit")
+                if any(not math.isfinite(v) or v <= 0 for v in
+                       (float(limit.get(k, "nan")) for k in ("effort", "velocity"))):
+                    raise ValueError("invalid URDF effort or velocity limits")
+                if kind != "continuous":
+                    lo, hi = (float(limit.get(k, "nan")) for k in ("lower", "upper"))
+                    if not math.isfinite(lo) or not math.isfinite(hi) or not lo <= 0 <= hi:
+                        raise ValueError("invalid URDF travel limits")
+                units[name] = "m" if kind == "prismatic" else "rad"
+                axis_sign = axis[2]
+        else:
+            raise ValueError("unexpected URDF joint name")
+        edges.append((parent, child, name, kind, tuple(xyz), tuple(rpy), axis_sign))
+    if (root is None or set(links) - children != {"mecha_world"}
+            or any(len(trees.get(carrier, [])) != 1 for carrier in carriers)):
+        raise ValueError("invalid URDF root or carrier topology")
+    seen, pending = set(), ["mecha_world"]
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            raise ValueError("cyclic URDF tree")
+        seen.add(name)
+        pending.extend(trees.get(name, []))
+    if seen != set(links) or not units:
+        raise ValueError("disconnected URDF tree or no movable joint")
+    return units, frozenset(str(uuid.UUID(hex=name[5:])) for name in body_names), str(uuid.UUID(hex=root[5:])), tuple(edges)
 
 
 def load_urdf_binding(path):
@@ -102,25 +178,13 @@ def load_urdf_binding(path):
         raise ValueError("invalid URDF XML") from error
     if robot.tag != "robot":
         raise ValueError("invalid URDF root")
-    names, units = set(), {}
-    for joint in robot.findall("joint"):
-        name, kind = joint.get("name"), joint.get("type")
-        if not name or name in names:
-            raise ValueError("missing or duplicate URDF joint name")
-        names.add(name)
-        if kind == "fixed":
-            continue
-        if kind not in ("revolute", "continuous", "prismatic") or not re.fullmatch(r"joint_[0-9a-f]{32}", name):
-            raise ValueError("unsupported movable URDF joint identity or type")
-        units[name] = "m" if kind == "prismatic" else "rad"
-    if not 1 <= len(units) <= 48:
-        raise ValueError("URDF needs 1–48 movable joints")
+    units, body_ids, root_id, edges = validate_urdf_tree(robot)
     settings_digests = re.findall(rb"<!-- mechalab_physics_settings_sha256: ([0-9a-f]{64}) -->", data)
     physics = bool(robot.findall(".//collision") or robot.findall(".//inertial"))
     if not physics:
         if settings_digests:
             raise ValueError("settings marker on a non-physics URDF")
-        return UrdfBinding(digests[0].decode("ascii"), units, None, None)
+        return UrdfBinding(digests[0].decode("ascii"), units, None, None, body_ids, edges)
     if len(settings_digests) != 1:
         raise ValueError("physics URDF needs its saved settings binding; re-export with the current MechaLab")
     masses = {}
@@ -147,9 +211,9 @@ def load_urdf_binding(path):
             if not .025 <= mass <= 250:
                 raise ValueError("unsupported URDF moving mass")
         masses[body_id] = mass
-    if not 1 <= len(masses) <= 24 or not any(m is not None for m in masses.values()):
+    if masses.keys() != body_ids or {key for key, value in masses.items() if value is None} != {root_id}:
         raise ValueError("invalid physics URDF body table")
-    return UrdfBinding(digests[0].decode("ascii"), units, settings_digests[0].decode("ascii"), masses)
+    return UrdfBinding(digests[0].decode("ascii"), units, settings_digests[0].decode("ascii"), masses, body_ids, edges)
 
 
 def stream_settings(header):
@@ -202,7 +266,7 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
     settings_digest, actual_settings = stream_settings(header)
     identity = header.get("joint_identity")
     if urdf_binding is not None:
-        revision, expected_units, required_settings, expected_masses = urdf_binding
+        revision, expected_units, required_settings, expected_masses, expected_bodies, _ = urdf_binding
         if identity != "urdf_uuid_v1" or header.get("manifest_sha256") != revision:
             raise ValueError("URDF and measured stream do not bind to the same saved revision and identity mode")
         if required_settings is not None:
@@ -237,6 +301,8 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
     if urdf_binding is not None and {j["name"]: j["unit"] for j in joints} != expected_units:
         raise ValueError("URDF joint IDs or SI units do not match the measured stream")
     frames = body_frames(header, require_body_poses)
+    if urdf_binding is not None and frames and {f["body_id"] for f in frames} != expected_bodies:
+        raise ValueError("URDF and measured stream body IDs do not match")
     if actual_settings is not None and frames and {f["body_id"] for f in frames} != set(actual_settings[1]):
         raise ValueError("body frames do not match saved physics settings")
     for number in range(1, SAMPLES + 1):
@@ -256,6 +322,65 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
         raise ValueError("unexpected trailing stream data")
 
 
+def qmul(a, b):
+    x, y, z, w = a
+    u, v, t, r = b
+    return (w*u + x*r + y*t - z*v, w*v - x*t + y*r + z*u,
+            w*t + x*v - y*u + z*r, w*r - x*u - y*v - z*t)
+
+
+def qrotate(q, p):
+    return qmul(qmul(q, (*p, 0.)), (-q[0], -q[1], -q[2], q[3]))[:3]
+
+
+def rpy_quat(rpy):
+    r, p, y = (v / 2 for v in rpy)
+    return qmul(qmul((0., 0., math.sin(y), math.cos(y)),
+                     (0., math.sin(p), 0., math.cos(p))),
+                (math.sin(r), 0., 0., math.cos(r)))
+
+
+def validate_pose_replay(samples, binding, limits):
+    """Compare the complete measured trace to the URDF tree before replay."""
+    edges = {}
+    for edge in binding.edges:
+        edges.setdefault(edge[0], []).append(edge)
+    pos_error, angle_error = 0., 0.
+    for names, stamp, positions, frames, poses in samples:
+        coords = dict(zip(names, positions))
+        world, pending = {"mecha_world": ((0., 0., 0.), (0., 0., 0., 1.))}, ["mecha_world"]
+        while pending:
+            parent = pending.pop()
+            p, q = world[parent]
+            for _, child, name, kind, xyz, rpy, axis in edges.get(parent, []):
+                rot = qmul(q, rpy_quat(rpy))
+                point = tuple(a+b for a,b in zip(p, qrotate(q, xyz)))
+                if kind == "prismatic":
+                    point = tuple(a+b for a,b in zip(point, qrotate(rot, (0., 0., axis*coords[name]))))
+                elif kind != "fixed":
+                    angle = axis * coords[name] / 2
+                    rot = qmul(rot, (0., 0., math.sin(angle), math.cos(angle)))
+                world[child] = point, rot
+                pending.append(child)
+        for frame, (position, rotation) in zip(frames, poses):
+            p, q = world["body_" + frame["body_id"].replace("-", "")]
+            pos_error = max(pos_error, math.dist(p, position))
+            dot = abs(sum(a*b for a,b in zip(q, rotation))) / (math.hypot(*q) * math.hypot(*rotation))
+            angle_error = max(angle_error, 2 * math.acos(min(1., dot)))
+        if pos_error > limits[0] or angle_error > limits[1]:
+            raise ValueError(f"URDF pose mismatch at {stamp} ns: {pos_error:.6g} m, {angle_error:.6g} rad")
+    return pos_error, angle_error
+
+
+def paced_replay(samples, monotonic=time.monotonic, sleep=time.sleep):
+    start = monotonic()
+    for sample in samples:
+        delay = start + sample[1] / 1e9 - monotonic()
+        if delay > 0:
+            sleep(delay)
+        yield sample
+
+
 def records(stream):
     for names, stamp, positions, _, _ in telemetry(stream):
         yield names, stamp, positions
@@ -269,7 +394,7 @@ def check_environment():
         raise ValueError("set a dedicated non-default ROS_DOMAIN_ID and LOCALHOST discovery, without remote peers")
 
 
-def publish(stream, wait_for_subscriber=False, publish_tf=False, visuals=None, urdf_binding=None):
+def publish(stream, wait_for_subscriber=False, publish_tf=False, visuals=None, urdf_binding=None, replay=None):
     check_environment()
     if urdf_binding is not None and (publish_tf or visuals is not None):
         raise ValueError("URDF mode must not publish native TF or CAD markers")
@@ -307,7 +432,8 @@ def publish(stream, wait_for_subscriber=False, publish_tf=False, visuals=None, u
                     raise ValueError("no subscribers discovered for every required simulation topic")
                 rclpy.spin_once(node, timeout_sec=0.10)
             print("MECHALAB_ROS_READY", flush=True)
-        for names, sim_ns, position, frames, poses in telemetry(stream, publish_tf, revision, urdf_binding):
+        samples = paced_replay(replay) if replay is not None else telemetry(stream, publish_tf, revision, urdf_binding)
+        for names, sim_ns, position, frames, poses in samples:
             if mesh_pub is not None and not {m["frame"] for m in meshes}.issubset(
                     {frame["frame"] for frame in frames}):
                 raise ValueError("a CAD mesh refers to an absent simulated body frame")
@@ -366,19 +492,33 @@ def main():
                      help="publish native body transforms on the isolated simulation TF topic")
     cli.add_argument("--visuals", help="serve the exported local CAD meshes as ROS markers (requires --publish-tf)")
     cli.add_argument("--urdf", help="bind UUID JointState names to an exact-revision CLI URDF")
+    cli.add_argument("--replay", action="store_true", help="prevalidate all stdin samples before ROS publication, then pace at simulation time")
+    cli.add_argument("--pose-tolerances", nargs=2, type=float, metavar=("METERS", "RADIANS"),
+                     help="explicit maximum FK residuals for --check or --replay with --urdf")
     opts = cli.parse_args()
     if opts.urdf and (opts.publish_tf or opts.visuals):
         cli.error("--urdf is separate from native TF and markers")
     if opts.visuals and (not opts.publish_tf or opts.check):
         cli.error("--visuals requires --publish-tf and is a ROS publisher option")
+    if opts.replay and (opts.check or not opts.urdf or not opts.pose_tolerances):
+        cli.error("--replay requires --urdf and --pose-tolerances, without --check")
+    if opts.pose_tolerances and (not opts.urdf or not (opts.check or opts.replay)
+                                 or not all(math.isfinite(v) and v > 0 for v in opts.pose_tolerances)):
+        cli.error("--pose-tolerances requires --urdf and --check or --replay with positive finite values")
     try:
         binding = load_urdf_binding(opts.urdf) if opts.urdf else None
+        replay = None
+        if opts.pose_tolerances:
+            replay = list(telemetry(sys.stdin.buffer, require_body_poses=True, urdf_binding=binding))
+            p, a = validate_pose_replay(replay, binding, opts.pose_tolerances)
+            print(f"Verified {len(replay)} URDF poses; max residual {p:.6g} m, {a:.6g} rad.", file=sys.stderr)
         if opts.check:
-            for count, _ in enumerate(telemetry(sys.stdin.buffer, opts.publish_tf, urdf_binding=binding), 1):
+            samples = replay if replay is not None else telemetry(sys.stdin.buffer, opts.publish_tf, urdf_binding=binding)
+            for count, _ in enumerate(samples, 1):
                 pass
             print(f"Validated {count} native physics samples.")
         else:
-            publish(sys.stdin.buffer, opts.wait_for_subscriber, opts.publish_tf, opts.visuals, binding)
+            publish(sys.stdin.buffer, opts.wait_for_subscriber, opts.publish_tf, opts.visuals, binding, replay)
     except (ImportError, ValueError, OSError, OverflowError, KeyboardInterrupt) as error:
         print(f"MechaLab ROS 2 bridge: {error}", file=sys.stderr)
         return 2

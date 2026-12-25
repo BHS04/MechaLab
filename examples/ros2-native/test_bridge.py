@@ -5,10 +5,11 @@ import json
 import os
 import unittest
 import tempfile
+import math
 from pathlib import Path
 from unittest.mock import patch
 
-from bridge import PERIOD_NS, SAMPLES, SCHEMA, check_environment, load_urdf_binding, records, telemetry
+from bridge import PERIOD_NS, SAMPLES, SCHEMA, check_environment, load_urdf_binding, records, telemetry, validate_pose_replay, paced_replay
 
 
 def stream(header=None, mutate=lambda item: item):
@@ -22,6 +23,34 @@ def stream(header=None, mutate=lambda item: item):
         items.append(mutate({"type": "sample", "tick": 12 * i, "sim_time_ns": PERIOD_NS * i,
                              "position": [0.5, 0.1], "active_contact_pairs": 1}))
     return io.BytesIO(b"".join((json.dumps(item) + "\n").encode() for item in items))
+
+
+def urdf_fixture(revision, hinge, slide, settings_digest=None, mass=.125):
+    ids = ["0"*32, "12345678123412341234123456789abc", "3"*32]
+    root, arm, slider = ["body_" + suffix for suffix in ids]
+    xml = f"<!-- mechalab_manifest_sha256: {revision} -->"
+    if settings_digest:
+        xml += f"<!-- mechalab_physics_settings_sha256: {settings_digest} -->"
+    xml += '<robot name="test"><link name="mecha_world"/>'
+    for body in (root, arm, slider):
+        xml += f'<link name="{body}">'
+        if settings_digest and body != root:
+            xml += f'<collision/><inertial><mass value="{mass:.3f}"/></inertial>'
+        xml += '</link>'
+    def joint(name, kind, parent, child):
+        result = (f'<joint name="{name}" type="{kind}"><parent link="{parent}"/>'
+                  f'<child link="{child}"/><origin xyz="0 0 0" rpy="0 0 0"/>')
+        if kind != "fixed":
+            result += '<axis xyz="0 0 1"/><limit lower="-1" upper="1" effort="1" velocity="2"/>'
+        return result + '</joint>'
+    xml += joint("root_pose", "fixed", "mecha_world", root)
+    for name, kind, parent, child in ((hinge, "continuous", root, arm), (slide, "prismatic", arm, slider)):
+        suffix = name[6:]
+        carrier = "joint_frame_" + suffix
+        xml += f'<link name="{carrier}"/>'
+        xml += joint(name, kind, parent, carrier)
+        xml += joint("body_offset_" + suffix, "fixed", carrier, child)
+    return xml + '</robot>'
 
 
 class BridgeTest(unittest.TestCase):
@@ -75,17 +104,19 @@ class BridgeTest(unittest.TestCase):
     def test_urdf_binding_requires_revision_identity_and_matching_units(self):
         sha = "a" * 64
         hinge, slide = "joint_" + "1" * 32, "joint_" + "2" * 32
-        xml = (f"<!-- mechalab_manifest_sha256: {sha} -->"
-               f'<robot name="test"><joint name="{slide}" type="prismatic"/>'
-               f'<joint name="{hinge}" type="continuous"/>'
-               '<joint name="fixed_offset" type="fixed"/></robot>')
+        xml = urdf_fixture(sha, hinge, slide)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "test.urdf"
             path.write_text(xml)
             binding = load_urdf_binding(path)
-            self.assertEqual(binding, (sha, {hinge: "rad", slide: "m"}, None, None))
+            self.assertEqual(binding[:4], (sha, {hinge: "rad", slide: "m"}, None, None))
             for malformed in (xml.replace(sha, "bad"), xml.replace(slide, hinge),
                               xml.replace("prismatic", "floating"), "<broken",
+                              xml.replace('link="mecha_world"', 'link="missing"'),
+                              xml.replace('axis xyz="0 0 1"', 'axis xyz="0 0 2"'),
+                              xml.replace('velocity="2"', 'velocity="nan"'),
+                              xml.replace('<origin xyz="0 0 0" rpy="0 0 0"/>', ""),
+                              xml.replace('<axis xyz="0 0 1"/>', '<mimic joint="other"/><axis xyz="0 0 1"/>'),
                               '<!DOCTYPE robot []>' + xml):
                 path.write_text(malformed)
                 with self.subTest(malformed=malformed), self.assertRaises(ValueError):
@@ -110,23 +141,20 @@ class BridgeTest(unittest.TestCase):
         other = "joint_" + "2" * 32
         body_id = "12345678-1234-1234-1234-123456789abc"
         settings = {"version": 1, "source_sha256": revision, "floor": False,
-                    "friction": .4, "bodies": [{"body_id": body_id, "mass_kg": .125}]}
+                    "friction": .4, "bodies": [{"body_id": "00000000-0000-0000-0000-000000000000", "mass_kg": None},
+                        {"body_id": body_id, "mass_kg": .125},
+                        {"body_id": "33333333-3333-3333-3333-333333333333", "mass_kg": .125}]}
         def binding_fields(settings):
             encoded = json.dumps(settings, separators=(",", ":"))
             return {"physics_settings_json": encoded,
                     "physics_settings_sha256": hashlib.sha256(encoded.encode()).hexdigest()}
         fields = binding_fields(settings)
-        xml = (f"<!-- mechalab_manifest_sha256: {revision} -->"
-               f"<!-- mechalab_physics_settings_sha256: {fields['physics_settings_sha256']} -->"
-               f'<robot name="test"><joint name="{name}" type="continuous"/>'
-               f'<joint name="{other}" type="prismatic"/>'
-               f'<link name="body_{body_id.replace("-", "")}"><collision/>'
-               '<inertial><mass value=".125"/></inertial></link></robot>')
+        xml = urdf_fixture(revision, name, other, fields["physics_settings_sha256"])
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "test.urdf"
             path.write_text(xml)
             binding = load_urdf_binding(path)
-            path.write_text(xml.replace('value=".125"', 'value=".250"'))
+            path.write_text(xml.replace('value="0.125"', 'value="0.250"'))
             wrong_mass_binding = load_urdf_binding(path)
             path.write_text(xml.replace(f"<!-- mechalab_physics_settings_sha256: {fields['physics_settings_sha256']} -->", ""))
             with self.assertRaisesRegex(ValueError, "re-export"):
@@ -144,6 +172,49 @@ class BridgeTest(unittest.TestCase):
                 next(telemetry(stream(dict(header, **change)), urdf_binding=binding))
         with self.assertRaisesRegex(ValueError, "same saved simulation settings"):
             next(telemetry(stream(dict(header, **fields)), urdf_binding=wrong_mass_binding))
+
+    def test_preflight_rejects_flipped_axis_and_wrong_body_frames(self):
+        sha = "a" * 64
+        hinge, slide = "joint_" + "1"*32, "joint_" + "2"*32
+        xml = urdf_fixture(sha, hinge, slide)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "test.urdf"
+            path.write_text(xml)
+            binding = load_urdf_binding(path)
+            path.write_text(xml.replace('axis xyz="0 0 1"', 'axis xyz="0 0 -1"', 1))
+            reversed_binding = load_urdf_binding(path)
+        frames = [{"body_id": key, "frame": "mechalab_body_" + key.replace("-", ""), "name": key}
+                  for key in sorted(binding.body_ids)]
+        q = [0., 0., math.sin(.25), math.cos(.25)]
+        positions = [[0., 0., 0.], [0., 0., 0.], [0., 0., .1]]
+        rotations = [[0., 0., 0., 1.], q, q]
+        poses = [{"translation_m": p, "rotation_xyzw": r} for p,r in zip(positions, rotations)]
+        header = json.loads(stream().readline())
+        header.update(joint_identity="urdf_uuid_v1", manifest_sha256=sha, body_frames=frames,
+                      joints=[{"name": hinge, "unit": "rad"}, {"name": slide, "unit": "m"}])
+        samples = list(telemetry(stream(header, lambda item: dict(item, body_poses=poses)),
+                                 require_body_poses=True, urdf_binding=binding))
+        p, a = validate_pose_replay(samples, binding, (.001, .001))
+        self.assertLess(p, 1e-9)
+        self.assertLess(a, 1e-7)
+        with self.assertRaisesRegex(ValueError, "URDF pose mismatch"):
+            validate_pose_replay(samples, reversed_binding, (.001, .001))
+        frames[-1] = {"body_id": "44444444-4444-4444-4444-444444444444",
+                      "frame": "mechalab_body_"+"4"*32, "name": "wrong"}
+        with self.assertRaisesRegex(ValueError, "body IDs"):
+            list(telemetry(stream(header, lambda item: dict(item, body_poses=poses)), urdf_binding=binding))
+
+    def test_replay_paces_fast_trace_at_simulation_timestamps(self):
+        now = [10.]
+        delays = []
+        def sleep(seconds):
+            delays.append(seconds)
+            now[0] += seconds
+        records = [([], i * PERIOD_NS, [], [], []) for i in range(1, 101)]
+        self.assertEqual(list(paced_replay(records, lambda: now[0], sleep)), records)
+        self.assertEqual(len(delays), 100)
+        self.assertAlmostEqual(sum(delays), 5.)
+        self.assertTrue(all(abs(v - .05) < 1e-9 for v in delays))
 
     def test_refuses_default_or_remote_domain(self):
         valid = {"ROS_DOMAIN_ID": "73", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
