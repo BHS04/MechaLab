@@ -2,7 +2,9 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use std::path::Path;
 
-use crate::training_baseline::{ForecastReview, SavedArticulatedForecast, SavedForecast};
+use crate::training_baseline::{
+    ForecastReview, SavedArticulatedForecast, SavedForecast, SavedSharedForecast,
+};
 
 #[derive(Default)]
 pub(crate) struct PredictionPanel {
@@ -16,6 +18,7 @@ pub(crate) struct PredictionPanel {
 enum LoadedForecast {
     Original(SavedForecast),
     Articulated(SavedArticulatedForecast),
+    Shared(SavedSharedForecast),
 }
 impl LoadedForecast {
     fn load(path: &Path) -> Result<Self, String> {
@@ -23,31 +26,43 @@ impl LoadedForecast {
             Ok(model) => Ok(Self::Original(model)),
             Err(original) => SavedArticulatedForecast::load(path)
                 .map(Self::Articulated)
-                .map_err(|articulated| format!("Original: {original}; articulated: {articulated}")),
+                .or_else(|articulated| {
+                    SavedSharedForecast::load(path)
+                        .map(Self::Shared)
+                        .map_err(|shared| {
+                            format!(
+                                "Original: {original}; articulated: {articulated}; shared: {shared}"
+                            )
+                        })
+                }),
         }
     }
     fn source(&self) -> &str {
         match self {
             Self::Original(m) => m.source(),
             Self::Articulated(m) => m.source(),
+            Self::Shared(m) => m.source(),
         }
     }
     fn engine(&self) -> Option<&str> {
         match self {
             Self::Original(_) => None,
             Self::Articulated(m) => Some(m.engine()),
+            Self::Shared(m) => Some(m.engine()),
         }
     }
     fn describe(&self) -> String {
         match self {
             Self::Original(m) => m.describe(),
             Self::Articulated(m) => m.describe(),
+            Self::Shared(m) => m.describe(),
         }
     }
     fn review(&self, trace: &str) -> Result<ForecastReview, String> {
         match self {
             Self::Original(m) => m.review(trace),
             Self::Articulated(m) => m.review(trace),
+            Self::Shared(m) => m.review(trace),
         }
     }
 }
@@ -55,6 +70,7 @@ impl LoadedForecast {
 pub(crate) enum Action {
     None,
     Load,
+    ExportShared,
     Evaluate,
 }
 impl PredictionPanel {
@@ -87,21 +103,43 @@ impl PredictionPanel {
             }
         }
     }
+    pub(crate) fn export_shared_from_study(
+        &mut self,
+        study: &Path,
+        output: &Path,
+    ) -> Result<(), String> {
+        match crate::training_baseline::export_shared_forecast(study, output) {
+            Ok(()) => self.load(output),
+            Err(error) => {
+                self.status = Some((false, format!("Shared model not exported: {error}")));
+                Err(error)
+            }
+        }
+    }
+
     pub(crate) fn evaluate(&mut self, trace: Result<&str, String>) -> Result<(), String> {
         self.invalidate();
         let result = trace.and_then(|s| {
-            self.model
+            let model = self
+                .model
                 .as_ref()
-                .ok_or("Load a saved forecast model first.")?
-                .review(s)
+                .ok_or("Load a saved forecast model first.")?;
+            let description = match model {
+                LoadedForecast::Shared(m) => Some(m.context_description(s)?),
+                _ => None,
+            };
+            Ok((model.review(s)?, description))
         });
         match result {
-            Ok(review) => {
+            Ok((review, description)) => {
                 self.selected = review.scored.saturating_sub(1);
                 self.review = Some(review);
                 self.status = Some((
                     true,
-                    "Recorded movement evaluated; simulation unchanged.".into(),
+                    description.map_or(
+                        "Recorded movement evaluated; simulation unchanged.".into(),
+                        |d| format!("{d}. Simulation unchanged."),
+                    ),
                 ));
                 Ok(())
             }
@@ -121,10 +159,11 @@ impl PredictionPanel {
     ) -> Action {
         let mut action = Action::None;
         ui.collapsing("Movement prediction (saved model)", |ui| {
-            ui.weak("Read-only review of a paused simulation recording. Predictions never drive motors. Attach the model's IMU and encoders before replay.");
+            ui.weak("Read-only review of a paused simulation recording. Predictions never drive motors. Attach the model's IMU and encoders before replay. Shared models accept only their four exact trained settings.");
             let compatible = self.model.as_ref().is_some_and(|m| Some(m.source()) == source && m.engine()==engine);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Load forecast model…").clicked() { action = Action::Load; }
+                if ui.button("Export shared study model…").clicked() { action = Action::ExportShared; }
                 if ui.add_enabled(self.model.is_some(), egui::Button::new("Unload")).clicked() {
                     *self = Self::default();
                     action = Action::None;

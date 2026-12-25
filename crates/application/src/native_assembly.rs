@@ -643,19 +643,24 @@ impl SolverSettings {
             .take(MAX_SETTINGS_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
+        Self::from_json(&bytes)
+    }
+
+    /// Parse the same bounded, strict settings contract from an embedded record.
+    pub fn from_json(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() as u64 > MAX_SETTINGS_BYTES {
             return Err("Assembly settings file exceeds 64 KiB.".into());
         }
         // Parse directly into strict structs (including duplicate field
         // rejection), not a permissive JSON object that could hide duplicates.
-        let result = match serde_json::from_slice::<AssemblySettings>(&bytes) {
+        let result = match serde_json::from_slice::<AssemblySettings>(bytes) {
             Ok(assumptions) => Self {
                 profile: SolverProfile::Legacy,
                 assumptions,
             },
             Err(legacy_error) => {
                 let envelope: SolverSettingsEnvelope =
-                    serde_json::from_slice(&bytes).map_err(|e| {
+                    serde_json::from_slice(bytes).map_err(|e| {
                         format!("Invalid solver settings: {e}; original settings: {legacy_error}")
                     })?;
                 if envelope.solver_settings_version != 1 || envelope.solver_profile.is_legacy() {

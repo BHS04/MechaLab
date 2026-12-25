@@ -22,7 +22,7 @@ struct Cell {
     inputs: Vec<serde_json::Value>,
 }
 
-fn compare_sensor_mount(
+pub(super) fn compare_sensor_mount(
     expected: &mut Option<Vec<(String, String)>>,
     metadata: &[(String, String)],
     mass_body: uuid::Uuid,

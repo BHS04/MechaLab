@@ -343,6 +343,49 @@ fn valid_hash(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn checked_coefficients(
+    c: &ArticulatedCoefficients,
+    coordinate: Coordinate,
+    width: usize,
+) -> Result<Model, String> {
+    let intercept = match (coordinate, c.intercept_m, c.intercept_rad) {
+        (Coordinate::Linear, Some(v), None) | (Coordinate::Rotary, None, Some(v)) => v,
+        _ => return Err("Intercept unit mismatch".into()),
+    };
+    let bounded = |v: f64| v.is_finite() && v.abs() <= 1e9;
+    if !bounded(intercept)
+        || [
+            &c.feature_mean,
+            &c.feature_scale,
+            &c.feature_min,
+            &c.feature_max,
+            &c.weights,
+        ]
+        .iter()
+        .any(|v| v.len() != width || !v.iter().copied().all(bounded))
+    {
+        return Err("Invalid articulated coefficients".into());
+    }
+    for i in 0..width {
+        let tol = c.feature_min[i].abs().max(c.feature_max[i].abs()) * 1e-9 + 1e-9;
+        if c.feature_scale[i] < 1e-9
+            || c.feature_min[i] > c.feature_max[i]
+            || c.feature_mean[i] < c.feature_min[i] - tol
+            || c.feature_mean[i] > c.feature_max[i] + tol
+        {
+            return Err("Invalid articulated model feature ranges".into());
+        }
+    }
+    Ok(Model {
+        feature_mean: c.feature_mean.clone(),
+        feature_scale: c.feature_scale.clone(),
+        feature_min: c.feature_min.clone(),
+        feature_max: c.feature_max.clone(),
+        weights: c.weights.clone(),
+        intercept_m: intercept,
+    })
+}
+
 pub(crate) struct SavedArticulatedForecast {
     record: ArticulatedRecord,
     coordinate: Coordinate,
@@ -408,43 +451,7 @@ impl SavedArticulatedForecast {
         {
             return Err("Model lacks its target encoder or IMU binding".into());
         }
-        let c = &record.model;
-        let intercept = match (coordinate, c.intercept_m, c.intercept_rad) {
-            (Coordinate::Linear, Some(v), None) | (Coordinate::Rotary, None, Some(v)) => v,
-            _ => return Err("Intercept unit mismatch".into()),
-        };
-        let bounded = |v: f64| v.is_finite() && v.abs() <= 1e9;
-        if !bounded(intercept)
-            || [
-                &c.feature_mean,
-                &c.feature_scale,
-                &c.feature_min,
-                &c.feature_max,
-                &c.weights,
-            ]
-            .iter()
-            .any(|v| v.len() != N || !v.iter().copied().all(bounded))
-        {
-            return Err("Invalid articulated coefficients".into());
-        }
-        for i in 0..N {
-            let tol = c.feature_min[i].abs().max(c.feature_max[i].abs()) * 1e-9 + 1e-9;
-            if c.feature_scale[i] < 1e-9
-                || c.feature_min[i] > c.feature_max[i]
-                || c.feature_mean[i] < c.feature_min[i] - tol
-                || c.feature_mean[i] > c.feature_max[i] + tol
-            {
-                return Err("Invalid articulated model feature ranges".into());
-            }
-        }
-        let model = Model {
-            feature_mean: c.feature_mean.clone(),
-            feature_scale: c.feature_scale.clone(),
-            feature_min: c.feature_min.clone(),
-            feature_max: c.feature_max.clone(),
-            weights: c.weights.clone(),
-            intercept_m: intercept,
-        };
+        let model = checked_coefficients(&record.model, coordinate, N)?;
         Ok(Self {
             record,
             coordinate,
@@ -516,48 +523,56 @@ impl SavedArticulatedForecast {
         let (origins, n) = articulated_origin_csv(labeled)?;
         let points = self.compute(&origins)?;
         let labels = self.samples(labeled, Some(n))?;
-        if points.len() != labels.len() {
-            return Err("Articulated prediction/label counts differ".into());
-        }
-        let mut moving = 0;
-        let mut sq = 0.;
-        let mut fallback_count = 0;
-        let c = self.coordinate;
-        let points = points
-            .into_iter()
-            .zip(labels)
-            .enumerate()
-            .map(|(i, ((s, raw, guarded, fallback), label))| {
-                let error = c.diff(guarded, label.delta);
-                if label.delta.abs() > 1e-12 {
-                    moving += 1;
-                    sq += error * error;
-                }
-                fallback_count += usize::from(fallback);
-                frozen::ForecastPoint {
-                    origin_tick: i + 2,
-                    endpoint_tick: i + 3,
-                    origin: s.position,
-                    raw_delta: c.diff(raw, 0.),
-                    guarded_delta: c.diff(guarded, 0.),
-                    actual_delta: Some(label.delta),
-                    error: Some(error),
-                    fallback,
-                }
-            })
-            .collect::<Vec<_>>();
-        Ok(ForecastReview {
-            scored: points.len(),
-            points,
-            position_unit: c.unit(),
-            horizon_ticks: 1,
-            target_joint: self.record.joint_index,
-            companion_joint: None,
-            moving_scored: moving,
-            moving_rmse: (moving > 0).then(|| (sq / moving as f64).sqrt()),
-            fallback_count,
-        })
+        join_articulated_review(points, labels, self.coordinate, self.record.joint_index)
     }
+}
+
+fn join_articulated_review(
+    points: Vec<(Sample, f64, f64, bool)>,
+    labels: Vec<Sample>,
+    c: Coordinate,
+    joint: usize,
+) -> Result<ForecastReview, String> {
+    if points.len() != labels.len() {
+        return Err("Articulated prediction/label counts differ".into());
+    }
+    let mut moving = 0;
+    let mut sq = 0.;
+    let mut fallback_count = 0;
+    let points = points
+        .into_iter()
+        .zip(labels)
+        .enumerate()
+        .map(|(i, ((s, raw, guarded, fallback), label))| {
+            let error = c.diff(guarded, label.delta);
+            if label.delta.abs() > 1e-12 {
+                moving += 1;
+                sq += error * error;
+            }
+            fallback_count += usize::from(fallback);
+            frozen::ForecastPoint {
+                origin_tick: i + 2,
+                endpoint_tick: i + 3,
+                origin: s.position,
+                raw_delta: c.diff(raw, 0.),
+                guarded_delta: c.diff(guarded, 0.),
+                actual_delta: Some(label.delta),
+                error: Some(error),
+                fallback,
+            }
+        })
+        .collect::<Vec<_>>();
+    Ok(ForecastReview {
+        scored: points.len(),
+        points,
+        position_unit: c.unit(),
+        horizon_ticks: 1,
+        target_joint: joint,
+        companion_joint: None,
+        moving_scored: moving,
+        moving_rmse: (moving > 0).then(|| (sq / moving as f64).sqrt()),
+        fallback_count,
+    })
 }
 
 fn articulated_origin_csv(text: &str) -> Result<(String, usize), String> {
@@ -925,6 +940,11 @@ fn prepare_cases(
     }
     Ok((prepared, families))
 }
+
+#[path = "articulated_shared_forecast.rs"]
+mod shared_forecast;
+pub(crate) use shared_forecast::SavedSharedForecast;
+pub use shared_forecast::{export_shared_forecast, predict_shared_forecast};
 
 #[path = "articulated_shared.rs"]
 mod shared;
@@ -1618,6 +1638,182 @@ mod tests {
             corner["blind"]["metrics"]["moving"]["constant_velocity_rmse_m"]
         );
         assert!(SavedArticulatedForecast::load(&report_file).is_err());
+        let model_file = temp.join("shared-model.json");
+        export_shared_forecast(&report_file, &model_file).unwrap();
+        let frozen = SavedSharedForecast::load(&model_file).unwrap();
+        assert!(SavedArticulatedForecast::load(&model_file).is_err());
+        assert!(export_shared_forecast(&report_file, &model_file).is_err());
+        let mut panel = crate::prediction_review::PredictionPanel::default();
+        let desktop_model=temp.join("desktop-shared-model.json");
+        panel.export_shared_from_study(&report_file,&desktop_model).unwrap();
+        assert_eq!(std::fs::read(&model_file).unwrap(),std::fs::read(&desktop_model).unwrap());
+        let mut nominal_trace = None;
+        for cell in cells {
+            let effective = SolverSettings::from_json(
+                &serde_json::to_vec(&cell["effective_settings"]).unwrap(),
+            )
+            .unwrap();
+            let scene = effective.apply_to(&input).unwrap();
+            let mut sq = 0.;
+            let mut moving = 0;
+            let mut fallbacks = 0;
+            for case in ["test_a", "test_b"] {
+                let timeline =
+                    PositionTimeline::load(&scene, &temp.join(format!("{case}.json"))).unwrap();
+                let data = simulate_articulated_training_episode(
+                    &scene,
+                    true,
+                    effective.assumptions().friction,
+                    profile,
+                    &timeline,
+                    mount,
+                    mounts.clone(),
+                )
+                .unwrap();
+                let review = frozen.review(data.csv()).unwrap();
+                panel.evaluate(Ok(data.csv())).unwrap();
+                assert_eq!(
+                    panel.review.as_ref().unwrap().moving_rmse,
+                    review.moving_rmse
+                );
+                assert_eq!(
+                    panel.review.as_ref().unwrap().fallback_count,
+                    review.fallback_count
+                );
+                assert!(
+                    frozen
+                        .context_description(data.csv())
+                        .unwrap()
+                        .contains(cell["id"].as_str().unwrap())
+                );
+                moving += review.moving_scored;
+                sq += review.moving_rmse.unwrap().powi(2) * review.moving_scored as f64;
+                fallbacks += review.fallback_count;
+                if cell["id"] == "nominal" && case == "test_a" {
+                    nominal_trace = Some(data.csv().to_owned());
+                }
+            }
+            let known = &cell["known_context_test"]["aware"]["metrics"];
+            assert_eq!(
+                moving,
+                known["moving"]["samples"].as_u64().unwrap() as usize
+            );
+            assert_eq!(
+                fallbacks,
+                known["all"]["fallback_samples"].as_u64().unwrap() as usize
+            );
+            assert!(
+                ((sq / moving as f64).sqrt() - known["moving"]["guarded_rmse_m"].as_f64().unwrap())
+                    .abs()
+                    < 1e-12
+            );
+        }
+        let nominal = nominal_trace.unwrap();
+        let (origins, _) = articulated_origin_csv(&nominal).unwrap();
+        let origin_file = temp.join("origins.csv");
+        std::fs::write(&origin_file, &origins).unwrap();
+        assert_eq!(
+            predict_shared_forecast(&model_file, &origin_file, &temp.join("prediction.csv"))
+                .unwrap(),
+            318
+        );
+        let labeled_file = temp.join("labeled.csv");
+        std::fs::write(&labeled_file, &nominal).unwrap();
+        assert!(
+            predict_shared_forecast(&model_file, &labeled_file, &temp.join("refused.csv")).is_err()
+        );
+        assert!(!temp.join("refused.csv").exists());
+        let mutate_cell = |csv: &str, column: &str, value: &str| {
+            let mut lines = csv.lines();
+            let header = lines.next().unwrap();
+            let index = header.split(',').position(|v| v == column).unwrap();
+            let mut new = header.to_owned();
+            new.push('\n');
+            for (n, line) in lines.enumerate() {
+                let mut fields = line.split(',').collect::<Vec<_>>();
+                if n == 7 {
+                    fields[index] = value;
+                }
+                new.push_str(&fields.join(","));
+                new.push('\n');
+            }
+            new
+        };
+        assert!(
+            panel
+                .evaluate(Ok(&mutate_cell(&nominal, "meta_body_03_mass_kg", "0.22")))
+                .is_err()
+        );
+        assert!(panel.review.is_none());
+        assert!(
+            frozen
+                .review(&mutate_cell(&nominal, "meta_friction", "0.300000000000"))
+                .is_err()
+        );
+        assert!(
+            frozen
+                .review(&mutate_cell(
+                    &nominal,
+                    "meta_encoder_02_metres_per_count",
+                    "0.000020000000"
+                ))
+                .is_err()
+        );
+        let mut setup = load_setup(&ArticulatedInputs {
+            project: project.clone(),
+            settings: settings_path.clone(),
+            sensors: sensors_path.clone(),
+        })
+        .unwrap();
+        apply_context(
+            &mut setup,
+            &ArticulatedContextVariant {
+                mass_body_uuid: Some(body),
+                mass_percent: 110,
+                friction: Some(0.3),
+            },
+        )
+        .unwrap();
+        let t = PositionTimeline::load(&setup.input, &temp.join("test_a.json")).unwrap();
+        let unknown = simulate_articulated_training_episode(
+            &setup.input,
+            true,
+            setup.friction,
+            profile,
+            &t,
+            mount,
+            mounts.clone(),
+        )
+        .unwrap();
+        assert!(
+            frozen
+                .review(unknown.csv())
+                .err()
+                .unwrap()
+                .contains("not among")
+        );
+        panel.evaluate(Ok(&nominal)).unwrap();
+        let ctx = eframe::egui::Context::default();
+        let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            panel.draw_review(ui);
+        });
+        output.textures_delta.clear();
+        assert!(panel.review.is_some());
+        let mut corrupt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&model_file).unwrap()).unwrap();
+        corrupt["contexts"][1]["settings_binding"] =
+            corrupt["contexts"][0]["settings_binding"].clone();
+        let invalid = temp.join("invalid-model.json");
+        std::fs::write(&invalid, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        assert!(SavedSharedForecast::load(&invalid).is_err());
+        let mut corrupt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&model_file).unwrap()).unwrap();
+        corrupt["model"]["weights"] = json!([0.]);
+        std::fs::write(&invalid, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        assert!(SavedSharedForecast::load(&invalid).is_err());
+        println!(
+            "SHARED_RELOAD verified all four held-out scores and rejected unknown/tampered settings"
+        );
         let mut leak = cases.clone();
         leak.last_mut().unwrap()["split"] = json!("test");
         leak.last_mut().unwrap()["family"] = json!("renamed");

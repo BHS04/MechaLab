@@ -5984,6 +5984,32 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--export-shared-model") {
+        args.next();
+        let paths=args.map(PathBuf::from).collect::<Vec<_>>();
+        let [study,output]=paths.as_slice() else {
+            eprintln!("usage: mechalab --export-shared-model STUDY.json NEW_MODEL.json");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::export_shared_forecast(study,output) {
+            Ok(())=>{println!("MECHALAB_SHARED_MODEL result=ok");std::process::ExitCode::SUCCESS}
+            Err(error)=>{eprintln!("MECHALAB_SHARED_MODEL result=error {error}");std::process::ExitCode::FAILURE}
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--predict-shared") {
+        args.next();
+        let paths=args.map(PathBuf::from).collect::<Vec<_>>();
+        let [model,input,output]=paths.as_slice() else {
+            eprintln!("usage: mechalab --predict-shared MODEL.json ORIGINS.csv NEW_OUTPUT.csv");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match training_baseline::predict_shared_forecast(model,input,output) {
+            Ok(rows)=>{println!("MECHALAB_SHARED_PREDICT result=ok rows={rows}");std::process::ExitCode::SUCCESS}
+            Err(error)=>{eprintln!("MECHALAB_SHARED_PREDICT result=error {error}");std::process::ExitCode::FAILURE}
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--articulated-shared-study") {
         args.next();
         let values=args.collect::<Vec<_>>();

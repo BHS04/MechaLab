@@ -1699,3 +1699,53 @@ friction dependence is warranted. A synthetic negative test changes the
 excluded cell and all nontraining observations/labels and proves that
 the excluded-cell fit, scaling, and bounds do not change. Separate
 tests reject altered sensor resolution or inconsistent mass metadata.
+
+#### Frozen shared model review
+
+Export the all-four-context fit from an existing shared-study report (the
+experimental excluded-cell fit and the context-blind ablation are not
+exported by this command):
+
+~~~sh
+mechalab --export-shared-model shared-study.json shared-model.json
+mechalab --articulated-origin-trace episode.csv origins.csv
+mechalab --predict-shared shared-model.json origins.csv prediction.csv
+~~~
+
+Use **Assembly Physics → Movement prediction (saved model) → Export shared
+study model** to select the study report, save a new model JSON, and load
+it immediately without a terminal. Alternatively, **Load forecast model**
+opens any previously exported shared-model JSON. Replay a complete saved
+articulated floor-motor recording with matching sensors, pause, and select
+**Evaluate recorded trace**. The panel identifies the matched context and
+shows the guarded and measured displacement, errors, and fallback count.
+It does not change simulation state or drive motors.
+
+The format is `mechalab_articulated_shared_forecast_v1`, distinct from V1/V2
+exact-setting models and the research report. It contains the all-four-cell
+fit with a 15-feature allowlist and four normalized solver-settings bindings.
+Each binding is re-parsed with the strict solver-settings parser, rehashed,
+and matched to the exact source and common mass/friction grid. All other
+body masses, order, and sensor mounts are fixed. Every trace row must match
+one listed binding, the matching collision/floor/friction and all exported
+body mass fields, and the exact sensor contract. Mass and friction features
+come from the matched binding, not free-form input fields. An unlisted pair
+inside the marginal range is rejected, rather than treated as qualified.
+The original V2 loader still rejects the shared model.
+
+Prediction is origin-only. The review removes next-observation and future
+sample identifiers before computing, then joins measured labels for scoring.
+The CLI rejects labeled files and does not overwrite output. The admissible
+contexts are the four fitted settings only; this is read-only simulated
+movement review, not a generalized physics model, safety certificate, or
+hardware control interface.
+
+The saved friction-fixture reload check exports and opens a frozen model,
+then independently regenerates two held-out motions in each cell. Its
+2,544 scored origins (1,918 moving) reproduce the four study moving RMSEs
+and fallback counts to the recorded precision. It also rejects a fresh
+110%-mass/0.3-friction recording inside both marginal ranges, tampered
+mass/friction or encoder metadata, duplicate/mismatched settings bindings,
+malformed coefficients, and labeled input to origin-only inference.
+The desktop review chart is exercised headlessly; native onscreen rendering
+and physical hardware are not qualified by this test.

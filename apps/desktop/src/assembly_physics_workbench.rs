@@ -2103,6 +2103,14 @@ impl AssemblyPhysicsWorkbench {
                         let _ = self.prediction.load(&path);
                     }
                 }
+                PredictionAction::ExportShared => {
+                    self.pause();
+                    if let Some(study)=rfd::FileDialog::new().add_filter("Shared study report",&["json"]).pick_file() {
+                        if let Some(output)=rfd::FileDialog::new().add_filter("Shared forecast model",&["json"]).set_file_name("shared-model.json").save_file() {
+                            let _=self.prediction.export_shared_from_study(&study,&output);
+                        }
+                    }
+                }
                 PredictionAction::Evaluate => { self.evaluate_prediction(current); }
                 PredictionAction::None => {}
             }
