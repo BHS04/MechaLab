@@ -459,6 +459,9 @@ pub(crate) struct CompletionPanel {
     query: String,
     model: Option<CompletionModel>,
     parameters: crate::coworker_parameters::ParameterPanel,
+    feedback: crate::coworker_feedback::FeedbackModel,
+    teach_command: Option<Command>,
+    feedback_status: Option<String>,
 }
 pub(crate) enum CompletionAction {
     Open(Command),
@@ -478,7 +481,7 @@ impl CompletionPanel {
             ui.weak("Small local classifier. Suggestions open existing workbenches; no document edits or automatic tool execution.");
             if self.model.is_none(){self.model=Some(CompletionModel::train());}
             ui.add(eframe::egui::TextEdit::singleline(&mut self.query).hint_text("Type a command or describe a task…").char_limit(256));
-            let suggestions=self.model.as_ref().unwrap().suggest(&self.query,context);
+            let suggestions=self.feedback.rank(&self.query,context,self.model.as_ref().unwrap().suggest(&self.query,context));
             if suggestions.is_empty()&&!self.query.trim().is_empty(){ui.weak("No confident available command. Try a workbench name or a more specific task.");}
             for s in suggestions{
                 ui.horizontal_wrapped(|ui|{
@@ -492,6 +495,40 @@ impl CompletionPanel {
                     ui.weak(s.command.detail());
                 });
             }
+            ui.collapsing("Teach a completion (local, optional)",|ui|{
+                ui.weak("Only Teach records the current phrase and chosen command. Regular typing/Open is never recorded. No network or automatic profile writes.");
+                let eligible=COMMANDS.iter().copied().filter(|c|c.eligible(context)).collect::<Vec<_>>();
+                if self.teach_command.is_none_or(|c|!eligible.contains(&c)){self.teach_command=eligible.first().copied();}
+                eframe::egui::ComboBox::from_id_salt("coworker_teach_command").selected_text(self.teach_command.map(Command::label).unwrap_or("No available command")).show_ui(ui,|ui|{
+                    for c in eligible{ui.selectable_value(&mut self.teach_command,Some(c),c.label());}
+                });
+                if ui.add_enabled(self.teach_command.is_some()&&!self.query.trim().is_empty(),eframe::egui::Button::new("Teach this phrase")).clicked(){
+                    if let Some(c)=self.teach_command {
+                        self.feedback_status=Some(match self.feedback.teach(&self.query,c,context){Ok(())=>"Learned locally. Try the phrase again.".into(),Err(e)=>e});
+                    }
+                }
+                ui.label(format!("{} / 64 learned phrases (current app session)",self.feedback.len()));
+                let mut forget=None;
+                eframe::egui::ScrollArea::vertical().id_salt("coworker_feedback_list").max_height(120.).show(ui,|ui|{
+                    for (i,(phrase,c)) in self.feedback.examples().enumerate(){
+                        ui.push_id(i,|ui|{ui.horizontal_wrapped(|ui|{ui.label(format!("{phrase} → {}",c.label()));if ui.small_button("Forget").clicked(){forget=Some(i);}});});
+                    }
+                });
+                if let Some(i)=forget{self.feedback.forget(i);}
+                if ui.add_enabled(self.feedback.len()>0,eframe::egui::Button::new("Clear session examples")).clicked(){self.feedback.clear();self.feedback_status=Some("Session examples cleared; saved files unchanged.".into());}
+                ui.weak("Optional profile files contain the phrases you explicitly teach. Keep sensitive text out of them. Loading replaces session examples; saving creates a new file.");
+                ui.horizontal_wrapped(|ui|{
+                    if ui.add_enabled(self.feedback.len()>0,eframe::egui::Button::new("Save new profile…")).clicked()
+                        && let Some(path)=rfd::FileDialog::new().add_filter("JSON",&["json"]).set_file_name("mechalab-feedback.json").save_file(){
+                        self.feedback_status=Some(match self.feedback.save_new(&path){Ok(())=>"Profile saved locally.".into(),Err(e)=>e});
+                    }
+                    if ui.button("Load profile (replace)…").clicked() && let Some(path)=rfd::FileDialog::new().add_filter("JSON",&["json"]).pick_file(){
+                        self.feedback_status=Some(match crate::coworker_feedback::FeedbackModel::load(&path){
+                            Ok(profile)=>{self.feedback=profile;"Local profile loaded.".into()},Err(e)=>e});
+                    }
+                });
+                if let Some(message)=&self.feedback_status{ui.label(message);}
+            });
             if chosen.is_none() && let Some(draft)=self.parameters.draw(ui,session,context,selected,saved_clean){
                 chosen=Some(CompletionAction::Pair(draft));
             }
@@ -548,6 +585,51 @@ mod tests {
         assert_eq!(std::fs::read(&model).unwrap(), bytes);
         std::fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn taught_preference_improves_known_ambiguous_completion_without_other_changes() {
+        let base = CompletionModel::train();
+        let context = Context::full();
+        let phrase = "is the assembly structurally connected";
+        assert_eq!(base.suggest(phrase, context)[0].command, Command::Assembly);
+        let mut feedback = crate::coworker_feedback::FeedbackModel::default();
+        feedback
+            .teach(
+                "is the assembly structurally connected?",
+                Command::Validation,
+                context,
+            )
+            .unwrap();
+        let improved = feedback.rank(phrase, context, base.suggest(phrase, context));
+        assert_eq!(improved[0].command, Command::Validation);
+        let mut before = 0;
+        let mut after = 0;
+        for command in COMMANDS {
+            for query in heldout(command) {
+                let suggestions = base.suggest(query, context);
+                let original = suggestions.first().map(|s| s.command);
+                let adapted = feedback.rank(query, context, suggestions);
+                let next = adapted.first().map(|s| s.command);
+                before += usize::from(original == Some(command));
+                after += usize::from(next == Some(command));
+                if *query != phrase {
+                    assert_eq!(original, next, "{query}");
+                }
+            }
+        }
+        for q in UNKNOWN {
+            let original = base.suggest(q, context);
+            let adapted = feedback.rank(q, context, original.clone());
+            assert_eq!(
+                original.iter().map(|s| s.command).collect::<Vec<_>>(),
+                adapted.iter().map(|s| s.command).collect::<Vec<_>>()
+            );
+        }
+        println!(
+            "LOCAL_FEEDBACK known_command_prompts=36 before_top1={before} after_top1={after} unrelated_unchanged=8"
+        );
+        assert_eq!(after, before + 1);
+    }
+
     #[test]
     fn context_filter_and_explicit_workbench_scope() {
         let m = CompletionModel::train();

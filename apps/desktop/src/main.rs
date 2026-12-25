@@ -1,4 +1,5 @@
 mod coworker_completion;
+mod coworker_feedback;
 mod coworker_parameters;
 mod coworker_workflow;
 mod coworker_review;

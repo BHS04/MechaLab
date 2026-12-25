@@ -366,3 +366,32 @@ collision test. It does not analyze rotating parts, deformation,
 wiring, or actual assembly motion. Meshless leaves remain unevaluated;
 manual changes to the draft invalidate the suggested path evidence.
 The post-apply live review still checks actual destination only.
+
+## Implemented: explicit local completion feedback
+
+Open **Engineering coworker → command autocomplete → Teach a
+completion (local, optional)**, type a phrase and choose the desired
+available workbench, then press **Teach this phrase**. The separate
+small few-shot ranker retains up to 64 explicitly taught phrases.
+Exact aliases take precedence over the frozen base classifier, even
+if the base originally abstained. A strongly similar non-exact
+phrase may reorder existing eligible top-three suggestions only,
+with a minimum cosine similarity of 0.84 and a margin of 0.08 over
+a conflicting command. It cannot invent new commands, bypass context
+guards, widen the base result set for near matches, or auto-open a
+tool. Similarity is not a calibrated probability.
+
+Regular queries, Complete, Open, project names and CAD geometry are
+not logged. The feedback stays in memory across panel collapse and
+project changes. Forget individual examples or Clear session examples.
+Saving a new bounded (64 KiB maximum) JSON profile is explicit and
+refuses overwrites; loading a validated profile explicitly replaces
+session examples. Files include taught text and command labels, so
+avoid teaching sensitive text. No automatic writes, external model
+requests, data upload or project-file changes are performed.
+
+This is a lightweight example-based personalization layer, not
+large-model fine-tuning. The underlying base classifier remains
+unchanged. The synthetic ambiguity regression uses one taught
+punctuation variant of the known misranked phrase; that tests local
+correction, not independent real-user generalization.
