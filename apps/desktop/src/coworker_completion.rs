@@ -684,6 +684,27 @@ impl CompletionPanel {
             ui.weak("Small local intent classifier (with unsupported-intent abstention). Suggestions open existing workbenches; no document edits or automatic tool execution.");
             if self.model.is_none(){self.model=Some(CompletionModel::train());}
             ui.add(eframe::egui::TextEdit::singleline(&mut self.query).hint_text("Type a command or describe a task…").char_limit(256));
+            ui.weak("Typed setup: measure \"Part A\" to \"Part B\" · clearance \"Part A\" to \"Part B\" gap 2 mm · use @UUID for duplicate names.");
+            if let Some(parsed)=crate::coworker_typed_command::parse(&self.query,session){
+                self.parameters.clear();
+                match parsed{
+                    Ok(draft)=>{
+                        ui.strong(format!("Review typed {} setup",draft.command.label()));
+                        for (i,id) in draft.parts.iter().enumerate(){
+                            if let Some(c)=id.and_then(|id|session.document().components.iter().find(|c|c.id==id)){
+                                ui.label(format!("Part {}: {} ({})",i+1,c.name,c.id));
+                            }
+                        }
+                        if let Some(gap)=draft.gap_mm{ui.label(format!("Required gap: {gap} mm"));}
+                        ui.weak("Only opens the workbench with the reviewed parameters. No check, save or geometry edit is started. Clearance requires a saved clean project.");
+                        if ui.add_enabled(draft.valid(session,context,saved_clean),eframe::egui::Button::new("Open reviewed setup")).clicked(){
+                            chosen=Some(CompletionAction::Pair(draft));
+                        }
+                    }
+                    Err(e)=>{ui.colored_label(eframe::egui::Color32::YELLOW,e);}
+                }
+                return;
+            }
             let suggestions=self.feedback.rank(&self.query,context,self.model.as_ref().unwrap().suggest(&self.query,context));
             if suggestions.is_empty()&&!self.query.trim().is_empty(){ui.weak("No confident available command. Try a workbench name or a more specific task.");}
             for s in suggestions{

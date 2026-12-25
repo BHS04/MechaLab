@@ -454,3 +454,31 @@ V2 → V3 top-first was 37 → 42/48, top-three 40 → 44/48, unsupported
 abstention 15 → 16/16. Four fresh supported phrases still lacked the
 correct command in the top three; no claim of perfect generalization.
 The remaining errors are retained in the export.
+
+## Implemented: typed measurement and clearance setup
+
+The command box accepts an explicit grammar in addition to free-text
+intent suggestions:
+
+- `measure "Camera board"`
+- `measure "Camera board" to "Front windshield"`
+- `clearance "Camera board" to "Front windshield" gap 2 mm`
+- `clearance @FULL-UUID to @FULL-UUID gap 0.1 in`
+
+Quote complete occurrence names (case-insensitive exact match) or use
+a full @UUID to disambiguate repeated names. Escaped quotes and
+backslashes are supported in quoted names. The clearance gap is
+explicit: mm, cm, m or in, with or without a space. A nonnegative
+decimal is required and the converted value must be within the
+existing 0–10000 mm workbench range. No unit inference, fuzzy
+auto-selection or arbitrary commands are allowed. Once the typed
+grammar starts with a quote or @UUID, invalid syntax does not fall
+back to the intent classifier.
+
+The exact named IDs and converted gap are previewed, then **Open
+reviewed setup** prefills the existing workbench without running it.
+The same session/revision/context checks apply; saved clearance
+requires a clean saved project and rejects a busy clearance worker.
+Old report evidence is cleared atomically with the new setup.
+No document edits, automatic analysis, saves, or feedback-profile
+recording are performed from typed input.

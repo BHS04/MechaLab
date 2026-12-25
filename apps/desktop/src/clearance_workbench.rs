@@ -171,11 +171,26 @@ impl ClearanceWorkbench {
     }
 
     pub(crate) fn prefill(&mut self, session: &DocumentSession, parts: [Option<Uuid>; 2]) -> bool {
+        self.prefill_with_gap(session, parts, None)
+    }
+
+    pub(crate) fn prefill_with_gap(
+        &mut self,
+        session: &DocumentSession,
+        parts: [Option<Uuid>; 2],
+        gap_mm: Option<f64>,
+    ) -> bool {
+        if gap_mm.is_some_and(|g| !(0.0..=10_000.0).contains(&g)) {
+            return false;
+        }
         self.poll();
         if self.pending.is_some() {
             return false;
         }
         self.session_id = Some(session.session_id());
+        if let Some(gap) = gap_mm {
+            self.gap_mm = gap;
+        }
         self.selected = parts;
         self.result = None;
         self.review_token = None;

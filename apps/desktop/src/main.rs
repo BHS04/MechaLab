@@ -1,6 +1,7 @@
 mod coworker_completion;
 mod coworker_feedback;
 mod coworker_parameters;
+mod coworker_typed_command;
 mod coworker_workflow;
 mod coworker_review;
 mod coworker_fit;
@@ -700,7 +701,7 @@ impl MechaLabApp {
                 self.measurement.prefill(&self.session,draft.parts);
                 true
             }
-            coworker_completion::Command::Clearance=>self.clearance.prefill(&self.session,draft.parts),
+            coworker_completion::Command::Clearance=>if draft.gap_mm.is_some(){self.clearance.prefill_with_gap(&self.session,draft.parts,draft.gap_mm)}else{self.clearance.prefill(&self.session,draft.parts)},
             _=>false,
         }
     }
@@ -6717,8 +6718,9 @@ mod coworker_desktop_tests{
             let (metadata,object)=mecha_project::load_project_geometry_mesh(&path,asset.id).unwrap();
             app.viewport_mesh_cache.insert(asset.id,viewport::ViewportMesh::decode_with_budget(&metadata,&object.bytes,1).unwrap());
         }
-        assert!(app.clearance.prefill(&app.session,[Some(a),Some(b)]));
-        app.clearance.set_test_gap_mm(10_000.); // Force a warning on the small test assembly, not a recommended design gap.
+        let typed=coworker_typed_command::parse(&format!("clearance @{a} to @{b} gap 10 m"),&app.session).unwrap().unwrap();
+        assert!(app.apply_coworker_pair(typed)); // Force a warning on the small test assembly, not a recommended design gap.
+        assert!(app.clearance.completed_report().is_none());
         let request=app.current_fit_request().unwrap();
         assert!(!app.measurement.open);
         app.current_file_sha256=Some("stale".into());
@@ -6937,12 +6939,12 @@ mod coworker_desktop_tests{
         app.session=DocumentSession::new_clean(doc.clone()).unwrap();
         let draft=coworker_parameters::PairDraft{
             command:Command::Measure,session:app.session.session_id(),revision:app.session.revision(),
-            parts:[Some(doc.components[0].id),Some(doc.components[1].id)]
+            parts:[Some(doc.components[0].id),Some(doc.components[1].id)],gap_mm:None
         };
         assert!(app.apply_coworker_pair(draft));
         assert!(app.measurement.open);
         assert_eq!(app.measurement.draft_parts(),draft.parts);
-        let clearance=coworker_parameters::PairDraft{command:Command::Clearance,..draft};
+        let clearance=coworker_typed_command::parse("clearance \"A\" to \"B\" gap 0.1 in",&app.session).unwrap().unwrap();
         assert!(!app.apply_coworker_pair(clearance));
         assert_eq!(app.clearance.draft_parts(),[None,None]);
         app.current_file=Some(std::path::PathBuf::from("fixture.json"));
@@ -6950,6 +6952,13 @@ mod coworker_desktop_tests{
         assert!(app.apply_coworker_pair(clearance));
         assert!(app.clearance.open);
         assert_eq!(app.clearance.draft_parts(),draft.parts);
+        let request=app.current_fit_request().unwrap();
+        assert_eq!(request.selected,[doc.components[0].id,doc.components[1].id]);
+        assert!((request.gap_mm-2.54).abs()<1e-12);
+        assert!(app.clearance.completed_report().is_none());
+        let invalid=coworker_parameters::PairDraft{gap_mm:Some(f64::NAN),..clearance};
+        assert!(!app.apply_coworker_pair(invalid));
+        assert_eq!(app.current_fit_request().unwrap(),request);
         assert_eq!(app.session.document(),&doc);
         assert_eq!(app.session.revision(),draft.revision);
         assert!(!app.session.is_dirty());

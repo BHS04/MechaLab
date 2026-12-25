@@ -7,12 +7,13 @@ use uuid::Uuid;
 
 const MAX_MATCHES: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PairDraft {
     pub command: Command,
     pub session: Uuid,
     pub revision: u64,
     pub parts: [Option<Uuid>; 2],
+    pub gap_mm: Option<f64>,
 }
 impl PairDraft {
     fn new(command: Command, session: &DocumentSession) -> Self {
@@ -21,6 +22,7 @@ impl PairDraft {
             session: session.session_id(),
             revision: session.revision(),
             parts: [None; 2],
+            gap_mm: None,
         }
     }
 
@@ -39,6 +41,9 @@ impl PairDraft {
                 .iter()
                 .flatten()
                 .all(|id| session.document().components.iter().any(|c| c.id == *id))
+            && self.gap_mm.is_none_or(|gap| {
+                self.command == Command::Clearance && (0.0..=10_000.0).contains(&gap)
+            })
             && (self.command != Command::Clearance
                 || (saved_clean && !session.is_dirty() && self.parts[1].is_some()))
     }
