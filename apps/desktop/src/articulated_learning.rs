@@ -868,6 +868,68 @@ fn apply_context(
     Ok(effective)
 }
 
+type PreparedCase = (ArticulatedCase, PositionTimeline, String, String);
+
+fn prepare_cases(
+    input: &AssemblySnapshot,
+    cases: Vec<ArticulatedCase>,
+    idx: usize,
+    control: &TrainingControl,
+) -> Result<(Vec<PreparedCase>, BTreeMap<String, String>), String> {
+    let mut ids = BTreeSet::new();
+    let mut recipes = BTreeSet::new();
+    let mut families = BTreeMap::new();
+    let mut shapes = BTreeMap::new();
+    let mut shape_families = BTreeMap::new();
+    let mut prepared = Vec::new();
+    for c in cases {
+        control.check()?;
+        if !valid_name(&c.id)
+            || !valid_name(&c.family)
+            || !ids.insert(c.id.clone())
+            || !["train", "validation", "test"].contains(&c.split.as_str())
+            || c.timeline.extension().and_then(|x| x.to_str()) != Some("json")
+        {
+            return Err("Invalid plan case or timeline filename".into());
+        }
+        let authored = PositionTimeline::load(input, &c.timeline)?;
+        let authored_sha = hash(authored.binding_json(input)?.as_bytes());
+        let shape = recipe_family(input, &authored)?;
+        let timeline = if c.tempo_percent == 100 {
+            authored
+        } else {
+            authored.retimed(input, c.tempo_percent)?
+        };
+        if timeline.last_tick() < 34 || timeline.sample_at(input, 0)?[idx].is_none() {
+            return Err("Each episode must drive the selected joint for at least 34 ticks".into());
+        }
+        let recipe = hash(timeline.binding_json(input)?.as_bytes());
+        same_group(&mut families, &c.family, &c.split)?;
+        same_group(&mut shapes, &shape, &c.split)?;
+        if shape_families
+            .insert(shape, c.family.clone())
+            .is_some_and(|f| f != c.family)
+        {
+            return Err("Related target recipes must share one family name.".into());
+        }
+        if !recipes.insert(recipe.clone()) {
+            return Err("Duplicate exact timeline is not independent training data".into());
+        }
+        prepared.push((c, timeline, recipe, authored_sha));
+        control.advance();
+    }
+    for split in ["train", "validation", "test"] {
+        if !prepared.iter().any(|(c, _, _, _)| c.split == split) {
+            return Err("Require separate train, validation and test families".into());
+        }
+    }
+    Ok((prepared, families))
+}
+
+#[path = "articulated_shared.rs"]
+mod shared;
+pub use shared::train_shared_context_study;
+
 pub(crate) fn train_articulated_cases(
     paths: &ArticulatedInputs,
     cases: Vec<ArticulatedCase>,
@@ -933,57 +995,11 @@ pub(crate) fn train_articulated_cases_variant(
         .ok_or("Select an encoder-equipped movable joint")?
         .coordinate;
     control.begin(1, cases.len() * 2);
-    let mut ids = BTreeSet::new();
-    let mut recipes = BTreeSet::new();
-    let mut families = BTreeMap::new();
-    let mut shapes = BTreeMap::new();
-    let mut shape_families = BTreeMap::new();
-    let mut prepared = Vec::new();
-    for c in cases {
-        control.check()?;
-        if !valid_name(&c.id)
-            || !valid_name(&c.family)
-            || !ids.insert(c.id.clone())
-            || !["train", "validation", "test"].contains(&c.split.as_str())
-            || c.timeline.extension().and_then(|x| x.to_str()) != Some("json")
-        {
-            return Err("Invalid plan case or timeline filename".into());
-        }
-        let authored = PositionTimeline::load(&input, &c.timeline)?;
-        let authored_sha = hash(authored.binding_json(&input)?.as_bytes());
-        let shape = recipe_family(&input, &authored)?;
-        let timeline = if c.tempo_percent == 100 {
-            authored
-        } else {
-            authored.retimed(&input, c.tempo_percent)?
-        };
-        if timeline.last_tick() < 34 || timeline.sample_at(&input, 0)?[idx].is_none() {
-            return Err("Each episode must drive the selected joint for at least 34 ticks".into());
-        }
-        let recipe = hash(timeline.binding_json(&input)?.as_bytes());
-        same_group(&mut families, &c.family, &c.split)?;
-        same_group(&mut shapes, &shape, &c.split)?;
-        if shape_families
-            .insert(shape, c.family.clone())
-            .is_some_and(|f| f != c.family)
-        {
-            return Err("Related target recipes must share one family name.".into());
-        }
-        if !recipes.insert(recipe.clone()) {
-            return Err("Duplicate exact timeline is not independent training data".into());
-        }
-        prepared.push((c, timeline, recipe, authored_sha));
-        control.advance();
-    }
+    let (prepared, families) = prepare_cases(&input, cases, idx, control)?;
     let plan_sha=plan_sha.unwrap_or_else(||{
         let identity=prepared.iter().map(|(c,_,recipe,authored)|json!({"id":c.id,"family":c.family,"split":c.split,"timeline_sha256":recipe,"authored_sha256":authored,"tempo_percent":c.tempo_percent})).collect::<Vec<_>>();
         hash(identity.as_slice().iter().map(|v|v.to_string()).collect::<Vec<_>>().join("\n").as_bytes())
     });
-    for split in ["train", "validation", "test"] {
-        if !prepared.iter().any(|(c, _, _, _)| c.split == split) {
-            return Err("Require separate train, validation and test families".into());
-        }
-    }
     let mut sensor_contract = None;
     let mut episodes = Vec::new();
     let mut per_input = BTreeMap::new();
@@ -1466,6 +1482,177 @@ mod tests {
             .contains("Duplicate effective")
         );
         assert!(!rejected.exists());
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Requires generated saved articulated friction CAD fixture"]
+    fn desktop_articulated_shared_context_study() {
+        let folder = std::path::PathBuf::from(
+            std::env::var_os("MECHALAB_DESKTOP_ARTICULATED_FIXTURE").unwrap(),
+        );
+        let project = folder.join("assembly.json");
+        let input = read_saved(&project, None, 1.).unwrap();
+        let settings = AssemblySettings::load(&folder.join("settings.json")).unwrap();
+        let input = settings.apply_to(&input).unwrap();
+        let profile = SolverProfile::ArticulatedFloorMotors;
+        let temp =
+            std::env::temp_dir().join(format!("mecha-shared-study-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&temp).unwrap();
+        let settings_path = temp.join("settings.json");
+        SolverSettings::from_snapshot(&input, true, settings.friction, profile)
+            .unwrap()
+            .save_new(&settings_path)
+            .unwrap();
+        let sensors_path = temp.join("sensors.json");
+        let mount = ImuMount::from_euler_degrees(2, [0.; 3], [0.; 3]).unwrap();
+        let mounts = vec![EncoderMount {
+            joint_index: 1,
+            resolution: Resolution::Linear {
+                metres_per_count: 0.00001,
+            },
+        }];
+        EpisodeSensors::new(&input, mount, &mounts)
+            .unwrap()
+            .save_new(&sensors_path)
+            .unwrap();
+        let commands = |q: f64| {
+            vec![
+                None,
+                Some(PositionDrive {
+                    target: q,
+                    stiffness: 100.,
+                    damping: 0.01,
+                    max_effort: 1.5,
+                }),
+            ]
+        };
+        let schedules = [
+            ("train_a", "train", [0.21, -0.13, 0.05]),
+            ("train_b", "train", [-0.19, 0.24, -0.08]),
+            ("val_a", "validation", [0.16, -0.1, 0.12]),
+            ("test_a", "test", [0.25, 0.03, -0.16]),
+            ("test_b", "test", [-0.23, 0.15, -0.09]),
+        ];
+        let mut cases = Vec::new();
+        for (id, split, targets) in schedules {
+            let mut t = PositionTimeline::new(&input, &commands(0.)).unwrap();
+            t.append(&input, 80, &commands(0.)).unwrap();
+            for (tick, target) in [160, 240, 320].into_iter().zip(targets) {
+                t.append(&input, tick, &commands(target)).unwrap();
+            }
+            let filename = format!("{id}.json");
+            t.save_new(&input, &temp.join(&filename)).unwrap();
+            cases.push(json!({"id":id,"family":id,"split":split,"timeline":filename}));
+        }
+        cases.push(json!({"id":"train_a_fast","family":"train_a","split":"train","timeline":"train_a.json","tempo_percent":125}));
+        let plan = temp.join("plan.json");
+        std::fs::write(
+            &plan,
+            serde_json::to_vec(&json!({"version":1,"episodes":cases})).unwrap(),
+        )
+        .unwrap();
+        let body = input.bodies[2].id.unwrap();
+        let grid = temp.join("grid.json");
+        std::fs::write(&grid,serde_json::to_vec(&json!({"version":1,"mass_body_uuid":body,"heavy_percent":125,"lower_friction":0.2})).unwrap()).unwrap();
+        let report_file = temp.join("shared.json");
+        let report = train_shared_context_study(
+            &project,
+            &settings_path,
+            &sensors_path,
+            &plan,
+            &grid,
+            2,
+            &report_file,
+        )
+        .unwrap();
+        let cells = report["contexts"].as_array().unwrap();
+        assert_eq!(cells.len(), 4);
+        assert_eq!(
+            report["known_context_model"]["features"]
+                .as_array()
+                .unwrap()
+                .len(),
+            N + 2
+        );
+        assert_eq!(
+            report["known_context_ablation"]["features"]
+                .as_array()
+                .unwrap()
+                .len(),
+            N
+        );
+        assert_eq!(
+            report["transfer_training_contexts"],
+            json!(["nominal", "heavy", "smooth"])
+        );
+        assert_eq!(cells[3]["id"], "heavy_smooth");
+        assert_eq!(cells[3]["mass_kg"], cells[1]["mass_kg"]);
+        assert_eq!(cells[3]["friction"], cells[2]["friction"]);
+        let corner = &cells[3]["excluded_corner_test"];
+        assert!(corner.is_object());
+        assert!(
+            cells[..3]
+                .iter()
+                .all(|c| c["excluded_corner_test"].is_null())
+        );
+        for c in cells {
+            let test = &c["known_context_test"];
+            for split in ["all", "moving", "stationary"] {
+                let a = &test["aware"]["metrics"][split];
+                for name in ["blind", "exact"] {
+                    let b = &test[name]["metrics"][split];
+                    assert_eq!(a["samples"], b["samples"]);
+                    assert_eq!(a["constant_velocity_rmse_m"], b["constant_velocity_rmse_m"]);
+                }
+            }
+            println!("SHARED_CONTEXT {} {}", c["id"], test);
+        }
+        println!("EXCLUDED_CORNER {}", corner);
+        assert_eq!(
+            corner["aware"]["metrics"]["all"]["samples"],
+            cells[3]["known_context_test"]["aware"]["metrics"]["all"]["samples"]
+        );
+        assert_eq!(
+            corner["aware"]["metrics"]["moving"]["constant_velocity_rmse_m"],
+            corner["blind"]["metrics"]["moving"]["constant_velocity_rmse_m"]
+        );
+        assert!(SavedArticulatedForecast::load(&report_file).is_err());
+        let mut leak = cases.clone();
+        leak.last_mut().unwrap()["split"] = json!("test");
+        leak.last_mut().unwrap()["family"] = json!("renamed");
+        let bad = temp.join("bad-plan.json");
+        std::fs::write(
+            &bad,
+            serde_json::to_vec(&json!({"version":1,"episodes":leak})).unwrap(),
+        )
+        .unwrap();
+        let rejected = temp.join("rejected.json");
+        assert!(
+            train_shared_context_study(
+                &project,
+                &settings_path,
+                &sensors_path,
+                &bad,
+                &grid,
+                2,
+                &rejected
+            )
+            .is_err()
+        );
+        assert!(!rejected.exists());
+        assert!(
+            train_shared_context_study(
+                &project,
+                &settings_path,
+                &sensors_path,
+                &plan,
+                &grid,
+                2,
+                &report_file
+            )
+            .is_err()
+        );
         std::fs::remove_dir_all(temp).unwrap();
     }
 

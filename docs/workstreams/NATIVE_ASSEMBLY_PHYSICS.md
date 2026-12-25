@@ -1625,3 +1625,77 @@ report exactly, including saved effective settings. The nominal model
 rejected both changed-context replays; the matching models accepted
 them. These are separate trained models on a simulated fixture, not
 proof of transfer between contexts.
+
+### Shared-context CPU forecast qualification (experimental)
+
+A separate offline command compares one shared ridge forecast with a
+context-blind pooled control and independent exact-setting controls.
+Supply the same saved CAD, articulated floor-motor settings, sensor setup,
+and family-split plan as above, plus a small grid specification:
+
+~~~json
+{
+  "version": 1,
+  "mass_body_uuid": "<moving CAD body UUID>",
+  "heavy_percent": 125,
+  "lower_friction": 0.2
+}
+~~~
+
+~~~sh
+mechalab --articulated-shared-study assembly.json solver-settings.json episode-sensors.json plan.json grid.json 2 NEW_REPORT.json
+~~~
+
+The grid is the Cartesian product of nominal/heavier mass and nominal/lower
+friction. It requires a real moving body, a mass scale of 101–200%, a strictly
+lower nonnegative friction coefficient, and at most 96 simulations. The
+effective mass (kg) and floor friction enter the 15-feature context-aware
+model; the 13-feature control sees identical training observations and
+commands without context features. The selected mass is read from the
+resolved solver snapshot, not a UI draft, hash, or future measurement.
+Only the selected mass metadata may differ across matching sensor mounts.
+One globally frozen, deduplicated motion-family plan is replayed in all
+four cells; retiming variants cannot cross splits. All other base settings
+and the saved CAD identity stay fixed.
+
+Two separate fits distinguish the following:
+* **Known settings, unseen motion:** train on training families across all
+  four cells, evaluate validation and test families within each cell, and
+  compare to a separate model fitted within that cell.
+* **Unseen combination, unseen motion:** exclude the complete heavy/smooth
+  cell from both training and scaling, then evaluate only its globally
+  held-out test families. The fourth cell lies inside marginal ranges, so
+  the existing feature-envelope fallback is not a joint-coverage guarantee.
+
+Reports include per-cell and per-family moving, stationary and all-sample
+RMSE, equal-family moving RMSE, baseline errors, fallback counts, effective
+settings and dataset/recipe hashes. The regression and its feature scaling
+use only training families; no fitting or selection on holdout labels.
+The JSON report contains coefficients for reproducibility but is a separate
+experimental format, **not** a V2 inference artifact. The current V2 model
+loader continues to enforce its exact settings. No arbitrary physics
+transfer, closed-loop control, hardware qualification, or deployment is
+claimed.
+
+Saved-CAD qualification: 24 fresh episodes using the same six motion
+recipes as the three-cell study. The 0.20 kg carriage was changed to
+0.25 kg, and floor friction from 0.4 to 0.2. Guarded one-tick moving
+RMSE (mm) on matched held-out rows:
+
+| Setting | Moving samples | Pooled + context | Pooled blind | Exact model | Constant velocity |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Nominal | 479 | 0.01975 | 0.01975 | 0.04764 | 0.08587 |
+| Heavy | 479 | 0.01559 | 0.01559 | 0.04155 | 0.05610 |
+| Smooth | 480 | 0.02306 | 0.02305 | 0.02260 | 0.12031 |
+| Heavy + smooth (seen setting) | 480 | 0.03397 | 0.03397 | 0.04541 | 0.08644 |
+| Heavy + smooth (excluded setting) | 480 | 0.03415 | 0.03415 | — | 0.08644 |
+
+For the excluded combination, the context-aware model fell back on
+43 of 636 evaluated origins; its stationary RMSE was 0.00176 mm across
+156 stationary origins. The blind control's almost identical performance
+means pooling itself, not the two extra physical inputs, explains the
+gain in this benchmark. No claim that the model learned general mass or
+friction dependence is warranted. A synthetic negative test changes the
+excluded cell and all nontraining observations/labels and proves that
+the excluded-cell fit, scaling, and bounds do not change. Separate
+tests reject altered sensor resolution or inconsistent mass metadata.

@@ -85,7 +85,7 @@ const RIDGE: f64 = 0.001;
 const MAX_ROWS: usize = 7200;
 #[path = "articulated_learning.rs"]
 mod articulated;
-pub use articulated::{train_articulated,origin_articulated,predict_articulated,train_articulated_study};
+pub use articulated::{train_articulated,origin_articulated,predict_articulated,train_articulated_study,train_shared_context_study};
 pub(crate) use articulated::{SavedArticulatedForecast,ArticulatedInputs,ArticulatedCase,ArticulatedSetupInfo,ArticulatedTrainingResult,inspect_articulated_setup,load_articulated_plan,train_articulated_cases,train_articulated_cases_variant,ArticulatedContextVariant};
 #[path = "training_frozen.rs"]
 mod frozen;
@@ -485,7 +485,13 @@ impl Sample {
 }
 
 fn fit(samples: impl Iterator<Item = Sample> + Clone, coupled: bool) -> Result<Model, String> {
-    let width = if coupled { N + 7 } else { N };
+    fit_width(samples, if coupled { N + 7 } else { N })
+}
+
+fn fit_width(samples: impl Iterator<Item = Sample> + Clone, width: usize) -> Result<Model, String> {
+    if !(N..=N + 7).contains(&width) {
+        return Err("Invalid regression feature width".into());
+    }
     let n = samples.clone().count();
     if n < 32 {
         return Err("Need at least 32 training transitions with history.".into());
