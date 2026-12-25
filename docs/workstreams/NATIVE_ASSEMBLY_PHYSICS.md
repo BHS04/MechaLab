@@ -2295,3 +2295,60 @@ ideal/measurement/dataset bytes. Altered encoder acquisition ticks,
 ages, counts, status, capture hash or IMU values were refused;
 existing output directories were refused. The ideal V2 files and
 physics remained unchanged. This is headless replay qualification.
+
+#### Small age-aware CPU model (first experiment)
+
+Train a separate schema-3 movement estimator from genuine measured
+sensor replays with one exact saved CAD/settings/sensor contract:
+
+```sh
+mechalab --train-age-aware PROJECT.json SETTINGS.json SENSORS.json PLAN.json IMU_PROFILE.json ENCODER_PROFILE.json JOINT_INDEX NEW_REPORT.json
+```
+
+The existing authored-family preflight runs before simulation, rejecting
+related or exact duplicate motion recipes across train, validation and
+test. Every motion is freshly simulated with both sensor overlays.
+The seed for each measured IMU and encoder stream is derived from its
+master seed, distinct sensor domain, motion ID and split; repeated
+seeds within a sensor stream are refused. The configured timing and
+noise amplitudes remain identical across this study. No held-out
+normalization, fitting or hyperparameter tuning is allowed.
+
+A tiny 17-feature CPU ridge model learns the residual from an
+age-compensated constant-velocity projection. It uses the last
+delivered measured position (sine/cosine for rotary), commanded
+position error relative to that delayed reading, distinct-acquisition
+velocity, age, freshness/velocity-valid flags, upcoming authored
+stiffness, damping and effort limit, six measured IMU axes, and the
+projection through acquisition age plus one solver tick. The target is
+the ideal absolute endpoint at t+1 expressed as displacement from the
+last noisy acquisition. The learner never uses ideal current position,
+provenance hashes or future measured observations. It abstains when
+the target encoder has no delivered measurement; when a distinct
+velocity is unavailable, projection is zero (carry last). The
+training-only marginal envelope uses the same fixed guard and falls
+back to the age-compensated projection, not an ideal motion reading.
+
+Reports include total origins, unavailable abstentions, scored,
+fresh, held and no-velocity errors, raw and guarded RMSE, and
+carry-last/age-compensated-velocity baselines. Rotary errors are
+shortest arcs. No autonomous controller is produced. The research
+report contains only the small fitted coefficient set and exact
+contract/evaluation metadata; a separately verified model export and
+desktop inference path remain future work. There is no GPU, network
+provider or language model dependency.
+
+Saved-CAD qualification used three independent training motion
+families, one validation family and two held-out test families,
+with 60 Hz encoder acquisition, 12.5 ms delay and independently
+keyed IMU/encoder errors. The 17-weight residual estimator achieved
+1.041 mm guarded RMSE on 474 scored test origins versus 1.992 mm
+for age-compensated constant velocity and 9.657 mm for carry last.
+Four unavailable origins abstained. Fresh/held RMSE was respectively
+0.653/1.143 mm, with zero range fallbacks. The eight test origins
+without distinct velocity history were worse than carry last
+(0.059 vs 0.036 mm); that limitation should remain visible, not
+silently tune the policy on the test set. Two independent runs
+reproduced report and coefficients exactly. Unit qualification
+changed held-out labels and features without changing the fit.
+No hardware or arbitrary timing/noise settings are qualified.

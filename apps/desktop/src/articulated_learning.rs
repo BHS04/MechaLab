@@ -950,6 +950,10 @@ fn prepared_plan_hash(prepared: &[PreparedCase]) -> String {
         hash(identity.as_slice().iter().map(|v|v.to_string()).collect::<Vec<_>>().join("\n").as_bytes())
 }
 
+#[path = "articulated_age_learning.rs"]
+mod age_learning;
+pub use age_learning::train_age_aware;
+
 #[path = "articulated_imu_model.rs"]
 mod imu_model;
 pub use imu_model::{export_imu_model, predict_imu_model, predict_measured_imu};

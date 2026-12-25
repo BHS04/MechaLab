@@ -6003,6 +6003,20 @@ fn main() -> std::process::ExitCode {
         };
     }
     #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--train-age-aware") {
+        args.next();
+        let values=args.collect::<Vec<_>>();
+        let [project,settings,sensors,plan,imu,encoder,joint,output]=values.as_slice() else {
+            eprintln!("usage: mechalab --train-age-aware PROJECT.json SETTINGS.json SENSORS.json PLAN.json IMU_PROFILE.json ENCODER_PROFILE.json JOINT_INDEX NEW_REPORT.json");
+            return std::process::ExitCode::FAILURE;
+        };
+        let Some(joint)=joint.to_str().and_then(|s|s.parse::<usize>().ok()) else {eprintln!("Invalid joint index");return std::process::ExitCode::FAILURE;};
+        return match training_baseline::train_age_aware(std::path::Path::new(project),std::path::Path::new(settings),std::path::Path::new(sensors),std::path::Path::new(plan),std::path::Path::new(imu),std::path::Path::new(encoder),joint,std::path::Path::new(output)){
+            Ok(_)=>{println!("MECHALAB_AGE_AWARE_TRAINING result=ok");std::process::ExitCode::SUCCESS}
+            Err(e)=>{eprintln!("MECHALAB_AGE_AWARE_TRAINING result=error {e}");std::process::ExitCode::FAILURE}
+        };
+    }
+    #[cfg(feature = "physics-3d")]
     if args.peek().is_some_and(|arg| arg == "--articulated-imu-augmentation") {
         args.next();
         let values = args.collect::<Vec<_>>();

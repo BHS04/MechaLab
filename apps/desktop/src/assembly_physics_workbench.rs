@@ -639,6 +639,18 @@ fn simulate_articulated_recording_with_noise(
     Ok((trace, imu, enc))
 }
 
+/// Generate a verified measured corpus directly in memory for CPU fitting.
+pub(crate) fn simulate_measured_training_episode(
+    input:&AssemblySnapshot,floor:bool,friction:f64,profile:SolverProfile,timeline:&PositionTimeline,
+    mount:ImuMount,mounts:Vec<EncoderMount>,noise:NoiseProfile,errors:EncoderErrorProfile,
+    cancelled:&dyn Fn()->bool,
+)->Result<MeasuredDataset,String>{
+    let (trace,imu,enc)=simulate_articulated_recording_with_noise(input,floor,friction,profile,timeline,mount,mounts,cancelled,Some(noise.clone()),Some(errors.clone()))?;
+    crate::measured_dataset::build(&trace.csv,imu.csv(),enc.csv(),
+        &imu.measured.as_ref().ok_or("Missing measured IMU")?.csv,&enc.measured.as_ref().ok_or("Missing measured encoders")?.csv,
+        enc.mounts(),&noise,&errors,ArticulatedContract{input,floor,friction,profile,timeline})
+}
+
 /// Generate a version-2 dataset from a completed, validated articulated
 /// motor replay. The legacy CPU trainer never silently consumes this schema.
 pub fn export_articulated_training_episode(
