@@ -14,9 +14,44 @@ pub struct MeasurementWorkbench {
     session_id: Option<Uuid>,
     selections: [Option<Uuid>; 2],
     result: Option<(u64, [Option<Uuid>; 2], Result<LiveMeasurement, String>)>,
+    review_token: Option<Uuid>,
 }
 
 impl MeasurementWorkbench {
+    pub(crate) fn review_evidence(
+        &self,
+        session: &DocumentSession,
+    ) -> Option<crate::coworker_review::Evidence> {
+        let (revision, selections, Ok(report)) = self.result.as_ref()? else {
+            return None;
+        };
+        if self.session_id != Some(session.session_id())
+            || *revision != session.revision()
+            || *selections != self.selections
+        {
+            return None;
+        }
+        let complete = report.a.world_envelope.is_ok()
+            && report.b.as_ref().is_none_or(|b| b.world_envelope.is_ok());
+        Some(crate::coworker_review::Evidence {
+            token: self.review_token?,
+            summary: format!(
+                "Measurement report: {}{} — {}",
+                report.a.name,
+                report
+                    .b
+                    .as_ref()
+                    .map(|b| format!(" / {}", b.name))
+                    .unwrap_or_default(),
+                if complete {
+                    "conservative envelopes available"
+                } else {
+                    "incomplete mesh envelopes; review limitations"
+                }
+            ),
+        })
+    }
+
     pub(crate) fn prefill(&mut self, session: &DocumentSession, parts: [Option<Uuid>; 2]) {
         self.synchronize(session);
         self.selections = parts;
@@ -54,6 +89,7 @@ impl MeasurementWorkbench {
     fn measure(&mut self, session: &DocumentSession, meshes: &HashMap<Uuid, ViewportMesh>) {
         self.synchronize(session);
         if let Some(a) = self.selections[0] {
+            self.review_token = Some(Uuid::new_v4());
             self.result = Some((
                 session.revision(),
                 self.selections,
@@ -167,6 +203,30 @@ mod tests {
     use super::*;
     use mecha_application::DocumentCommand;
     use mecha_domain::{Component, ProjectDocument, Transform};
+
+    #[test]
+    fn coworker_evidence_tracks_real_measurement_and_does_not_hide_partial_bounds() {
+        let mut doc = ProjectDocument::new("Review");
+        let a = Component::placeholder("A");
+        let id = a.id;
+        doc.components.push(a);
+        let session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let mut workbench = MeasurementWorkbench::default();
+        workbench.prefill(&session, [Some(id), None]);
+        assert!(workbench.review_evidence(&session).is_none());
+        workbench.measure(&session, &HashMap::new());
+        let first = workbench.review_evidence(&session).unwrap();
+        assert!(first.summary.contains("incomplete mesh envelopes"));
+        workbench.measure(&session, &HashMap::new());
+        assert_ne!(
+            first.token,
+            workbench.review_evidence(&session).unwrap().token
+        );
+        let other = DocumentSession::new_clean(doc).unwrap();
+        assert!(workbench.review_evidence(&other).is_none());
+        workbench.prefill(&session, [Some(id), None]);
+        assert!(workbench.review_evidence(&session).is_none());
+    }
 
     #[test]
     fn revision_and_session_changes_clear_review() {

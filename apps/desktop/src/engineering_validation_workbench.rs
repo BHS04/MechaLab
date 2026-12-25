@@ -10,24 +10,58 @@ use uuid::Uuid;
 pub struct EngineeringValidationWorkbench {
     pub open: bool,
     report: Option<(Uuid, u64, EngineeringValidationReport)>,
+    review_token: Option<Uuid>,
 }
 
 impl EngineeringValidationWorkbench {
+    pub(crate) fn review_evidence(
+        &self,
+        session: &DocumentSession,
+    ) -> Option<crate::coworker_review::Evidence> {
+        let (id, rev, report) = self.report.as_ref()?;
+        if *id != session.session_id() || *rev != session.revision() {
+            return None;
+        }
+        let count = |status| {
+            report
+                .findings
+                .iter()
+                .filter(|f| f.status == status)
+                .count()
+        };
+        Some(crate::coworker_review::Evidence {
+            token: self.review_token?,
+            summary: format!(
+                "Validation report: {} pass, {} fail, {} warning, {} not evaluated; no overall certification.",
+                count(ValidationStatus::Pass),
+                count(ValidationStatus::Fail),
+                count(ValidationStatus::Warning),
+                count(ValidationStatus::NotEvaluated)
+            ),
+        })
+    }
+
+    fn run(&mut self, session: &DocumentSession) {
+        let report = build_engineering_validation_report(
+            session.document(),
+            EngineeringValidationOptions::default(),
+        );
+        self.report = Some((session.session_id(), session.revision(), report));
+        self.review_token = Some(Uuid::new_v4());
+    }
+
     pub fn draw(&mut self, ctx: &egui::Context, session: &DocumentSession) {
         if !self.open {
             return;
         }
+        let mut open = self.open;
         egui::Window::new("Engineering Validation")
-            .open(&mut self.open)
+            .open(&mut open)
             .default_width(560.0)
             .show(ctx, |ui| {
                 ui.weak("Read-only checks of the active document. This is not a certification or an overall pass result.");
                 if ui.button("Run validation").clicked() {
-                    let report = build_engineering_validation_report(
-                        session.document(),
-                        EngineeringValidationOptions::default(),
-                    );
-                    self.report = Some((session.session_id(), session.revision(), report));
+                    self.run(session);
                 }
                 let Some((session_id, revision, report)) = &self.report else {
                     return;
@@ -58,5 +92,29 @@ impl EngineeringValidationWorkbench {
                     }
                 });
             });
+        self.open = open;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn coworker_evidence_uses_actual_report_and_rejects_new_document_session() {
+        let doc = mecha_domain::ProjectDocument::new("Review");
+        let session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let mut workbench = EngineeringValidationWorkbench::default();
+        assert!(workbench.review_evidence(&session).is_none());
+        workbench.run(&session);
+        let first = workbench.review_evidence(&session).unwrap();
+        assert!(first.summary.contains("not evaluated"));
+        assert!(first.summary.contains("no overall certification"));
+        workbench.run(&session);
+        assert_ne!(
+            first.token,
+            workbench.review_evidence(&session).unwrap().token
+        );
+        let other = DocumentSession::new_clean(doc).unwrap();
+        assert!(workbench.review_evidence(&other).is_none());
     }
 }

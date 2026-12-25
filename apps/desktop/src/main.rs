@@ -1,6 +1,7 @@
 mod coworker_completion;
 mod coworker_parameters;
 mod coworker_workflow;
+mod coworker_review;
 mod clearance_workbench;
 mod measurement_workbench;
 mod component_inspector;
@@ -5565,7 +5566,12 @@ impl eframe::App for MechaLabApp {
                 if !ok{self.status="Coworker suggestion no longer available.".into();}
             }
             let workflow_context=self.workflow_context();
-            if let Some(command)=self.workflow_completion.draw(ui,workflow_context){
+            let workflow_evidence=coworker_review::Snapshot{
+                measure:self.measurement.review_evidence(&self.session),
+                clearance:self.clearance.review_evidence(&self.session,self.current_file.as_deref().zip(self.current_file_sha256.as_deref())),
+                validation:self.engineering_validation.review_evidence(&self.session),
+            };
+            if let Some(command)=self.workflow_completion.draw(ui,workflow_context,&self.session,&workflow_evidence){
                 if !self.open_workflow_step(command){self.status="Workflow step no longer available.".into();}
             }
             ui.horizontal(|ui| {

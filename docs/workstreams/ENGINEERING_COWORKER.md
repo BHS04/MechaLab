@@ -185,3 +185,28 @@ query, “check whether the lid has sufficient room for the header,”
 abstained. All eight retained unrelated inputs abstained. Development
 top-1 improved from 13/24 to 22/24. These small authored datasets do
 not establish real-user accuracy; the model never executes a step.
+
+## Implemented: revision-bound review progress
+
+The selected workflow now keeps a three-step review checklist while
+the panel is collapsed. Opening a workbench or generating a report
+does not mark a step reviewed. For Measure, Clearance and Validation,
+the panel displays a summary from the existing workbench's current
+result. **Mark report reviewed** is enabled only when that report is
+available and the workbench prerequisites are met. A partial
+measurement, possible interference, failed rules, or unevaluated
+checks remain explicitly visible; review is not a passing status.
+
+Each report has a fresh in-memory identity. Changing Measure's
+selection, Clearance's selected pair/gap/saved fingerprint, replacing
+a result, or changing the document/session invalidates the relevant
+review. Clearance uses the same saved snapshot identity as its
+workbench, not a new external disk integrity scan. Other steps
+can be explicitly **marked manually reviewed**; these acknowledgements
+are not evidence of successful simulation, training or export.
+
+The checklist belongs to the active session and exact document
+revision; edits, undo/redo or opening a different document clear all
+marks, and changing workflow resets it. It stays in memory only,
+does not modify CAD/undo, and does not run any workbench automatically.
+This is the review-state foundation for later bounded automation.

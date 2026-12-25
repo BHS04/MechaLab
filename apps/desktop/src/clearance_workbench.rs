@@ -35,6 +35,7 @@ pub struct ClearanceWorkbench {
     gap_mm: f64,
     pending: Option<(Request, Receiver<Outcome>)>,
     result: Option<(Request, Outcome)>,
+    review_token: Option<Uuid>,
 }
 
 impl Default for ClearanceWorkbench {
@@ -46,11 +47,55 @@ impl Default for ClearanceWorkbench {
             gap_mm: 1.0,
             pending: None,
             result: None,
+            review_token: None,
         }
     }
 }
 
 impl ClearanceWorkbench {
+    pub(crate) fn review_evidence(
+        &self,
+        session: &DocumentSession,
+        saved: Option<(&Path, &str)>,
+    ) -> Option<crate::coworker_review::Evidence> {
+        let (path, fingerprint) = saved?;
+        let (request, Ok(report)) = self.result.as_ref()? else {
+            return None;
+        };
+        if self.pending.is_some()
+            || self.session_id != Some(session.session_id())
+            || request.session_id != session.session_id()
+            || request.revision != session.revision()
+            || session.is_dirty()
+            || request.file != path
+            || request.fingerprint != fingerprint
+            || request.selected.map(Some) != self.selected
+            || request.gap_mm != self.gap_mm
+        {
+            return None;
+        }
+        let possible = report
+            .findings
+            .iter()
+            .filter(|f| f.status == BroadPhaseStatus::PossibleInterference)
+            .count();
+        let short = report
+            .findings
+            .iter()
+            .filter(|f| f.status == BroadPhaseStatus::MinimumClearanceNotEstablished)
+            .count();
+        Some(crate::coworker_review::Evidence {
+            token: self.review_token?,
+            summary: format!(
+                "Saved clearance report: {} pairs at {:.3} mm; {} possible interference, {} margin not established. Bounds only.",
+                report.findings.len(),
+                request.gap_mm,
+                possible,
+                short
+            ),
+        })
+    }
+
     pub(crate) fn prefill(&mut self, session: &DocumentSession, parts: [Option<Uuid>; 2]) -> bool {
         self.poll();
         if self.pending.is_some() {
@@ -78,6 +123,7 @@ impl ClearanceWorkbench {
                 }
             };
             if let Some((request, _)) = self.pending.take() {
+                self.review_token = Some(Uuid::new_v4());
                 self.result = Some((request, result));
             }
         }
@@ -279,4 +325,78 @@ fn draw_result(ui: &mut egui::Ui, result: &Outcome, components: &[Component]) {
             }
         },
     );
+}
+
+#[cfg(test)]
+mod coworker_tests {
+    use super::*;
+    use mecha_application::clearance::{
+        ClearancePair, ComponentBounds, WorldAabb, assess_broad_phase_clearance,
+    };
+    use mecha_domain::ProjectDocument;
+    #[test]
+    fn coworker_clearance_report_keeps_warnings_and_rejects_changed_request() {
+        let mut doc = ProjectDocument::new("Review");
+        doc.components = vec![Component::placeholder("A"), Component::placeholder("B")];
+        let a = doc.components[0].id;
+        let b = doc.components[1].id;
+        let session = DocumentSession::new_clean(doc).unwrap();
+        let report = assess_broad_phase_clearance(
+            &[
+                ComponentBounds {
+                    component_id: a,
+                    world_aabb: WorldAabb::new([0.; 3], [1.; 3]).unwrap(),
+                },
+                ComponentBounds {
+                    component_id: b,
+                    world_aabb: WorldAabb::new([0.5; 3], [1.5; 3]).unwrap(),
+                },
+            ],
+            &[ClearancePair::new(a, b).unwrap()],
+            ClearanceTolerance::new(0.001).unwrap(),
+        )
+        .unwrap();
+        let mut workbench = ClearanceWorkbench::default();
+        let path = Path::new("fixture.json");
+        assert!(workbench.prefill(&session, [Some(a), Some(b)]));
+        assert!(
+            workbench
+                .review_evidence(&session, Some((path, "fixture-sha")))
+                .is_none()
+        );
+        let request = Request {
+            session_id: session.session_id(),
+            revision: session.revision(),
+            file: path.to_owned(),
+            fingerprint: "fixture-sha".into(),
+            selected: [a, b],
+            gap_mm: 1.0,
+        };
+        let (tx, rx) = mpsc::channel();
+        workbench.pending = Some((request, rx));
+        tx.send(Ok(report)).unwrap();
+        workbench.poll();
+        let evidence = workbench
+            .review_evidence(&session, Some((path, "fixture-sha")))
+            .unwrap();
+        assert!(evidence.summary.contains("1 possible interference"));
+        assert!(
+            workbench
+                .review_evidence(&session, Some((path, "other-sha")))
+                .is_none()
+        );
+        workbench.gap_mm = 2.;
+        assert!(
+            workbench
+                .review_evidence(&session, Some((path, "fixture-sha")))
+                .is_none()
+        );
+        workbench.gap_mm = 1.;
+        assert!(workbench.prefill(&session, [Some(b), Some(a)]));
+        assert!(
+            workbench
+                .review_evidence(&session, Some((path, "fixture-sha")))
+                .is_none()
+        );
+    }
 }

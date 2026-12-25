@@ -472,43 +472,70 @@ pub(crate) struct WorkflowPanel {
     query: String,
     model: Option<WorkflowModel>,
     preview: Option<Workflow>,
+    progress: crate::coworker_review::Progress,
 }
 impl WorkflowPanel {
-    pub(crate) fn draw(&mut self, ui: &mut egui::Ui, context: WorkflowContext) -> Option<Command> {
+    pub(crate) fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        context: WorkflowContext,
+        session: &mecha_application::DocumentSession,
+        snapshot: &crate::coworker_review::Snapshot,
+    ) -> Option<Command> {
         let mut open = None;
         let response=ui.collapsing("Engineering coworker • workflow suggestions", |ui|{
             ui.weak("Review a sequence of existing workbenches. Each step is optional and opens its own tool; nothing runs automatically.");
             if self.model.is_none() { self.model=Some(WorkflowModel::train()); }
             if ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Describe your engineering goal…").char_limit(256)).changed() {
                 self.preview=None;
+                self.progress.reset();
             }
             let suggestions=self.model.as_ref().unwrap().suggest(&self.query);
             if suggestions.is_empty()&&!self.query.trim().is_empty() { ui.weak("No confident workflow. Try a more specific engineering goal."); }
             for (workflow,_) in suggestions {
                 if ui.selectable_label(self.preview==Some(workflow),workflow.label()).clicked() {
-                    self.preview=Some(workflow);
+                    if self.preview!=Some(workflow) {
+                        self.preview=Some(workflow);
+                        self.progress.reset();
+                    }
                 }
             }
             if let Some(workflow)=self.preview {
                 ui.separator();
                 ui.strong(workflow.label());
-                ui.weak("Prerequisites reflect the current document, not completion of earlier steps.");
-                for (i,step) in workflow.steps().iter().enumerate() {
+                let steps=workflow.steps();
+                if self.progress.synchronize(session,steps.map(|s|s.command),snapshot) {
+                    ui.weak("Document changed. Review these steps again for its current revision.");
+                }
+                ui.label(format!("{} / 3 reviewed for revision {}",self.progress.count(),session.revision()));
+                ui.weak("Reviewed means you acknowledged a result or manually reviewed a tool; it is not a pass or certification.");
+                for (i,step) in steps.iter().enumerate() {
                     let blocked=context.blocked(step.command);
+                    let evidence=snapshot.evidence(step.command);
+                    let needs_report=crate::coworker_review::Snapshot::requires_report(step.command);
+                    let reviewed=self.progress.reviewed(i);
                     ui.horizontal_wrapped(|ui|{
                         ui.strong(format!("{}. {}",i+1,step.command.label()));
                         if ui.add_enabled(blocked.is_none(),egui::Button::new("Open")).clicked() {
                             open=Some(step.command);
                         }
+                        if reviewed {
+                            ui.strong("Reviewed");
+                            if ui.small_button("Clear review").clicked() { self.progress.clear(i); }
+                        } else if ui.add_enabled(blocked.is_none()&&(!needs_report||evidence.is_some()),
+                            egui::Button::new(if needs_report {"Mark report reviewed"} else {"Mark manually reviewed"})).clicked(){
+                            self.progress.mark(i,step.command,snapshot,blocked.is_none());
+                        }
                     });
                     ui.label(step.instruction);
                     if let Some(reason)=blocked { ui.weak(format!("Unavailable: {reason}")); }
+                    if let Some(report)=evidence { ui.label(&report.summary); }
+                    else if needs_report { ui.weak("Run the workbench to obtain a current report."); }
                 }
             }
         });
         if response.body_returned.is_none() {
             self.model = None;
-            self.preview = None;
         }
         open
     }
