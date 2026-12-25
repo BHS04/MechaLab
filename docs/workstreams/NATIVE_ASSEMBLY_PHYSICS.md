@@ -2143,3 +2143,83 @@ truncation, labeled CLI input and a mismatched retrospective terminal
 hash were refused. Original measured files were not modified. The
 actual desktop workbench was tested headlessly; no physical sensor
 or hardware-control validation is claimed.
+
+#### Virtual encoder count errors and delivery timing
+
+Assembly Physics → **Virtual joint encoders** now offers a separate
+synthetic measurement overlay on the articulated solvers. Attach the
+desired ideal encoders at reset, then choose **Load encoder error
+profile…** with this example:
+
+```json
+{
+  "version": 1,
+  "seed": 23,
+  "sample_period_ticks": 4,
+  "delay_ticks": 3,
+  "bias_counts": -2,
+  "noise_half_width_counts": 3
+}
+```
+
+This samples each mounted encoder once every four 240 Hz solver ticks
+(60 Hz), applies a fixed count offset and bounded pseudorandom integer
+count error, then delivers the captured packet three solver ticks
+(12.5 ms) later. Error draws are deterministically keyed by master
+seed, acquisition tick and joint index. Rotary counts wrap modulo the
+configured counts per turn; linear counts remain signed. No extra
+error is applied while a sample is held. The current first slice
+uses the same profile settings for all mounted encoders, with
+independently keyed count errors per joint. The configured ideal
+encoder resolution remains unchanged.
+
+Before the first packet arrives, fields have status `unavailable`
+with blank acquisition coordinates, not invented zeros. Each packet
+has a `fresh` row when it arrives and `held` rows until the next
+delivery. Every row records the current observation tick, acquisition
+tick/time, age, measured count and position, acquisition solver-sample
+hash and current solver-sample hash. Pending packets are not delivered
+early or flushed beyond the final physics tick. The queue is bounded
+by the configured delay; period 1–240 ticks, delay 0–240 ticks, and
+total absolute bias plus noise half-width ≤10,000 counts are checked.
+These are input bounds, not a claimed physical encoder specification.
+
+The profile remains fixed from reset and is retained when restarting
+the current scene or replaying its timeline. Changing solver, CAD or
+sensor configuration, or replacing an encoder mount, requires
+explicitly configuring the overlay again. **Export measured encoder
+CSV…** writes measurement schema 1 separately from **Export ideal
+encoder CSV…**. The original encoder stream, IMU, solver, drives,
+training data and forecasts do not change. Per-channel measured rows
+are recorded at all solver ticks so availability and timing can be
+checked; the 30-second limit includes 7,201 solver ticks. A failed or
+incomplete overlay is not exported. The ideal dataset builder rejects
+measured encoder CSVs.
+
+Headless replay:
+
+```sh
+mechalab --solver-encoder-measurement-replay PROJECT.json SETTINGS.json TIMELINE.json SENSORS.json PROFILE.json NEW_DIRECTORY
+```
+
+The output contains the unchanged `run.csv`, `imu.csv`,
+`encoders.csv`, plus `encoders-measured.csv` and the canonical
+`encoder-profile.json`. Output is created only after a complete
+successful replay; existing directories are refused. This is a
+synthetic acquisition/transport simulation, not a hardware calibration
+or real-time control loop. The estimator does not yet consume held
+or delayed encoder observations; age-aware inference and packet
+loss are separate work.
+
+Saved-CAD qualification used two linear encoder channels on the
+360-tick changing-target timeline under both articulated motor solver
+profiles. At 60 Hz acquisition with 12.5 ms delivery delay, both desktop
+runs recorded 361 solver ticks (722 channel rows per solver, 1,444
+total). Every unavailable/fresh/held state, source tick, age, capture
+and delivery hash, count and signed position matched independent
+expectations. Two headless replays per solver reproduced all five
+files byte-for-byte, while ideal run, IMU and encoder CSVs remained
+identical to the no-error run. Unit tests verified rotary count wrap,
+signed linear values, repeatable bounded count errors and rejection of
+invalid profile ranges. This was headless desktop simulation, not a
+measured hardware timing study.

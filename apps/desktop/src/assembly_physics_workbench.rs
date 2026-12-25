@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use super::{
     encoder_recording::{EncoderRecording, MAX_ENCODERS},
+    encoder_measurement::EncoderErrorProfile,
     episode_sensors::EpisodeSensors,
     imu_recording::ImuRecording,
     imu_noise::NoiseProfile,
@@ -497,7 +498,7 @@ pub fn export_articulated_imu_measurements(
     let (mount,mounts)=sensors.mounts(&input)?;
     let (trace,imu,enc)=simulate_articulated_recording_with_noise(&input,
         settings.assumptions().floor,settings.assumptions().friction,settings.profile(),
-        &timeline,mount,mounts,&||false,Some(noise))?;
+        &timeline,mount,mounts,&||false,Some(noise),None)?;
     std::fs::create_dir(output).map_err(|e|e.to_string())?;
     let paths=[output.join("run.csv"),output.join("imu.csv"),output.join("encoders.csv"),output.join("imu-measured.csv"),output.join("imu-profile.json")];
     let result=trace.save(&paths[0]).and_then(|_|imu.save_new(&paths[1]))
@@ -507,6 +508,34 @@ pub fn export_articulated_imu_measurements(
         for path in &paths {let _=std::fs::remove_file(path);}
         let _=std::fs::remove_dir(output);
         return Err(format!("Measurement recording not exported: {e}"));
+    }
+    Ok(trace.samples)
+}
+
+/// A separate causal encoder stream, alongside unchanged ideal traces.
+pub fn export_articulated_encoder_measurements(
+    project:&Path,settings_path:&Path,timeline_path:&Path,sensors_path:&Path,profile_path:&Path,output:&Path,
+)->Result<usize,String>{
+    if output.exists(){return Err("Choose a new encoder measurement directory.".into());}
+    let errors=EncoderErrorProfile::load(profile_path)?;
+    let profile_bytes=errors.canonical_bytes()?;
+    let settings=SolverSettings::load(settings_path)?;
+    let input=settings.apply_to(&read_saved(project,None,1.)?)?;
+    let timeline=PositionTimeline::load(&input,timeline_path)?;
+    let sensors=EpisodeSensors::load(&input,sensors_path)?;
+    let (mount,mounts)=sensors.mounts(&input)?;
+    let (trace,imu,enc)=simulate_articulated_recording_with_noise(&input,
+        settings.assumptions().floor,settings.assumptions().friction,settings.profile(),
+        &timeline,mount,mounts,&||false,None,Some(errors))?;
+    std::fs::create_dir(output).map_err(|e|e.to_string())?;
+    let paths=[output.join("run.csv"),output.join("imu.csv"),output.join("encoders.csv"),output.join("encoders-measured.csv"),output.join("encoder-profile.json")];
+    let result=trace.save(&paths[0]).and_then(|_|imu.save_new(&paths[1]))
+        .and_then(|_|enc.save_new(&paths[2])).and_then(|_|enc.save_measured_new(&paths[3]))
+        .and_then(|_|{use std::io::Write as _;std::fs::OpenOptions::new().write(true).create_new(true).open(&paths[4])?.write_all(&profile_bytes)});
+    if let Err(e)=result {
+        for path in &paths{let _=std::fs::remove_file(path);}
+        let _=std::fs::remove_dir(output);
+        return Err(format!("Encoder measurement recording not exported: {e}"));
     }
     Ok(trace.samples)
 }
@@ -521,7 +550,7 @@ fn simulate_articulated_recording(
     mounts: Vec<EncoderMount>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(RunTrace, ImuRecording, EncoderRecording), String> {
-    simulate_articulated_recording_with_noise(input,floor,friction,profile,timeline,mount,mounts,cancelled,None)
+    simulate_articulated_recording_with_noise(input,floor,friction,profile,timeline,mount,mounts,cancelled,None,None)
 }
 
 fn simulate_articulated_recording_with_noise(
@@ -534,6 +563,7 @@ fn simulate_articulated_recording_with_noise(
     mounts: Vec<EncoderMount>,
     cancelled: &dyn Fn() -> bool,
     noise: Option<NoiseProfile>,
+    encoder_errors: Option<EncoderErrorProfile>,
 ) -> Result<(RunTrace, ImuRecording, EncoderRecording), String> {
     if cancelled() {
         return Err("Training cancelled before simulation.".into());
@@ -558,6 +588,7 @@ fn simulate_articulated_recording_with_noise(
         friction,
         trace.sample_binding.as_ref(),
     )?;
+    if encoder_errors.is_some(){enc.configure_errors(encoder_errors)?;}
     for tick in 1..=timeline.last_tick() {
         if tick % 16 == 0 && cancelled() {
             return Err("Training cancelled during simulation.".into());
@@ -570,7 +601,7 @@ fn simulate_articulated_recording_with_noise(
         trace.append_world(&world, &frame, None, true);
         imu.observe_bound(&frame, trace.sample_binding.as_ref());
         enc.observe_bound(&frame, trace.sample_binding.as_ref());
-        if let Some(error) = imu.error.as_ref().or(enc.error.as_ref()).or(imu.measured.as_ref().and_then(|m|m.error.as_ref())) {
+        if let Some(error) = imu.error.as_ref().or(enc.error.as_ref()).or(imu.measured.as_ref().and_then(|m|m.error.as_ref())).or(enc.measured.as_ref().and_then(|m|m.error.as_ref())) {
             return Err(format!("Sensor failed at tick {tick}: {error}"));
         }
     }
@@ -1153,6 +1184,7 @@ impl AssemblyPhysicsWorkbench {
         let noise = scene.imu.as_ref().and_then(ImuRecording::noise_profile);
         let imu_draft = (self.imu_body, self.imu_offset, self.imu_euler);
         let mounts = scene.encoders.as_ref().map(|e| e.mounts().to_vec());
+        let encoder_errors=scene.encoders.as_ref().and_then(EncoderRecording::error_profile);
         let encoder_draft = (self.encoder_joint, self.encoder_counts, self.encoder_mm);
         let revised = match mass_edits {
             Some(masses) => scene.inputs.with_body_masses(&masses),
@@ -1191,6 +1223,11 @@ impl AssemblyPhysicsWorkbench {
                 }
                 if let Some(mounts) = mounts {
                     self.restore_encoders(mounts);
+                    if encoder_errors.is_some(){
+                        if let Some(rec)=self.scene.as_mut().and_then(|s|s.encoders.as_mut()){
+                            if let Err(e)=rec.configure_errors(encoder_errors){self.encoder_status=Some(format!("Encoder errors not restored: {e}"));}
+                        }
+                    }
                     (self.encoder_joint, self.encoder_counts, self.encoder_mm) = encoder_draft;
                 }
             }
@@ -1899,6 +1936,7 @@ impl AssemblyPhysicsWorkbench {
         let noise = scene.imu.as_ref().and_then(ImuRecording::noise_profile);
         let imu_draft = (self.imu_body, self.imu_offset, self.imu_euler);
         let mounts = scene.encoders.as_ref().map(|e| e.mounts().to_vec());
+        let encoder_errors=scene.encoders.as_ref().and_then(EncoderRecording::error_profile);
         let encoder_draft = (self.encoder_joint, self.encoder_counts, self.encoder_mm);
         let result = (|| {
             timeline.validate_for(&scene.inputs)?;
@@ -1956,6 +1994,11 @@ impl AssemblyPhysicsWorkbench {
                 }
                 if let Some(mounts) = mounts {
                     self.restore_encoders(mounts);
+                    if encoder_errors.is_some(){
+                        if let Some(rec)=self.scene.as_mut().and_then(|s|s.encoders.as_mut()){
+                            if let Err(e)=rec.configure_errors(encoder_errors){self.encoder_status=Some(format!("Encoder errors not restored: {e}"));}
+                        }
+                    }
                     (self.encoder_joint, self.encoder_counts, self.encoder_mm) = encoder_draft;
                 }
                 self.next_keyframe_s = (f64::from(timeline.last_tick()) * STEP_S + 1.0).min(30.0);
@@ -2041,6 +2084,18 @@ impl AssemblyPhysicsWorkbench {
             }
             Err(e) => self.encoder_status = Some(format!("Encoder set unchanged: {e}")),
         }
+    }
+
+    fn configure_encoder_errors(&mut self, profile:Option<EncoderErrorProfile>)->Result<(),String>{
+        if self.last.is_some()||self.timeline_active||self.pending_build.is_some()||self.mass_draft_changed(){
+            return Err("Pause and reset the articulated simulation before changing encoder errors.".into());
+        }
+        let scene=self.scene.as_mut().ok_or("Load an articulated assembly first.")?;
+        if scene.profile.is_legacy(){return Err("Measured encoder timing requires an articulated solver.".into());}
+        let e=scene.encoders.as_mut().ok_or("Attach encoders at reset tick zero.")?;
+        e.configure_errors(profile)?;
+        self.encoder_status=Some(if e.measured.is_some(){"Measured encoder overlay enabled; ideal stream retained.".into()}else{"Measured encoder overlay disabled.".into()});
+        Ok(())
     }
 
     fn edit_encoder(&mut self, attach: bool) {
@@ -2679,9 +2734,12 @@ impl AssemblyPhysicsWorkbench {
             }
             let mut edit_encoder=None;
             let mut export_encoder=false;
+            let mut load_encoder_errors=false;
+            let mut clear_encoder_errors=false;
+            let mut export_measured_encoders=false;
             if let Some(scene)=&self.scene {
                 ui.collapsing("Virtual joint encoders",|ui|{
-                    ui.weak("Ideal absolute encoder readings at 240 Hz: wrapped rotary radians or signed linear metres. No velocity estimate, noise, calibration or hardware.");
+                    ui.weak("Ideal absolute encoder readings at 240 Hz: wrapped rotary radians or signed linear metres. Optional synthetic count errors and delivery timing; no hardware or feedback.");
                     ui.add_enabled_ui(enabled && self.last.is_none(), |ui|{
                         let label=scene.inputs.joints.get(self.encoder_joint).map_or("Select movable joint",|(name,_)|name.as_str());
                         egui::ComboBox::from_id_salt("encoder_joint").selected_text(label).show_ui(ui,|ui|{
@@ -2709,13 +2767,43 @@ impl AssemblyPhysicsWorkbench {
                             ui.monospace(format!("{}: count {} | {:.6} {unit} | tick {}",scene.inputs.joints[m.joint_index].0,s.count,s.position,s.tick));
                         }
                         if let Some(err)=&rec.error{ui.colored_label(Color32::LIGHT_RED,err);}
-                        if ui.button("Export encoder CSV…").clicked(){export_encoder=true;}
+                        if ui.button("Export ideal encoder CSV…").clicked(){export_encoder=true;}
+                        let can_errors=enabled && self.last.is_none() && !self.timeline_active && self.pending_build.is_none() && !scene.profile.is_legacy() && rec.samples==1 && scene.world.ticks()==0;
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.add_enabled(can_errors,egui::Button::new("Load encoder error profile…")).clicked(){load_encoder_errors=true;}
+                            if ui.add_enabled(can_errors&&rec.measured.is_some(),egui::Button::new("Disable encoder errors")).clicked(){clear_encoder_errors=true;}
+                        });
+                        if let Some(m)=&rec.measured{
+                            ui.strong("Measured encoders (synthetic)");
+                            if let Some(t)=m.latest_source_tick {
+                                ui.label(format!("Acquired tick {t}, current tick {}, age {} ticks ({})",m.latest_tick,m.latest_tick-t,if m.fresh{"fresh"}else{"held"}));
+                                for (mount,value) in rec.mounts().iter().zip(&m.latest){
+                                    ui.monospace(format!("Joint {}: count {} • position {:.6}",mount.joint_index+1,value.count,value.position));
+                                }
+                            }else{ui.weak("No measurement delivered yet.");}
+                            if let Some(e)=&m.error{ui.colored_label(Color32::LIGHT_RED,e);}
+                            if ui.add_enabled(m.error.is_none()&&rec.error.is_none(),egui::Button::new("Export measured encoder CSV…")).clicked(){export_measured_encoders=true;}
+                        }
+                        ui.weak("Profile fixed from reset; capture ticks and delivery age are explicit. Editing encoder mounts or loading a different solver/sensor setup clears the overlay.");
                     }
                     if let Some(status)=&self.encoder_status{ui.label(status);}
                     ui.weak("Up to eight joints. Export before changing the set: any change starts a new trace. Same-scene reset and replay retain encoder settings; new CAD/collision builds disconnect them.");
                 });
             }
             if let Some(attach)=edit_encoder {self.edit_encoder(attach);}
+            if load_encoder_errors{
+                if let Some(path)=rfd::FileDialog::new().add_filter("Encoder error profile",&["json"]).pick_file(){
+                    if let Err(e)=EncoderErrorProfile::load(&path).and_then(|p|self.configure_encoder_errors(Some(p))){self.encoder_status=Some(format!("Profile unchanged: {e}"));}
+                }
+            }
+            if clear_encoder_errors{if let Err(e)=self.configure_encoder_errors(None){self.encoder_status=Some(e);}}
+            if export_measured_encoders{
+                self.pause();
+                if let Some(rec)=self.scene.as_ref().and_then(|s|s.encoders.as_ref())
+                    && let Some(path)=rfd::FileDialog::new().add_filter("CSV",&["csv"]).set_file_name("mechalab-encoders-measured.csv").save_file(){
+                    self.encoder_status=Some(match rec.save_measured_new(&path){Ok(())=>"Saved measured encoder stream separately.".into(),Err(e)=>format!("Measured encoders not exported: {e}")});
+                }
+            }
             if export_encoder {
                 self.pause();
                 if let Some(rec)=self.scene.as_ref().and_then(|s|s.encoders.as_ref())
@@ -3344,6 +3432,11 @@ mod tests {
             let ideal_tick_zero=panel.scene.as_ref().unwrap().imu.as_ref().unwrap().csv().to_owned();
             panel.configure_imu_noise(Some(noise.clone())).unwrap();
             assert_eq!(panel.scene.as_ref().unwrap().imu.as_ref().unwrap().csv(),ideal_tick_zero);
+            let encoder_errors=EncoderErrorProfile{version:1,seed:23,sample_period_ticks:4,delay_ticks:3,bias_counts:-2,noise_half_width_counts:3};
+            let encoder_profile=temp.join(format!("{stem}-encoder-profile.json"));
+            std::fs::write(&encoder_profile,encoder_errors.canonical_bytes().unwrap()).unwrap();
+            panel.configure_encoder_errors(Some(encoder_errors.clone())).unwrap();
+            assert!(panel.scene.as_ref().unwrap().encoders.as_ref().unwrap().measured.as_ref().unwrap().latest.is_empty());
             panel.start_timeline(Instant::now());
             assert!(panel.timeline_active);
             assert_eq!(panel.scene.as_ref().unwrap().profile, profile);
@@ -3419,6 +3512,63 @@ mod tests {
             assert!(export_articulated_imu_measurements(&project,&settings_path,&timeline_path,&sensor_path,&bad,&refused).is_err());
             assert!(!refused.exists());
             println!("LIVE_IMU_MEASUREMENT {} {} synchronized samples",stem,measured.samples);
+            let measured_enc=enc.measured.as_ref().unwrap();
+            assert_eq!(measured_enc.samples,361);
+            assert!(measured_enc.error.is_none());
+            let measured_enc_csv=measured_enc.csv.clone();
+            let ideal_enc_rows=read_rows(&enc_csv);
+            let measured_enc_rows=read_rows(&measured_enc_csv);
+            assert_eq!(measured_enc_rows.len(),723);
+            let ienc=|key:&str|ideal_enc_rows[0].iter().position(|x|x==key).unwrap();
+            let menc=|key:&str|measured_enc_rows[0].iter().position(|x|x==key).unwrap();
+            let digest=format!("{:x}",Sha256::digest(encoder_errors.canonical_bytes().unwrap()));
+            for (index,row) in measured_enc_rows.iter().skip(1).enumerate(){
+                let tick=index/2;
+                let channel=index%2;
+                assert_eq!(row.len(),measured_enc_rows[0].len());
+                assert_eq!(row[menc("encoder_profile_sha256")],digest);
+                assert_eq!(row[menc("tick")],tick.to_string());
+                let current=&ideal_enc_rows[index+1];
+                for key in ["source_sha256","joint_index","effective_solver_settings_sha256","simulation_sample_sha256"] {
+                    assert_eq!(row[menc(key)],current[ienc(key)]);
+                }
+                if tick<3{
+                    assert_eq!(row[menc("measurement_status")],"unavailable");
+                    for key in ["acquisition_tick","acquisition_time_s","age_ticks","measured_count","measured_position","acquisition_sample_sha256"]{assert!(row[menc(key)].is_empty());}
+                }else{
+                    let captured=(tick-3)/4*4;
+                    assert_eq!(row[menc("acquisition_tick")],captured.to_string());
+                    assert_eq!(row[menc("age_ticks")],(tick-captured).to_string());
+                    assert_eq!(row[menc("measurement_status")],if (tick-3)%4==0{"fresh"}else{"held"});
+                    let source=&ideal_enc_rows[1+captured*2+channel];
+                    assert_eq!(row[menc("acquisition_sample_sha256")],source[ienc("simulation_sample_sha256")]);
+                    let joint=source[ienc("joint_index")].parse::<usize>().unwrap()-1;
+                    let count=source[ienc("count")].parse::<i64>().unwrap()+encoder_errors.error(captured as u32,joint);
+                    assert_eq!(row[menc("measured_count")].parse::<i64>().unwrap(),count);
+                    let step=source[ienc("metres_per_count")].parse::<f64>().unwrap();
+                    assert!((row[menc("measured_position")].parse::<f64>().unwrap()-count as f64*step).abs()<1e-10);
+                }
+            }
+            assert!(TrainingDataset::build_articulated(&csv,&imu_csv,&measured_enc_csv,enc.mounts().len(),
+                ArticulatedContract{input:&scene.inputs,floor:scene.floor,friction:scene.friction,profile,timeline:&timeline}).is_err());
+            let encoder_out=temp.join(format!("{stem}-encoder-measured"));
+            let encoder_repeat=temp.join(format!("{stem}-encoder-measured-repeat"));
+            for out in [&encoder_out,&encoder_repeat] {
+                assert_eq!(export_articulated_encoder_measurements(&project,&settings_path,&timeline_path,&sensor_path,&encoder_profile,out).unwrap(),361);
+                assert_eq!(std::fs::read_to_string(out.join("run.csv")).unwrap(),csv);
+                assert_eq!(std::fs::read_to_string(out.join("imu.csv")).unwrap(),imu_csv);
+                assert_eq!(std::fs::read_to_string(out.join("encoders.csv")).unwrap(),enc_csv);
+                assert_eq!(std::fs::read_to_string(out.join("encoders-measured.csv")).unwrap(),measured_enc_csv);
+                assert_eq!(std::fs::read(out.join("encoder-profile.json")).unwrap(),encoder_errors.canonical_bytes().unwrap());
+            }
+            assert!(export_articulated_encoder_measurements(&project,&settings_path,&timeline_path,&sensor_path,&encoder_profile,&encoder_out).is_err());
+            let bad_encoder=temp.join("invalid-encoder-profile.json");
+            let invalid=EncoderErrorProfile{sample_period_ticks:0,..encoder_errors.clone()};
+            std::fs::write(&bad_encoder,serde_json::to_vec(&invalid).unwrap()).unwrap();
+            let refused=temp.join("refused-encoder-measurement");
+            assert!(export_articulated_encoder_measurements(&project,&settings_path,&timeline_path,&sensor_path,&bad_encoder,&refused).is_err());
+            assert!(!refused.exists());
+            println!("MEASURED_ENCODERS {} {} ticks {} channel rows",stem,measured_enc.samples,measured_enc_rows.len()-1);
             let sensor_output = temp.join(format!("{stem}-recording"));
             let sensor_repeat = temp.join(format!("{stem}-recording-repeat"));
             for output in [&sensor_output, &sensor_repeat] {

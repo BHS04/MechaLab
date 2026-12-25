@@ -1,5 +1,8 @@
 //! Synchronized, bounded absolute encoder trace for a single simulation run.
-use super::recording_binding::{SENSOR_HEADER, SampleBinding};
+use super::{
+    encoder_measurement::{EncoderErrorProfile, MeasuredEncoders},
+    recording_binding::{SENSOR_HEADER, SampleBinding},
+};
 use mecha_application::native_assembly::AssemblySnapshot;
 use mecha_simulation::{
     assembly_3d::{Frame, JointKind},
@@ -19,6 +22,7 @@ pub struct EncoderRecording {
     pub latest: Vec<EncoderSample>,
     pub samples: usize,
     pub error: Option<String>,
+    pub(crate) measured: Option<MeasuredEncoders>,
 }
 
 impl EncoderRecording {
@@ -96,7 +100,7 @@ impl EncoderRecording {
             mounts,kinds,identity,
             binding: binding.cloned(),
             csv: "tick,time_s,source_sha256,joint_index,body_a_uuid,body_b_uuid,collision_model,floor_enabled,friction,body_masses_kg_semicolon,encoder_mode,counts_per_turn,metres_per_count,position_unit,count,position\n".into(),
-            latest:vec![],samples:0,error:None,
+            latest:vec![],samples:0,error:None,measured:None,
         };
         if binding.is_some() {
             rec.csv.pop();
@@ -105,6 +109,49 @@ impl EncoderRecording {
         }
         rec.append(frame, binding)?;
         Ok(rec)
+    }
+    pub(crate) fn configure_errors(
+        &mut self,
+        profile: Option<EncoderErrorProfile>,
+    ) -> Result<(), String> {
+        if self.samples != 1
+            || self.error.is_some()
+            || self.binding.as_ref().and_then(|b| b.tick) != Some(0)
+        {
+            return Err("Configure encoder measurement errors at a bound reset tick.".into());
+        }
+        let prepared = profile
+            .map(|p| {
+                MeasuredEncoders::new(
+                    p,
+                    &self.mounts,
+                    &self.latest,
+                    &self.identity,
+                    self.binding.as_ref().unwrap(),
+                )
+            })
+            .transpose()?;
+        self.measured = prepared;
+        Ok(())
+    }
+    pub(crate) fn error_profile(&self) -> Option<EncoderErrorProfile> {
+        self.measured.as_ref().map(MeasuredEncoders::profile)
+    }
+    pub(crate) fn save_measured_new(&self, path: &Path) -> std::io::Result<()> {
+        let m = self
+            .measured
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("No measured encoder stream"))?;
+        if m.error.is_some() || self.error.is_some() || m.samples != self.samples {
+            return Err(std::io::Error::other(
+                "Measured encoder stream incomplete; reset and replay",
+            ));
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?
+            .write_all(m.csv.as_bytes())
     }
     pub fn mounts(&self) -> &[EncoderMount] {
         &self.mounts
@@ -159,6 +206,13 @@ impl EncoderRecording {
                 self.csv.push_str(&b.sensor_suffix());
             }
             self.csv.push('\n');
+        }
+        if let Some(m) = &mut self.measured {
+            if let Some(b) = binding {
+                m.observe(&self.mounts, &next, &self.identity, b);
+            } else {
+                m.error = Some("Missing bound encoder measurement".into());
+            }
         }
         self.binding = binding.cloned();
         self.latest = next;

@@ -25,6 +25,8 @@ mod imu_noise;
 #[cfg(feature = "physics-3d")]
 mod encoder_recording;
 #[cfg(feature = "physics-3d")]
+mod encoder_measurement;
+#[cfg(feature = "physics-3d")]
 mod episode_sensors;
 #[cfg(feature = "physics-3d")]
 mod training_batch;
@@ -6179,6 +6181,19 @@ fn main() -> std::process::ExitCode {
                 eprintln!("MECHALAB_SOLVER_TRAINING_EPISODE result=error {err}");
                 std::process::ExitCode::FAILURE
             }
+        };
+    }
+    #[cfg(feature = "physics-3d")]
+    if args.peek().is_some_and(|arg| arg == "--solver-encoder-measurement-replay") {
+        args.next();
+        let paths=args.map(PathBuf::from).collect::<Vec<_>>();
+        let [project,settings,timeline,sensors,profile,output]=paths.as_slice() else {
+            eprintln!("usage: mechalab --solver-encoder-measurement-replay PROJECT.json SETTINGS.json TIMELINE.json SENSORS.json PROFILE.json NEW_DIRECTORY");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match assembly_physics_workbench::export_articulated_encoder_measurements(project,settings,timeline,sensors,profile,output){
+            Ok(n)=>{println!("MECHALAB_ENCODER_MEASUREMENT_REPLAY result=ok samples={n}");std::process::ExitCode::SUCCESS}
+            Err(e)=>{eprintln!("MECHALAB_ENCODER_MEASUREMENT_REPLAY result=error {e}");std::process::ExitCode::FAILURE}
         };
     }
     #[cfg(feature = "physics-3d")]
