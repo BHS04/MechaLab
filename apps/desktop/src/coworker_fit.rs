@@ -14,6 +14,7 @@ pub(crate) enum FitAction {
     Run(Request),
     Focus(crate::coworker_fit_report::FocusTarget),
     ClearFocus,
+    Suggest(crate::coworker_fit_report::FocusTarget),
 }
 
 impl FitReviewPanel {
@@ -63,7 +64,7 @@ impl FitReviewPanel {
                 if ui.small_button("Cancel preview").clicked(){self.preview=None;}
             }
             if let Some(report)=report {
-                if let Some(target)=report.draw(ui,locked){action=Some(FitAction::Focus(target));}
+                if let Some((target,suggest))=report.draw(ui,locked){action=Some(if suggest{FitAction::Suggest(target)}else{FitAction::Focus(target)});}
             }
             if focused&&ui.small_button("Clear warning highlight").clicked(){action=Some(FitAction::ClearFocus);}
             if report.is_none()&&has_run { ui.weak("Previous audit is no longer current. The document, setup or a workbench report changed; prepare a new fit review."); }

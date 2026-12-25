@@ -11,6 +11,10 @@ use uuid::Uuid;
 #[derive(Default)]
 pub struct PlacementEditor {
     open: bool,
+    correction: Option<(
+        crate::coworker_fit_report::FocusTarget,
+        mecha_application::clearance_correction::Correction,
+    )>,
     draft: Option<PlacementDraft>,
     target_mm: [f64; 3],
     rotation_axis: RotationAxis,
@@ -23,6 +27,7 @@ pub struct PlacementEditor {
 impl PlacementEditor {
     pub fn open(&mut self, session: &DocumentSession, id: Uuid) {
         self.open = true;
+        self.correction = None;
         self.message = None;
         self.preview_key = None;
         self.preview_result = None;
@@ -38,6 +43,35 @@ impl PlacementEditor {
                 None
             }
         };
+    }
+
+    pub(crate) fn open_correction(
+        &mut self,
+        session: &DocumentSession,
+        target: crate::coworker_fit_report::FocusTarget,
+        correction: mecha_application::clearance_correction::Correction,
+    ) {
+        self.open(session, target.selected);
+        if self.draft.as_ref() == Some(&correction.draft) {
+            self.target_mm = correction.target_mm;
+            self.correction = Some((target, correction));
+        }
+    }
+
+    pub(crate) fn correction_target(&self) -> Option<crate::coworker_fit_report::FocusTarget> {
+        self.correction
+            .as_ref()
+            .filter(|_| self.open)
+            .map(|(t, _)| *t)
+    }
+
+    pub(crate) fn invalidate_correction(&mut self) {
+        if self.correction.take().is_some() {
+            self.open = false;
+            self.draft = None;
+            self.preview_result = None;
+            self.preview_key = None;
+        }
     }
 
     fn refresh_preview(&mut self, session: &DocumentSession, locked: bool) {
@@ -109,6 +143,19 @@ impl PlacementEditor {
                         draft.moved_occurrences
                     ));
                     ui.weak("Absolute parent-relative coordinates, in mm. Scale stays unchanged.");
+                    if let Some((_, correction)) = &self.correction {
+                        ui.separator();
+                        ui.strong("Coworker: reviewed translation");
+                        if self.target_mm == correction.target_mm && self.rotation_deg == 0.0 {
+                            ui.label(format!("Pair lower bound: {:.3} → {:.3} mm (requested {:.3} mm)", correction.pair_before_mm, correction.pair_after_mm, correction.required_gap_mm));
+                            ui.label(format!("{} destination mesh pairs checked; closest lower bound {:.3} mm.", correction.checked_pairs, correction.closest_after_mm));
+                            ui.label(format!("Δ X/Y/Z: {:.3} / {:.3} / {:.3} mm", correction.delta_mm[0], correction.delta_mm[1], correction.delta_mm[2]));
+                            ui.weak(format!("{} meshless leaves not evaluated; no swept path, mating, wiring, or exact CAD clearance check.", correction.meshless_leaves));
+                        } else {
+                            ui.colored_label(egui::Color32::YELLOW, "Draft edited: coworker clearance review no longer applies. Rerun checks after applying.");
+                        }
+                    }
+
                     let current = draft.is_current(session);
                     if !current {
                         ui.colored_label(

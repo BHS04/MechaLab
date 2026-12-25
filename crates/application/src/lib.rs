@@ -14,6 +14,7 @@ pub mod component_inspection;
 pub mod component_duplicate;
 pub mod pattern_fit;
 pub mod component_placement;
+pub mod clearance_correction;
 pub mod component_removal;
 pub mod component_grouping;
 pub mod urdf_export;

@@ -343,7 +343,11 @@ fn validation_check(report: &EngineeringValidationReport) -> Check {
 }
 
 impl FitReport {
-    pub(crate) fn draw(&self, ui: &mut eframe::egui::Ui, locked: bool) -> Option<FocusTarget> {
+    pub(crate) fn draw(
+        &self,
+        ui: &mut eframe::egui::Ui,
+        locked: bool,
+    ) -> Option<(FocusTarget, bool)> {
         let mut focus = None;
         ui.separator();
         ui.strong("Current fit-audit summary");
@@ -389,11 +393,37 @@ impl FitReport {
                                         .on_hover_text(row.pair[j].to_string())
                                         .clicked()
                                     {
-                                        focus = Some(FocusTarget {
-                                            token: self.clearance_token,
-                                            pair: row.pair,
-                                            selected: row.pair[j],
-                                        });
+                                        focus = Some((
+                                            FocusTarget {
+                                                token: self.clearance_token,
+                                                pair: row.pair,
+                                                selected: row.pair[j],
+                                            },
+                                            false,
+                                        ));
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                for j in 0..2 {
+                                    if ui
+                                        .add_enabled(
+                                            !locked,
+                                            eframe::egui::Button::new(format!(
+                                                "Suggest move {}",
+                                                if j == 0 { "A" } else { "B" }
+                                            )),
+                                        )
+                                        .clicked()
+                                    {
+                                        focus = Some((
+                                            FocusTarget {
+                                                token: self.clearance_token,
+                                                pair: row.pair,
+                                                selected: row.pair[j],
+                                            },
+                                            true,
+                                        ));
                                     }
                                 }
                             });

@@ -636,6 +636,27 @@ impl MechaLabApp {
         true
     }
 
+    fn suggest_fit_correction(&mut self, target: coworker_fit_report::FocusTarget) -> Result<(),String> {
+        self.placement_editor.invalidate_correction();
+        if !self.focus_fit_warning(target) {return Err("Warning is no longer current.".into());}
+        let gap = self.fit_run.as_ref().unwrap().request.gap_mm;
+        let other = target.pair.into_iter().find(|id| *id != target.selected).ok_or("Missing warning partner.")?;
+        let correction = mecha_application::clearance_correction::suggest_translation(
+            &self.session,target.selected,other,
+            mecha_application::clearance::ClearanceTolerance::new(gap/1000.).map_err(|e|e.to_string())?,
+            |id| self.viewport_mesh_cache.get(&id).map(viewport::ViewportMesh::measurement_bounds)
+        )?;
+        self.placement_editor.open_correction(&self.session,target,correction);
+        Ok(())
+    }
+
+    fn invalidate_stale_fit_correction(&mut self) {
+        if self.placement_editor.correction_target().is_some_and(|target| !self.fit_focus_allowed(target)) {
+            self.placement_editor.invalidate_correction();
+            self.status="Clearance suggestion expired; rerun the fit audit.".into();
+        }
+    }
+
     fn current_fit_request(&self) -> Option<clearance_workbench::Request> {
         if self.completion_context().locked { return None; }
         self.clearance.fit_request(&self.session,self.current_file.as_deref().zip(self.current_file_sha256.as_deref()))
@@ -5187,6 +5208,7 @@ impl MechaLabApp {
             None
         };
         self.ensure_viewport_meshes();
+        self.invalidate_stale_fit_correction();
         self.viewport_scratch.placement_preview = self.placement_editor.viewport_preview(
             &self.session, self.busy || self.pending_reconciliation.is_some()
         ).cloned();
@@ -5629,6 +5651,9 @@ impl eframe::App for MechaLabApp {
                     coworker_fit::FitAction::Focus(target)=>{
                         self.status=if self.focus_fit_warning(target){"Warning occurrence selected. Highlight shows conservative mesh bounds only.".into()}else{"Warning is no longer current.".into()};
                     }
+                    coworker_fit::FitAction::Suggest(target)=>{
+                        self.status=match self.suggest_fit_correction(target){Ok(())=> "Proposed translation is preview-only. Review before applying.".into(),Err(e)=>e};
+                    }
                     coworker_fit::FitAction::ClearFocus=>{self.fit_focus=None;},
                     coworker_fit::FitAction::Run(request)=>{
                         self.status=if self.run_fit_review(&request,ui.ctx()){
@@ -5744,6 +5769,7 @@ impl eframe::App for MechaLabApp {
             self.draw_viewport(ui);
         });
 
+        self.invalidate_stale_fit_correction();
         if let Some(status) = self.placement_editor.draw(&ctx, &mut self.session, document_locked) {
             self.status = status;
         }
@@ -6743,6 +6769,88 @@ mod coworker_desktop_tests{
         assert_eq!(std::fs::read(&path).unwrap(),before_file);
         app.session=DocumentSession::new_clean(doc).unwrap();
         assert!(!app.run_fit_review(&request,&ctx));
+    }
+
+    #[test]
+    #[ignore = "requires saved CAD fixture"]
+    fn fit_correction_rechecks_actual_meshes_and_undoes_on_copy() {
+        use mecha_application::clearance::{ClearanceTolerance, BroadPhaseStatus, ClearancePair};
+        let source=PathBuf::from(std::env::var("MECHALAB_DESKTOP_ARTICULATED_FIXTURE").unwrap()).join("assembly.json");
+        let source_bytes=std::fs::read(&source).unwrap();
+        let original=mecha_project::load_project(&source).unwrap();
+        let asset=original.geometry_assets[0].clone();
+        let root=std::env::temp_dir().join(format!("mechalab-correction-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path=root.join("assembly.json");
+        let mut doc=mecha_domain::ProjectDocument::new("Correction test");
+        let fixed=mecha_domain::Component::imported_part("Fixture",asset.id,mecha_domain::Transform::identity());
+        let mut moving=mecha_domain::Component::imported_part("Loose occurrence",asset.id,mecha_domain::Transform::identity());
+        let q=std::f64::consts::FRAC_1_SQRT_2;
+        moving.transform.rotation_xyzw=[0.,0.,q,q];
+        moving.transform.scale=[1.2,0.75,1.];
+        let mut third=mecha_domain::Component::imported_part("Nearby obstacle",asset.id,mecha_domain::Transform::identity());
+        third.transform.position_m=[0.4,0.4,0.4];
+        let (a,b,c)=(moving.id,fixed.id,third.id);
+        doc.geometry_assets.push(asset.clone());
+        doc.components=vec![fixed,moving,third];
+        mecha_project::save_project_with_assets_from(&path,&doc,&[],Some(&source)).unwrap();
+        let before_file=std::fs::read(&path).unwrap();
+        let (doc,sha)=mecha_project::load_project_with_fingerprint(&path).unwrap();
+        let mut app=MechaLabApp::default();
+        app.session=DocumentSession::new_clean(doc.clone()).unwrap();
+        app.current_file=Some(path.clone());
+        app.current_file_sha256=Some(sha.clone());
+        let (metadata,object)=mecha_project::load_project_geometry_mesh(&path,asset.id).unwrap();
+        app.viewport_mesh_cache.insert(asset.id,viewport::ViewportMesh::decode_with_budget(&metadata,&object.bytes,1).unwrap());
+        assert!(app.clearance.prefill(&app.session,[Some(a),Some(b)]));
+        app.clearance.set_test_gap_mm(2.);
+        let ctx=egui::Context::default();
+        let request=app.current_fit_request().unwrap();
+        assert!(app.run_fit_review(&request,&ctx));
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+        while app.clearance.completed_report().is_none() && std::time::Instant::now()<deadline {
+            app.clearance.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let pair=ClearancePair::new(a,b).unwrap();
+        let report=app.clearance.completed_report().unwrap();
+        assert_eq!(report.findings[0].status,BroadPhaseStatus::PossibleInterference);
+        let target=coworker_fit_report::FocusTarget{token:app.fit_run.as_ref().unwrap().clearance_token,pair:pair.ids(),selected:a};
+        let revision=app.session.revision();
+        assert!(app.suggest_fit_correction(target).is_ok());
+        let preview=app.placement_editor.viewport_preview(&app.session,false).unwrap().clone();
+        assert_eq!(preview.occurrences.len(),1);
+        assert_eq!(app.session.document(),&doc);
+        assert_eq!(app.session.revision(),revision);
+        assert_eq!(std::fs::read(&path).unwrap(),before_file);
+        let correction=mecha_application::clearance_correction::suggest_translation(&app.session,a,b,ClearanceTolerance::new(0.002).unwrap(),|id|app.viewport_mesh_cache.get(&id).map(viewport::ViewportMesh::measurement_bounds)).unwrap();
+        assert_eq!(correction.checked_pairs,2);
+        assert!(correction.closest_after_mm>=2.);
+        assert!(mecha_application::clearance_correction::suggest_translation(&app.session,a,b,ClearanceTolerance::new(0.002).unwrap(),|_|None).is_err());
+        // Actual existing placement command on the independent temporary copy, followed by
+        // independent saved-mesh clearance across both destination pairs.
+        let mut applied=DocumentSession::new_clean(doc.clone()).unwrap();
+        let applied_correction=mecha_application::clearance_correction::suggest_translation(&applied,a,b,ClearanceTolerance::new(0.002).unwrap(),|id|app.viewport_mesh_cache.get(&id).map(viewport::ViewportMesh::measurement_bounds)).unwrap();
+        assert!(mecha_application::component_placement::apply_translation(&mut applied,&applied_correction.draft,applied_correction.target_mm).unwrap());
+        let after_path=root.join("after.json");
+        mecha_project::save_project_with_assets_from(&after_path,applied.document(),&[],Some(&path)).unwrap();
+        let checked=mecha_application::saved_clearance::assess_saved_mesh_clearance_at(&after_path,&[pair,ClearancePair::new(a,c).unwrap()],ClearanceTolerance::new(0.002).unwrap(),None).unwrap();
+        assert!(checked.findings.iter().all(|f|f.status==BroadPhaseStatus::MinimumClearanceEstablished));
+        let pair_gap=checked.findings.iter().find(|f|f.pair==pair).unwrap().aabb_separation_m*1000.;
+        assert!((pair_gap-correction.pair_after_mm).abs()<1e-7);
+        applied.undo(applied.revision()).unwrap();
+        assert_eq!(applied.document(),&doc);
+        app.engineering_validation.run(&app.session);
+        app.invalidate_stale_fit_correction();
+        assert!(app.placement_editor.viewport_preview(&app.session,false).is_none());
+        assert!(app.suggest_fit_correction(target).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),before_file);
+        assert_eq!(std::fs::read(&source).unwrap(),source_bytes);
+        let protected=DocumentSession::new_clean(original.clone()).unwrap();
+        let body=original.bodies[0].component_id;
+        assert!(mecha_application::clearance_correction::suggest_translation(&protected,body,original.bodies[1].component_id,ClearanceTolerance::new(0.002).unwrap(),|_|None).unwrap_err().contains("loose root"));
+        println!("CORRECTION delta_mm={:?} pair_gap_mm={:.6} checked_pairs={} closest_mm={:.6}",correction.delta_mm,pair_gap,checked.findings.len(),correction.closest_after_mm);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

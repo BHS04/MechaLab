@@ -298,3 +298,29 @@ saved snapshot clears stale highlights. **Clear warning highlight**
 removes the display overlay. Selecting a warning changes no CAD
 geometry, project file or undo history; it does not rerun or edit
 the clearance check.
+
+## Implemented: reviewed clearance correction preview
+
+For a current flagged mesh pair, **Suggest move A / B** proposes one
+translation of the selected loose root imported part. The coworker
+checks six world-axis separating moves, shortest first, and accepts
+only a destination that establishes the user-specified bound gap
+against every other verified mesh occurrence. The engine recomputes
+the candidate envelope from the same composed placement as the
+editor. This is deterministic geometry, not a language-model guess.
+A numerical cushion handles touching bounds; it is not a design
+tolerance. The search is limited to 1000 mm per move and 512 mesh
+occurrences. Missing/stale mesh bounds, managed imports, generated
+features, assemblies, nested parts and mechanical bodies prevent a
+suggestion. No eligible move means manual engineering review.
+
+The proposal opens the existing placement editor with its cyan
+preview and before/after gap, signed XYZ offset, checked-pair count
+and closest destination gap. It never applies a transform itself.
+Editing the proposal invalidates its displayed clearance result;
+changing the underlying audit, document or saved setup closes the
+stale proposal. The existing explicit Apply and Undo commands are
+used. Rerun the clearance review after applying. The destination
+check is **not** a swept motion test, exact B-rep test, joint solver,
+electrical check or fabrication certificate. Meshless leaves are
+reported separately and are not evaluated.
