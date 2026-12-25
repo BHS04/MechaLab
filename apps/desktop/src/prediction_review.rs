@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::training_baseline::{
     ForecastReview, SavedArticulatedForecast, SavedForecast, SavedSharedForecast,
+    SharedReplayContext,
 };
 
 #[derive(Default)]
@@ -12,6 +13,7 @@ pub(crate) struct PredictionPanel {
     name: String,
     pub(crate) review: Option<ForecastReview>,
     selected: usize,
+    context_selected: usize,
     status: Option<(bool, String)>,
 }
 
@@ -71,6 +73,8 @@ pub(crate) enum Action {
     None,
     Load,
     ExportShared,
+    ApplyShared(SharedReplayContext, bool),
+    SaveContext(SharedReplayContext),
     Evaluate,
 }
 impl PredictionPanel {
@@ -83,6 +87,7 @@ impl PredictionPanel {
     pub(crate) fn load(&mut self, path: &Path) -> Result<(), String> {
         self.invalidate();
         self.model = None;
+        self.context_selected = 0;
         self.name.clear();
         let result = LoadedForecast::load(path);
         match result {
@@ -150,12 +155,21 @@ impl PredictionPanel {
         }
     }
 
+    pub(crate) fn shared_context(&self, index: usize) -> Option<SharedReplayContext> {
+        match self.model.as_ref() {
+            Some(LoadedForecast::Shared(m)) => m.replay_context(index),
+            _ => None,
+        }
+    }
+
     pub(crate) fn draw(
         &mut self,
         ui: &mut egui::Ui,
         can_evaluate: bool,
         source: Option<&str>,
         engine: Option<&str>,
+        can_apply_context: bool,
+        has_sensors: bool,
     ) -> Action {
         let mut action = Action::None;
         ui.collapsing("Movement prediction (saved model)", |ui| {
@@ -177,6 +191,24 @@ impl PredictionPanel {
                 ui.label(model.describe());
                 if !compatible { ui.colored_label(Color32::YELLOW, "Load the exact saved CAD and solver profile used to train this model."); }
                 else if !can_evaluate { ui.weak("Pause and record a complete compatible sensor trace from reset."); }
+            }
+            if matches!(self.model,Some(LoadedForecast::Shared(_))) {
+                let context=self.shared_context(self.context_selected);
+                let label=context.as_ref().map_or("Select trained settings".into(),|c|c.label());
+                egui::ComboBox::from_id_salt("shared_replay_context").selected_text(label).show_ui(ui,|ui|{
+                    for i in 0..4 {
+                        if let Some(c)=self.shared_context(i) {ui.selectable_value(&mut self.context_selected,i,c.label());}
+                    }
+                });
+                if let Some(c)=self.shared_context(self.context_selected){
+                    let same_cad=self.model.as_ref().is_some_and(|m|Some(m.source())==source);
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.add_enabled(can_apply_context&&same_cad&&has_sensors,egui::Button::new("Apply context & keep sensors")).clicked(){action=Action::ApplyShared(c.clone(),false);}
+                        if ui.add_enabled(can_apply_context&&same_cad,egui::Button::new("Apply context with sensor file…")).clicked(){action=Action::ApplyShared(c.clone(),true);}
+                        if ui.button("Save context settings…").clicked(){action=Action::SaveContext(c);}
+                    });
+                    ui.weak("Applying resets the paused run to tick 0, disconnects drives, and retains a valid captured timeline. Export the current recording first. Exact matching sensors are required. Play explicitly to start.");
+                }
             }
             if let Some((ok,msg)) = &self.status {
                 ui.colored_label(if *ok { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, msg);

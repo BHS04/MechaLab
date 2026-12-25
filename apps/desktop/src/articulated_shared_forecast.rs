@@ -37,10 +37,133 @@ struct ContextRecord {
 struct Context {
     id: String,
     sha: String,
+    settings: SolverSettings,
     bodies: Vec<(uuid::Uuid, Option<f64>)>,
     mass: f64,
     friction: f64,
     sensors: Vec<(String, String)>,
+}
+
+/// Values taken only from the strictly validated frozen model roster, not
+/// editable UI drafts. The original full-precision sensor setup is separate.
+#[derive(Clone)]
+pub(crate) struct SharedReplayContext {
+    pub id: String,
+    pub sha: String,
+    pub settings: SolverSettings,
+    pub mass: f64,
+    pub friction: f64,
+    sensors: Vec<(String, String)>,
+}
+impl SharedReplayContext {
+    pub(crate) fn label(&self) -> String {
+        format!(
+            "{} • {:.3} kg • friction {:.3}",
+            self.id, self.mass, self.friction
+        )
+    }
+    pub(crate) fn apply_to(&self, input: &AssemblySnapshot) -> Result<AssemblySnapshot, String> {
+        let revised = self.settings.apply_to(input)?;
+        let normalized = SolverSettings::from_snapshot(
+            &revised,
+            self.settings.assumptions().floor,
+            self.settings.assumptions().friction,
+            self.settings.profile(),
+        )?;
+        if hash(normalized.binding_json()?.as_bytes()) != self.sha {
+            return Err("The saved CAD cannot reproduce the selected model context".into());
+        }
+        Ok(revised)
+    }
+    /// Check exactly the tick-zero metadata that V2 datasets expose. Never
+    /// reconstruct the original sensor quaternion from rounded model fields.
+    pub(crate) fn validate_sensor_recorders(&self, imu: &str, enc: &str) -> Result<(), String> {
+        let mut actual = Vec::new();
+        fn append(
+            csv: &str,
+            prefix: &str,
+            fields: &[&str],
+            output: &mut Vec<(String, String)>,
+            encoder: bool,
+        ) -> Result<(), String> {
+            let mut lines = csv.lines();
+            let h = lines
+                .next()
+                .ok_or("Missing sensor header")?
+                .split(',')
+                .collect::<Vec<_>>();
+            let col = |name: &str| {
+                h.iter()
+                    .position(|x| *x == name)
+                    .ok_or_else(|| format!("Missing sensor column {name}"))
+            };
+            let columns = fields
+                .iter()
+                .map(|f| col(f))
+                .collect::<Result<Vec<_>, _>>()?;
+            let tick = col("tick")?;
+            let mut n = 0;
+            for line in lines {
+                let r = line.split(',').collect::<Vec<_>>();
+                if r.len() != h.len() || r[tick] != "0" {
+                    return Err("Expected tick-zero sensor metadata".into());
+                }
+                let tag = if encoder {
+                    let i = r[columns[0]]
+                        .parse::<usize>()
+                        .map_err(|_| "Invalid encoder index")?;
+                    format!("{prefix}{i:02}_")
+                } else {
+                    prefix.to_owned()
+                };
+                for (field, &i) in fields.iter().zip(&columns) {
+                    output.push((format!("{tag}{field}"), r[i].into()));
+                }
+                n += 1;
+            }
+            if n == 0 || (!encoder && n != 1) {
+                return Err("Missing initial sensor rows".into());
+            }
+            Ok(())
+        }
+        append(
+            imu,
+            "meta_imu_",
+            &[
+                "body_index",
+                "body_uuid",
+                "body_mass_kg",
+                "com_offset_body_x_m",
+                "com_offset_body_y_m",
+                "com_offset_body_z_m",
+                "sensor_to_body_qx",
+                "sensor_to_body_qy",
+                "sensor_to_body_qz",
+                "sensor_to_body_qw",
+            ],
+            &mut actual,
+            false,
+        )?;
+        append(
+            enc,
+            "meta_encoder_",
+            &[
+                "joint_index",
+                "body_a_uuid",
+                "body_b_uuid",
+                "encoder_mode",
+                "counts_per_turn",
+                "metres_per_count",
+                "position_unit",
+            ],
+            &mut actual,
+            true,
+        )?;
+        if actual != self.sensors {
+            return Err("Sensor setup does not match the selected trained model context".into());
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct SavedSharedForecast {
@@ -169,6 +292,7 @@ impl SavedSharedForecast {
             contexts.push(Context {
                 id: entry.id,
                 sha: entry.settings_sha256,
+                settings,
                 bodies,
                 mass,
                 friction,
@@ -212,6 +336,17 @@ impl SavedSharedForecast {
             joint: r.joint_index,
             model,
             contexts,
+        })
+    }
+
+    pub(crate) fn replay_context(&self, index: usize) -> Option<SharedReplayContext> {
+        self.contexts.get(index).map(|c| SharedReplayContext {
+            id: c.id.clone(),
+            sha: c.sha.clone(),
+            settings: c.settings.clone(),
+            mass: c.mass,
+            friction: c.friction,
+            sensors: c.sensors.clone(),
         })
     }
 

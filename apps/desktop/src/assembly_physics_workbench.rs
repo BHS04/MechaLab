@@ -32,6 +32,7 @@ use super::{
     prediction_review::{Action as PredictionAction, PredictionPanel},
     recording_binding::SampleBinding,
     training_dataset::{ArticulatedContract, TrainingDataset},
+    training_baseline::SharedReplayContext,
 };
 
 #[derive(Default)]
@@ -694,12 +695,23 @@ struct Scene {
     friction: f64,
 }
 
+struct PreparedSharedContext {
+    label: String,
+    trace: RunTrace,
+    imu: ImuRecording,
+    encoders: EncoderRecording,
+    mount: ImuMount,
+    euler: [f64; 3],
+    timeline: Option<PositionTimeline>,
+}
+
 struct BuiltScene {
     profile: SolverProfile,
     inputs: AssemblySnapshot,
     world: AssemblyWorld,
     floor: bool,
     friction: f64,
+    shared: Option<PreparedSharedContext>,
 }
 
 impl BuiltScene {
@@ -719,6 +731,7 @@ impl BuiltScene {
             world,
             floor,
             friction,
+            shared: None,
         })
     }
 }
@@ -730,6 +743,7 @@ struct PendingBuild {
     cancelled: bool,
     started: Instant,
     settings_load: bool,
+    shared_load: bool,
 }
 
 pub struct AssemblyPhysicsWorkbench {
@@ -853,6 +867,7 @@ impl AssemblyPhysicsWorkbench {
                     cancelled: false,
                     started: Instant::now(),
                     settings_load,
+                    shared_load:false,
                 })
             }
             Err(e) => self.error = Some(format!("Could not start assembly build: {e}")),
@@ -884,6 +899,7 @@ impl AssemblyPhysicsWorkbench {
         }
         match result {
             Ok(built) => {
+                let shared=built.shared;
                 if let Err(error) = self.commit_profile_scene(
                     built.inputs,
                     Some(pending.source),
@@ -892,18 +908,49 @@ impl AssemblyPhysicsWorkbench {
                     built.friction,
                     built.profile,
                 ) {
+                    if pending.shared_load {
+                        self.settings_status=Some((false,format!("Shared context not applied; prior run retained: {error}")));
+                        return;
+                    }
                     self.error = Some(error);
                     if pending.settings_load {
                         self.settings_status = Some((false, "Settings not loaded; previous simulation retained.".into()));
                     }
                     return;
                 }
-                if pending.settings_load {
+                if let Some(prepared)=shared {
+                    let selected=prepared.encoders.mounts()[0];
+                    let count=prepared.encoders.mounts().len();
+                    let scene=self.scene.as_mut().expect("committed scene");
+                    scene.trace=prepared.trace;
+                    scene.imu=Some(prepared.imu);
+                    scene.encoders=Some(prepared.encoders);
+                    self.imu_body=prepared.mount.body_index;
+                    self.imu_offset=prepared.mount.offset_from_com_body_m;
+                    self.imu_euler=prepared.euler;
+                    self.encoder_joint=selected.joint_index;
+                    match selected.resolution {
+                        Resolution::Rotary {counts_per_turn}=>self.encoder_counts=counts_per_turn,
+                        Resolution::Linear {metres_per_count}=>self.encoder_mm=metres_per_count*1000.,
+                    }
+                    self.imu_status=Some("Matching IMU restored from full-precision sensor setup.".into());
+                    self.encoder_status=Some(format!("{count} matching encoders restored."));
+                    self.timeline=prepared.timeline;
+                    if let Some(t)=&self.timeline {
+                        self.next_keyframe_s=(f64::from(t.last_tick())*STEP_S+1.).min(30.);
+                        self.timeline_status=Some("Captured timeline retained; press Play explicitly.".into());
+                    }
+                    self.settings_status=Some((true,format!("Applied {} at tick 0 with matching sensors. Motors disconnected.",prepared.label)));
+                } else if pending.settings_load {
                     self.settings_status =
                         Some((true, "Settings loaded; ready to start a fresh run.".into()));
                 }
             }
             Err(error) => {
+                if pending.shared_load {
+                    self.settings_status=Some((false,format!("Shared context not applied; prior run retained: {error}")));
+                    return;
+                }
                 self.error = Some(error);
                 if pending.settings_load {
                     self.settings_status = Some((
@@ -1323,6 +1370,109 @@ impl AssemblyPhysicsWorkbench {
                 settings.profile(),
             )
         });
+    }
+
+    fn can_apply_shared_context(&self, source: (Uuid, u64), path: Option<&Path>) -> bool {
+        path.is_some()
+            && self.last.is_none()
+            && self.pending_build.is_none()
+            && !self.timeline_active
+            && !self.mass_draft_changed()
+            && !self.position_draft_changed()
+            && self.error.is_none()
+            && self
+                .scene
+                .as_ref()
+                .is_some_and(|s| s.source == Some(source) && s.inputs.saved_sha256.is_some())
+    }
+
+    fn request_shared_context(
+        &mut self,
+        context: SharedReplayContext,
+        sensor_path: Option<PathBuf>,
+        session: &DocumentSession,
+        project_path: Option<&Path>,
+    ) -> Result<(), String> {
+        let source = (session.document().project_id, session.revision());
+        if !self.can_apply_shared_context(source, project_path) {
+            return Err("Pause, stop timeline playback, load current saved CAD, and apply or discard drafts first.".into());
+        }
+        let scene = self.scene.as_ref().unwrap();
+        let matching_current = if sensor_path.is_none() {
+            let imu = scene
+                .imu
+                .as_ref()
+                .ok_or("Choose the original saved sensor setup.")?;
+            let enc = scene
+                .encoders
+                .as_ref()
+                .ok_or("Choose the original saved sensor setup.")?;
+            Some(EpisodeSensors::new(
+                &scene.inputs,
+                imu.mount(),
+                enc.mounts(),
+            )?)
+        } else {
+            None
+        };
+        let timeline = self.timeline.clone();
+        let expected = session.document().clone();
+        let project = project_path.unwrap().to_path_buf();
+        let mass = self.moving_mass;
+        self.start_build(source, project.clone(), true, move || {
+            let current = read_saved(&project, Some(&expected), mass)?;
+            let input = context.apply_to(&current)?;
+            let floor = context.settings.assumptions().floor;
+            let friction = context.settings.assumptions().friction;
+            let profile = context.settings.profile();
+            let config = match (sensor_path, matching_current) {
+                (Some(path), _) => EpisodeSensors::load(&input, &path)?,
+                (None, Some(config)) => config,
+                _ => return Err("Missing complete sensor setup".into()),
+            };
+            let (mount, mounts) = config.mounts(&input)?;
+            let euler = mount.euler_degrees().map_err(str::to_owned)?;
+            if let Some(t) = &timeline {
+                t.validate_for(&input)?;
+            }
+            let mut built = BuiltScene::build_profile(input, floor, friction, profile)?;
+            let initial = built.world.frame();
+            let mut trace = RunTrace::new_profile(&built.inputs, floor, friction, profile)?;
+            trace.append_world(&built.world, &initial, None, false);
+            let imu = ImuRecording::new_bound(
+                &built.inputs,
+                mount,
+                &initial,
+                floor,
+                friction,
+                trace.sample_binding.as_ref(),
+            )?;
+            let encoders = EncoderRecording::new_bound(
+                &built.inputs,
+                mounts,
+                &initial,
+                floor,
+                friction,
+                trace.sample_binding.as_ref(),
+            )?;
+            context.validate_sensor_recorders(imu.csv(), encoders.csv())?;
+            built.shared = Some(PreparedSharedContext {
+                label: context.label(),
+                trace,
+                imu,
+                encoders,
+                mount,
+                euler,
+                timeline,
+            });
+            Ok(built)
+        });
+        if let Some(p) = &mut self.pending_build {
+            p.shared_load = true;
+            Ok(())
+        } else {
+            Err("Could not start shared context build.".into())
+        }
     }
 
     fn training_dataset(&self) -> Result<TrainingDataset, String> {
@@ -2096,7 +2246,9 @@ impl AssemblyPhysicsWorkbench {
                 s.profile.motors() && (s.profile.is_legacy() || !self.timeline_active) && s.inputs.saved_sha256.is_some() && s.trace.samples >= 4 && s.imu.is_some() && s.encoders.is_some() && !s.nudged);
             let source = self.scene.as_ref().and_then(|s| s.inputs.saved_sha256.as_deref());
             let engine = self.scene.as_ref().and_then(|s| (!s.profile.is_legacy()).then_some(s.profile.engine()));
-            match self.prediction.draw(ui, can_review, source, engine) {
+            let can_apply_context=self.can_apply_shared_context(current,path);
+            let has_sensors=self.scene.as_ref().is_some_and(|s|s.imu.is_some()&&s.encoders.is_some());
+            match self.prediction.draw(ui, can_review, source, engine,can_apply_context,has_sensors) {
                 PredictionAction::Load => {
                     self.pause();
                     if let Some(path) = rfd::FileDialog::new().add_filter("Saved forecast model",&["json"]).pick_file() {
@@ -2111,9 +2263,26 @@ impl AssemblyPhysicsWorkbench {
                         }
                     }
                 }
+                PredictionAction::ApplyShared(context,with_file) => {
+                    let sensor_path=if with_file{rfd::FileDialog::new().add_filter("MechaLab sensor setup",&["json"]).pick_file()}else{None};
+                    if !with_file||sensor_path.is_some(){
+                        if let Err(error)=self.request_shared_context(context,sensor_path,session,path){
+                            self.settings_status=Some((false,error));
+                        }
+                    }
+                }
+                PredictionAction::SaveContext(context) => {
+                    if let Some(output)=rfd::FileDialog::new().add_filter("Solver settings",&["json"]).set_file_name(format!("{}-settings.json",context.id)).save_file(){
+                        self.settings_status=Some(match context.settings.save_new(&output){
+                            Ok(())=>(true,"Saved exact trained context settings.".into()),
+                            Err(error)=>(false,error)
+                        });
+                    }
+                }
                 PredictionAction::Evaluate => { self.evaluate_prediction(current); }
                 PredictionAction::None => {}
             }
+            if self.draw_pending(ui){return;}
             let position_changed = self.position_draft_changed();
             let run_enabled = enabled && !position_changed;
             if position_changed {
@@ -2663,6 +2832,226 @@ mod tests {
             assert!(Instant::now() < until, "background build did not finish");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    #[ignore = "Requires generated saved articulated friction CAD fixture"]
+    fn desktop_articulated_shared_context_switch_and_replay() {
+        let folder =
+            PathBuf::from(std::env::var_os("MECHALAB_DESKTOP_ARTICULATED_FIXTURE").unwrap());
+        let project = folder.join("assembly.json");
+        let (doc, _) = mecha_project::load_project_with_fingerprint(&project).unwrap();
+        let session = DocumentSession::new_clean(doc).unwrap();
+        let source = (session.document().project_id, session.revision());
+        let raw = read_saved(&project, Some(session.document()), 1.).unwrap();
+        let assumptions = AssemblySettings::load(&folder.join("settings.json")).unwrap();
+        let input = assumptions.apply_to(&raw).unwrap();
+        let profile = SolverProfile::ArticulatedFloorMotors;
+        let temp = std::env::temp_dir().join(format!("shared-context-replay-{}", Uuid::new_v4()));
+        std::fs::create_dir(&temp).unwrap();
+        let settings = temp.join("settings.json");
+        SolverSettings::from_snapshot(&input, true, assumptions.friction, profile)
+            .unwrap()
+            .save_new(&settings)
+            .unwrap();
+        let mount = ImuMount::from_euler_degrees(2, [0.01, 0.002, 0.003], [10., 20., 30.]).unwrap();
+        let mounts = vec![EncoderMount {
+            joint_index: 1,
+            resolution: Resolution::Linear {
+                metres_per_count: 0.00001,
+            },
+        }];
+        let sensors = temp.join("sensors.json");
+        EpisodeSensors::new(&input, mount, &mounts)
+            .unwrap()
+            .save_new(&sensors)
+            .unwrap();
+        let bad_sensors = temp.join("wrong-sensors.json");
+        EpisodeSensors::new(
+            &input,
+            mount,
+            &[EncoderMount {
+                joint_index: 1,
+                resolution: Resolution::Linear {
+                    metres_per_count: 0.00002,
+                },
+            }],
+        )
+        .unwrap()
+        .save_new(&bad_sensors)
+        .unwrap();
+        let commands = |q| {
+            vec![
+                None,
+                Some(PositionDrive {
+                    target: q,
+                    stiffness: 100.,
+                    damping: 0.01,
+                    max_effort: 1.5,
+                }),
+            ]
+        };
+        let mut cases = Vec::new();
+        for (id, split, a, b) in [
+            ("training", "train", 0.21, -0.12),
+            ("validation", "validation", -0.19, 0.13),
+            ("test", "test", 0.25, -0.16),
+        ] {
+            let mut t = PositionTimeline::new(&input, &commands(0.)).unwrap();
+            t.append(&input, 40, &commands(0.)).unwrap();
+            t.append(&input, 100, &commands(a)).unwrap();
+            t.append(&input, 160, &commands(b)).unwrap();
+            let name = format!("{id}.json");
+            t.save_new(&input, &temp.join(&name)).unwrap();
+            cases.push(serde_json::json!({"id":id,"family":id,"split":split,"timeline":name}));
+        }
+        let plan = temp.join("plan.json");
+        std::fs::write(
+            &plan,
+            serde_json::to_vec(&serde_json::json!({"version":1,"episodes":cases})).unwrap(),
+        )
+        .unwrap();
+        let grid = temp.join("grid.json");
+        std::fs::write(&grid,serde_json::to_vec(&serde_json::json!({"version":1,"mass_body_uuid":input.bodies[2].id.unwrap(),"heavy_percent":125,"lower_friction":0.2})).unwrap()).unwrap();
+        let report = temp.join("shared.json");
+        crate::training_baseline::train_shared_context_study(
+            &project, &settings, &sensors, &plan, &grid, 2, &report,
+        )
+        .unwrap();
+        let model = temp.join("model.json");
+        crate::training_baseline::export_shared_forecast(&report, &model).unwrap();
+        let old_project = std::fs::read(&project).unwrap();
+        let mut panel = AssemblyPhysicsWorkbench::default();
+        panel.open();
+        panel
+            .install_scene(input.clone(), Some(source), true, assumptions.friction)
+            .unwrap();
+        panel.prediction.load(&model).unwrap();
+        let timeline = PositionTimeline::load(&input, &temp.join("test.json")).unwrap();
+        panel.timeline = Some(timeline.clone());
+        panel.step();
+        let before = panel.scene.as_ref().unwrap().trace.csv.clone();
+        // Bad sensor configuration is rejected before replacing the old scene.
+        let c = panel.prediction.shared_context(0).unwrap();
+        panel
+            .request_shared_context(c.clone(), Some(bad_sensors), &session, Some(&project))
+            .unwrap();
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, before);
+        wait_for_worker(&mut panel, source, &project);
+        assert!(!panel.settings_status.as_ref().unwrap().0);
+        assert!(panel.error.is_none());
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, before);
+        assert_eq!(panel.timeline.as_ref(), Some(&timeline));
+        // A cancelled background build also leaves the old scene intact.
+        panel
+            .request_shared_context(c, Some(sensors.clone()), &session, Some(&project))
+            .unwrap();
+        panel.pending_build.as_mut().unwrap().cancelled = true;
+        wait_for_worker(&mut panel, source, &project);
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, before);
+        for i in 0..4 {
+            let c = panel.prediction.shared_context(i).unwrap();
+            let old_trace = panel.scene.as_ref().unwrap().trace.csv.clone();
+            panel
+                .request_shared_context(
+                    c.clone(),
+                    (i == 0).then(|| sensors.clone()),
+                    &session,
+                    Some(&project),
+                )
+                .unwrap();
+            assert_eq!(panel.scene.as_ref().unwrap().trace.csv, old_trace);
+            wait_for_worker(&mut panel, source, &project);
+            assert!(
+                panel.settings_status.as_ref().unwrap().0,
+                "{:?}",
+                panel.settings_status
+            );
+            let scene = panel.scene.as_ref().unwrap();
+            assert_eq!(scene.profile, profile);
+            assert_eq!(scene.world.ticks(), 0);
+            assert!(
+                scene
+                    .world
+                    .articulated_position_commands()
+                    .unwrap()
+                    .iter()
+                    .all(Option::is_none)
+            );
+            assert_eq!(scene.imu.as_ref().unwrap().mount(), mount);
+            assert_eq!(scene.encoders.as_ref().unwrap().mounts(), mounts.as_slice());
+            assert_eq!(panel.timeline.as_ref(), Some(&timeline));
+            assert!(panel.last.is_none() && !panel.timeline_active);
+            assert!(panel.prediction.review.is_none());
+            let actual = SolverSettings::from_snapshot(
+                &scene.inputs,
+                scene.floor,
+                scene.friction,
+                scene.profile,
+            )
+            .unwrap();
+            assert_eq!(
+                actual.binding_json().unwrap(),
+                c.settings.binding_json().unwrap()
+            );
+            let archived = temp.join(format!("{}-settings.json", c.id));
+            c.settings.save_new(&archived).unwrap();
+            assert!(c.settings.save_new(&archived).is_err());
+            assert_eq!(
+                SolverSettings::load(&archived)
+                    .unwrap()
+                    .binding_json()
+                    .unwrap(),
+                actual.binding_json().unwrap()
+            );
+            let direct = simulate_articulated_training_episode(
+                &scene.inputs,
+                scene.floor,
+                scene.friction,
+                profile,
+                &timeline,
+                mount,
+                mounts.clone(),
+            )
+            .unwrap();
+            panel.start_timeline(Instant::now());
+            for _ in 0..timeline.last_tick() {
+                panel.step();
+            }
+            assert!(!panel.timeline_active && panel.last.is_none());
+            let data = panel.training_dataset().unwrap();
+            assert_eq!(data.csv(), direct.csv());
+            panel.evaluate_prediction(source);
+            assert_eq!(panel.prediction.review.as_ref().unwrap().points.len(), 158);
+            println!(
+                "SHARED_CONTEXT_REPLAY {} {} transitions",
+                c.id, data.transitions
+            );
+        }
+        let scene = panel.scene.as_ref().unwrap();
+        let before = scene.trace.csv.clone();
+        let current_mass = panel.pending_masses[2];
+        panel.pending_masses[2] = Some(0.33);
+        assert!(
+            panel
+                .request_shared_context(
+                    panel.prediction.shared_context(0).unwrap(),
+                    None,
+                    &session,
+                    Some(&project)
+                )
+                .is_err()
+        );
+        assert_eq!(panel.scene.as_ref().unwrap().trace.csv, before);
+        assert_eq!(panel.pending_masses[2], Some(0.33));
+        panel.pending_masses[2] = current_mass;
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel.draw(ui.ctx(), &session, Some(&project))
+        });
+        output.textures_delta.clear();
+        assert_eq!(std::fs::read(&project).unwrap(), old_project);
+        std::fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]

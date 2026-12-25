@@ -1782,3 +1782,45 @@ eligible model. **Save shared forecast model** creates the same guarded
 four-context artifact as the CLI exporter, while **Save shared study report**
 writes the reusable evaluation record. Both require a new file. Use the
 saved model in the Assembly Physics prediction panel.
+
+#### Reuse a trained context in Assembly Physics
+
+Load the shared forecast model, open **Movement prediction (saved model)**,
+and select one of its four trained physical contexts. The list displays
+the exact selected body mass and floor friction. **Save context settings**
+writes an ordinary exact-source solver-settings file for headless or
+desktop use; no model coefficients or live simulation state are written.
+
+To apply a trained setting directly, load the current saved CAD and pause
+or stop timeline playback. Apply or discard any unapplied mass or motor
+drafts. **Apply context & keep sensors** preserves the current complete
+sensor configuration if it matches; **Apply context with sensor file**
+selects the original full-precision saved episode sensor configuration.
+The model contains rounded metadata for checking the mount, not sufficient
+precision to recreate its quaternion or encoder configuration independently.
+
+A background worker re-reads the exact saved CAD, reapplies the model's
+canonical normalized settings and verifies its digest, constructs the
+fresh solver and both tick-zero sensor recordings, and checks their
+metadata against the selected model contract. The complete scene is
+committed only after validation; an invalid sensor file, different CAD,
+stale build or discarded build preserves the prior scene and recording.
+The captured timeline, if present, is retained only if valid for the
+prepared CAD. The successful switch resets the simulation to tick zero,
+clears the previous prediction review, and leaves motors disconnected;
+press **Play timeline from reset** explicitly to generate a fresh trace.
+The CAD document and model file are never modified. Export any current
+recording before a successful reset.
+
+Saved-CAD replay qualification switched from the original solver to the
+nominal cell with the original sensor file, then switched to the other
+three trained cells while retaining the matching sensors and captured
+timeline. A nonzero IMU offset and nontrivial quaternion survived each
+switch exactly as represented in the saved sensor configuration. Each
+160-tick replay produced 159 byte-identical transitions compared with an
+independent direct simulator replay (636 total), and the desktop forecast
+review scored 158 origins per cell (632 total). An incompatible encoder
+resolution, discarded worker result, and unapplied mass draft all left
+the original recording intact. The settings exports reproduced the model
+bindings, refused overwrite, and the saved CAD bytes did not change.
+The workbench was exercised headlessly, not on a physical device.

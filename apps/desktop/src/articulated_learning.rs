@@ -949,7 +949,7 @@ fn prepared_plan_hash(prepared: &[PreparedCase]) -> String {
 
 #[path = "articulated_shared_forecast.rs"]
 mod shared_forecast;
-pub(crate) use shared_forecast::SavedSharedForecast;
+pub(crate) use shared_forecast::{SavedSharedForecast,SharedReplayContext};
 pub use shared_forecast::{export_shared_forecast, predict_shared_forecast};
 
 #[path = "articulated_shared.rs"]
