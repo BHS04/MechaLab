@@ -1,0 +1,101 @@
+{
+  "extra": {
+    "measure": [
+      "how far is one origin from another position",
+      "measure distance between coordinate origins",
+      "overall bounding measurements in X Y and Z",
+      "get height width and length of an object"
+    ],
+    "clearance": [
+      "check if a board and USB lead fit under a cover",
+      "are these solid models touching each other",
+      "is there room inside the enclosure for electronics",
+      "review clearance near a plug and shell"
+    ],
+    "validation": [
+      "detect disconnected components and missing references",
+      "verify consistency of joint definitions in model",
+      "check whether assembly is structurally connected",
+      "identify bad constraint relations and missing bodies"
+    ],
+    "assembly": [
+      "assign rigid mechanical body to occurrence",
+      "edit the body and link attachment definitions",
+      "create a hinge between assembly components",
+      "define connection axes and joint anchors"
+    ],
+    "sketch": [
+      "create planar section with geometric curves",
+      "edit 2D profile constraints and dimensions",
+      "draw an outline on the sketch plane",
+      "add lines arcs and circles to a planar drawing"
+    ],
+    "extrude": [
+      "push a closed section into a 3D solid",
+      "give thickness to flat contour",
+      "cut a cavity in the solid from an outline",
+      "turn a profile into a solid by adding depth"
+    ],
+    "urdf": [
+      "export standard robot link and joint descriptions",
+      "prepare ROS robot description XML file",
+      "export kinematic model for RViz visualization",
+      "write URDF with joint axes and links"
+    ],
+    "motion_rehearsal": [
+      "edit and play an authored joint target sequence",
+      "record poses for a gesture rehearsal",
+      "set movement timing between keyframes",
+      "rehearse planned actuator positions before physics"
+    ],
+    "assembly_physics": [
+      "simulate motion under force and friction",
+      "run dynamic contact simulation with motors",
+      "observe rigid body motion in physics world",
+      "test actuator torque and gravity on mechanism"
+    ],
+    "movement_training": [
+      "learn to predict future joint angles from data",
+      "train a movement predictor on sensor observations",
+      "fit a forecast for encoder and IMU samples",
+      "train regression from robot simulation episodes"
+    ],
+    "kinematics": [
+      "compute motion geometry of a planar crank linkage",
+      "solve closed four link mechanism geometry",
+      "inspect linkage transmission angles at a pose",
+      "calculate link positions without dynamic forces"
+    ],
+    "saved_motion": [
+      "load earlier recorded movement and replay",
+      "inspect previous saved robot trajectory",
+      "review stored path and joint state history",
+      "open saved results from prior motion simulation"
+    ]
+  },
+  "negative_train": [
+    [
+      "create a video caption for a website",
+      "write a YouTube title description and thumbnail text",
+      "compose a marketing article",
+      "generate a social media post",
+      "make a presentation about robotics"
+    ],
+    [
+      "train an LLM for conversation",
+      "build a chatbot language model",
+      "generate source code for a website",
+      "write a Python script",
+      "compile a Linux package"
+    ],
+    [
+      "simulate voltage and current in circuit",
+      "route electronic PCB tracks",
+      "run structural stress finite element analysis",
+      "calculate heat transfer and temperature field",
+      "make a manufacturing CNC toolpath",
+      "generate spreadsheet parts list",
+      "calculate motor winding resistance"
+    ]
+  ]
+}

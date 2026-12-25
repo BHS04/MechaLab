@@ -308,6 +308,10 @@ pub(crate) fn normalize(v: &mut BTreeMap<String, f64>) {
 // regression set, before inspecting the new evaluation result.
 const V2_THRESHOLD: f64 = 0.20;
 const V2_NEGATIVE_MARGIN: f64 = 0.05;
+// V3 gate uses separate threshold for acceptance vs display alternatives.
+const V3_THRESHOLD: f64 = 0.18;
+const V3_SECONDARY_THRESHOLD: f64 = 0.15;
+const V3_NEGATIVE_MARGIN: f64 = 0.05;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IntentTraining {
@@ -317,6 +321,20 @@ struct IntentTraining {
 fn intent_training() -> IntentTraining {
     serde_json::from_str(include_str!("coworker_intent_training.json"))
         .expect("embedded intent training")
+}
+fn intent_v3_training() -> IntentTraining {
+    serde_json::from_str(include_str!("coworker_intent_v3_training.json"))
+        .expect("embedded V3 intent training")
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntentV3Evaluation {
+    fresh: BTreeMap<Command, Vec<String>>,
+    unknown_fresh: Vec<String>,
+}
+fn intent_v3_evaluation() -> IntentV3Evaluation {
+    serde_json::from_str(include_str!("coworker_intent_v3_eval.json"))
+        .expect("embedded V3 intent evaluation")
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -352,13 +370,17 @@ pub(crate) struct Suggestion {
 }
 impl CompletionModel {
     pub(crate) fn train() -> Self {
-        Self::train_impl(true)
+        Self::train_impl(3)
     }
     fn train_v1() -> Self {
-        Self::train_impl(false)
+        Self::train_impl(1)
     }
-    fn train_impl(v2: bool) -> Self {
-        let expanded = v2.then(intent_training);
+    fn train_v2() -> Self {
+        Self::train_impl(2)
+    }
+    fn train_impl(version: u8) -> Self {
+        let expanded = (version >= 2).then(intent_training);
+        let expansion3 = (version >= 3).then(intent_v3_training);
         let mut counts = Vec::new();
         let mut df = BTreeMap::<String, usize>::new();
         let accum = |phrases: Vec<&str>| {
@@ -375,9 +397,12 @@ impl CompletionModel {
             if let Some(extra) = expanded.as_ref().and_then(|x| x.extra.get(&c)) {
                 phrases.extend(extra.iter().map(String::as_str));
             }
+            if let Some(extra) = expansion3.as_ref().and_then(|x| x.extra.get(&c)) {
+                phrases.extend(extra.iter().map(String::as_str));
+            }
             counts.push((c, accum(phrases)));
         }
-        let negative_counts = expanded
+        let mut negative_counts = expanded
             .as_ref()
             .map(|x| {
                 x.negative_train
@@ -386,6 +411,13 @@ impl CompletionModel {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        if let Some(data) = expansion3.as_ref() {
+            negative_counts.extend(
+                data.negative_train
+                    .iter()
+                    .map(|p| accum(p.iter().map(String::as_str).collect())),
+            );
+        }
         for v in counts.iter().map(|(_, v)| v).chain(negative_counts.iter()) {
             for f in v.keys() {
                 *df.entry(f.clone()).or_default() += 1;
@@ -412,11 +444,7 @@ impl CompletionModel {
             .collect();
         let negatives = negative_counts.into_iter().map(weight).collect();
         Self {
-            format: if v2 {
-                "mechalab_coworker_completion_v2".into()
-            } else {
-                "mechalab_coworker_completion_v1".into()
-            },
+            format: format!("mechalab_coworker_completion_v{version}"),
             idf,
             classes,
             negatives,
@@ -435,6 +463,7 @@ impl CompletionModel {
         }
         normalize(&mut v);
         let v2 = !self.negatives.is_empty();
+        let v3 = self.format == "mechalab_coworker_completion_v3";
         let has_prefix = v2
             && COMMANDS
                 .iter()
@@ -462,7 +491,11 @@ impl CompletionModel {
             .filter(|s| {
                 s.score
                     >= if v2 && !has_prefix {
-                        V2_THRESHOLD
+                        if v3 {
+                            V3_SECONDARY_THRESHOLD
+                        } else {
+                            V2_THRESHOLD
+                        }
                     } else {
                         0.15
                     }
@@ -476,10 +509,14 @@ impl CompletionModel {
                 .map(cosine)
                 .reduce(f64::max)
                 .unwrap_or(0.);
-            if scored
-                .first()
-                .is_none_or(|s| s.score < negative + V2_NEGATIVE_MARGIN)
-            {
+            if scored.first().is_none_or(|s| {
+                s.score
+                    < if v3 {
+                        V3_THRESHOLD.max(negative + V3_NEGATIVE_MARGIN)
+                    } else {
+                        negative + V2_NEGATIVE_MARGIN
+                    }
+            }) {
                 return vec![];
             }
         }
@@ -551,6 +588,7 @@ impl CompletionModel {
             let data = intent_training();
             let eval = intent_evaluation();
             let baseline = Self::train_v1();
+            let v2 = Self::train_v2();
             report["format"] = serde_json::json!("mechalab_coworker_completion_benchmark_v2");
             report["training_examples"] = serde_json::json!(
                 COMMANDS.iter().map(|&c| training(c).len()).sum::<usize>()
@@ -558,12 +596,35 @@ impl CompletionModel {
             );
             report["negative_training_examples"] =
                 serde_json::json!(data.negative_train.iter().map(Vec::len).sum::<usize>());
-            report["development"] = serde_json::json!({"v1":baseline.evaluate_split(&eval.dev,&eval.unknown_dev),"v2":self.evaluate_split(&eval.dev,&eval.unknown_dev)});
-            report["new_evaluation"] = serde_json::json!({"v1":baseline.evaluate_split(&eval.evaluation,&eval.unknown_eval),"v2":self.evaluate_split(&eval.evaluation,&eval.unknown_eval)});
+            report["development"] = serde_json::json!({"v1":baseline.evaluate_split(&eval.dev,&eval.unknown_dev),"v2":v2.evaluate_split(&eval.dev,&eval.unknown_dev)});
+            report["new_evaluation"] = serde_json::json!({"v1":baseline.evaluate_split(&eval.evaluation,&eval.unknown_eval),"v2":v2.evaluate_split(&eval.evaluation,&eval.unknown_eval)});
             report["threshold"] = serde_json::json!(V2_THRESHOLD);
             report["negative_margin"] = serde_json::json!(V2_NEGATIVE_MARGIN);
             report["scope"] = serde_json::json!(
                 "Offline hand-authored engineering prompts and unsupported intents, not real-user data. Threshold chosen on development and older regression prompts. Similarities are not probabilities. Opens workbenches only."
+            );
+        }
+        if self.format == "mechalab_coworker_completion_v3" {
+            let extra = intent_v3_training();
+            let earlier = intent_evaluation();
+            let fresh = intent_v3_evaluation();
+            let v2 = Self::train_v2();
+            report["format"] = serde_json::json!("mechalab_coworker_completion_benchmark_v3");
+            report["training_examples"] = serde_json::json!(
+                report["training_examples"].as_u64().unwrap()
+                    + extra.extra.values().map(Vec::len).sum::<usize>() as u64
+            );
+            report["negative_training_examples"] = serde_json::json!(
+                report["negative_training_examples"].as_u64().unwrap()
+                    + extra.negative_train.iter().map(Vec::len).sum::<usize>() as u64
+            );
+            report["v3_development"] = serde_json::json!({"v2":v2.evaluate_split(&earlier.evaluation,&earlier.unknown_eval),"v3":self.evaluate_split(&earlier.evaluation,&earlier.unknown_eval)});
+            report["v3_fresh_evaluation"] = serde_json::json!({"v2":v2.evaluate_split(&fresh.fresh,&fresh.unknown_fresh),"v3":self.evaluate_split(&fresh.fresh,&fresh.unknown_fresh)});
+            report["threshold"] = serde_json::json!(V3_THRESHOLD);
+            report["secondary_threshold"] = serde_json::json!(V3_SECONDARY_THRESHOLD);
+            report["negative_margin"] = serde_json::json!(V3_NEGATIVE_MARGIN);
+            report["scope"] = serde_json::json!(
+                "V3 selected using previous V2 evaluation as development and old regressions, before inspecting fresh authored evaluation. Not real-user data; bounded typed suggestions only."
             );
         }
         report
@@ -715,7 +776,7 @@ mod tests {
     }
     #[test]
     fn v2_evaluates_new_intents_and_abstains_on_unsupported_requests() {
-        let model = CompletionModel::train();
+        let model = CompletionModel::train_v2();
         let baseline = CompletionModel::train_v1();
         let data = intent_training();
         let eval = intent_evaluation();
@@ -753,6 +814,61 @@ mod tests {
             model
                 .suggest("perform electrical simulation of the PCB", Context::full())
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn v3_improves_recall_and_preserves_negative_abstention_on_fresh_prompts() {
+        let v2 = CompletionModel::train_v2();
+        let v3 = CompletionModel::train();
+        let training2 = intent_training();
+        let training3 = intent_v3_training();
+        let fresh = intent_v3_evaluation();
+        let mut seen = std::collections::BTreeSet::new();
+        for c in COMMANDS {
+            seen.extend(training(c).iter().map(|x| x.to_string()));
+        }
+        for data in [training2, training3] {
+            seen.extend(data.extra.into_values().flatten());
+            seen.extend(data.negative_train.into_iter().flatten());
+        }
+        assert!(
+            fresh
+                .fresh
+                .values()
+                .flatten()
+                .chain(fresh.unknown_fresh.iter())
+                .all(|p| !seen.contains(p))
+        );
+        let a = v2.evaluate_split(&fresh.fresh, &fresh.unknown_fresh);
+        let b = v3.evaluate_split(&fresh.fresh, &fresh.unknown_fresh);
+        println!(
+            "INTENT_V3 bytes={} v2_top1={} v3_top1={} v2_top3={} v3_top3={} v2_rejected={} v3_rejected={}",
+            v3.bytes().unwrap().len(),
+            a["top1"],
+            b["top1"],
+            a["top3"],
+            b["top3"],
+            a["negative_abstained"],
+            b["negative_abstained"]
+        );
+        for metric in ["top1", "top3", "negative_abstained"] {
+            assert!(
+                b[metric].as_u64().unwrap() >= a[metric].as_u64().unwrap(),
+                "{metric}"
+            );
+        }
+        assert!(b["top3"].as_u64().unwrap() > a["top3"].as_u64().unwrap());
+        assert!(v3.bytes().unwrap().len() < 1_048_576);
+        let mut unavailable = Context::full();
+        unavailable.saved = false;
+        assert!(v3.suggest("urdf", unavailable).is_empty());
+        assert!(
+            v3.suggest(
+                "create electrical wiring diagram and simulate currents",
+                Context::full()
+            )
+            .is_empty()
         );
     }
 

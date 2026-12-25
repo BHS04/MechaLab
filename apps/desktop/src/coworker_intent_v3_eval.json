@@ -1,0 +1,94 @@
+{
+  "fresh": {
+    "measure": [
+      "give the extents along each coordinate direction",
+      "what is the straight line distance between the two origins",
+      "get the height of my imported frame",
+      "find the envelope size of the complete chassis"
+    ],
+    "clearance": [
+      "will the camera module hit the plastic cover",
+      "compare the available free space around this connector",
+      "see if the housing leaves a gap to the PCB",
+      "which pair of imported parts has the least separation"
+    ],
+    "validation": [
+      "scan the assembly for inconsistent constraint definitions",
+      "look for floating or disconnected mechanical bodies",
+      "identify problems with reference frames and missing meshes",
+      "check the model integrity before running a simulation"
+    ],
+    "assembly": [
+      "add a rigid body associated with the new mesh",
+      "set the pivot axis joining the two arm links",
+      "edit the mating frames on the hinge",
+      "define the joint connecting the sliding carriage to its base"
+    ],
+    "sketch": [
+      "outline a flat panel with straight edges",
+      "draw a circular profile on a work plane",
+      "edit a constrained line and arc in the section",
+      "make a two dimensional shape for the next feature"
+    ],
+    "extrude": [
+      "turn the closed outline into a block with thickness",
+      "remove a recess using a planar profile",
+      "add material perpendicular to the sketch plane",
+      "give the contour a specified depth to create a solid"
+    ],
+    "urdf": [
+      "produce robot description XML for the ROS ecosystem",
+      "export links and their joint axes into URDF",
+      "create a file that RViz can use for the articulated robot",
+      "save the robot kinematic tree as a URDF definition"
+    ],
+    "motion_rehearsal": [
+      "set a series of poses for a robot arm to wave",
+      "change the timing between gesture keyframes",
+      "try an authored joint angle animation before dynamics",
+      "capture a few robot poses and play them back"
+    ],
+    "assembly_physics": [
+      "simulate the robot settling on a floor with friction",
+      "observe forces when two simulated bodies contact each other",
+      "step the assembly with gravity and motors enabled",
+      "test the motion response of the mechanism under load"
+    ],
+    "movement_training": [
+      "learn a short horizon forecast for rotary encoder readings",
+      "use sensor trajectories as data to train a movement model",
+      "generate supervised samples from simulated joints",
+      "fit a tiny position predictor from previous simulation episodes"
+    ],
+    "kinematics": [
+      "find the crank rocker configuration using loop closure",
+      "solve the plane linkage at a specified angle",
+      "calculate the geometry of a four link mechanism",
+      "inspect how the rocker angle changes when the crank rotates"
+    ],
+    "saved_motion": [
+      "play back the joint state recording from an earlier run",
+      "open a stored trace of the mechanism moving",
+      "inspect the trajectory saved during the last simulation",
+      "review a previous motion file rather than generate a new run"
+    ]
+  },
+  "unknown_fresh": [
+    "make a promotional short for my robotics channel",
+    "write captions for a CAD demonstration video",
+    "analyze the stress and deformation of this beam",
+    "calculate heat dissipated by the enclosure",
+    "create electrical wiring diagram and simulate currents",
+    "produce toolpaths for milling this component",
+    "create a spreadsheet of all part quantities",
+    "build a conversational AI assistant",
+    "train a text classifier for customer emails",
+    "buy an encoder from a shop",
+    "send my teacher a message",
+    "write a poem about machinery",
+    "look up the local bus timetable",
+    "what is the price of a graphics card",
+    "make a slide deck about my design",
+    "delete my account"
+  ]
+}

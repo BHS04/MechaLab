@@ -427,3 +427,30 @@ six supported evaluation phrases abstained versus three for V1.
 The remaining unsupported false positive was a request for a YouTube
 video description (URDF suggestion). These observed misses are kept
 in the report and not retuned on this evaluation split.
+
+## Implemented: V3 recall recovery with an independent query gate
+
+V3 adds 48 engineering phrases targeted at earlier misses and 17
+negative examples in three additional unsupported-intent groups, for
+156 supported and 49 unsupported training examples in total. V1 and
+V2 remain frozen for comparison. The prior V2 evaluation is explicitly
+a V3 development set, not a fresh holdout. V3 separates the acceptance
+gate (top similarity ≥0.18, at least 0.05 above the strongest negative
+prototype) from the display cutoff (0.15, maximum three eligible
+alternatives). Thus uncertain alternatives are only shown after the
+query itself passes the gate. Explicit typed prefixes and eligibility
+guards still apply, and the local feedback layer remains separate.
+
+The new authored V3 evaluation contains 48 engineering prompts and
+16 unsupported prompts distinct from training, in a separate JSON file.
+The acceptance and alternative thresholds were selected on earlier
+development/regression data before reading the fresh evaluation
+results. The CLI reports both frozen V2 and V3 on the same data.
+These are synthetic regressions, not real-user accuracy or safety
+certification.
+
+Rust results: V3 serializes to 231,013 bytes. On the fresh evaluation,
+V2 → V3 top-first was 37 → 42/48, top-three 40 → 44/48, unsupported
+abstention 15 → 16/16. Four fresh supported phrases still lacked the
+correct command in the top three; no claim of perfect generalization.
+The remaining errors are retained in the export.
