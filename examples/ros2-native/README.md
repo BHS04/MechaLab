@@ -566,3 +566,61 @@ does not independently integrate driven MuJoCo motion or establish
 external motor equivalence. Contacts, floating/loop mechanisms,
 electrical DC coupling, physical control, effort measurement and desktop
 integration are not enabled in this profile.
+
+### Opt-in articulated floor contact
+
+The contact-free passive and position motor profiles remain unchanged.
+A third, separately identified **passive floor-only** profile permits
+the actual Rapier Z=0 floor collider with saved box-proxy settings.
+It still requires a fresh, exactly aligned, singly grounded open tree,
+no impulses, no motors, and no active non-floor contact. Authored
+direct-neighbor contact filtering is unchanged: unexpected
+non-neighbor contacts stop the run rather than being hidden.
+
+```sh
+target/debug/examples/native_sim_stream --fast --body-poses --urdf-joints \
+  --articulated-floor --settings FLOOR_ON_SETTINGS.json PROJECT.json > /tmp/floor.ndjson
+python3 examples/ros2-native/bridge.py --check --pose-tolerances .001 .03 \
+  --urdf /path/to/model.urdf < /tmp/floor.ndjson
+# Native per-tick qualification and optional pinned MuJoCo FK comparison:
+cargo test -p mecha-simulation --features physics-3d --lib articulated_floor -- --nocapture
+bash scripts/check_native_articulated_floor.sh target/debug/examples
+```
+
+Use `enable_articulated_floor_tree` on a fresh native world with floor
+enabled. `articulated_floor_observations` reports each moving body's
+lowest transformed collision-box height relative to Z=0, COM vertical
+velocity, active floor pair flag and raw solver-reported normal impulse
+magnitude in N·s. An active contact can be speculative (positive gap);
+it is not a claim of impact or positive normal load. The stream
+(`rapier3d-f64-articulated-floor-v1`) carries the latest tick impulse
+plus the sum over all 12 completed ticks in each 50 ms interval.
+These are solver impulse observations, **not calibrated measured force
+or torque**. The exact saved floor settings and body UUIDs are bound to
+the physics URDF; the bridge rejects incorrect floor profile, missing or
+duplicate observations, inconsistent pair counts or invalid impulses.
+The ROS bridge still publishes joint motion, not a contact-force topic.
+
+The per-tick independent qualification used a 200 g vertical slider
+with its box bottom initially 20 mm above the plane, no drive, no
+vertical stop, and a floor-off reference. The ideal impact time is
+63.855 ms. The first active pair at 62.5 ms was predictive; the actual
+slowdown occurred at 66.67 ms, with approach speed approximately
+0.603 m/s. The two-second trace's minimum gap was -0.888 mm and settled
+vertical velocity magnitude below 0.00057 m/s. The sum of solver
+normal impulse for the last settled second was 1.962 N·s, agreeing
+with the independent weight-plus-momentum balance to the test's
+0.005 N·s tolerance. This verifies a particular settled loaded contact,
+not arbitrary impact impulse calibration. The saved-CAD version ran
+twice byte-identically at 240 Hz with 20 Hz output; five-second settled
+gap was about -1.026 mm and the last-second summed impulse was also
+1.962 N·s. The same floor-off scene passed through the plane before
+hitting its distant authored joint limit. The imported MuJoCo model
+agreed with measured native URDF FK; the exported URDF still does not
+encode the floor or external contact model.
+
+Friction calibration, driven contact, impact/restitution equivalence,
+large/high-speed collision robustness, self-contact beyond the guarded
+floor-only domain, and desktop/ROS runtime integration remain separate
+qualification tasks. This is a new guarded native mode, not a claim
+that all collision behavior matches MuJoCo.

@@ -266,15 +266,16 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
     settings_digest, actual_settings = stream_settings(header)
     identity = header.get("joint_identity")
     motors = header.get("engine") == "rapier3d-f64-articulated-motors-v1"
-    articulated = motors or header.get("engine") == "rapier3d-f64-articulated-passive-v1"
+    floor_profile = header.get("engine") == "rapier3d-f64-articulated-floor-v1"
+    articulated = floor_profile or motors or header.get("engine") == "rapier3d-f64-articulated-passive-v1"
     if motors and header.get("motor_effort_measurement") != "unavailable":
         raise ValueError("articulated motor effort measurement must be unavailable")
     if not motors and "motor_effort_measurement" in header:
         raise ValueError("unexpected articulated motor measurement metadata")
     if articulated and (urdf_binding is None or urdf_binding.settings_sha256 is None
                         or actual_settings is None or actual_settings[0] != 1
-                        or json.loads(header["physics_settings_json"])["floor"]):
-        raise ValueError("articulated stream needs matching box physics settings without a floor")
+                        or json.loads(header["physics_settings_json"])["floor"] != floor_profile):
+        raise ValueError("articulated stream needs matching box physics settings and floor profile")
     if urdf_binding is not None:
         revision, expected_units, required_settings, expected_masses, expected_bodies, _ = urdf_binding
         if identity != "urdf_uuid_v1" or header.get("manifest_sha256") != revision:
@@ -292,7 +293,7 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
         raise ValueError("UUID joint stream requires --urdf with a matching CLI export")
     joints = header.get("joints")
     if (header.get("type") != "header" or header.get("schema") != SCHEMA
-            or header.get("engine") not in ("rapier3d-f64", "rapier3d-f64-articulated-passive-v1", "rapier3d-f64-articulated-motors-v1")
+            or header.get("engine") not in ("rapier3d-f64", "rapier3d-f64-articulated-passive-v1", "rapier3d-f64-articulated-motors-v1", "rapier3d-f64-articulated-floor-v1")
             or header.get("step_ns") != 4_166_667
             or header.get("sample_period_ns") != PERIOD_NS
             or header.get("sample_count") != SAMPLES
@@ -326,8 +327,36 @@ def telemetry(stream, require_body_poses=False, expected_manifest=None, urdf_bin
                 or any(type(p) not in (int, float) or not math.isfinite(p) for p in position)
                 or type(item.get("active_contact_pairs")) is not int
                 or not 0 <= item["active_contact_pairs"] <= 300
-                or (articulated and item["active_contact_pairs"] != 0)):
+                or (articulated and not floor_profile and item["active_contact_pairs"] != 0)):
             raise ValueError(f"invalid simulation sample at index {number}")
+        if floor_profile:
+            contacts = item.get("floor_contacts")
+            expected = {key for key,mass in actual_settings[1].items() if mass is not None}
+            if not isinstance(contacts,list) or len(contacts) != len(expected):
+                raise ValueError("invalid floor contact observation count")
+            seen, active = set(), 0
+            keys = {"body_id","gap_m","vertical_com_velocity_m_s","active_pair",
+                    "solver_normal_impulse_n_s","interval_normal_impulse_n_s"}
+            for contact in contacts:
+                if not isinstance(contact,dict) or set(contact) != keys:
+                    raise ValueError("invalid floor contact observation")
+                key = contact["body_id"]
+                if not isinstance(key,str) or key not in expected or key in seen:
+                    raise ValueError("invalid floor contact body identity")
+                seen.add(key)
+                numeric = keys - {"body_id","active_pair"}
+                if (type(contact["active_pair"]) is not bool
+                        or any(type(contact[k]) not in (int,float) or not math.isfinite(contact[k]) for k in numeric)
+                        or abs(contact["vertical_com_velocity_m_s"]) > 60
+                        or contact["interval_normal_impulse_n_s"] < 0
+                        or not 0 <= contact["solver_normal_impulse_n_s"] <= contact["interval_normal_impulse_n_s"] + 1e-12
+                        or (not contact["active_pair"] and contact["solver_normal_impulse_n_s"] != 0)):
+                    raise ValueError("invalid floor contact values")
+                active += contact["active_pair"]
+            if active != item["active_contact_pairs"]:
+                raise ValueError("floor pair count differs from observations")
+        elif "floor_contacts" in item:
+            raise ValueError("unexpected floor contact observations")
         if motors:
             commands = item.get("motor_commands")
             if (not isinstance(commands,list) or len(commands) != len(names)

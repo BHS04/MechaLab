@@ -78,6 +78,17 @@ pub struct Frame {
     pub closed_loop: Option<LoopResidual>,
 }
 
+/// Per-moving-body geometry, motion and raw solver-normal impulse.
+/// An active pair may be predictive; impulse is not a calibrated force.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloorContactObservation {
+    pub body_index: usize,
+    pub gap_m: f64,
+    pub vertical_com_velocity_m_s: f64,
+    pub active_pair: bool,
+    pub solver_normal_impulse_n_s: f64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyVelocity {
     pub linear_com_m_s: [f64; 3],
@@ -212,6 +223,8 @@ pub struct AssemblyWorld {
     multibody: MultibodyJointSet,
     passive_articulated: bool,
     articulated_motor_profile: bool,
+    articulated_floor_profile: bool,
+    floor_collider: Option<ColliderHandle>,
     articulated_handles: Vec<(MultibodyJointHandle, bool)>,
     articulated_commands: Vec<Option<PositionDrive>>,
     ccd: CCDSolver,
@@ -1016,14 +1029,18 @@ impl AssemblyWorld {
         let mut colliders = ColliderSet::new();
         let mut handles = Vec::with_capacity(parts.len());
         let mut prepared = Vec::with_capacity(parts.len());
-        if floor {
-            colliders.insert(
-                ColliderBuilder::cuboid(50.0, 50.0, 0.1)
-                    .translation(vector![0.0, 0.0, -0.1])
-                    .friction(friction)
-                    .build(),
-            );
-        }
+        let floor_collider = if floor {
+            Some(
+                colliders.insert(
+                    ColliderBuilder::cuboid(50.0, 50.0, 0.1)
+                        .translation(vector![0.0, 0.0, -0.1])
+                        .friction(friction)
+                        .build(),
+                ),
+            )
+        } else {
+            None
+        };
         for (i, body) in parts.iter().enumerate() {
             let faces = fixed_faces.get(i).copied().flatten();
             if mesh_mode
@@ -1260,6 +1277,8 @@ impl AssemblyWorld {
             multibody: MultibodyJointSet::new(),
             passive_articulated: false,
             articulated_motor_profile: false,
+            articulated_floor_profile: false,
+            floor_collider,
             articulated_handles: Vec::new(),
             articulated_commands: vec![None; links.len()],
             ccd: CCDSolver::new(),
@@ -1279,6 +1298,18 @@ impl AssemblyWorld {
     /// is retained for telemetry. This first profile is passive only; contacts,
     /// motors and floating/closed-loop assemblies are not qualified.
     pub fn enable_passive_articulated_tree(&mut self) -> Result<(), String> {
+        self.enable_articulated_tree(false)
+    }
+
+    /// Separate passive floor-only contact profile. The authored joint
+    /// contact filters stay intact; any active non-floor pair stops the run.
+    pub fn enable_articulated_floor_tree(&mut self) -> Result<(), String> {
+        self.enable_articulated_tree(true)?;
+        self.articulated_floor_profile = true;
+        Ok(())
+    }
+
+    fn enable_articulated_tree(&mut self, floor: bool) -> Result<(), String> {
         let n = self.handles.len();
         if self.passive_articulated
             || self.ticks != 0
@@ -1288,16 +1319,17 @@ impl AssemblyWorld {
             || self.four_bar.is_some()
             || n < 2
             || self.relations.len() != n - 1
-            || self
-                .colliders
-                .iter()
-                .any(|(_, c)| c.parent().is_none() || c.shape().as_cuboid().is_none())
+            || self.floor_collider.is_some() != floor
+            || self.colliders.iter().any(|(h, c)| {
+                (c.parent().is_none() && Some(h) != self.floor_collider)
+                    || c.shape().as_cuboid().is_none()
+            })
             || self.handles.iter().any(|&h| {
                 let body = &self.bodies[h];
                 body.linvel().norm_squared() != 0.0 || body.angvel().norm_squared() != 0.0
             })
         {
-            return Err("passive articulated mode requires a fresh box-proxy open tree without floor or commands".into());
+            return Err("articulated mode requires a fresh box-proxy open tree with the requested floor setting and no commands".into());
         }
         let roots: Vec<_> = self
             .original_parts
@@ -1452,6 +1484,45 @@ impl AssemblyWorld {
     pub fn articulated_position_commands(&self) -> Option<&[Option<PositionDrive>]> {
         self.articulated_motor_profile
             .then_some(&self.articulated_commands)
+    }
+
+    /// Inspect actual moving-box lower height above the authored floor (Z=0)
+    /// and COM vertical velocity. An active solver pair may be predictive;
+    /// it does not mean penetration, impact, or measured normal force.
+    pub fn articulated_floor_observations(&self) -> Option<Vec<FloorContactObservation>> {
+        if !self.articulated_floor_profile || self.faulted {
+            return None;
+        }
+        let floor = self.floor_collider?;
+        let mut result = Vec::new();
+        for (index, &handle) in self.handles.iter().enumerate() {
+            let body = self.bodies.get(handle)?;
+            if !body.is_dynamic() {
+                continue;
+            }
+            let (collider_handle, collider) = self
+                .colliders
+                .iter()
+                .find(|(_, c)| c.parent() == Some(handle))?;
+            let pose = body.position() * collider.position_wrt_parent()?;
+            let gap_m = collider.shape().compute_aabb(&pose).mins.z;
+            let pair = self
+                .narrow
+                .contact_pair(floor, collider_handle)
+                .filter(|p| p.has_any_active_contact);
+            let impulse = pair.map_or(0., |p| p.total_impulse_magnitude());
+            if !impulse.is_finite() || impulse < 0. {
+                return None;
+            }
+            result.push(FloorContactObservation {
+                body_index: index,
+                gap_m,
+                vertical_com_velocity_m_s: body.linvel().z,
+                active_pair: pair.is_some(),
+                solver_normal_impulse_n_s: impulse,
+            });
+        }
+        Some(result)
     }
 
     /// A bounded educational test impulse applied to a selected simulated body.
@@ -1626,7 +1697,31 @@ impl AssemblyWorld {
             &(),
         );
         self.ticks += 1;
-        if self.passive_articulated && self.narrow.contact_pairs().any(|pair| pair.has_any_active_contact) {
+        if self.passive_articulated
+            && self.narrow.contact_pairs().any(|pair| {
+                if !pair.has_any_active_contact {
+                    return false;
+                }
+                if !self.articulated_floor_profile {
+                    return true;
+                }
+                let other = if Some(pair.collider1) == self.floor_collider {
+                    pair.collider2
+                } else if Some(pair.collider2) == self.floor_collider {
+                    pair.collider1
+                } else {
+                    return true;
+                };
+                !self
+                    .colliders
+                    .get(other)
+                    .and_then(|c| c.parent())
+                    .is_some_and(|h| self.bodies.get(h).is_some_and(|body| body.is_dynamic()))
+                    || pair.manifolds.iter().any(|m| {
+                        !m.data.solver_contacts.is_empty() && m.data.normal.z.abs() < 0.999
+                    })
+            })
+        {
             self.faulted = true;
             return Err("passive articulated mode stopped at an unqualified contact");
         }
@@ -2082,6 +2177,136 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn articulated_drop_fixture() -> ([Body; 2], Joint) {
+        let pose = |position_m| Pose {
+            position_m,
+            rotation_xyzw: [0., 0., 0., 1.],
+        };
+        let bodies = [
+            Body {
+                pose: pose([0.; 3]),
+                mass_kg: None,
+                collider: None,
+            },
+            Body {
+                pose: pose([0., 0., 0.04]),
+                mass_kg: Some(0.20),
+                collider: Some(BoxProxy {
+                    center_m: [0.; 3],
+                    half_m: [0.025, 0.025, 0.02],
+                }),
+            },
+        ];
+        let joint = Joint {
+            endpoints: [0, 1],
+            frames: [pose([0., 0., 0.04]), pose([0.; 3])],
+            kind: JointKind::Prismatic { metres: None },
+        };
+        (bodies, joint)
+    }
+
+    #[test]
+    fn articulated_floor_drop_qualifies_motion_not_just_active_pair() {
+        let (parts, joint) = articulated_drop_fixture();
+        let mut supported = AssemblyWorld::new(&parts, &[joint], true, 0.4).unwrap();
+        supported.enable_articulated_floor_tree().unwrap();
+        let mut free = AssemblyWorld::new(&parts, &[joint], false, 0.4).unwrap();
+        free.enable_passive_articulated_tree().unwrap();
+        assert!(free.articulated_floor_observations().is_none());
+        let initial = supported.articulated_floor_observations().unwrap()[0];
+        assert!((initial.gap_m - 0.02).abs() < 1e-12 && !initial.active_pair);
+        let expected_impact = (2. * 0.02 / 9.81_f64).sqrt();
+        let mut minimum_gap = initial.gap_m;
+        let mut minimum_velocity = 0_f64;
+        let mut slowdown = None;
+        let mut first_active = None;
+        let mut raw_normal_impulse = 0.;
+        let mut settle_v0 = 0.;
+        for tick in 1..=480 {
+            supported.step().unwrap();
+            let sample = supported.articulated_floor_observations().unwrap()[0];
+            let t = f64::from(tick) * STEP_S;
+            if tick == 240 {
+                settle_v0 = sample.vertical_com_velocity_m_s;
+            }
+            if tick > 240 {
+                raw_normal_impulse += sample.solver_normal_impulse_n_s;
+            }
+            minimum_gap = minimum_gap.min(sample.gap_m);
+            minimum_velocity = minimum_velocity.min(sample.vertical_com_velocity_m_s);
+            if sample.active_pair && first_active.is_none() {
+                first_active = Some(t);
+            }
+            if tick <= 60 {
+                free.step().unwrap();
+                let free_frame = free.frame();
+                let free_gap = free_frame.bodies[1].position_m[2] - 0.02;
+                let free_v = free_frame.body_velocity[1].linear_com_m_s[2];
+                if tick <= 6 {
+                    assert!((sample.vertical_com_velocity_m_s - free_v).abs() < 1e-9);
+                    assert!((sample.gap_m - free_gap).abs() < 1e-9);
+                    assert!((free_gap - (0.02 - 0.5 * 9.81 * t * t)).abs() < 0.0005);
+                    assert!((free_v + 9.81 * t).abs() < 9.81 * STEP_S + 1e-9);
+                }
+                if slowdown.is_none() && sample.vertical_com_velocity_m_s - free_v > 0.10 {
+                    slowdown = Some(t);
+                }
+                if tick == 60 {
+                    assert!(
+                        free_gap < -0.20,
+                        "floor-off reference did not pass the plane"
+                    );
+                }
+            }
+        }
+        let final_sample = supported.articulated_floor_observations().unwrap()[0];
+        println!(
+            "impact estimate {expected_impact:.6}s, active {first_active:?}, slowdown {slowdown:?}, min gap {minimum_gap:.9}m, impact speed {minimum_velocity:.9}m/s, settle {final_sample:?}"
+        );
+        println!(
+            "one-second raw contact impulse {raw_normal_impulse:.9} Ns versus momentum balance {:.9} Ns",
+            0.2 * (9.81 + final_sample.vertical_com_velocity_m_s - settle_v0)
+        );
+        let expected_support_impulse =
+            0.2 * (9.81 + final_sample.vertical_com_velocity_m_s - settle_v0);
+        assert!(
+            (raw_normal_impulse - expected_support_impulse).abs() < 0.005,
+            "settled floor impulse differs from momentum balance"
+        );
+        assert!((slowdown.unwrap() - expected_impact).abs() < 0.015);
+        assert!(minimum_velocity < -0.45 && minimum_velocity > -0.8);
+        assert!(minimum_gap > -0.002 && final_sample.gap_m.abs() < 0.0015);
+        assert!(final_sample.active_pair && final_sample.vertical_com_velocity_m_s.abs() < 0.005);
+        assert!(
+            supported
+                .configure_articulated_position_drives(&[PositionDrive::defaults(joint.kind, 0.0)])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn articulated_floor_profile_requires_floor_and_rejects_nonfloor_contact() {
+        let (parts, joint) = articulated_drop_fixture();
+        assert!(
+            AssemblyWorld::new(&parts, &[joint], false, 0.4)
+                .unwrap()
+                .enable_articulated_floor_tree()
+                .is_err()
+        );
+        let mut other = joint;
+        other.endpoints = [0, 2];
+        let mut world =
+            AssemblyWorld::new(&[parts[0], parts[1], parts[1]], &[joint, other], true, 0.4)
+                .unwrap();
+        world.enable_articulated_floor_tree().unwrap();
+        assert_eq!(
+            world.step().unwrap_err(),
+            "passive articulated mode stopped at an unqualified contact"
+        );
+        assert!(world.articulated_floor_observations().is_none());
+        assert!(world.step().is_err());
     }
 
     #[test]

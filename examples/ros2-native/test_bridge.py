@@ -214,6 +214,47 @@ class BridgeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected articulated motor commands"):
             list(telemetry(stream(header,motor_sample),urdf_binding=binding))
 
+    def test_floor_profile_requires_exact_floor_binding_and_observations(self):
+        revision = "a"*64
+        hinge, slide = "joint_"+"1"*32, "joint_"+"2"*32
+        ids = ["00000000-0000-0000-0000-000000000000",
+               "12345678-1234-1234-1234-123456789abc",
+               "33333333-3333-3333-3333-333333333333"]
+        settings = {"version":1,"source_sha256":revision,"floor":True,"friction":.4,
+                    "bodies":[{"body_id":key,"mass_kg":mass} for key,mass in zip(ids,[None,.125,.125])]}
+        encoded = json.dumps(settings,separators=(",",":"))
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"test.urdf"
+            path.write_text(urdf_fixture(revision,hinge,slide,digest))
+            binding = load_urdf_binding(path)
+        header = json.loads(stream().readline())
+        frames = [{"body_id":key,"frame":"mechalab_body_"+key.replace("-",""),"name":key} for key in ids]
+        header.update(engine="rapier3d-f64-articulated-floor-v1",joint_identity="urdf_uuid_v1",
+                      manifest_sha256=revision,physics_settings_json=encoded,physics_settings_sha256=digest,
+                      body_frames=frames,joints=[{"name":hinge,"unit":"rad"},{"name":slide,"unit":"m"}])
+        pose = {"translation_m":[0.,0.,0.],"rotation_xyzw":[0.,0.,0.,1.]}
+        active = {"body_id":ids[1],"gap_m":.001,"vertical_com_velocity_m_s":0.,
+                  "active_pair":True,"solver_normal_impulse_n_s":.005,"interval_normal_impulse_n_s":.06}
+        inactive = dict(active,body_id=ids[2],active_pair=False,solver_normal_impulse_n_s=0.)
+        def sample(row, contacts=None, count=1):
+            return dict(row,active_contact_pairs=count,body_poses=[pose]*3,
+                        floor_contacts=[active,inactive] if contacts is None else contacts)
+        self.assertEqual(len(list(telemetry(stream(header,sample),urdf_binding=binding))),SAMPLES)
+        with self.assertRaisesRegex(ValueError,"matching box"):
+            list(telemetry(stream(dict(header,engine="rapier3d-f64-articulated-passive-v1"),sample),urdf_binding=binding))
+        with self.assertRaisesRegex(ValueError,"matching box"):
+            list(telemetry(stream(header,sample)))
+        for bad in ([active,active],[dict(active,body_id=ids[0]),inactive],
+                    [dict(active,solver_normal_impulse_n_s=-.1),inactive],
+                    [dict(active,interval_normal_impulse_n_s=.001),inactive],
+                    [active,dict(inactive,solver_normal_impulse_n_s=.001)],
+                    [dict(active,gap_m=float("nan")),inactive],[]):
+            with self.subTest(contacts=bad), self.assertRaisesRegex(ValueError,"floor contact"):
+                list(telemetry(stream(header,lambda row:sample(row,bad)),urdf_binding=binding))
+        with self.assertRaisesRegex(ValueError,"floor pair count"):
+            list(telemetry(stream(header,lambda row:sample(row,count=0)),urdf_binding=binding))
+
     def test_preflight_rejects_flipped_axis_and_wrong_body_frames(self):
         sha = "a" * 64
         hinge, slide = "joint_" + "1"*32, "joint_" + "2"*32
