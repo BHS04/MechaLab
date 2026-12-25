@@ -18,7 +18,7 @@ autocomplete classifier.
 
 | Priority | Area | Current practical capability | Gap / next acceptance test |
 |---|---|---|---|
-| P0 | CAD sketch and design constraints | Planar point/segment/circle/arc, bounded dense solver, residual annotations, undoable edits, authored group DOF review | Per-entity freedom inside partially constrained groups; independent constraint suggestion across pairs; robust conflicting/redundant constraint diagnosis; sparse component solving and dimension-driven drag. Test mixed disjoint/connected profiles, redundant/contradictory relations, repeated edit/undo/reopen. |
+| P0 | CAD sketch and design constraints | Planar point/segment/circle/arc, bounded dense solver, residual annotations, undoable edits, authored group and bounded per-entity local DOF review, reviewed single and pair suggestions | robust conflicting/redundant constraint diagnosis; sparse component solving and dimension-driven drag. Test mixed disjoint/connected profiles, redundant/contradictory relations, repeated edit/undo/reopen. |
 | P0 | Native solid CAD and topology | Truck extrusion/Pocket feature proof, opt-in Boolean, revision-checked recompute, imported mesh patterns | Stable B-rep face/edge/vertex selection and topology evolution; dependable fillet/chamfer/revolve/sweep, hole and feature editing; dimensional references surviving recompute. Establish kernel conformance, exact bounds/volume and representative failure cases before expanding UI. |
 | P0 | Assembly/mates | Persistent bodies, frames, joints, nominal mobility, mating-frame correction and planar four-bar | General 3D constrained assembly solver, cylindrical/concentric/planar mates, constraint-driven drag, closed-loop branch handling. Verify an imported multi-body arm and independent closed chain through save/reopen with residual and actual DOF agreement. |
 | P0 | PCB–mechanical fit | KiCad board geometry/reference mapping, saved conservative mesh checks, coworker destination and straight swept bounds | Complete actual board/component envelope and connector/ribbon/cable-aware geometry, exact B-rep or qualified mesh distance/interference, stable PCB pin/body mapping and sidecar reconciliation. Validate one board/enclosure assembly end-to-end; no manufacturing decision from AABB alone. |
@@ -31,11 +31,14 @@ autocomplete classifier.
 
 ## Focused next milestones
 
-1. **Constraint UX:** this slice supplies current-authored group flags and
-   rank-checked one-entity suggestions. Next implement pair suggestions
-   (coincidence, parallel/perpendicular, dimension), separately inspect
-   entity-local mobility and show rejected/redundant choices. Then validate
-   drag, edit, solve, undo and save on a real sketch.
+1. **Constraint UX:** group and individual local mobility flags plus
+   rank-checked single/pair suggestions are implemented. The individual
+   estimate is the dimension of the group's linearized nullspace projected
+   onto each entity; the counts are not additive. Violated groups withhold
+   entity estimates. To bound UI work, mixed groups over 48 parameters or
+   128 equations retain group-only estimates (unless the rank trivially
+   determines individual mobility). Next show rejected/redundant choices
+   and validate drag, edit, solve, undo and save on a representative sketch.
 2. **CAD identity and editing:** define a stable face/edge/vertex identity
    and feature-dependency contract; demonstrate selection and a revision-safe
    fillet/hole or other reliable native solid operation on a closed sketch.

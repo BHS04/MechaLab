@@ -1,4 +1,4 @@
-//! Revision-bound authored sketch group markers and reviewed constraint choices.
+//! Revision-bound authored sketch entity markers and reviewed constraint choices.
 use eframe::egui;
 use mecha_application::{
     DocumentSession, SketchSolveSettings,
@@ -76,16 +76,20 @@ impl ConstraintReview {
             .iter()
             .find(|g| g.entity_ids.contains(&entity))
     }
-    fn mark(g: &SketchConstraintGroupReview) -> Mark {
+    fn mark(g: &SketchConstraintGroupReview, entity: Uuid) -> Mark {
         let (label, color) = match g.state {
             SketchConstraintState::Unconstrained => (
                 format!("FREE {}", g.remaining_dof),
                 egui::Color32::from_rgb(103, 190, 255),
             ),
-            SketchConstraintState::Underconstrained => (
-                format!("DOF {}", g.remaining_dof),
-                egui::Color32::from_rgb(255, 194, 80),
-            ),
+            SketchConstraintState::Underconstrained => match g.local_dof(entity) {
+                Some(0) => ("LOCKED".into(), egui::Color32::from_rgb(91, 224, 143)),
+                Some(dof) => (format!("DOF {dof}"), egui::Color32::from_rgb(255, 194, 80)),
+                None => (
+                    format!("GROUP DOF {}", g.remaining_dof),
+                    egui::Color32::from_rgb(255, 194, 80),
+                ),
+            },
             SketchConstraintState::FullyConstrained => {
                 ("FULL".into(), egui::Color32::from_rgb(91, 224, 143))
             }
@@ -101,7 +105,8 @@ impl ConstraintReview {
         sketch: Uuid,
         entity: Uuid,
     ) -> Option<Mark> {
-        self.group(session, sketch, entity).map(Self::mark)
+        self.group(session, sketch, entity)
+            .map(|g| Self::mark(g, entity))
     }
     pub(crate) fn marks(&self, session: &DocumentSession, sketch: Uuid) -> HashMap<Uuid, Mark> {
         if self.key != Some(Self::key(session, sketch)) {
@@ -113,7 +118,7 @@ impl ConstraintReview {
             .map(|groups| {
                 groups
                     .iter()
-                    .flat_map(|g| g.entity_ids.iter().map(|&id| (id, Self::mark(g))))
+                    .flat_map(|g| g.entity_ids.iter().map(|&id| (id, Self::mark(g, id))))
                     .collect()
             })
             .unwrap_or_default()
@@ -205,7 +210,7 @@ impl ConstraintReview {
     ) -> Option<mecha_domain::SketchConstraint> {
         self.refresh(session, sketch);
         ui.strong("Constraint coworker • authored geometry");
-        ui.weak("Markers describe connected groups, not individual member DOF: FREE (blue), DOF (amber), FULL (green), violated (red).");
+        ui.weak("Markers estimate individual local freedom: FREE (blue), DOF (amber), LOCKED/FULL (green), VIOLATED (red). GROUP DOF means individual mobility is unknown. Coupled entity counts do not add up to group DOF.");
         if let Some(Err(error)) = &self.groups {
             ui.colored_label(egui::Color32::YELLOW, format!("Not evaluated: {error}"));
             return None;
@@ -217,7 +222,7 @@ impl ConstraintReview {
         let Some(group) = self.group(session, sketch, entity) else {
             return None;
         };
-        let mark = Self::mark(group);
+        let mark = Self::mark(group, entity);
         ui.colored_label(
             mark.color,
             format!(
@@ -239,6 +244,10 @@ impl ConstraintReview {
         }
         if group.remaining_dof == 0 {
             ui.weak("Group is locally fully constrained at the current pose.");
+            return None;
+        }
+        if group.local_dof(entity) == Some(0) {
+            ui.weak("This entity has no estimated local motion, but other members can still move. Select a moving member for suggestions.");
             return None;
         }
         if ui
@@ -366,11 +375,71 @@ mod tests {
         review.refresh(&session, id);
         assert_eq!(
             review.marks(&session, id)[&refs[0].entity_id].label,
-            "DOF 6"
+            "DOF 4"
         );
         session.undo(session.revision()).unwrap();
         assert_eq!(session.document(), &doc);
         assert!(review.pair_choices(&session, id, refs).is_none());
+    }
+
+    #[test]
+    fn mixed_group_marks_locked_and_moving_entities_separately() {
+        use mecha_domain::{
+            SketchConstraint, SketchConstraintKind, SketchPointAnchor, SketchPointReference,
+        };
+        let mut doc = ProjectDocument::new("Local marks");
+        let mut sketch = Sketch::new("Mixed", None);
+        let a = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0., 0.],
+        });
+        let b = SketchEntity::new(SketchGeometry::LineSegment {
+            start_m: [0., 0.],
+            end_m: [0.02, 0.],
+        });
+        let sid = sketch.id;
+        let (aid, bid) = (a.id, b.id);
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Coincident {
+                first: SketchPointReference {
+                    entity_id: aid,
+                    anchor: SketchPointAnchor::Point,
+                },
+                second: SketchPointReference {
+                    entity_id: bid,
+                    anchor: SketchPointAnchor::Start,
+                },
+            }));
+        let fixed = SketchConstraint::new(SketchConstraintKind::Fixed {
+            entity_id: aid,
+            reference_geometry: a.geometry.clone(),
+        });
+        sketch.entities = vec![a, b];
+        doc.sketches.push(sketch);
+        let mut session = DocumentSession::new_clean(doc.clone()).unwrap();
+        let mut review = ConstraintReview::default();
+        review.refresh(&session, sid);
+        assert_eq!(review.marks(&session, sid)[&aid].label, "DOF 2");
+        assert_eq!(review.marks(&session, sid)[&bid].label, "DOF 4");
+        session
+            .execute(
+                mecha_application::DocumentCommand::AddSketchConstraint {
+                    sketch_id: sid,
+                    constraint: Box::new(fixed),
+                    index: None,
+                },
+                session.revision(),
+            )
+            .unwrap();
+        assert!(review.marks(&session, sid).is_empty());
+        review.refresh(&session, sid);
+        assert_eq!(review.marks(&session, sid)[&aid].label, "LOCKED");
+        assert_eq!(review.marks(&session, sid)[&bid].label, "DOF 2");
+        session.undo(session.revision()).unwrap();
+        assert_eq!(session.document(), &doc);
+        assert!(review.marks(&session, sid).is_empty());
+        review.refresh(&session, sid);
+        assert_eq!(review.marks(&session, sid)[&bid].label, "DOF 4");
     }
 
     #[test]

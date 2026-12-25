@@ -392,14 +392,68 @@ pub struct SketchConstraintGroupReview {
     pub entity_ids: Vec<Uuid>,
     pub state: SketchConstraintState,
     pub remaining_dof: usize,
+    /// Local projection of the group's linearized motion onto each entity.
+    /// None means the individual estimate was withheld (violation, budget,
+    /// or inconsistent numerical ranks). These counts are not additive.
+    pub entity_dof: Vec<(Uuid, Option<usize>)>,
     pub dependent_equations: usize,
     pub violated_constraints: Vec<Uuid>,
 }
 
+impl SketchConstraintGroupReview {
+    pub fn local_dof(&self, entity: Uuid) -> Option<usize> {
+        self.entity_dof
+            .iter()
+            .find(|(id, _)| *id == entity)
+            .and_then(|(_, dof)| *dof)
+    }
+}
+
+/// For J = [J_entity J_other], the dimension of the nullspace projected
+/// onto the entity parameters is n_entity - (rank(J) - rank(J_other)).
+/// Reuse the group's absolute threshold, and withhold uncertain results
+/// rather than interpreting a numerically inconsistent rank as freedom.
+fn projected_entity_dof(
+    jacobian: &[Vec<f64>],
+    columns: usize,
+    rank: usize,
+    start: usize,
+    length: usize,
+    cutoff: f64,
+) -> Option<usize> {
+    let group_dof = columns.checked_sub(rank)?;
+    if group_dof == 0 {
+        return Some(0);
+    }
+    if rank == 0 {
+        return Some(length);
+    }
+    if length == columns {
+        return Some(group_dof);
+    }
+    // Bound the cost of repeated rank estimates when refreshing the UI.
+    if columns > 48 || jacobian.len() > 128 {
+        return None;
+    }
+    let other: Vec<Vec<f64>> = jacobian
+        .iter()
+        .map(|row| {
+            row[..start]
+                .iter()
+                .chain(&row[start + length..])
+                .copied()
+                .collect()
+        })
+        .collect();
+    let other_rank = numerical_rank_with_threshold(&other, cutoff);
+    let dof = length.checked_sub(rank.checked_sub(other_rank)?)?;
+    (dof <= group_dof).then_some(dof)
+}
+
 /// Read-only linearization at the authored geometry, not a solve proposal.
 /// Use the same dense budget, residual tolerances, scaled Jacobian and global
-/// rank cutoff as the solver. A connected group's DOF is not an individual
-/// entity's DOF; violations do not prove inconsistent constraints.
+/// rank cutoff as the solver. Individual mobility is a first-order estimate
+/// at this pose, not a global rigidity proof. Violations do not prove conflict.
 pub fn diagnose_sketch_constraints(
     sketch: &Sketch,
     settings: SketchSolveSettings,
@@ -486,7 +540,34 @@ pub fn diagnose_sketch_constraints(
         } else {
             SketchConstraintState::Underconstrained
         };
+        let entity_dof = layout
+            .entity_ids
+            .iter()
+            .map(|&id| {
+                let block = blocks.iter().find(|b| b.entity_id == id);
+                let local_dof = if state == SketchConstraintState::Violated {
+                    None
+                } else {
+                    block.and_then(|b| {
+                        let start = layout
+                            .parameter_indices
+                            .iter()
+                            .position(|&i| i == b.start)?;
+                        projected_entity_dof(
+                            &local,
+                            layout.parameter_indices.len(),
+                            rank,
+                            start,
+                            b.length,
+                            cutoff,
+                        )
+                    })
+                };
+                (id, local_dof)
+            })
+            .collect();
         result.push(SketchConstraintGroupReview {
+            entity_dof,
             entity_ids: layout.entity_ids,
             state,
             remaining_dof: dof,
@@ -518,7 +599,10 @@ pub fn suggest_sketch_constraints(
     let Some(group) = baseline.iter().find(|g| g.entity_ids.contains(&entity_id)) else {
         return Ok(vec![]);
     };
-    if group.state == SketchConstraintState::Violated || group.remaining_dof == 0 {
+    if group.state == SketchConstraintState::Violated
+        || group.remaining_dof == 0
+        || group.local_dof(entity_id) == Some(0)
+    {
         return Ok(vec![]);
     }
     let Some(entity) = sketch.entities.iter().find(|e| e.id == entity_id) else {
@@ -2406,9 +2490,92 @@ mod tests {
         assert_eq!(groups[0].entity_ids, ids);
         assert_eq!(groups[0].state, SketchConstraintState::Underconstrained);
         assert_eq!(groups[0].remaining_dof, 2);
+        assert_eq!(groups[0].local_dof(ids[0]), Some(2));
+        assert_eq!(groups[0].local_dof(ids[1]), Some(2));
         assert_eq!(groups[0].dependent_equations, 2);
         let dense = solve_sketch(&sketch, SketchSolveSettings::default()).unwrap();
         assert_eq!(groups[0].remaining_dof, dense.remaining_degrees_of_freedom);
+    }
+
+    #[test]
+    fn local_mobility_distinguishes_fixed_point_from_connected_line() {
+        let mut sketch = Sketch::new("Mixed mobility", None);
+        let a = SketchEntity::new(SketchGeometry::Point {
+            position_m: [0., 0.],
+        });
+        let b = line([0., 0.], [0.02, 0.]);
+        let (a_id, b_id) = (a.id, b.id);
+        sketch.constraints = vec![
+            SketchConstraint::new(SketchConstraintKind::Fixed {
+                entity_id: a.id,
+                reference_geometry: a.geometry.clone(),
+            }),
+            SketchConstraint::new(SketchConstraintKind::Coincident {
+                first: SketchPointReference {
+                    entity_id: a.id,
+                    anchor: SketchPointAnchor::Point,
+                },
+                second: SketchPointReference {
+                    entity_id: b.id,
+                    anchor: SketchPointAnchor::Start,
+                },
+            }),
+        ];
+        sketch.entities = vec![b, a]; // Deliberately reverse entity order.
+        let settings = SketchSolveSettings::default();
+        let before = sketch.clone();
+        let groups = diagnose_sketch_constraints(&sketch, settings).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].remaining_dof, 2);
+        assert_eq!(groups[0].local_dof(a_id), Some(0));
+        assert_eq!(groups[0].local_dof(b_id), Some(2));
+        assert!(
+            suggest_sketch_constraints(&sketch, a_id, settings)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !suggest_sketch_constraints(&sketch, b_id, settings)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(sketch, before);
+        sketch
+            .constraints
+            .push(SketchConstraint::new(SketchConstraintKind::Horizontal {
+                entity_id: b_id,
+            }));
+        let groups = diagnose_sketch_constraints(&sketch, settings).unwrap();
+        assert_eq!(groups[0].remaining_dof, 1);
+        assert_eq!(groups[0].local_dof(b_id), Some(1));
+        if let SketchGeometry::LineSegment { end_m, .. } = &mut sketch.entities[0].geometry {
+            end_m[1] = 0.01;
+        }
+        let groups = diagnose_sketch_constraints(&sketch, settings).unwrap();
+        assert_eq!(groups[0].state, SketchConstraintState::Violated);
+        assert_eq!(groups[0].local_dof(a_id), None);
+        assert_eq!(groups[0].local_dof(b_id), None);
+    }
+
+    #[test]
+    fn projected_mobility_has_bounded_work_and_rejects_inconsistent_rank() {
+        assert_eq!(
+            projected_entity_dof(&[vec![1., 0.]], 2, 1, 0, 1, 1e-9),
+            Some(0)
+        );
+        assert_eq!(
+            projected_entity_dof(&[vec![1., -1.]], 2, 1, 0, 1, 1e-9),
+            Some(1)
+        );
+        assert_eq!(
+            projected_entity_dof(&[vec![1.; 50]], 50, 1, 0, 2, 1e-9),
+            None
+        );
+        assert_eq!(
+            projected_entity_dof(&vec![vec![1., 0.]; 129], 2, 1, 0, 1, 1e-9),
+            None
+        );
+        assert_eq!(projected_entity_dof(&[], 2, 3, 0, 1, 1e-9), None);
     }
 
     #[test]
