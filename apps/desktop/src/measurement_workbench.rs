@@ -18,6 +18,22 @@ pub struct MeasurementWorkbench {
 }
 
 impl MeasurementWorkbench {
+    pub(crate) fn fit_token(&self) -> Option<Uuid> {
+        self.review_token
+    }
+    pub(crate) fn fit_result(
+        &self,
+        session: &DocumentSession,
+        token: Uuid,
+    ) -> Option<&Result<LiveMeasurement, String>> {
+        let (revision, selections, result) = self.result.as_ref()?;
+        (self.review_token == Some(token)
+            && self.session_id == Some(session.session_id())
+            && *revision == session.revision()
+            && *selections == self.selections)
+            .then_some(result)
+    }
+
     pub(crate) fn review_evidence(
         &self,
         session: &DocumentSession,

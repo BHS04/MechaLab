@@ -248,3 +248,27 @@ analysis APIs; the document revision, dirty state and project file
 bytes were unchanged. The fixture test also rejected a stale saved
 fingerprint and a new session. The ordinary desktop suite passed
 173 tests; the separately enabled fixture test passed as well.
+
+## Implemented: unified fit-audit summary
+
+After running the three-check fit audit, the same coworker panel now
+shows a unified current summary. Measurement includes both occurrence
+envelopes and origin distance, clearance includes counts by broad-phase
+status and the minimum AABB separation, and validation includes counts
+of pass, fail, warning and not-evaluated findings. Each row is marked
+report available, review needed, running or error. Follow-up advice
+is deterministic and tied to the actual finding category, not a
+generative guess. Detailed findings remain in the three workbenches.
+
+An audit captures the exact three report/run identities. It shows the
+clearance job as pending until that same worker completes. A change
+to the selected pair, requested gap, saved snapshot, revision, or any
+of the three report identities invalidates the summary; it cannot
+assemble a report from unrelated or manually rerun checks.
+
+**Copy audit summary JSON** is enabled after the checks finish, even
+if a check returned an error. The summary includes the project UUID,
+revision, saved manifest fingerprint, named occurrence UUIDs and gap
+in mm. It does not include the local file path. It is a summary, not
+a substitute for detailed workbench findings or a certification.
+Copying is explicit; no report file is written or uploaded.

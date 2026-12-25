@@ -3,6 +3,7 @@ mod coworker_parameters;
 mod coworker_workflow;
 mod coworker_review;
 mod coworker_fit;
+mod coworker_fit_report;
 mod clearance_workbench;
 mod measurement_workbench;
 mod component_inspector;
@@ -268,6 +269,7 @@ struct MechaLabApp {
     completion: coworker_completion::CompletionPanel,
     workflow_completion: coworker_workflow::WorkflowPanel,
     fit_review: coworker_fit::FitReviewPanel,
+    fit_run: Option<coworker_fit_report::FitRun>,
     session: DocumentSession,
     project_name_input: String,
     current_file: Option<PathBuf>,
@@ -441,6 +443,7 @@ impl Default for MechaLabApp {
             completion:coworker_completion::CompletionPanel::default(),
             workflow_completion:coworker_workflow::WorkflowPanel::default(),
             fit_review:coworker_fit::FitReviewPanel::default(),
+            fit_run:None,
             project_name_input: project.name.clone(),
             session,
             current_file: None,
@@ -630,6 +633,12 @@ impl MechaLabApp {
         self.measurement.measure(&self.session,&self.viewport_mesh_cache);
         self.engineering_validation.run(&self.session);
         self.engineering_validation.open=true;
+        self.fit_run=Some(coworker_fit_report::FitRun{
+            request:request.clone(),
+            measure_token:self.measurement.fit_token().expect("measurement run token"),
+            clearance_token:self.clearance.fit_token().expect("clearance run token"),
+            validation_token:self.engineering_validation.fit_token().expect("validation run token"),
+        });
         true
     }
 
@@ -5594,7 +5603,8 @@ impl eframe::App for MechaLabApp {
                 if !self.open_workflow_step(command){self.status="Workflow step no longer available.".into();}
             }
             let fit_request=self.current_fit_request();
-            if let Some(action)=self.fit_review.draw(ui,&self.session,fit_request,context.locked) {
+            let fit_summary=self.fit_run.as_ref().and_then(|run|run.report(&self.session,self.current_file.as_deref().zip(self.current_file_sha256.as_deref()),&self.measurement,&self.clearance,&self.engineering_validation));
+            if let Some(action)=self.fit_review.draw(ui,&self.session,fit_request,context.locked,self.fit_run.is_some(),fit_summary.as_ref()) {
                 match action {
                     coworker_fit::FitAction::Setup=>{self.clearance.open=true;},
                     coworker_fit::FitAction::Run(request)=>{
@@ -6653,6 +6663,8 @@ mod coworker_desktop_tests{
         let ctx=egui::Context::default();
         assert!(app.run_fit_review(&request,&ctx));
         assert!(app.measurement.open&&app.clearance.open&&app.engineering_validation.open);
+        let pending_summary=app.fit_run.as_ref().unwrap().report(&app.session,Some((&path,&sha)),&app.measurement,&app.clearance,&app.engineering_validation).unwrap();
+        assert_eq!(serde_json::to_value(pending_summary).unwrap()["checks"][1]["state"],"pending");
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
         while app.clearance.completed_report().is_none() && std::time::Instant::now()<deadline {
             app.clearance.poll();
@@ -6666,6 +6678,16 @@ mod coworker_desktop_tests{
         assert_eq!(app.clearance.completed_report(),Some(&expected_clearance));
         let expected_validation=mecha_application::engineering_validation::build_engineering_validation_report(&doc,Default::default());
         assert_eq!(app.engineering_validation.completed_report(),Some(&expected_validation));
+        let audit=app.fit_run.as_ref().unwrap();
+        let summary=audit.report(&app.session,Some((&path,&sha)),&app.measurement,&app.clearance,&app.engineering_validation).unwrap();
+        let value=serde_json::to_value(&summary).unwrap();
+        assert_eq!(value["format"],"mechalab.coworker.fit-review.v1");
+        assert_eq!(value["checks"][1]["details"]["pairs"],expected_clearance.findings.len());
+        assert_eq!(value["checks"][2]["details"]["not_evaluated"],expected_validation.findings.iter().filter(|f|f.status==mecha_application::engineering_validation::ValidationStatus::NotEvaluated).count());
+        assert_eq!(value["manifest_sha256"],sha);
+        assert!(audit.report(&app.session,Some((&path,"changed")), &app.measurement,&app.clearance,&app.engineering_validation).is_none());
+        app.engineering_validation.run(&app.session);
+        assert!(audit.report(&app.session,Some((&path,&sha)),&app.measurement,&app.clearance,&app.engineering_validation).is_none());
         println!("FIT_REVIEW measurement_envelopes=2 clearance_pairs={} validation_findings={}",expected_clearance.findings.len(),expected_validation.findings.len());
         assert_eq!(app.session.document(),&doc);
         assert_eq!(app.session.revision(),revision);

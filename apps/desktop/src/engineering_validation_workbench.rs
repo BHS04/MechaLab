@@ -14,6 +14,20 @@ pub struct EngineeringValidationWorkbench {
 }
 
 impl EngineeringValidationWorkbench {
+    pub(crate) fn fit_token(&self) -> Option<Uuid> {
+        self.review_token
+    }
+    pub(crate) fn fit_result(
+        &self,
+        session: &DocumentSession,
+        token: Uuid,
+    ) -> Option<&EngineeringValidationReport> {
+        let (id, rev, report) = self.report.as_ref()?;
+        (self.review_token == Some(token)
+            && *id == session.session_id()
+            && *rev == session.revision())
+        .then_some(report)
+    }
     pub(crate) fn review_evidence(
         &self,
         session: &DocumentSession,

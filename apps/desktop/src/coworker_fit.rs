@@ -21,6 +21,8 @@ impl FitReviewPanel {
         session: &DocumentSession,
         current: Option<Request>,
         locked: bool,
+        has_run: bool,
+        report: Option<&crate::coworker_fit_report::FitReport>,
     ) -> Option<FitAction> {
         let mut action = None;
         ui.collapsing("Engineering coworker • automatic fit review", |ui| {
@@ -57,6 +59,8 @@ impl FitReviewPanel {
                 }
                 if ui.small_button("Cancel preview").clicked(){self.preview=None;}
             }
+            if let Some(report)=report { report.draw(ui); }
+            else if has_run { ui.weak("Previous audit is no longer current. The document, setup or a workbench report changed; prepare a new fit review."); }
         });
         action
     }

@@ -23,7 +23,7 @@ pub(crate) struct Request {
     session_id: Uuid,
     pub(crate) revision: u64,
     file: PathBuf,
-    fingerprint: String,
+    pub(crate) fingerprint: String,
     pub(crate) selected: [Uuid; 2],
     pub(crate) gap_mm: f64,
 }
@@ -53,7 +53,11 @@ impl Default for ClearanceWorkbench {
 }
 
 impl ClearanceWorkbench {
-    fn request(&self, session: &DocumentSession, saved: Option<(&Path, &str)>) -> Option<Request> {
+    pub(crate) fn request(
+        &self,
+        session: &DocumentSession,
+        saved: Option<(&Path, &str)>,
+    ) -> Option<Request> {
         let (path, fingerprint) = saved?;
         let [Some(a), Some(b)] = self.selected else {
             return None;
@@ -103,6 +107,24 @@ impl ClearanceWorkbench {
         self.open = true;
         self.start(request.clone(), &session.document().components, ctx);
         self.pending.is_some()
+    }
+
+    pub(crate) fn fit_token(&self) -> Option<Uuid> {
+        self.review_token
+    }
+
+    // Outer None means superseded; inner None means this exact job is pending.
+    pub(crate) fn fit_result(&self, request: &Request, token: Uuid) -> Option<Option<&Outcome>> {
+        if self.review_token != Some(token) {
+            return None;
+        }
+        if self.pending.as_ref().is_some_and(|(r, _)| r == request) {
+            return Some(None);
+        }
+        self.result
+            .as_ref()
+            .filter(|(r, _)| r == request)
+            .map(|(_, outcome)| Some(outcome))
     }
 
     pub(crate) fn review_evidence(
@@ -156,6 +178,7 @@ impl ClearanceWorkbench {
         self.session_id = Some(session.session_id());
         self.selected = parts;
         self.result = None;
+        self.review_token = None;
         self.open = true;
         true
     }
@@ -180,7 +203,7 @@ impl ClearanceWorkbench {
                 }
             };
             if let Some((request, _)) = self.pending.take() {
-                self.review_token = Some(Uuid::new_v4());
+                self.review_token.get_or_insert_with(Uuid::new_v4);
                 self.result = Some((request, result));
             }
         }
@@ -245,6 +268,7 @@ impl ClearanceWorkbench {
 
     fn start(&mut self, request: Request, components: &[Component], ctx: &egui::Context) {
         self.result = None;
+        self.review_token = Some(Uuid::new_v4());
         let (tx, rx) = mpsc::channel();
         let input = request.clone();
         let components = components.to_vec();
