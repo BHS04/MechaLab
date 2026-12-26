@@ -148,3 +148,33 @@ The exact Top camera now derives its horizontal basis directly from yaw;
 it no longer normalizes a nearly-zero horizontal view vector at a vertical
 pitch. Regression tests check an orthonormal basis and actual face clicks
 through the desktop viewport.
+
+### Fixed planar-face sketch datum
+
+A verified planar native face exposes its analytic plane origin, unit local
+basis and oriented normal (not a fitted mesh normal). In Native topology,
+select one visible occurrence with an existing rigid assembly body. Choose
+outward or inward normal and an optional outward offset in millimetres.
+**Create fixed datum and sketch** creates the body-local reference frame
+and empty sketch in one undoable transaction, then opens Sketch.
+
+This is an **authored fixed datum**. It follows the body's rigid placement,
+not an extrusion thickness change or a face's new position after rebuild.
+Reinspect and author a new datum if the intended surface moves. A shared
+generated asset, superseded occurrence, curved face, missing body, non-rigid
+placement or stale document revision cannot create the datum. The selected
+occurrence is displayed explicitly; picking still does not check occlusion
+by other components. For a blind Pocket with inward orientation, include
+the outside-start offset in the total cutter length. Trimmed-profile
+clearance and Boolean validity are checked by the existing feature workflow;
+the plane alone does not guarantee a legal cut. No general topological
+naming or semantic cap attachment is claimed.
+
+Regression fixture: a 60 × 35 × 6 mm native plate, rotated 90° about Z
+and translated in its assembly. A 0.2 mm outward start and inward normal,
+with a 2.2 mm cutter, produce a 12 × 8 mm off-center relief with a floor
+at target-local Z = 4 mm. The native result includes all four expected
+floor corners. The datum/sketch transaction survives undo and redo,
+the project and native sidecars reopen, and a stale transaction is refused.
+A translated twin sharing the generated asset, a missing rigid body,
+an edge selection and nonfinite offset all refuse datum creation.

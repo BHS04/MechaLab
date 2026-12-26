@@ -2842,6 +2842,34 @@ impl MechaLabApp {
         }
     }
 
+    #[cfg(feature = "truck-kernel")]
+    fn create_fixed_face_sketch(&mut self, revision: u64, frame: ReferenceFrame, sketch: Sketch) {
+        if self.busy || self.pending_reconciliation.is_some() {
+            self.status = "Document is busy; inspect again before creating a datum.".into();
+            return;
+        }
+        let id = sketch.id;
+        let frame_id = frame.id;
+        match self.session.execute_batch(vec![
+            DocumentCommand::AddReferenceFrame { frame },
+            DocumentCommand::AddSketch { sketch: Box::new(sketch), index: None },
+        ], revision) {
+            Ok(_) => {
+                self.sketch_reference_frame_id = Some(frame_id);
+                self.sketch_selected_id = Some(id);
+                self.sketch_selected_entity_id = None;
+                self.pending_sketch_solve_preview = None;
+                self.sketch_pending_viewport_point_m = None;
+                self.sketch_pending_arc_start_m = None;
+                self.sketch_viewport_tool = SketchViewportTool::Select;
+                self.show_sketch_workbench = true;
+                self.show_extrude_workbench = false;
+                self.status = "Fixed face datum and sketch created; face changes do not update the datum.".into();
+            }
+            Err(error) => self.status = format!("Could not create face sketch: {error}"),
+        }
+    }
+
     fn draw_sketch_workbench(&mut self, ctx: &egui::Context) {
         if !self.show_sketch_workbench {
             return;
@@ -5885,7 +5913,9 @@ impl eframe::App for MechaLabApp {
         self.draw_sketch_workbench(&ctx);
         self.draw_extrude_workbench(&ctx);
         #[cfg(feature = "truck-kernel")]
-        self.native_topology.draw(&ctx, &self.session);
+        if let Some((revision, frame, sketch)) = self.native_topology.draw(&ctx, &self.session, document_locked) {
+            self.create_fixed_face_sketch(revision, frame, sketch);
+        }
         self.draw_assembly_workbench(&ctx);
         self.draw_kinematics_workbench(&ctx);
         self.saved_motion

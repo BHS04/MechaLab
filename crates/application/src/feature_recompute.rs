@@ -1216,6 +1216,63 @@ mod tests {
             review.reference(session.document(), TopologyAddress { index: 999, ..face }),
             Err(NativeTopologyError::MissingElement)
         ));
+        // Creating a fixed datum cannot infer an occurrence from its asset.
+        let mut authored = session.document().clone();
+        let component = authored
+            .components
+            .iter()
+            .find(|c| c.geometry_asset_id == Some(asset.id))
+            .unwrap()
+            .clone();
+        let body = mecha_domain::AssemblyBody::new("Support body", component.id, true);
+        let body_id = body.id;
+        authored.bodies.push(body);
+        let (frame, sketch) = review
+            .fixed_face_sketch(&authored, &refs[0], component.id, true, 0.0002)
+            .unwrap();
+        assert_eq!(frame.body_id, body_id);
+        assert_eq!(sketch.reference_frame_id, Some(frame.id));
+        let frame_id = frame.id;
+        let mut transaction = crate::DocumentSession::new_unsaved(authored.clone()).unwrap();
+        transaction
+            .execute_batch(
+                vec![
+                    crate::DocumentCommand::AddReferenceFrame { frame },
+                    crate::DocumentCommand::AddSketch {
+                        sketch: Box::new(sketch),
+                        index: None,
+                    },
+                ],
+                transaction.revision(),
+            )
+            .unwrap();
+        let after = transaction.document().clone();
+        let local = crate::sketch_placement::resolve_sketch_plane(&after, Some(frame_id)).unwrap();
+        let TopologyElement::Face(face) = review.resolve(&authored, &refs[0]).unwrap() else {
+            panic!()
+        };
+        let native = face.planar_frame.unwrap();
+        for i in 0..3 {
+            assert!(
+                (local.origin_m[i] - native.origin_m[i] - 0.0002 * native.normal_unit[i]).abs()
+                    < 1e-9
+            );
+            assert!((local.normal_unit[i] + native.normal_unit[i]).abs() < 1e-9);
+        }
+        transaction.undo(transaction.revision()).unwrap();
+        assert_eq!(transaction.document(), &authored);
+        transaction.redo(transaction.revision()).unwrap();
+        assert_eq!(transaction.document(), &after);
+        let mut twin = component.clone();
+        twin.id = Uuid::new_v4();
+        twin.transform.position_m = [0.3, 0., 0.];
+        authored.components.push(twin.clone());
+        for occurrence in [component.id, twin.id] {
+            assert!(matches!(
+                review.fixed_face_sketch(&authored, &refs[0], occurrence, true, 0.),
+                Err(NativeTopologyError::AmbiguousOccurrence)
+            ));
+        }
         let dir = std::env::temp_dir().join(format!("mecha-topology-{}", Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("topology.json");

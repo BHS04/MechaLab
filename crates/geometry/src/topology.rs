@@ -58,6 +58,8 @@ pub struct TopologyFace {
     pub surface: SurfaceKind,
     pub forward: bool,
     pub wires: Vec<Vec<TopologyEdgeUse>>,
+    /// Exact oriented native plane, never inferred from display triangles.
+    pub planar_frame: Option<crate::PlaneFrame3>,
     /// Trimmed kernel tessellation for display picking, indexed by this
     /// actual face, not an inferred range in the whole-solid display mesh.
     /// None withholds picking when tessellation is unavailable or too large.
@@ -127,6 +129,11 @@ impl TopologyCatalog {
             }
             let mut incidence = vec![(0u32, 0u32); shell.edges.len()];
             for face in &shell.faces {
+                if let Some(frame) = &face.planar_frame {
+                    if face.surface != SurfaceKind::Plane || frame.validate().is_err() {
+                        return Err(invalid());
+                    }
+                }
                 if let Some(triangles) = &face.display_triangles_m {
                     triangle_count = triangle_count
                         .checked_add(triangles.len())

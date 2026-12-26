@@ -113,6 +113,64 @@ impl RigidTransform {
         rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
     };
 
+    /// Convert a validated right-handed plane basis to a rigid placement.
+    pub fn from_plane(frame: mecha_geometry::PlaneFrame3) -> Result<Self, SketchPlacementError> {
+        frame
+            .validate()
+            .map_err(|_| SketchPlacementError::InvalidPlaneFrame)?;
+        let [x, y, z] = [frame.x_axis_unit, frame.y_axis_unit, frame.normal_unit];
+        // Rotation matrix columns are the local axes in parent coordinates.
+        let trace = x[0] + y[1] + z[2];
+        let q = if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            [
+                (y[2] - z[1]) / s,
+                (z[0] - x[2]) / s,
+                (x[1] - y[0]) / s,
+                s / 4.0,
+            ]
+        } else if x[0] >= y[1] && x[0] >= z[2] {
+            let s = (1.0 + x[0] - y[1] - z[2]).sqrt() * 2.0;
+            [
+                s / 4.0,
+                (y[0] + x[1]) / s,
+                (z[0] + x[2]) / s,
+                (y[2] - z[1]) / s,
+            ]
+        } else if y[1] >= z[2] {
+            let s = (1.0 + y[1] - x[0] - z[2]).sqrt() * 2.0;
+            [
+                (y[0] + x[1]) / s,
+                s / 4.0,
+                (z[1] + y[2]) / s,
+                (z[0] - x[2]) / s,
+            ]
+        } else {
+            let s = (1.0 + z[2] - x[0] - y[1]).sqrt() * 2.0;
+            [
+                (z[0] + x[2]) / s,
+                (z[1] + y[2]) / s,
+                s / 4.0,
+                (x[1] - y[0]) / s,
+            ]
+        };
+        let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let result = Self::from_transform(&Transform {
+            position_m: frame.origin_m,
+            rotation_xyzw: q.map(|v| v / norm),
+            scale: [1.0; 3],
+        })?;
+        let actual = result.sketch_plane().to_kernel_frame()?;
+        if [actual.x_axis_unit, actual.y_axis_unit, actual.normal_unit]
+            .into_iter()
+            .zip([x, y, z])
+            .any(|(a, b)| (0..3).any(|i| (a[i] - b[i]).abs() > 1e-6))
+        {
+            return Err(SketchPlacementError::InvalidPlaneFrame);
+        }
+        Ok(result)
+    }
+
     pub fn from_transform(value: &Transform) -> Result<Self, SketchPlacementError> {
         if value
             .position_m
@@ -334,6 +392,34 @@ mod tests {
         frame.validate().unwrap();
         close(frame.origin_m, [0.1, 0.2, 0.3]);
         close(frame.normal_unit, [0.0, -1.0, 0.0]);
+    }
+
+    #[test]
+    fn plane_to_quaternion_round_trips_all_matrix_branches() {
+        for rotation in [
+            [0., 0., 0., 1.],
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [0.5, 0.5, 0.5, 0.5],
+        ] {
+            let original = RigidTransform {
+                translation_m: [0.02, -0.03, 0.04],
+                rotation_xyzw: rotation,
+            };
+            let frame = original.sketch_plane().to_kernel_frame().unwrap();
+            let restored = RigidTransform::from_plane(frame).unwrap().sketch_plane();
+            close(restored.origin_m, frame.origin_m);
+            close(restored.x_axis, frame.x_axis_unit);
+            close(restored.y_axis, frame.y_axis_unit);
+            close(restored.normal, frame.normal_unit);
+        }
+        let mut bad = mecha_geometry::PlaneFrame3::IDENTITY;
+        bad.normal_unit = [0., 0., -1.];
+        assert_eq!(
+            RigidTransform::from_plane(bad),
+            Err(SketchPlacementError::InvalidPlaneFrame)
+        );
     }
 
     #[test]

@@ -355,7 +355,7 @@ impl GeometryKernel for TruckKernel {
             CurveKind, MAX_FACE_PICK_TRIANGLES, SurfaceKind, TopologyCatalog, TopologyEdge,
             TopologyEdgeUse, TopologyFace, TopologyShell,
         };
-        use truck_modeling::{Curve, ParametricCurve, Surface};
+        use truck_modeling::{Curve, InnerSpace, ParametricCurve, Surface};
         let solid = self.truck_shape(shape)?;
         let compressed = solid.compress();
         // Preserve the exact compressed shell/face ordering. Truck's
@@ -498,6 +498,22 @@ impl GeometryKernel for TruckKernel {
                                 .collect::<Result<Vec<_>, KernelError>>()
                         })
                         .collect::<Result<Vec<_>, KernelError>>()?;
+                    let planar_frame = if let Surface::Plane(plane) = &face.surface {
+                        let o = plane.origin();
+                        let x = plane.u_axis().normalize();
+                        let n = plane.normal() * if face.orientation { 1.0 } else { -1.0 };
+                        let y = n.cross(x);
+                        let frame = PlaneFrame3 {
+                            origin_m: [o.x, o.y, o.z],
+                            x_axis_unit: [x.x, x.y, x.z],
+                            y_axis_unit: [y.x, y.y, y.z],
+                            normal_unit: [n.x, n.y, n.z],
+                        };
+                        frame.validate()?;
+                        Some(frame)
+                    } else {
+                        None
+                    };
                     Ok(TopologyFace {
                         surface: match face.surface {
                             Surface::Plane(_) => SurfaceKind::Plane,
@@ -508,6 +524,7 @@ impl GeometryKernel for TruckKernel {
                         },
                         forward: face.orientation,
                         wires,
+                        planar_frame,
                         display_triangles_m,
                     })
                 })
@@ -760,6 +777,32 @@ mod tests {
         assert!(shell.faces.iter().all(|f| f.surface == SurfaceKind::Plane
             && f.wires.len() == 1
             && f.wires[0].len() == 4));
+        let center = std::array::from_fn::<_, 3, _>(|i| {
+            shell.vertices_m.iter().map(|p| p[i]).sum::<f64>() / 8.0
+        });
+        for face in &shell.faces {
+            let frame = face.planar_frame.expect("analytic planar frame");
+            frame.validate().unwrap();
+            let signed_distance = (0..3)
+                .map(|i| (center[i] - frame.origin_m[i]) * frame.normal_unit[i])
+                .sum::<f64>();
+            assert!(
+                signed_distance < -1.0e-6,
+                "normal must face out of the solid"
+            );
+            for edge in face.wires.iter().flatten() {
+                for vertex in shell.edges[edge.edge as usize].vertices {
+                    let p = shell.vertices_m[vertex as usize];
+                    assert!(
+                        (0..3)
+                            .map(|i| (p[i] - frame.origin_m[i]) * frame.normal_unit[i])
+                            .sum::<f64>()
+                            .abs()
+                            < 1e-9
+                    );
+                }
+            }
+        }
         let address = TopologyAddress {
             shell: 0,
             kind: TopologyKind::Face,

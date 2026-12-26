@@ -54,6 +54,18 @@ pub enum NativeTopologyError {
     StaleReference,
     #[error("native topology address is outside the verified catalog")]
     MissingElement,
+    #[error("Select an analytic planar native face")]
+    NotPlanar,
+    #[error(
+        "Select the single visible occurrence of this result; shared or superseded results are not editable here"
+    )]
+    AmbiguousOccurrence,
+    #[error("Add a rigid assembly body to this occurrence before creating a face datum")]
+    MissingBody,
+    #[error("Face offset must be finite and between 0 and 1000 mm")]
+    InvalidOffset,
+    #[error(transparent)]
+    Placement(#[from] crate::sketch_placement::SketchPlacementError),
     #[error(transparent)]
     Kernel(#[from] KernelError),
 }
@@ -177,6 +189,70 @@ impl NativeTopologyReview {
             identity: self.identity.clone(),
             address,
         })
+    }
+
+    /// Snapshot a verified planar face in the selected body's local coordinates.
+    /// This is an authored fixed datum, NOT a semantic face attachment after rebuild.
+    pub fn fixed_face_sketch(
+        &self,
+        document: &ProjectDocument,
+        reference: &NativeTopologyReference,
+        occurrence: Uuid,
+        inward: bool,
+        offset_m: f64,
+    ) -> Result<(mecha_domain::ReferenceFrame, mecha_domain::Sketch), NativeTopologyError> {
+        use crate::sketch_placement::{RigidTransform, resolve_rigid_component_transform};
+        use mecha_domain::{ReferenceFrame, Sketch, Transform};
+        let TopologyElement::Face(face) = self.resolve(document, reference)? else {
+            return Err(NativeTopologyError::NotPlanar);
+        };
+        let mut plane = face.planar_frame.ok_or(NativeTopologyError::NotPlanar)?;
+        if !offset_m.is_finite() || !(0.0..=1.0).contains(&offset_m) {
+            return Err(NativeTopologyError::InvalidOffset);
+        }
+        let mut copies = document
+            .components
+            .iter()
+            .filter(|c| c.geometry_asset_id == Some(self.identity.asset_id));
+        if copies.next().is_none_or(|c| c.id != occurrence)
+            || copies.next().is_some()
+            || document
+                .generated_geometry_provenance
+                .iter()
+                .any(|p| p.upstream_geometry_asset_id == Some(self.identity.asset_id))
+        {
+            return Err(NativeTopologyError::AmbiguousOccurrence);
+        }
+        let mut bodies = document
+            .bodies
+            .iter()
+            .filter(|b| b.component_id == occurrence);
+        let body = bodies.next().ok_or(NativeTopologyError::MissingBody)?;
+        if bodies.next().is_some() {
+            return Err(NativeTopologyError::MissingBody);
+        }
+        // Verify the entire occurrence transform is rigid. The owning body
+        // and native geometry have the same local coordinate system.
+        resolve_rigid_component_transform(document, occurrence)?;
+        for i in 0..3 {
+            plane.origin_m[i] += offset_m * plane.normal_unit[i];
+        }
+        if inward {
+            plane.y_axis_unit = plane.y_axis_unit.map(|v| -v);
+            plane.normal_unit = plane.normal_unit.map(|v| -v);
+        }
+        let placement = RigidTransform::from_plane(plane)?;
+        let frame = ReferenceFrame::new(
+            format!("Fixed face datum {}", reference.address.index),
+            body.id,
+            Transform {
+                position_m: placement.translation_m,
+                rotation_xyzw: placement.rotation_xyzw,
+                scale: [1.0; 3],
+            },
+        );
+        let sketch = Sketch::new("Face sketch (fixed datum)", Some(frame.id));
+        Ok((frame, sketch))
     }
 
     pub fn resolve(

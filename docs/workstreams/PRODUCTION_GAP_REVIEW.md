@@ -49,7 +49,11 @@ autocomplete classifier.
    addresses now bind to verified payload and feature provenance. The
    desktop selects catalog elements and highlights their native outlines,
    with explicit X-ray native edge/vertex picking and trimmed front-face
-   selection within the inspected occurrence, including holes.
+   selection within the inspected occurrence, including holes. A verified
+   analytic planar face can now author a fixed body-local sketch datum
+   with a selectable normal and outward offset. This is not a semantic
+   cap attachment and does not follow a thickness change. Shared results
+   and non-rigid or stale selections are refused.
    Next add stable feature-dependency remapping where
    provable, and demonstrate a revision-safe fillet/hole or other reliable
    native solid operation on a closed sketch.

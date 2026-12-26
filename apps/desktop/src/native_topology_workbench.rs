@@ -359,6 +359,8 @@ pub(crate) struct NativeTopologyWorkbench {
     pick_enabled: bool,
     pick_cache: Option<(Key, TopologyKind, PickGeometry)>,
     pick_notice: Option<String>,
+    datum_inward: bool,
+    datum_offset_mm: f64,
 }
 
 impl Key {
@@ -469,6 +471,8 @@ impl NativeTopologyWorkbench {
         self.pick_enabled = false;
         self.pick_cache = None;
         self.pick_notice = None;
+        self.datum_inward = false;
+        self.datum_offset_mm = 0.0;
         let mut candidates = occurrences(session.document(), key.asset);
         self.occurrence = selected_component
             .filter(|id| occurrences(session.document(), key.asset).any(|c| c.id == *id))
@@ -518,11 +522,17 @@ impl NativeTopologyWorkbench {
         }
     }
 
-    pub fn draw(&mut self, ctx: &egui::Context, session: &DocumentSession) {
+    pub fn draw(
+        &mut self,
+        ctx: &egui::Context,
+        session: &DocumentSession,
+        locked: bool,
+    ) -> Option<(u64, mecha_domain::ReferenceFrame, mecha_domain::Sketch)> {
         self.poll(session, ctx);
         if !self.open {
-            return;
+            return None;
         }
+        let mut draft = None;
         let mut open = self.open;
         egui::Window::new("Native topology").open(&mut open).default_width(360.).show(ctx, |ui| {
             ui.weak("Inspect the native result. Purple highlights are X-ray outlines, sampled for curved edges; not measurements or depth-occluded picking.");
@@ -591,9 +601,40 @@ impl NativeTopologyWorkbench {
                     for c in candidates { ui.selectable_value(&mut self.occurrence, Some(c.id), c.name.as_str()); }
                 });
             }
+            if address.kind == TopologyKind::Face {
+                ui.separator();
+                ui.strong("Sketch on fixed face datum");
+                ui.weak("Snapshot the exact plane into a body-local reference frame. It follows component placement, NOT face changes after recompute.");
+                ui.checkbox(&mut self.datum_inward, "Inward sketch normal (for cutting)");
+                ui.add(egui::DragValue::new(&mut self.datum_offset_mm).range(0.0..=1000.0).suffix(" mm outside face").speed(0.1));
+                if let Some(occurrence) = self.occurrence {
+                    if let Some(c) = doc.components.iter().find(|c| c.id == occurrence) {
+                        ui.label(format!("Target: {} ({})", c.name, c.id));
+                    }
+                    let proposal = ready.review.reference(doc, address).and_then(|reference|
+                        ready.review.fixed_face_sketch(doc, &reference, occurrence, self.datum_inward, self.datum_offset_mm * 0.001));
+                    match proposal {
+                        Ok((frame, sketch)) => {
+                            let p = frame.transform.position_m.map(|v| v*1000.0);
+                            ui.label(format!("Body-local origin: {:.3}, {:.3}, {:.3} mm", p[0], p[1], p[2]));
+                            if ui.add_enabled(!locked, egui::Button::new("Create fixed datum and sketch")).clicked() {
+                                draft = Some((ready.key.revision, frame, sketch));
+                            }
+                        }
+                        Err(error) => { ui.weak(error.to_string()); }
+                    }
+                } else {
+                    ui.weak("Choose a visible occurrence first.");
+                }
+            }
             ui.weak("References are bound to this exact native result; recompute requires reinspection.");
         });
         self.open = open;
+        if draft.is_some() {
+            self.open = false;
+            self.pick_enabled = false;
+        }
+        draft
     }
 
     pub fn pick_scene(&mut self, session: &DocumentSession) -> Option<PickScene> {
@@ -930,6 +971,315 @@ mod tests {
             pick_face_triangles(&overlap, pointer, projection).outcome,
             PickOutcome::Ambiguous
         );
+    }
+
+    #[cfg(feature = "truck-boolean")]
+    #[test]
+    fn verified_face_creates_fixed_datum_and_real_blind_recess() {
+        use mecha_application::{
+            create_pocket_feature,
+            sketch_placement::{RigidTransform, resolve_sketch_plane},
+        };
+        use mecha_domain::{AssemblyBody, Transform};
+        let mut app = MechaLabApp::default();
+        let ctx = egui::Context::default();
+        let mut profile = Sketch::new("60 x 35 plate", None);
+        let pts = [[0., 0.], [0.06, 0.], [0.06, 0.035], [0., 0.035], [0., 0.]];
+        profile.entities.extend(pts.windows(2).map(|p| {
+            SketchEntity::new(SketchGeometry::LineSegment {
+                start_m: p[0],
+                end_m: p[1],
+            })
+        }));
+        let base =
+            create_extrude_feature(&profile, "6 mm plate", 0.006, Default::default()).unwrap();
+        let base_id = base.id;
+        app.session
+            .execute_batch(
+                vec![
+                    DocumentCommand::AddSketch {
+                        sketch: Box::new(profile),
+                        index: None,
+                    },
+                    DocumentCommand::AddExtrudeFeature {
+                        feature: Box::new(base),
+                        index: None,
+                    },
+                ],
+                app.session.revision(),
+            )
+            .unwrap();
+        app.request_feature_recompute(base_id, true);
+        let finish = |app: &mut MechaLabApp, id| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while app
+                .session
+                .document()
+                .extrude_features
+                .iter()
+                .find(|f| f.id == id)
+                .unwrap()
+                .state
+                != ExtrudeFeatureState::UpToDate
+            {
+                app.poll_feature_recompute();
+                assert!(Instant::now() < deadline, "{}", app.status);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        finish(&mut app, base_id);
+        let asset_id = app
+            .session
+            .document()
+            .extrude_features
+            .iter()
+            .find(|f| f.id == base_id)
+            .unwrap()
+            .result_geometry_asset_id
+            .unwrap();
+        let component = app
+            .session
+            .document()
+            .components
+            .iter()
+            .find(|c| c.geometry_asset_id == Some(asset_id))
+            .unwrap()
+            .clone();
+        app.session
+            .execute_batch(
+                vec![
+                    DocumentCommand::AddAssemblyBody {
+                        body: AssemblyBody::new("Plate body", component.id, true),
+                    },
+                    DocumentCommand::SetComponentTransform {
+                        component_id: component.id,
+                        transform: Transform {
+                            position_m: [0.1, -0.02, 0.03],
+                            rotation_xyzw: [
+                                0.,
+                                0.,
+                                std::f64::consts::FRAC_1_SQRT_2,
+                                std::f64::consts::FRAC_1_SQRT_2,
+                            ],
+                            scale: [1.; 3],
+                        },
+                    },
+                ],
+                app.session.revision(),
+            )
+            .unwrap();
+        let mut panel = NativeTopologyWorkbench::default();
+        panel
+            .request(
+                &app.session,
+                base_id,
+                &app.staged_asset_objects,
+                None,
+                Some(component.id),
+            )
+            .unwrap();
+        wait_for_review(&mut panel, &app.session, &ctx);
+        let ready = panel.ready.as_ref().unwrap();
+        let top = ready.review.catalog().shells[0]
+            .faces
+            .iter()
+            .position(|f| {
+                f.planar_frame.is_some_and(|p| {
+                    p.normal_unit[2] > 0.999 && (p.origin_m[2] - 0.006).abs() < 1e-9
+                })
+            })
+            .unwrap();
+        let address = topo_address(0, TopologyKind::Face, top).unwrap();
+        let reference = ready
+            .review
+            .reference(app.session.document(), address)
+            .unwrap();
+        // Shared occurrence cannot be interpreted as a one-copy change.
+        let mut shared = app.session.document().clone();
+        let mut twin = component.clone();
+        twin.id = Uuid::new_v4();
+        twin.transform.position_m = [0.2, 0.2, 0.];
+        let twin_id = twin.id;
+        shared.components.push(twin);
+        for id in [component.id, twin_id] {
+            assert!(
+                ready
+                    .review
+                    .fixed_face_sketch(&shared, &reference, id, true, 0.0002)
+                    .is_err()
+            );
+        }
+        let mut no_body = app.session.document().clone();
+        no_body.bodies.clear();
+        assert!(
+            ready
+                .review
+                .fixed_face_sketch(&no_body, &reference, component.id, true, 0.)
+                .is_err()
+        );
+        assert!(
+            ready
+                .review
+                .fixed_face_sketch(
+                    app.session.document(),
+                    &reference,
+                    component.id,
+                    true,
+                    f64::NAN
+                )
+                .is_err()
+        );
+        let edge = ready
+            .review
+            .reference(
+                app.session.document(),
+                topo_address(0, TopologyKind::Edge, 0).unwrap(),
+            )
+            .unwrap();
+        assert!(
+            ready
+                .review
+                .fixed_face_sketch(app.session.document(), &edge, component.id, true, 0.)
+                .is_err()
+        );
+        let (frame, mut sketch) = ready
+            .review
+            .fixed_face_sketch(
+                app.session.document(),
+                &reference,
+                component.id,
+                true,
+                0.0002,
+            )
+            .unwrap();
+        let frame_id = frame.id;
+        let sketch_id = sketch.id;
+        let local = RigidTransform::from_transform(&frame.transform)
+            .unwrap()
+            .inverse();
+        // Establish exact target-local in-plane location independently of native U/V orientation.
+        let corners = [
+            [0.012, 0.009],
+            [0.024, 0.009],
+            [0.024, 0.017],
+            [0.012, 0.017],
+            [0.012, 0.009],
+        ];
+        let corners = corners.map(|p| {
+            let q = local.transform_point([p[0], p[1], 0.0062]);
+            assert!(q[2].abs() < 1e-9);
+            [q[0], q[1]]
+        });
+        // Create an empty sketch exactly as the UI does; draw the cutter afterward.
+        let rev = app.session.revision();
+        let before = app.session.document().clone();
+        app.create_fixed_face_sketch(rev, frame, sketch.clone());
+        assert_eq!(app.sketch_selected_id, Some(sketch_id));
+        assert!(app.show_sketch_workbench);
+        let after = app.session.document().clone();
+        let plane = resolve_sketch_plane(&after, Some(frame_id)).unwrap();
+        assert!((plane.origin_m[2] - 0.0362).abs() < 1e-9);
+        assert!((plane.normal_unit[2] + 1.).abs() < 1e-9);
+        app.session.undo(app.session.revision()).unwrap();
+        assert_eq!(app.session.document(), &before);
+        app.session.redo(app.session.revision()).unwrap();
+        assert_eq!(app.session.document(), &after);
+        // A pending draft from an older revision must not create another sketch.
+        let (f, s) = ready
+            .review
+            .fixed_face_sketch(app.session.document(), &reference, component.id, true, 0.)
+            .unwrap();
+        app.create_fixed_face_sketch(rev, f, s);
+        assert_eq!(app.session.document(), &after);
+        sketch.entities.extend(corners.windows(2).map(|p| {
+            SketchEntity::new(SketchGeometry::LineSegment {
+                start_m: p[0],
+                end_m: p[1],
+            })
+        }));
+        let pocket = create_pocket_feature(
+            &sketch,
+            "12 x 8 x 2 mm blind relief",
+            0.0022,
+            base_id,
+            Default::default(),
+        )
+        .unwrap();
+        let pocket_id = pocket.id;
+        app.session
+            .execute_batch(
+                vec![
+                    DocumentCommand::UpdateSketch {
+                        sketch: Box::new(sketch),
+                    },
+                    DocumentCommand::AddExtrudeFeature {
+                        feature: Box::new(pocket),
+                        index: None,
+                    },
+                ],
+                app.session.revision(),
+            )
+            .unwrap();
+        app.request_feature_recompute(pocket_id, true);
+        finish(&mut app, pocket_id);
+        let result = app
+            .session
+            .document()
+            .extrude_features
+            .iter()
+            .find(|f| f.id == pocket_id)
+            .unwrap()
+            .result_geometry_asset_id
+            .unwrap();
+        let asset = app
+            .session
+            .document()
+            .generated_geometry_assets
+            .iter()
+            .find(|a| a.id == result)
+            .unwrap();
+        let object = app
+            .staged_asset_objects
+            .iter()
+            .find(|o| Some(&o.sha256) == asset.brep_sha256.as_ref())
+            .unwrap();
+        let review = NativeTopologyReview::inspect(
+            app.session.document(),
+            pocket_id,
+            object,
+            &TruckKernel::new(),
+        )
+        .unwrap();
+        let vertices = &review.catalog().shells[0].vertices_m;
+        for [x, y] in [
+            [0.012, 0.009],
+            [0.024, 0.009],
+            [0.024, 0.017],
+            [0.012, 0.017],
+        ] {
+            assert!(
+                vertices.iter().any(|p| (p[0] - x).abs() < 1e-8
+                    && (p[1] - y).abs() < 1e-8
+                    && (p[2] - 0.004).abs() < 1e-8),
+                "missing recess floor vertex"
+            );
+        }
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("face-sketch.json");
+        let objects = app
+            .staged_asset_objects
+            .iter()
+            .map(|o| (**o).clone())
+            .collect::<Vec<_>>();
+        mecha_project::save_project_with_assets(&path, app.session.document(), &objects).unwrap();
+        let reopened = mecha_project::load_project(&path).unwrap();
+        assert_eq!(reopened, *app.session.document());
+        assert_eq!(
+            resolve_sketch_plane(&reopened, Some(frame_id)).unwrap(),
+            plane
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
